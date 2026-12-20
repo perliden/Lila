@@ -729,6 +729,8 @@ extension ModuleResolutionContext {
                 try registerWhereDecl(name: name, kind: .funcDecl)
             case .letDecl(_, let name, _, _):
                 try registerWhereDecl(name: name, kind: .letDecl)
+            case .letDestructure:
+                throw LilaCompileError.whereDeclNotAllowed(kind: "destructuring 'let' declaration")
             case .structDecl(_, _, let name, _, _, _, _):
                 try registerWhereDecl(name: name, kind: .structDecl)
             case .unionDecl(_, _, let name, _, _, let variants, _, _, _):
@@ -749,8 +751,8 @@ extension ModuleResolutionContext {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "'module' declaration")
             case .documented, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
+                 .matchStmt, .closureDecl, .stmtWithWhere, .expr:
                 throw LilaCompileError.whereDeclNotAllowed(kind: "executable statement")
             }
         }
@@ -824,6 +826,9 @@ extension ModuleResolutionContext {
             case .letDecl(_, let name, let rawType, let val):
                 let resolved = try resolveWhereLetDecl(name: name, rawType: rawType, value: val, in: ctx)
                 whereConsts.append((canonicalName: resolved.canonicalName, stmt: resolved.stmt))
+
+            case .letDestructure:
+                throw LilaCompileError.whereDeclNotAllowed(kind: "destructuring 'let' declaration")
 
             case .funcDecl(_, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let nestedWhere):
                 whereOtherDecls.append(try resolveWhereFuncDecl(
@@ -955,8 +960,8 @@ extension ModuleResolutionContext {
             case .varDecl, .moduleDecl, .moduleHeader, .strictnessDirective,
                  .documented, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
+                 .matchStmt, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }

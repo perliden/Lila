@@ -132,6 +132,10 @@ extension LilaTypeChecker {
             setMemberProvenance(for: effectiveFieldType, downgradedFromLink: downgradedFromLink)
             return (buildMemberExpr(downgradedFromLink: downgradedFromLink), effectiveFieldType, fieldIso)
         }
+        if case .tuple = targetType {
+            let fieldType = try tupleElementType(targetType, member: member)
+            return buildMemberResult(fieldType: fieldType)
+        }
         if isAbstractType(targetType, ctx: ctx) {
             let caps = capabilities(for: targetType, ctx: ctx)
             guard let fieldCap = caps.fields[member] else {
@@ -198,6 +202,10 @@ extension LilaTypeChecker {
         }
         guard let selfType = ctx.callable.selfType, ctx.callable.selfMode != nil else {
             throw LilaCompileError.selfOutsideObject
+        }
+        if case .tuple = selfType {
+            let fieldType = try tupleElementType(selfType, member: member)
+            return (.memberAccess(target: .selfRef, member: member), fieldType, nil)
         }
         if let structDef = try lookupCheckedStruct(for: selfType, ctx: &ctx) {
             guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
@@ -1414,30 +1422,57 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         let method = descriptor.name
+        let extraCount: Int
+        let extraExpectedType: LilaType?
+        switch descriptor.extraArgument {
+        case .none:
+            extraCount = 0
+            extraExpectedType = nil
+        case .string:
+            extraCount = 1
+            extraExpectedType = .string
+        case .int:
+            extraCount = 1
+            extraExpectedType = .int64
+        case .reflectSideEffect:
+            extraCount = 1
+            extraExpectedType = .custom("ReflectSideEffect")
+        }
+        func checkExtraArgs(_ args: [LilaExpr], startIndex: Int) throws -> [LilaExpr] {
+            guard extraCount == 1, let expected = extraExpectedType else { return [] }
+            guard args.count > startIndex else {
+                throw LilaCompileError.argumentCountMismatch(expected: startIndex + extraCount, actual: args.count)
+            }
+            let (extraExpr, extraType) = try checkExpr(args[startIndex], expectedType: expected, ctx: &ctx)
+            try checkTypeAssignableOrImplicitNewtype(actual: extraType, expected: expected, ctx: &ctx)
+            return [extraExpr]
+        }
         let resolvedTargetType: LilaType?
-        let outArgs: [LilaExpr]
+        var outArgs: [LilaExpr] = []
         if let handleExpr = try resolveReflectTargetAsTypeHandleExpr(rawTargetType, ctx: &ctx) {
-            guard rawArgs.isEmpty else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 1 + rawArgs.count)
+            guard rawArgs.count == extraCount else {
+                throw LilaCompileError.argumentCountMismatch(expected: 1 + extraCount, actual: 1 + rawArgs.count)
             }
             resolvedTargetType = nil
-            outArgs = [handleExpr]
+            outArgs.append(handleExpr)
+            outArgs.append(contentsOf: try checkExtraArgs(rawArgs, startIndex: 0))
         } else if let rawT = rawTargetType {
-            guard rawArgs.isEmpty else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 1 + rawArgs.count)
+            guard rawArgs.count == extraCount else {
+                throw LilaCompileError.argumentCountMismatch(expected: 1 + extraCount, actual: 1 + rawArgs.count)
             }
             resolvedTargetType = try resolveReflectTargetType(rawT, ctx: &ctx)
-            outArgs = []
+            outArgs.append(contentsOf: try checkExtraArgs(rawArgs, startIndex: 0))
         } else {
-            guard rawArgs.count == 1 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: rawArgs.count)
+            guard rawArgs.count == 1 + extraCount else {
+                throw LilaCompileError.argumentCountMismatch(expected: 1 + extraCount, actual: rawArgs.count)
             }
             let (argExpr, argType) = try checkExpr(rawArgs[0], expectedType: nil, ctx: &ctx)
             guard argType == .reflectDescriptor(.typeInfo) else {
                 throw LilaCompileError.typeMismatch(expected: "ReflectType", actual: argType.descriptionName)
             }
             resolvedTargetType = nil
-            outArgs = [argExpr]
+            outArgs.append(argExpr)
+            outArgs.append(contentsOf: try checkExtraArgs(rawArgs, startIndex: 1))
         }
         let retType = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
         return (.reflectCall(method: method, targetType: resolvedTargetType, args: outArgs), retType)
@@ -1503,6 +1538,9 @@ extension LilaTypeChecker {
         case .string:
             expectedExtra = 1
             expectedExtraType = .string
+        case .int:
+            expectedExtra = 1
+            expectedExtraType = .int64
         case .reflectSideEffect:
             expectedExtra = 1
             expectedExtraType = .custom("ReflectSideEffect")

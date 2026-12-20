@@ -288,6 +288,7 @@ extension LilaStmt {
             try visitor.walk(body)
 
         case .letDecl(_, _, _, let value),
+             .letDestructure(_, _, _, let value),
              .varDecl(_, _, let value),
              .assignment(_, let value):
             try visitor.walk(value)
@@ -318,7 +319,8 @@ extension LilaStmt {
             try visitor.walk(end)
             try visitor.walk(body)
 
-        case .forEachLoop(_, _, let collection, let body):
+        case .forEachLoop(_, _, let collection, let body),
+             .forEachPatternLoop(_, _, let collection, let body):
             try visitor.walk(collection)
             try visitor.walk(body)
 
@@ -405,6 +407,14 @@ extension LilaStmt {
                 value: try rewriter.rewriteExpr(value)
             )
 
+        case .letDestructure(let visibility, let pattern, let type, let value):
+            return .letDestructure(
+                visibility: visibility,
+                pattern: try rewriter.rewritePattern(pattern),
+                type: try type.map { try rewriter.rewriteType($0) },
+                value: try rewriter.rewriteExpr(value)
+            )
+
         case .varDecl(let name, let type, let value):
             return .varDecl(
                 name: name,
@@ -463,6 +473,14 @@ extension LilaStmt {
         case .forEachLoop(let varName, let mode, let collection, let body):
             return .forEachLoop(
                 varName: varName,
+                mode: mode,
+                collection: try rewriter.rewriteExpr(collection),
+                body: try rewriter.rewriteStmts(body)
+            )
+
+        case .forEachPatternLoop(let pattern, let mode, let collection, let body):
+            return .forEachPatternLoop(
+                pattern: try rewriter.rewritePattern(pattern),
                 mode: mode,
                 collection: try rewriter.rewriteExpr(collection),
                 body: try rewriter.rewriteStmts(body)
@@ -741,7 +759,8 @@ extension LilaExpr {
                 try visitor.walk(arg.expr)
             }
 
-        case .arrayLiteral(let elems),
+        case .tupleLiteral(let elems),
+             .arrayLiteral(let elems),
              .unopenedArrayLiteral(let elems),
              .constructBuffer(let elems, _),
              .intrinsicCall(_, _, let elems),
@@ -830,6 +849,9 @@ extension LilaExpr {
                 variant: variant,
                 args: try rewriter.rewriteCallArgs(args)
             )
+
+        case .tupleLiteral(let elems):
+            return .tupleLiteral(try rewriter.rewriteExprs(elems))
 
         case .arrayLiteral(let elems):
             return .arrayLiteral(try rewriter.rewriteExprs(elems))

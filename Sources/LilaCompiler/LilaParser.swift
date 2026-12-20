@@ -103,9 +103,9 @@ private func validateModuleHeaderPlacement(
             // Inline module bodies are validated while parsing (BlockParser /
             // ModuleDeclarationParser), so only top-level headers reach this pass.
             break
-        case .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+        case .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
              .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
-             .forEachLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
+             .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
              .block, .structDecl, .unionDecl, .matchStmt, .objectDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
              .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:

@@ -41,8 +41,8 @@ extension LilaTypeChecker {
         case .expr(let expr):
             return exprAlwaysDiverges(expr)
         case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-             .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
-             .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop,
+             .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
              .funcDecl, .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
              .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
              .typespecDecl, .closureDecl:
@@ -69,7 +69,7 @@ extension LilaTypeChecker {
              .constructObjectDirect, .comptimeExpr, .reflectCall,
              .take, .mutBorrow, .allocPointer, .convertPointer,
              .invocation, .createInvocation, .tryExpr, .closureExpr,
-             .loweredClosure, .optionalTake:
+             .loweredClosure, .optionalTake, .tupleLiteral:
             return false
         }
     }
@@ -106,9 +106,9 @@ extension LilaTypeChecker {
             case .stmtWithWhere(let inner, _):
                 return stmtContainsTopLevelLoopBreak(inner)
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-                 .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+                 .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .whileLoop, .forLoop, .forRangeLoop,
-                 .forEachLoop, .continueStmt, .funcDecl, .returnStmt,
+                 .forEachLoop, .forEachPatternLoop, .continueStmt, .funcDecl, .returnStmt,
                  .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
                  .typespecDecl, .closureDecl, .expr:

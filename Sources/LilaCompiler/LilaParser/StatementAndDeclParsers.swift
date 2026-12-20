@@ -29,13 +29,28 @@ private struct BindingClause: Parser {
 private struct LetDeclaration: Parser {
     var visibility: LilaVisibility = .private
 
-    var body: some Parser<Substring, LilaStmt> {
-        Parse(input: Substring.self) {
-            Spaces()
-            Keyword("let")
-            BindingClause()
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("let").parse(&input)
+        var probe = input
+        try Spaces().parse(&probe)
+        if probe.first == "(" {
+            input = probe
+            let pattern = try PatternParser(multiline: true, allowVarBinding: true).parse(&input)
+            try Spaces().parse(&input)
+            var type: LilaType? = nil
+            if input.first == ":" && !input.hasPrefix(":=") {
+                input = input.dropFirst()
+                try Spaces().parse(&input)
+                type = try TypeAnnotation().parse(&input)
+                try Spaces().parse(&input)
+            }
+            try Symbol(":=").parse(&input)
+            let value = try ExpressionParser().parse(&input)
+            return .letDestructure(visibility: visibility, pattern: pattern, type: type, value: value)
         }
-        .map { LilaStmt.letDecl(visibility: visibility, name: $0.0, type: $0.1, value: $0.2) }
+        let (name, type, value) = try BindingClause().parse(&input)
+        return .letDecl(visibility: visibility, name: name, type: type, value: value)
     }
 }
 
@@ -47,6 +62,21 @@ private struct VarDeclaration: Parser {
             BindingClause()
         }
         .map { LilaStmt.varDecl(name: $0.0, type: $0.1, value: $0.2) }
+    }
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        var probe = input
+        try Spaces().parse(&probe)
+        try Keyword("var").parse(&probe)
+        var afterVar = probe
+        try Spaces().parse(&afterVar)
+        if afterVar.first == "(" {
+            throw LilaSyntaxError(
+                "'var (a, b) := ...' destructuring is not allowed; use 'let (var a, var b) := ...' (or per-element 'var' in a pattern)",
+                at: afterVar
+            )
+        }
+        return try body.parse(&input)
     }
 }
 
@@ -116,7 +146,7 @@ private struct ForStatementParser: Parser {
         if let (w, _) = LilaLexicon.peekWord(input) {
             if w == "local" {
                 var peekProbe = input
-                if LilaLexicon.matchContextualKeyword("local", in: &peekProbe, includesLineBreaks: true),
+                if LilaLexicon.matchContextualKeyword("local", in: &peekProbe, includesLineBreaks: true, followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }),
                    LilaLexicon.peekWord(peekProbe)?.word != "in" {
                     throw LilaSyntaxError(
                         "'for local' has been replaced by 'for view' and 'for mut'",
@@ -125,7 +155,7 @@ private struct ForStatementParser: Parser {
                 }
             } else if w == "var" {
                 var peekProbe = input
-                if LilaLexicon.matchContextualKeyword("var", in: &peekProbe, includesLineBreaks: true),
+                if LilaLexicon.matchContextualKeyword("var", in: &peekProbe, includesLineBreaks: true, followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }),
                    LilaLexicon.peekWord(peekProbe)?.word != "in" {
                     if let (nextW, _) = LilaLexicon.peekWord(peekProbe),
                        nextW == "view" || nextW == "mut" {
@@ -136,7 +166,7 @@ private struct ForStatementParser: Parser {
                 }
             } else if w == "view" {
                 var peekProbe = input
-                if LilaLexicon.matchContextualKeyword("view", in: &peekProbe, includesLineBreaks: true),
+                if LilaLexicon.matchContextualKeyword("view", in: &peekProbe, includesLineBreaks: true, followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }),
                    LilaLexicon.peekWord(peekProbe)?.word != "in" {
                     if LilaLexicon.peekWord(peekProbe)?.word == "var" {
                         throw LilaSyntaxError("cannot combine 'for var' with 'view' or 'mut'", at: peekProbe)
@@ -144,7 +174,7 @@ private struct ForStatementParser: Parser {
                     mode = .localBorrow
                     input = peekProbe
                 }
-            } else if w == "mut", LilaLexicon.matchContextualKeyword("mut", in: &input, includesLineBreaks: true) {
+            } else if w == "mut", LilaLexicon.matchContextualKeyword("mut", in: &input, includesLineBreaks: true, followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }) {
                 if LilaLexicon.peekWord(input)?.word == "var" {
                     throw LilaSyntaxError("cannot combine 'for var' with 'view' or 'mut'", at: input)
                 }
@@ -159,6 +189,34 @@ private struct ForStatementParser: Parser {
         try Keyword("for").parse(&input)
         try Spaces().parse(&input)
         let mode = try parseLoopMode(&input)
+        if input.first == "(" {
+            if mode == .mutableValue {
+                throw LilaSyntaxError(
+                    "cannot use 'for var' with tuple destructuring; use per-element 'var' in 'for (var a, var b)'",
+                    at: input
+                )
+            }
+            let pattern = try PatternParser(multiline: true, allowVarBinding: true).parse(&input)
+            try Spaces().parse(&input)
+            try Keyword("in").parse(&input)
+            let firstExpr = try ExpressionParser().parse(&input)
+            if case .rangeExpr = firstExpr {
+                throw LilaSyntaxError(
+                    "cannot destructure a tuple in a scalar range 'for' loop",
+                    at: input
+                )
+            }
+            var probe = input
+            try Spaces().parse(&probe)
+            if probe.hasPrefix("..") {
+                throw LilaSyntaxError(
+                    "cannot destructure a tuple in a scalar range 'for' loop",
+                    at: probe
+                )
+            }
+            let body = try BlockParser().parse(&input)
+            return .forEachPatternLoop(pattern: pattern, mode: mode, collection: firstExpr, body: body)
+        }
         let varName = try Name(role: "loop variable name").parse(&input)
         try Spaces().parse(&input)
         try Keyword("in").parse(&input)
@@ -1725,6 +1783,9 @@ private struct PatternParser: Parser {
         guard let first = input.first else {
             throw LilaSyntaxError("expected pattern", at: input)
         }
+        if first == "(" {
+            return try parseTuplePattern(&input)
+        }
         if first == "\"" {
             return .stringLiteral(try StringLiteral().parse(&input))
         }
@@ -1804,6 +1865,44 @@ private struct PatternParser: Parser {
         }
 
         return .identifier(segments[0])
+    }
+
+    private func parseTuplePattern(_ input: inout Substring) throws -> LilaPattern {
+        let start = input
+        input = input.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.first == ")" {
+            input = input.dropFirst()
+            throw LilaSyntaxError("0-tuples do not exist in LILA; '()' is not a valid pattern", at: start)
+        }
+        var patterns: [LilaPattern] = []
+        while true {
+            patterns.append(try PatternParser(multiline: true, allowVarBinding: true).parse(&input))
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ")" {
+                    input = input.dropFirst()
+                    if patterns.count == 1 {
+                        throw LilaSyntaxError(
+                            "1-tuples do not exist in LILA; remove the trailing comma in the pattern",
+                            at: start
+                        )
+                    }
+                    return .tuple(patterns)
+                }
+                continue
+            }
+            if input.first == ")" {
+                input = input.dropFirst()
+                if patterns.count == 1 {
+                    return patterns[0]
+                }
+                return .tuple(patterns)
+            }
+            throw LilaSyntaxError("expected ',' or ')' in tuple pattern", at: input)
+        }
     }
 
     private func parseSubpatterns(_ input: inout Substring) throws -> [LilaPattern] {
@@ -1989,12 +2088,12 @@ private func isAnonymousClosureStart(afterFn: Substring) -> Bool {
 
 private func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
     switch stmt {
-    case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .expr:
+    case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .expr:
         return true
     case .returnStmt(let expr):
         return expr != nil
     case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
-         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
          .breakStmt, .continueStmt, .funcDecl, .block, .structDecl, .unionDecl,
          .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
          .genericAliasDecl, .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere:
@@ -2401,6 +2500,12 @@ struct StatementParser: Parser {
     ) throws -> LilaStmt {
         if case .variable(let name) = target {
             return .assignment(name: name, value: value)
+        }
+        if case .tupleLiteral = target {
+            throw LilaSyntaxError(
+                "tuple destructuring reassignment is not supported; use 'let' destructuring or assign elements individually",
+                at: statementStart
+            )
         }
         if case .memberAccess(let receiver, let member) = target {
             return .memberAssignment(target: receiver, member: member, value: value)

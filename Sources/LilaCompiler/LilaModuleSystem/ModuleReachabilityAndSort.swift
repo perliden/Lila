@@ -27,6 +27,11 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             break
         case .letDecl(_, _, let type, _), .varDecl(_, let type, _):
             if let type { collectType(type) }
+        case .letDestructure(_, let pattern, let type, _):
+            collectPattern(pattern)
+            if let type { collectType(type) }
+        case .forEachPatternLoop(let pattern, _, _, _):
+            collectPattern(pattern)
         case .funcDecl(_, _, _, _, let typeParams, let params, let returnType, _, _, _):
             collectTypeParams(typeParams)
             collectParams(params)
@@ -139,7 +144,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
              .string, .boolean, .selfRef, .unary, .binary, .memberAccess,
              .methodCall, .callValue, .constructBuffer, .subscriptAccess,
              .comptimeExpr, .compileError, .take, .mutBorrow, .allocPointer,
-             .convertPointer, .invocation, .tryExpr:
+             .convertPointer, .invocation, .tryExpr, .tupleLiteral:
             break
         }
         return true
@@ -154,6 +159,8 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             for arg in args { collectType(arg) }
         case .pointer(_, let pointee):
             collectType(pointee)
+        case .tuple(let elements):
+            for element in elements { collectType(element) }
         case .buffer(let element):
             collectType(element)
         case .associated(let base, _):
@@ -200,6 +207,8 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
         switch pattern {
         case .variant(let typeName, _, let subpatterns):
             if let typeName { refs.insert(typeName) }
+            for subpattern in subpatterns { collectPattern(subpattern) }
+        case .tuple(let subpatterns):
             for subpattern in subpatterns { collectPattern(subpattern) }
         case .wildcard, .identifier, .binding, .mutableBinding,
              .intLiteral, .boolLiteral, .stringLiteral:
@@ -274,8 +283,8 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
     mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
         switch stmt {
         case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
-             .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-             .returnStmt, .documented, .expr:
+             .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .returnStmt, .documented, .expr:
             return true
 
         case .ifElse(let condition, let thenBranch, let elseBranch, _):
@@ -296,7 +305,8 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             collectStatements(body)
             return false
 
-        case .forEachLoop(_, _, let collection, let body):
+        case .forEachLoop(_, _, let collection, let body),
+             .forEachPatternLoop(_, _, let collection, let body):
             walkExpression(collection)
             collectStatements(body)
             return false
@@ -376,7 +386,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
              .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
-             .invocation, .tryExpr, .optionalTake:
+             .invocation, .tryExpr, .optionalTake, .tupleLiteral:
             break
         }
         return true
@@ -406,7 +416,7 @@ extension LilaModuleSystem {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
              .generic, .buffer, .pointer, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }
     }
@@ -427,7 +437,7 @@ extension LilaModuleSystem {
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
-             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral:
             return nil
         }
     }
@@ -596,8 +606,8 @@ extension LilaModuleSystem {
                 collectCallableBodyReferences(body: op.body, whereDecls: op.whereDecls, into: &refs)
             }
             collectExprReferences(in: whereDecls, into: &refs)
-        case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-             .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .returnStmt,
+        case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+             .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .returnStmt,
              .matchStmt, .funcDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
              .genericAliasDecl, .typespecDecl, .comptimeBlock, .block, .closureDecl,
              .stmtWithWhere, .moduleDecl, .expr, .strictnessDirective, .moduleHeader,

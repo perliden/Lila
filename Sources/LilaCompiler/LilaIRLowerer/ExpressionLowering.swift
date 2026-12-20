@@ -91,6 +91,9 @@ extension FunctionLowerer {
         case .constructObjectDirect(let typeName, let fieldInits):
             return try lowerConstructObjectDirect(typeName: typeName, fieldInits: fieldInits, recordIfTemp: recordIfTemp)
 
+        case .constructTuple(let type, let elements):
+            return try lowerConstructTuple(type: type, elements: elements, recordIfTemp: recordIfTemp)
+
         case .optionalTake(let target, let unionType):
             return try lowerOptionalTake(target: target, unionType: unionType, recordIfTemp: recordIfTemp)
 
@@ -386,6 +389,37 @@ extension FunctionLowerer {
         emit(.constructObject(dst: dst, typeID: oid, fields: orderedRegs))
         if recordIfTemp && objLayout.needsDrop { recordTemp(dst, needsDrop: true) }
         return (dst, objIRType)
+    }
+
+    private func lowerConstructTuple(
+        type: LilaType,
+        elements: [LoweredExpr],
+        recordIfTemp: Bool
+    ) throws -> (reg: IRReg, irType: IRType) {
+        let name = LilaTypeChecker.mangleType(type)
+        guard let sid = lowerer.module.structIDByName[name] else {
+            throw LilaIRLowererError.unsupportedConstruct("missing tuple layout '\(name)'")
+        }
+        let layout = lowerer.module.structs[sid]
+        guard layout.isTuple, layout.fields.count == elements.count else {
+            throw LilaIRLowererError.unsupportedConstruct("tuple layout arity mismatch for '\(name)'")
+        }
+        let savedPartial = activePartialTemps.count
+        var fieldRegs: [IRReg] = []
+        fieldRegs.reserveCapacity(elements.count)
+        for element in elements {
+            let (reg, irType) = try lowerExpr(element)
+            fieldRegs.append(reg)
+            pushPartialTempIfRvalue(reg, expr: element, irType: irType)
+        }
+        popPartialTemps(downTo: savedPartial)
+        let tupleIRType: IRType = .structType(sid)
+        let dst = allocReg(type: tupleIRType)
+        emit(.constructStruct(dst: dst, typeID: sid, fields: fieldRegs))
+        if recordIfTemp && layout.needsDrop {
+            recordTemp(dst, needsDrop: true)
+        }
+        return (dst, tupleIRType)
     }
 
     private func lowerOptionalTake(target: LoweredExpr, unionType: LilaType, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
@@ -1394,9 +1428,9 @@ extension FunctionLowerer {
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary, .call, .methodCall,
              .callValue, .functionRef, .constructUnion, .intrinsicCall, .constructBuffer,
-             .constructObjectDirect, .comptimeExpr, .compileError, .reflectCall, .take,
-             .mutBorrow, .allocPointer, .convertPointer, .createInvocation, .tryExpr,
-             .loweredClosure, .optionalTake:
+             .constructObjectDirect, .constructTuple, .comptimeExpr, .compileError,
+             .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
+             .createInvocation, .tryExpr, .loweredClosure, .optionalTake:
             if isPointerTypedExpr(expr) {
                 let (rawPtrReg, rawPtrIR) = try lowerExpr(expr, recordIfTemp: true)
                 let (refReg, targetIR) = try emitRefPointerToInnermostPointee(
@@ -1498,7 +1532,7 @@ extension FunctionLowerer {
 
     /// Walks all pointer layers to the innermost pointee and returns a mutable `Ref` to it.
     /// For an `N`-layer pointer this emits `N - 1` `derefPointer` instructions followed by `refPointer`.
-    private func emitRefPointerToInnermostPointee(
+    func emitRefPointerToInnermostPointee(
         ptrReg: IRReg,
         ptrIRType: IRType
     ) throws -> (refReg: IRReg, targetIRType: IRType) {
@@ -1563,6 +1597,8 @@ extension FunctionLowerer {
             case .union(let uid): return .custom(lowerer.module.unions[uid].name)
             case nil: return nil
             }
+        case .constructTuple(let type, _):
+            return type
         case .memberAccess(let inner, let member):
             guard var target = exprLilaType(inner) else { return nil }
             while let pt = target.pointeeType { target = pt }
@@ -1667,7 +1703,7 @@ extension FunctionLowerer {
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
              .call, .memberAccess, .methodCall, .callValue, .constructUnion,
-             .intrinsicCall, .constructBuffer, .constructObjectDirect, .comptimeExpr,
+             .intrinsicCall, .constructBuffer, .constructObjectDirect, .constructTuple, .comptimeExpr,
              .compileError, .reflectCall, .createInvocation, .tryExpr, .optionalTake:
             return nil
         }

@@ -149,10 +149,11 @@ extension LilaTypeChecker {
                      .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl:
                     return true
                 case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
-                     .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-                     .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                     .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                     .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                     .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+                     .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+                     .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+                     .returnStmt, .block, .matchStmt, .comptimeBlock, .closureDecl,
+                     .stmtWithWhere, .expr:
                     return false
                 }
             }
@@ -455,6 +456,33 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func firstPatternBindingName(_ pattern: LilaPattern) -> String? {
+        switch pattern {
+        case .identifier(let name), .binding(let name), .mutableBinding(let name):
+            return name
+        case .tuple(let subs), .variant(_, _, let subs):
+            for sub in subs {
+                if let found = firstPatternBindingName(sub) { return found }
+            }
+            return nil
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            return nil
+        }
+    }
+
+    private static func collectPatternBindingNames(_ pattern: LilaPattern, into names: inout [String]) {
+        switch pattern {
+        case .identifier(let name), .binding(let name), .mutableBinding(let name):
+            names.append(name)
+        case .tuple(let subs):
+            for sub in subs { collectPatternBindingNames(sub, into: &names) }
+        case .variant(_, _, let subs):
+            for sub in subs { collectPatternBindingNames(sub, into: &names) }
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        }
+    }
+
     private static func collectRawScopeDeclarations(
         _ statements: [LilaStmt],
         currentScope: LilaTypeScope
@@ -574,10 +602,21 @@ extension LilaTypeChecker {
                 }
                 raw.varNames.insert(name)
 
+            case .letDestructure(_, let pattern, _, _):
+                var names: [String] = []
+                collectPatternBindingNames(pattern, into: &names)
+                for name in names {
+                    if declaredSymbols.contains(name) || currentScope.hasDeclarationNamed(name) {
+                        throw LilaCompileError.duplicateDeclaration(name)
+                    }
+                    raw.varNames.insert(name)
+                }
+
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
-                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt, .returnStmt,
-                 .block, .matchStmt, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                 .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
+                 .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
+                 .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -1365,6 +1404,18 @@ extension LilaTypeChecker {
             if opaqueParams.isEmpty && provenAcyclicValueTypes.contains(resolved) {
                 return
             }
+            if case .tuple(let elements) = resolved {
+                for element in elements {
+                    try checkValueTypeAcyclic(
+                        element,
+                        visiting: &visiting,
+                        depth: depth + 1,
+                        rootName: rootName,
+                        opaqueParams: opaqueParams
+                    )
+                }
+                return
+            }
             let typeName: String
             let typeArgs: [LilaType]
             switch resolved {
@@ -1380,7 +1431,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .selfType, .buffer,
                  .pointer, .associated, .function, .invocation, .threadHandle,
-                 .constant, .reflectDescriptor, .localComposite, .inferred:
+                 .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
                 return
             }
             if ctx.program.env.lookupUnion(typeName) != nil {
@@ -2031,6 +2082,10 @@ extension LilaTypeChecker {
             return .generic(name: base, args: try args.map {
                 try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
             })
+        case .tuple(let elements):
+            return .tuple(try elements.map {
+                try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
+            })
         case .function(let params, let ret, let effects):
             return .function(
                 params: try params.map { try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx) },
@@ -2178,20 +2233,108 @@ extension LilaTypeChecker {
         var buckets = MonoDeclBuckets()
         for m in monos {
             switch m {
-            case .letDecl:
+            case .letDecl, .letDestructure:
                 buckets.lets.append(m)
             case .comptimeBlock:
                 buckets.comptimes.append(m)
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .ifElse,
-                 .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
-                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
-                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
+                 .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
+                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
+                 .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
+                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .closureDecl,
+                 .stmtWithWhere, .expr:
                 buckets.typesAndFuncs.append(m)
             }
         }
         return buckets
+    }
+
+    private struct TopLevelDestructureBinding {
+        let name: String
+        let path: [String]
+        let isMutable: Bool
+    }
+
+    private static func flattenTopLevelDestructurePattern(
+        _ pattern: LilaPattern,
+        path: [String],
+        into bindings: inout [TopLevelDestructureBinding]
+    ) throws {
+        switch pattern {
+        case .tuple(let subs):
+            for (index, sub) in subs.enumerated() {
+                try flattenTopLevelDestructurePattern(
+                    sub,
+                    path: path + [String(index)],
+                    into: &bindings
+                )
+            }
+        case .wildcard:
+            break
+        case .identifier(let name):
+            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: false))
+        case .binding(let name):
+            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: false))
+        case .mutableBinding(let name):
+            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: true))
+        case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+            throw LilaCompileError.pointerError("file-scope destructuring 'let' pattern must be irrefutable")
+        }
+    }
+
+    private static func expandTopLevelLetDestructure(
+        visibility: LilaVisibility,
+        pattern: LilaPattern,
+        rawType: LilaType?,
+        valueExpr: LilaExpr,
+        ctx: inout CheckContext
+    ) throws -> [LilaStmt] {
+        let checked = try checkLetDestructureStatement(
+            visibility: visibility,
+            pattern: pattern,
+            rawType: rawType,
+            valueExpr: valueExpr,
+            ctx: &ctx
+        )
+        guard case .letDestructure(_, let checkedPattern, let optionalSourceType, let checkedValue) = checked,
+              let sourceType = optionalSourceType else {
+            throw LilaCompileError.invalidControlFlow("internal error: top-level destructuring did not produce letDestructure")
+        }
+        var bindings: [TopLevelDestructureBinding] = []
+        try flattenTopLevelDestructurePattern(checkedPattern, path: [], into: &bindings)
+        guard !bindings.isEmpty else {
+            return []
+        }
+        let scopeIdx = ctx.program.env.scopes.count - 1
+        let tempName = ctx.program.env.freshCanonicalName(for: "$__tuple_destructure")
+        ctx.program.env.scopes[scopeIdx].variables[tempName] = CheckedVarBinding(
+            type: sourceType,
+            isMutable: false
+        )
+        var out: [LilaStmt] = []
+        out.append(.letDecl(visibility: .private, name: tempName, type: sourceType, value: checkedValue))
+        for binding in bindings {
+            let envType = ctx.program.env.scopes[scopeIdx].variables[binding.name]?.type
+                ?? ctx.program.env.scopes[scopeIdx].variables[binding.name]?.type
+                ?? .int64
+            let erasedType = ctx.program.env.eraseToRuntimeType(envType)
+            var value: LilaExpr = .variable(tempName)
+            for segment in binding.path {
+                value = .memberAccess(target: value, member: segment)
+            }
+            if binding.isMutable {
+                out.append(.varDecl(name: binding.name, type: erasedType, value: value))
+            } else {
+                out.append(.letDecl(
+                    visibility: visibility,
+                    name: binding.name,
+                    type: erasedType,
+                    value: value
+                ))
+            }
+        }
+        return out
     }
 
     private static func lowerTopLevelStatements(
@@ -2221,6 +2364,17 @@ extension LilaTypeChecker {
                         loweredEntryGlobals.append(lowered)
                     }
                 }
+            case .letDestructure(let visibility, let pattern, let rawType, let valueExpr):
+                let firstName = firstPatternBindingName(pattern) ?? ""
+                ctx.callable.strictness = ctx.program.declStrictness[firstName] ?? ctx.program.entryStrictness
+                let expanded = try expandTopLevelLetDestructure(
+                    visibility: visibility,
+                    pattern: pattern,
+                    rawType: rawType,
+                    valueExpr: valueExpr,
+                    ctx: &ctx
+                )
+                loweredEntryGlobals.append(contentsOf: expanded)
             case .varDecl(let name, _, _):
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
                 if let lowered = try checkStatement(stmt, ctx: &ctx) {
@@ -2228,10 +2382,11 @@ extension LilaTypeChecker {
                 }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
-                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
-                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
-                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                 .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
+                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
+                 .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
+                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeBlock,
+                 .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -2240,7 +2395,7 @@ extension LilaTypeChecker {
         var loweredComptimeBlocks: [LilaStmt] = []
         for (stmtIdx, stmt) in statements.enumerated() {
             switch stmt {
-            case .letDecl, .varDecl:
+            case .letDecl, .letDestructure, .varDecl:
                 continue
             case .comptimeBlock:
                 let prevStrictness = ctx.callable.strictness
@@ -2251,10 +2406,11 @@ extension LilaTypeChecker {
                 }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
-                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
-                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
-                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
+                 .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
+                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
+                 .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
+                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .closureDecl,
+                 .stmtWithWhere, .expr:
                 if let lowered = try checkStatement(stmt, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }

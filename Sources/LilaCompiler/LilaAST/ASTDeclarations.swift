@@ -82,6 +82,7 @@ public indirect enum LilaPattern: Equatable, Sendable {
     case boolLiteral(Bool)
     case stringLiteral(String)
     case variant(typeName: String?, name: String, subpatterns: [LilaPattern])
+    case tuple([LilaPattern])
 }
 
 public struct LilaMatchArm: Equatable, Sendable {

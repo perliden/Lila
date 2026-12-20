@@ -892,6 +892,8 @@ extension LilaTypeChecker {
             return .associated(base: resolvedBase, member: member)
         case .generic(let name, let args):
             return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
+        case .tuple(let elements):
+            return .tuple(elements.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
         case .buffer(let elem):
             return .buffer(resolveAssocWithMap(elem, selfType: selfType, assocMap: assocMap))
         case .pointer(let kind, let pointee):
@@ -946,7 +948,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
              .buffer, .pointer, .associated, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
         return result
@@ -986,7 +988,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
              .buffer, .pointer, .associated, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }
     }
@@ -1049,7 +1051,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
              .buffer, .pointer, .associated, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
         return nil
@@ -1110,7 +1112,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
              .buffer, .pointer, .associated, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
         return nil

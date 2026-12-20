@@ -393,6 +393,19 @@ extension LilaModuleSystem {
         return result
     }
 
+    private static func collectPatternBindingNames(_ pattern: LilaPattern, into names: inout [String]) {
+        switch pattern {
+        case .identifier(let name), .binding(let name), .mutableBinding(let name):
+            names.append(name)
+        case .tuple(let subs):
+            for sub in subs { collectPatternBindingNames(sub, into: &names) }
+        case .variant(_, _, let subs):
+            for sub in subs { collectPatternBindingNames(sub, into: &names) }
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        }
+    }
+
     static func collectStatements(
         _ statements: [LilaStmt],
         into moduleID: ModuleID,
@@ -467,6 +480,24 @@ extension LilaModuleSystem {
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
+            case .letDestructure(let vis, let pattern, _, _):
+                var boundNames: [String] = []
+                Self.collectPatternBindingNames(pattern, into: &boundNames)
+                for name in boundNames {
+                    try registerModuleDeclaration(
+                        name: name,
+                        kind: .letDecl,
+                        visibility: vis,
+                        unionVariants: [],
+                        hasDocComment: hasDoc,
+                        span: stmtSpan,
+                        into: moduleID,
+                        openScopeID: openScopeID,
+                        tree: &tree
+                    )
+                }
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+
             case .funcDecl(let vis, _, _, let name, _, _, _, _, _, _):
                 try recordDeclaredStatement(
                     stmt, name: name, kind: .funcDecl, visibility: vis,
@@ -528,7 +559,7 @@ extension LilaModuleSystem {
                 try recordInteractiveStatement(stmt, label: "match", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .whileLoop:
                 try recordInteractiveStatement(stmt, label: "while", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
-            case .forLoop, .forRangeLoop, .forEachLoop:
+            case .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop:
                 try recordInteractiveStatement(stmt, label: "for", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .breakStmt:
                 try recordInteractiveStatement(stmt, label: "break", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)

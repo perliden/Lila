@@ -88,6 +88,8 @@ extension ModuleResolutionContext {
             try resolveLocalOpenDecl(isPublic: isPublic, path: path, kind: kind, in: context, state: &state)
         case .letDecl(let vis, let name, let rawType, let val):
             try resolveLocalLetDecl(visibility: vis, name: name, rawType: rawType, value: val, in: context, state: &state)
+        case .letDestructure(let vis, let pattern, let rawType, let val):
+            try resolveLocalLetDestructure(visibility: vis, pattern: pattern, rawType: rawType, value: val, in: context, state: &state)
         case .varDecl(let name, let rawType, let val):
             try resolveLocalVarDecl(name: name, rawType: rawType, value: val, in: context, state: &state)
         case .assignment(let name, let val):
@@ -107,6 +109,8 @@ extension ModuleResolutionContext {
             try resolveLocalForRangeLoop(varName: varName, start: start, end: end, isInclusive: isInclusive, body: body, in: context, state: &state)
         case .forEachLoop(let varName, let mode, let coll, let body):
             try resolveLocalForEachLoop(varName: varName, mode: mode, collection: coll, body: body, in: context, state: &state)
+        case .forEachPatternLoop(let pattern, let mode, let coll, let body):
+            try resolveLocalForEachPatternLoop(pattern: pattern, mode: mode, collection: coll, body: body, in: context, state: &state)
 
         case .breakStmt, .continueStmt:
             state.out.append(stmt)
@@ -240,9 +244,9 @@ extension ModuleResolutionContext {
                 scope.valueLocals.insert(name)
                 scope.typeLocals.insert(name)
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-                 .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+                 .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
-                 .forEachLoop, .breakStmt, .continueStmt, .returnStmt, .block,
+                 .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
                  .matchStmt, .comptimeBlock, .stmtWithWhere, .expr:
                 break
             }
@@ -299,6 +303,69 @@ extension ModuleResolutionContext {
         let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.scopes[state.scopes.count - 1].valueLocals.insert(name)
         state.out.append(.letDecl(visibility: .private, name: name, type: resType, value: resVal))
+    }
+
+    private func collectDestructurePatternNames(_ pattern: LilaPattern, into names: inout Set<String>) {
+        switch pattern {
+        case .identifier(let name), .binding(let name), .mutableBinding(let name):
+            names.insert(name)
+        case .tuple(let subs):
+            for sub in subs { collectDestructurePatternNames(sub, into: &names) }
+        case .variant(_, _, let subs):
+            for sub in subs { collectDestructurePatternNames(sub, into: &names) }
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        }
+    }
+
+    private func resolveLocalLetDestructure(
+        visibility: LilaVisibility,
+        pattern: LilaPattern,
+        rawType: LilaType?,
+        value: LilaExpr,
+        in context: BlockResolutionContext,
+        state: inout BlockResolutionState
+    ) throws {
+        try validateLocalVisibility(visibility, kind: "'let'", name: "destructuring", nonPrivateMessage: "visibility modifier in function/block body")
+        let scopes = state.scopes
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames) }
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        var boundNames = Set<String>()
+        let resPattern = try resolveDestructurePattern(pattern, boundNames: &boundNames, in: context, localScopes: scopes)
+        state.scopes[state.scopes.count - 1].valueLocals.formUnion(boundNames)
+        state.out.append(.letDestructure(visibility: .private, pattern: resPattern, type: resType, value: resVal))
+    }
+
+    private func resolveDestructurePattern(
+        _ pattern: LilaPattern,
+        boundNames: inout Set<String>,
+        in context: BlockResolutionContext,
+        localScopes: [LocalScope]
+    ) throws -> LilaPattern {
+        switch pattern {
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            return pattern
+        case .identifier(let name):
+            boundNames.insert(name)
+            return .identifier(name)
+        case .binding(let name):
+            boundNames.insert(name)
+            return .binding(name)
+        case .mutableBinding(let name):
+            boundNames.insert(name)
+            return .mutableBinding(name)
+        case .tuple(let subs):
+            return .tuple(try subs.map { try resolveDestructurePattern($0, boundNames: &boundNames, in: context, localScopes: localScopes) })
+        case .variant(let typeName, let variantName, let subs):
+            let resTypeName = try typeName.map {
+                try resolveNamedTypeOrTypespec($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: localScopes)
+            }
+            return .variant(
+                typeName: resTypeName,
+                name: variantName,
+                subpatterns: try subs.map { try resolveDestructurePattern($0, boundNames: &boundNames, in: context, localScopes: localScopes) }
+            )
+        }
     }
 
     private func resolveLocalVarDecl(
@@ -455,6 +522,24 @@ extension ModuleResolutionContext {
         let resColl = try resolveExpr(collection, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resBody = try resolveLoopBody(body, variable: varName, in: context, localScopes: scopes)
         state.out.append(.forEachLoop(varName: varName, mode: mode, collection: resColl, body: resBody))
+    }
+
+    private func resolveLocalForEachPatternLoop(
+        pattern: LilaPattern,
+        mode: LilaForEachMode,
+        collection: LilaExpr,
+        body: [LilaStmt],
+        in context: BlockResolutionContext,
+        state: inout BlockResolutionState
+    ) throws {
+        let scopes = state.scopes
+        let resColl = try resolveExpr(collection, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        var boundNames = Set<String>()
+        let resPattern = try resolveDestructurePattern(pattern, boundNames: &boundNames, in: context, localScopes: scopes)
+        var bodyScopes = scopes
+        bodyScopes.append(LocalScope(valueLocals: boundNames))
+        let resBody = try resolveBlock(body, in: context, localScopes: bodyScopes)
+        state.out.append(.forEachPatternLoop(pattern: resPattern, mode: mode, collection: resColl, body: resBody))
     }
 
     private func resolveLocalReturn(
@@ -835,6 +920,10 @@ extension ModuleResolutionContext {
             state.scopes[state.scopes.count - 1].valueLocals.insert(n)
         } else if case .varDecl(let n, _, _) = innerUnwrapped {
             state.scopes[state.scopes.count - 1].valueLocals.insert(n)
+        } else if case .letDestructure(_, let pattern, _, _) = innerUnwrapped {
+            var names = Set<String>()
+            collectDestructurePatternNames(pattern, into: &names)
+            state.scopes[state.scopes.count - 1].valueLocals.formUnion(names)
         }
         state.out.append(.stmtWithWhere(stmt: resInner, whereDecls: resWhere))
     }

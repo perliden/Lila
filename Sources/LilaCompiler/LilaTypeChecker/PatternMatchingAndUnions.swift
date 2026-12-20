@@ -877,8 +877,25 @@ extension LilaTypeChecker {
         if isResultMatch {
             ctx.program.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.program.env)
         }
-        guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
+        let matchUnionInfo = try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)
+        let isTupleSubject: Bool = {
+            if case .tuple = effectiveSubjectType { return true }
+            return false
+        }()
+        guard matchUnionInfo != nil || isTupleSubject else {
             throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
+        }
+        if isTupleSubject {
+            try validateTupleMatchSubject(
+                subjectExpr: subjectExpr,
+                rawSubjectType: subjectType,
+                subjectTupleType: effectiveSubjectType,
+                arms: arms,
+                ctx: &ctx
+            )
+            if !isAddressablePath(subjectExpr, ctx: ctx) {
+                try checkLocalValuePureDeinit(effectiveSubjectType, context: "match subject", ctx: ctx)
+            }
         }
 
         var matrix: [[LilaPattern]] = []
@@ -901,7 +918,7 @@ extension LilaTypeChecker {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
                     break
                 case .wildcard, .identifier, .binding, .mutableBinding,
-                     .intLiteral, .boolLiteral, .stringLiteral, .variant:
+                     .intLiteral, .boolLiteral, .stringLiteral, .variant, .tuple:
                     seenCatchAllResultArm = true
                 }
             }
@@ -973,6 +990,40 @@ extension LilaTypeChecker {
         }
 
         return .matchStmt(subject: loweredSubject, arms: loweredArms)
+    }
+
+    private static func validateTupleMatchSubject(
+        subjectExpr: LilaExpr,
+        rawSubjectType: LilaType,
+        subjectTupleType: LilaType,
+        arms: [LilaMatchArm],
+        ctx: inout CheckContext
+    ) throws {
+        guard case .tuple = subjectTupleType else { return }
+        let isBorrowed = isAddressablePath(subjectExpr, ctx: ctx)
+        let isReadOnlyBorrow: Bool = {
+            if case .pointer(let pk, _) = rawSubjectType {
+                return !pk.isMutable
+            }
+            return isBorrowed && isAddressablePathMutable(subjectExpr, ctx: ctx) == .ordinaryLet
+        }()
+        if isReadOnlyBorrow {
+            for arm in arms {
+                try rejectMutableBindings(in: arm.pattern)
+            }
+        }
+        _ = ctx
+    }
+
+    private static func rejectMutableBindings(in pattern: LilaPattern) throws {
+        switch pattern {
+        case .mutableBinding:
+            throw LilaCompileError.pointerError("'var' pattern binding is not allowed when matching a read-only tuple subject")
+        case .variant(_, _, let subs), .tuple(let subs):
+            for sub in subs { try rejectMutableBindings(in: sub) }
+        case .wildcard, .identifier, .binding, .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        }
     }
 
     private static func checkMatchGuardExpr(
@@ -1070,7 +1121,7 @@ extension LilaTypeChecker {
 
         case .mutableBinding(let name):
             if isTopLevel {
-                throw LilaCompileError.pointerError("'var' pattern binding is only allowed inside a union variant subpattern")
+                throw LilaCompileError.pointerError("'var' pattern binding is only allowed inside a union variant or tuple subpattern")
             }
             if seenBindings.contains(name) {
                 throw LilaCompileError.duplicateVariable(name)
@@ -1112,6 +1163,31 @@ extension LilaTypeChecker {
                 seenBindings.insert(name)
                 return (.binding(name), [(name: name, type: expectedType, isMutable: false)])
             }
+
+        case .tuple(let subpatterns):
+            guard case .tuple(let elementTypes) = expectedType else {
+                throw LilaCompileError.typeMismatch(expected: expectedType.descriptionName, actual: "tuple pattern")
+            }
+            guard subpatterns.count == elementTypes.count else {
+                throw LilaCompileError.typeMismatch(
+                    expected: expectedType.descriptionName,
+                    actual: "\(subpatterns.count)-element tuple pattern"
+                )
+            }
+            var loweredSubs: [LilaPattern] = []
+            var allBindings: [(name: String, type: LilaType, isMutable: Bool)] = []
+            for (subpat, elementType) in zip(subpatterns, elementTypes) {
+                let (loweredSub, subBindings) = try checkPattern(
+                    subpat,
+                    expectedType: elementType,
+                    isTopLevel: false,
+                    seenBindings: &seenBindings,
+                    ctx: &ctx
+                )
+                loweredSubs.append(loweredSub)
+                allBindings.append(contentsOf: subBindings)
+            }
+            return (.tuple(loweredSubs), allBindings)
 
         case .variant(let qualifier, let vName, let subpatterns):
             guard let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx) else {
@@ -1155,6 +1231,8 @@ extension LilaTypeChecker {
         switch pattern {
         case .wildcard, .binding, .mutableBinding, .identifier:
             return true
+        case .tuple(let subs):
+            return subs.allSatisfy(isIrrefutable)
         case .variant, .intLiteral, .boolLiteral, .stringLiteral:
             return false
         }
@@ -1217,6 +1295,25 @@ extension LilaTypeChecker {
                 if try isPatternUseful(row: specRow, against: specMatrix, types: specTypes, ctx: &ctx) {
                     return true
                 }
+            }
+            return false
+        }
+
+        if case .tuple(let elementTypes) = t0 {
+            let arity = elementTypes.count
+            if case .tuple(let subpats) = p0 {
+                guard subpats.count == arity else { return false }
+                let specMatrix = specializeMatrixForTuple(matrix, arity: arity)
+                let specRow = subpats + pRest
+                let specTypes = elementTypes + tRest
+                return try isPatternUseful(row: specRow, against: specMatrix, types: specTypes, ctx: &ctx)
+            }
+            if isIrrefutable(p0) {
+                let wildSubs = Array(repeating: LilaPattern.wildcard, count: arity)
+                let specMatrix = specializeMatrixForTuple(matrix, arity: arity)
+                let specRow = wildSubs + pRest
+                let specTypes = elementTypes + tRest
+                return try isPatternUseful(row: specRow, against: specMatrix, types: specTypes, ctx: &ctx)
             }
             return false
         }
@@ -1294,6 +1391,24 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func specializeMatrixForTuple(
+        _ matrix: [[LilaPattern]],
+        arity: Int
+    ) -> [[LilaPattern]] {
+        matrix.compactMap { mRow -> [LilaPattern]? in
+            let rest = Array(mRow.dropFirst())
+            switch mRow[0] {
+            case .tuple(let subs):
+                guard subs.count == arity else { return nil }
+                return subs + rest
+            case .wildcard, .binding, .mutableBinding, .identifier:
+                return Array(repeating: LilaPattern.wildcard, count: arity) + rest
+            case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+                return nil
+            }
+        }
+    }
+
     private static func specializeMatrix(
         _ matrix: [[LilaPattern]],
         forVariant vName: String,
@@ -1306,7 +1421,7 @@ extension LilaTypeChecker {
                 return name == vName ? (subs + rest) : nil
             case .wildcard, .binding, .mutableBinding, .identifier:
                 return Array(repeating: LilaPattern.wildcard, count: arity) + rest
-            case .intLiteral, .boolLiteral, .stringLiteral:
+            case .intLiteral, .boolLiteral, .stringLiteral, .tuple:
                 return nil
             }
         }
@@ -1317,6 +1432,30 @@ extension LilaTypeChecker {
         type: LilaType,
         ctx: inout CheckContext
     ) throws -> [String] {
+        if case .tuple(let elementTypes) = type {
+            let specMatrix = specializeMatrixForTuple(matrix, arity: elementTypes.count)
+            var columnAlternatives: [[String]] = []
+            for (idx, elemType) in elementTypes.enumerated() {
+                let colMatrix = specMatrix.map { [$0[idx]] }
+                if try isPatternUseful(row: [.wildcard], against: colMatrix, types: [elemType], ctx: &ctx) {
+                    let subMissing = try missingMatchPatterns(against: colMatrix, type: elemType, ctx: &ctx)
+                    columnAlternatives.append(subMissing.isEmpty ? ["_"] : subMissing)
+                } else {
+                    columnAlternatives.append(["_"])
+                }
+            }
+            var combinations: [[String]] = [[]]
+            for alternatives in columnAlternatives {
+                var next: [[String]] = []
+                for prefix in combinations {
+                    for alt in alternatives {
+                        next.append(prefix + [alt])
+                    }
+                }
+                combinations = next
+            }
+            return combinations.map { "(\($0.joined(separator: ", ")))" }
+        }
         guard let info = try lookupCheckedUnionInfo(for: type, ctx: &ctx) else {
             return ["_"]
         }
@@ -1379,6 +1518,8 @@ extension LilaTypeChecker {
         switch type {
         case .function, .invocation, .threadHandle:
             return true
+        case .tuple(let elements):
+            return elements.contains { containsFunctionType($0, env: env, visited: &visited) }
         case .buffer(let elem), .localComposite(let elem):
             return containsFunctionType(elem, env: env, visited: &visited)
         case .pointer(_, let pointee):
@@ -1432,6 +1573,8 @@ extension LilaTypeChecker {
             return b ? "true" : "false"
         case .stringLiteral(let s):
             return "\"\(s)\""
+        case .tuple(let subs):
+            return "(\(subs.map(patternDescription).joined(separator: ", ")))"
         case .variant(let typeName, let name, let subs):
             let prefix = typeName.map { "\($0)." } ?? ""
             if subs.isEmpty {

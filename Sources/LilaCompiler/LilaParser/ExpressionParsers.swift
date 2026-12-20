@@ -120,11 +120,53 @@ private struct AtomicParser: Parser {
         }
 
         if first == "(" {
+            let openPos = input
             input = input.dropFirst()
-            let inner = try ExpressionParser(multiline: true).parse(&input)
             try Spaces(includesLineBreaks: true).parse(&input)
-            try Symbol(")").parse(&input)
-            return inner
+            if input.first == ")" {
+                input = input.dropFirst()
+                throw LilaSyntaxError(
+                    "0-tuples do not exist in LILA; '()' is not a valid expression (use 'Void' for no value)",
+                    at: openPos
+                )
+            }
+            var elements: [LilaExpr] = [try ExpressionParser(multiline: true).parse(&input)]
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ")" {
+                    input = input.dropFirst()
+                    throw LilaSyntaxError(
+                        "1-tuples do not exist in LILA; remove the trailing comma in '(... ,)'",
+                        at: openPos
+                    )
+                }
+                while true {
+                    elements.append(try ExpressionParser(multiline: true).parse(&input))
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    if input.first == "," {
+                        input = input.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&input)
+                        if input.first == ")" {
+                            input = input.dropFirst()
+                            break
+                        }
+                        continue
+                    }
+                    if input.first == ")" {
+                        input = input.dropFirst()
+                        break
+                    }
+                    throw LilaSyntaxError("expected ',' or ')' in tuple literal", at: input)
+                }
+                return .tupleLiteral(elements)
+            }
+            if input.first == ")" {
+                input = input.dropFirst()
+                return elements[0]
+            }
+            throw LilaSyntaxError("expected ',' or ')' in parenthesized expression", at: input)
         }
         if first == "[" {
             let elements = try parseDelimitedList(
@@ -322,6 +364,7 @@ private struct PostfixParser: Parser {
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
         "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal",
         "hasDeinit", "isNoDeinit", "isFrozen", "typeOf",
+        "isTuple", "tupleArity", "tupleElement",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
@@ -507,6 +550,24 @@ private struct PostfixParser: Parser {
             } else if lookahead.first == "." && !lookahead.hasPrefix("..") {
                 lookahead = lookahead.dropFirst()
                 try Spaces(includesLineBreaks: false).parse(&lookahead)
+                if let firstMemberChar = lookahead.first, LilaLexicon.isDigit(firstMemberChar) {
+                    let digitStart = lookahead
+                    var digits = ""
+                    while let ch = lookahead.first, ch.isASCII, ch.isNumber {
+                        digits.append(ch)
+                        lookahead = lookahead.dropFirst()
+                    }
+                    if let next = lookahead.first,
+                       LilaLexicon.isIdentifierStart(next) || LilaLexicon.isDigit(next) || next == "_" {
+                        throw LilaSyntaxError(
+                            "tuple indices must be plain non-negative base-10 integer literals",
+                            at: digitStart
+                        )
+                    }
+                    input = lookahead
+                    expr = .memberAccess(target: expr, member: digits)
+                    continue
+                }
                 let member = try Name(role: "member name").parse(&lookahead)
                 input = lookahead
                 expr = .memberAccess(target: expr, member: member)

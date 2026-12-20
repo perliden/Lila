@@ -113,6 +113,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .inferred:
             return true
+        case .tuple(let elements):
+            return elements.allSatisfy { isConcreteReflectType($0) }
         case .buffer(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcreteReflectType(elem)
         case .function(let params, let returnType, _):
@@ -454,7 +456,50 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             if case .invocation = t { return .string("invocation") }
             if case .threadHandle = t { return .string("threadHandle") }
             if case .void = t { return .string("void") }
+            if case .tuple = t { return .string("tuple") }
             return .string("primitive")
+
+        case "isTuple":
+            var t = try resolveReflectTypeValue()
+            if case .localComposite(let inner) = t { t = inner }
+            if case .tuple = t { return .bool(true) }
+            return .bool(false)
+
+        case "tupleArity":
+            var t = try resolveReflectTypeValue()
+            if case .localComposite(let inner) = t { t = inner }
+            guard case .tuple(let elements) = t else {
+                throw LilaCompileError.comptimeError("reflect.tupleArity requires a tuple type, found '\(t.descriptionName)'")
+            }
+            return .int64(Int64(elements.count))
+
+        case "tupleElement":
+            var t = try resolveReflectTypeValue()
+            if case .localComposite(let inner) = t { t = inner }
+            guard case .tuple(let elements) = t else {
+                throw LilaCompileError.comptimeError("reflect.tupleElement requires a tuple type, found '\(t.descriptionName)'")
+            }
+            let indexValue: VMValue
+            if targetType != nil {
+                guard args.count == 1 else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+                }
+                indexValue = args[0]
+            } else {
+                guard args.count == 2 else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
+                }
+                indexValue = args[1]
+            }
+            guard case .int64(let rawIndex) = indexValue else {
+                throw LilaCompileError.typeMismatch(expected: "Int", actual: indexValue.typeName(in: module))
+            }
+            guard rawIndex >= 0, rawIndex < Int64(elements.count) else {
+                throw LilaCompileError.comptimeError(
+                    "reflect.tupleElement index \(rawIndex) is out of bounds for tuple type '\(t.descriptionName)' (arity \(elements.count))"
+                )
+            }
+            return .reflectType(elements[Int(rawIndex)])
 
         case "isStruct":
             return .bool(lookupStructMeta(try resolveReflectTypeValue()) != nil)
@@ -832,11 +877,12 @@ public enum LilaVMComptimeEvaluator {
                 return try stmt.mapChildren(&self)
 
             case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
-                 .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-                 .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .structDecl, .matchStmt,
-                 .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .closureDecl:
+                 .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+                 .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+                 .returnStmt, .block, .structDecl, .matchStmt, .newtypeDecl,
+                 .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+                 .closureDecl:
                 return try stmt.mapChildren(&self)
             case .documented, .stmtWithWhere:
                 return try stmt.mapChildrenRemovable(&self)
@@ -1020,6 +1066,10 @@ public enum LilaVMComptimeEvaluator {
             throw LilaCompileError.comptimeError(
                 "internal error: struct '\(st.name)' field count mismatch (\(fields.count) values for \(st.fields.count) fields)"
             )
+        }
+        if st.isTuple {
+            let elements = try fields.map { try vmValueToExpr($0, module: module) }
+            return .tupleLiteral(elements)
         }
         let args = try zip(st.fields, fields).map { f, fVal in
             LilaCallArg(label: f.name, expr: try vmValueToExpr(fVal, module: module))

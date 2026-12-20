@@ -302,6 +302,9 @@ extension LilaTypeChecker {
             let (e, t) = try checkArrayLiteral(elements, arrayInScope: false, expectedType: expectedType, ctx: &ctx)
             return (e, t, nil)
 
+        case .tupleLiteral(let elements):
+            return try checkTupleLiteralExpr(elements, expectedType: expectedType, ctx: &ctx)
+
         case .rangeExpr(let startExpr, let endExpr, let isInclusive):
             return try RangeAndLoopDesugarer.desugarRangeExpr(
                 startExpr: startExpr,
@@ -1591,6 +1594,11 @@ extension LilaTypeChecker {
         if containsLocalType(lType, ctx: ctx) && isNonCopyable(lType, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "equality operator '\(op.symbol)' is not supported for non-copyable local type '\(lType.descriptionName)'"
+            )
+        }
+        if case .tuple = lType, isNonCopyable(lType, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "equality operator '\(op.symbol)' is not supported for non-copyable tuple type '\(lType.descriptionName)'"
             )
         }
         guard lType == rType else {

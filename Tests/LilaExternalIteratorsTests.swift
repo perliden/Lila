@@ -409,7 +409,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             public fn at(index: Int) -> view Int { return self.arr.at(index) }
             @lifetime(self)
             @sideEffects(Pure)
-            public fn splitAt(mid: Int) -> local SlicePair<Int> { return self.arr.splitAt(mid) }
+            public fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) { return self.arr.splitAt(mid) }
             public mutating fn next() -> Optional<Int> {
                 if self.cur >= self.arr.count() { return None }
                 let v := self.arr.get(self.cur)
@@ -1124,14 +1124,14 @@ final class LilaExternalIteratorsTests: XCTestCase {
             public fn at(index: Int) -> view Box { return self.data.at(index) }
             @lifetime(self)
             @sideEffects(Pure)
-            public fn splitAt(mid: Int) -> local SlicePair<Box> { return self.data.splitAt(mid) }
+            public fn splitAt(mid: Int) -> (local Slice<Box>, local Slice<Box>) { return self.data.splitAt(mid) }
             @lifetime(mut self)
             public mutating fn asMutSlice() -> local MutSlice<Box> { return self.data.asMutSlice() }
             @lifetime(mut self)
             public mutating fn atMut(index: Int) -> mut Box { return self.data.atMut(index) }
             public mutating fn swap(i: Int, j: Int) { self.data.swap(i, j) }
             @lifetime(mut self)
-            public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<Box> { return self.data.splitAtMut(mid) }
+            public mutating fn splitAtMut(mid: Int) -> (local MutSlice<Box>, local MutSlice<Box>) { return self.data.splitAtMut(mid) }
         }
 
         comptime {

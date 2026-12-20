@@ -310,6 +310,15 @@ extension LilaTypeChecker {
             }
             return try checkVarBinding(name: name, rawType: rawType, valueExpr: valueExpr, isMutable: false, ctx: &ctx)
 
+        case .letDestructure(let visibility, let pattern, let rawType, let valueExpr):
+            return try checkLetDestructureStatement(
+                visibility: visibility,
+                pattern: pattern,
+                rawType: rawType,
+                valueExpr: valueExpr,
+                ctx: &ctx
+            )
+
         case .varDecl(let name, let rawType, let valueExpr):
             return try checkVarBinding(name: name, rawType: rawType, valueExpr: valueExpr, isMutable: true, ctx: &ctx)
 
@@ -379,6 +388,15 @@ extension LilaTypeChecker {
                 varName: varName,
                 mode: mode,
                 collectionExpr: collectionExpr,
+                body: body,
+                ctx: &ctx
+            )
+
+        case .forEachPatternLoop(let pattern, let mode, let collectionExpr, let body):
+            return try checkForEachPatternLoop(
+                pattern: pattern,
+                mode: mode,
+                collection: collectionExpr,
                 body: body,
                 ctx: &ctx
             )
@@ -738,6 +756,15 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
+        if case .tuple = targetType {
+            return try checkTupleElementAssignment(
+                target: target,
+                member: member,
+                valueExpr: valueExpr,
+                targetType: targetType,
+                ctx: &ctx
+            )
+        }
         throw LilaCompileError.typeMismatch(expected: "struct or object", actual: targetType.descriptionName)
     }
 
@@ -947,7 +974,7 @@ extension LilaTypeChecker {
         return .memberAssignment(target: loweredTarget, member: member, value: finalVal)
     }
 
-    private static func rootBindingProvenance(
+    static func rootBindingProvenance(
         for path: AccessPath,
         ctx: CheckContext
     ) -> TwoComponentProvenance {
@@ -959,7 +986,7 @@ extension LilaTypeChecker {
         return binding.localProvenance
     }
 
-    private static func checkLocalFieldStoreLifetime(
+    static func checkLocalFieldStoreLifetime(
         provenance: TwoComponentProvenance,
         dstPath: AccessPath,
         member: String,
@@ -973,7 +1000,7 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func recordLocalFieldBorrowLock(
+    static func recordLocalFieldBorrowLock(
         dstPath: AccessPath,
         member: String,
         valProvenance: TwoComponentProvenance,
@@ -1498,7 +1525,7 @@ extension LilaTypeChecker {
 
     /// Rejects storing an external local borrow into `self` (outside `fn init`) or into a
     /// parameter/`mut` destination whose provenance does not already include the RHS roots.
-    private static func checkUniversalEscapeGuard(
+    static func checkUniversalEscapeGuard(
         dstRoot: AccessPath,
         dstProvenance: TwoComponentProvenance,
         rhsProvenance: TwoComponentProvenance,
@@ -1863,7 +1890,7 @@ extension LilaTypeChecker {
         )
     }
 
-    private static func resolveLocalAnnotationType(
+    static func resolveLocalAnnotationType(
         _ rawType: LilaType,
         ctx: CheckContext
     ) throws -> LilaType {
@@ -2079,7 +2106,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .numericConvert, .string, .boolean, .unary, .binary, .call, .genericCall,
              .methodCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError, .reflectCall, .take,
              .mutBorrow, .allocPointer, .convertPointer, .invocation, .createInvocation, .tryExpr,
              .closureExpr, .loweredClosure, .optionalTake:
@@ -2276,6 +2303,14 @@ extension LilaTypeChecker {
                     try checkMutablePointerFieldKind(pKind, member: member)
                     throw outerErr
                 }
+                if case .tuple = derefType,
+                   let elementType = try? tupleElementType(derefType, member: member),
+                   case .pointer(let pKind, let pointee) = elementType {
+                    if !pKind.isMutable {
+                        throw LilaCompileError.pointerError("cannot mutate through read-only pointer tuple element '.\(member)' ('\(pKind.modifierDescription)')")
+                    }
+                    return LValueInfo(type: pointee, canAssignLetField: false)
+                }
             }
             throw outerErr
         }
@@ -2339,6 +2374,18 @@ extension LilaTypeChecker {
                 throw LilaCompileError.cannotAssignToImmutableField(type: innerInfo.type.descriptionName, field: member)
             }
             return LValueInfo(type: fieldDef.type, canAssignLetField: false)
+        } else if case .tuple = innerInfo.type {
+            let fieldType = try tupleElementType(innerInfo.type, member: member)
+            if let pointerInfo = try checkMutableMemberPointerField(
+                fieldType: fieldType,
+                member: member,
+                innerTarget: innerTarget,
+                target: target,
+                ctx: ctx
+            ) {
+                return pointerInfo
+            }
+            return LValueInfo(type: fieldType, canAssignLetField: false)
         } else {
             throw LilaCompileError.typeMismatch(expected: "struct or object", actual: innerInfo.type.descriptionName)
         }

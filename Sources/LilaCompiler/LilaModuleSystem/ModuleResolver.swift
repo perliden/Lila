@@ -177,6 +177,9 @@ final class ModuleResolutionContext {
         case .letDecl(let vis, let name, let rawType, let val):
             try resolveLetDeclStmt(visibility: vis, name: name, rawType: rawType, value: val, in: context)
 
+        case .letDestructure(let vis, let pattern, let rawType, let val):
+            try resolveLetDestructureStmt(visibility: vis, pattern: pattern, rawType: rawType, value: val, in: context)
+
         case .varDecl(let name, let rawType, let val):
             try resolveVarDeclStmt(name: name, rawType: rawType, value: val, in: context)
 
@@ -274,7 +277,8 @@ final class ModuleResolutionContext {
             break
 
         case .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .matchStmt,
-             .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+             .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
+             .breakStmt, .continueStmt,
              .closureDecl, .stmtWithWhere, .returnStmt, .block, .expr:
             // Executable statements are only admitted at the interactive entry root.
             guard isInteractiveRoot && context.isEntry else { return }
@@ -351,6 +355,72 @@ final class ModuleResolutionContext {
                 wrappedVal = .comptimeExpr(resVal)
             }
             moduleConstStmts.append((canon, context.isStdlib, .letDecl(visibility: visibility, name: canon, type: resType, value: wrappedVal)))
+        }
+    }
+
+    private func resolveLetDestructureStmt(
+        visibility: LilaVisibility,
+        pattern: LilaPattern,
+        rawType: LilaType?,
+        value: LilaExpr,
+        in context: ModuleStatementContext
+    ) throws {
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [])
+        var names: [String] = []
+        let resPat = try canonicalizeDestructurePattern(
+            pattern,
+            visibility: visibility,
+            docKind: "constant",
+            in: context,
+            names: &names
+        )
+        guard let primaryName = names.first else {
+            throw LilaCompileError.invalidTopLevelStatement("destructuring 'let' binding must bind at least one name")
+        }
+        if context.isEntry {
+            entryGlobalStmts.append(.letDestructure(visibility: visibility, pattern: resPat, type: resType, value: resVal))
+        } else {
+            let wrappedVal: LilaExpr
+            if case .comptimeExpr = resVal {
+                wrappedVal = resVal
+            } else {
+                wrappedVal = .comptimeExpr(resVal)
+            }
+            moduleConstStmts.append((primaryName, context.isStdlib, .letDestructure(visibility: visibility, pattern: resPat, type: resType, value: wrappedVal)))
+        }
+    }
+
+    private func canonicalizeDestructurePattern(
+        _ pattern: LilaPattern,
+        visibility: LilaVisibility,
+        docKind: String,
+        in context: ModuleStatementContext,
+        names: inout [String]
+    ) throws -> LilaPattern {
+        switch pattern {
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            return pattern
+        case .identifier(let name):
+            let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: docKind, in: context)
+            names.append(canon)
+            return .identifier(canon)
+        case .binding(let name):
+            let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: docKind, in: context)
+            names.append(canon)
+            return .binding(canon)
+        case .mutableBinding(let name):
+            let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: docKind, in: context)
+            names.append(canon)
+            return .mutableBinding(canon)
+        case .tuple(let subs):
+            return .tuple(try subs.map { try canonicalizeDestructurePattern($0, visibility: visibility, docKind: docKind, in: context, names: &names) })
+        case .variant(let typeName, let variantName, let subs):
+            return .variant(
+                typeName: typeName,
+                name: variantName,
+                subpatterns: try subs.map { try canonicalizeDestructurePattern($0, visibility: visibility, docKind: docKind, in: context, names: &names) }
+            )
         }
     }
 

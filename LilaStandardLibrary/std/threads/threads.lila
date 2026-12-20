@@ -66,6 +66,16 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, behindSinglePtr: B
     if reflect.isInvocation(t) or reflect.isThreadHandle(t) {
         compileError("type '" ++ tName ++ "' cannot cross threads: invocation/thread handle cannot cross threads")
     }
+    if reflect.isTuple(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        var i := 0
+        let arity := reflect.tupleArity(t)
+        while i < arity {
+            checkTypeTransferable(reflect.tupleElement(t, i), behindSinglePtr, nextVisited)
+            i := i + 1
+        }
+        return
+    }
     if reflect.isArray(t) {
         let nextVisited := cloneAndAppend(visited, tName)
         checkTypeTransferable(reflect.elementType(t), behindSinglePtr, nextVisited)

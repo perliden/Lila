@@ -30,7 +30,7 @@ extension LilaTypeChecker {
                  .selfType, .constant, .reflectDescriptor, .inferred:
                 return type
             case .buffer, .pointer, .function, .invocation,
-                 .threadHandle, .associated, .localComposite:
+                 .threadHandle, .associated, .localComposite, .tuple:
                 return try type.mapChildren { try rewriteType($0) }
             }
         }
@@ -59,6 +59,8 @@ extension LilaTypeChecker {
                     name: name,
                     subpatterns: try subs.map { try rewritePattern($0) }
                 )
+            case .tuple(let subs):
+                return .tuple(try subs.map { try rewritePattern($0) })
             }
         }
 
@@ -95,9 +97,9 @@ extension LilaTypeChecker {
             // Remaining statements carry no `where`-scope declaration name of
             // their own; all child references were rewritten by `mapChildren`.
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-                 .openDecl, .varDecl, .assignment, .memberAssignment,
+                 .openDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop,
-                 .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+                 .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
                  .returnStmt, .block, .matchStmt, .comptimeBlock,
                  .closureDecl, .stmtWithWhere, .expr:
                 return stmt
@@ -144,7 +146,7 @@ extension LilaTypeChecker {
                  .rangeExpr, .rangeSlice, .intrinsicCall, .constructBuffer,
                  .comptimeExpr, .compileError, .reflectCall, .take,
                  .mutBorrow, .allocPointer, .convertPointer, .invocation,
-                 .closureExpr, .loweredClosure, .optionalTake:
+                 .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral:
                 return expr
             }
         }

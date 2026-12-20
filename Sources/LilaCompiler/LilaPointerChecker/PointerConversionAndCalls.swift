@@ -75,7 +75,7 @@ extension LilaTypeChecker {
              .function, .reflectDescriptor, .constant, .inferred,
              .pointer, .invocation, .threadHandle:
             return false
-        case .string, .buffer:
+        case .string, .buffer, .tuple:
             return true
         case .selfType, .associated, .localComposite:
             return true
@@ -275,7 +275,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -316,7 +316,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .rangeExpr,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -343,7 +343,7 @@ extension LilaTypeChecker {
                  .numericConvert, .string, .boolean, .variable, .selfRef, .unary, .binary,
                  .call, .genericCall, .methodCall, .callValue, .functionRef,
                  .qualifiedVariant, .variantCandidates, .constructUnion,
-                 .arrayLiteral, .unopenedArrayLiteral, .rangeExpr,
+                 .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .rangeExpr,
                  .intrinsicCall, .constructBuffer, .constructObjectDirect,
                  .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
                  .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -435,7 +435,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -491,7 +491,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -521,7 +521,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -536,7 +536,8 @@ extension LilaTypeChecker {
             return ctx.program.env.lookupStruct(name)
         case .generic(let baseName, _):
             return ctx.program.env.instantiatedStructs[mangleType(type)] ?? ctx.program.env.lookupStruct(baseName)
-        case .int8, .int16, .int32, .int64,
+        case .tuple,
+             .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .bool, .void, .selfType, .buffer, .pointer, .associated,
              .function, .invocation, .threadHandle, .constant,
@@ -551,7 +552,8 @@ extension LilaTypeChecker {
             return ctx.program.env.lookupObject(name)
         case .generic(let baseName, _):
             return ctx.program.env.instantiatedObjects[mangleType(type)] ?? ctx.program.env.lookupObject(baseName)
-        case .int8, .int16, .int32, .int64,
+        case .tuple,
+             .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .bool, .void, .selfType, .buffer, .pointer, .associated,
              .function, .invocation, .threadHandle, .constant,
@@ -1662,7 +1664,9 @@ extension LilaTypeChecker {
             }
             for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
                 if (root.mode == .exclusive || access.isExclusive),
-                   ctx.flow.iteratedPaths.contains(where: { $0.overlaps(root.path) }) {
+                   ctx.flow.iteratedPaths.contains(where: {
+                       $0.overlaps(root.path) && root.path.fields.count <= $0.fields.count
+                   }) {
                     throw LilaCompileError.pointerError(
                         "cannot mutably borrow '\(root.path.rootName)' while it is being iterated in a 'for..in' loop"
                     )

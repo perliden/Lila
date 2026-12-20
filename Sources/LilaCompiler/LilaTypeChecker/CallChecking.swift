@@ -571,6 +571,15 @@ extension LilaTypeChecker {
             try validatePrintableTypeInner(pointee, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
         case .localComposite(let inner), .buffer(let inner):
             try validatePrintableTypeInner(inner, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+        case .tuple(let elements):
+            if let offending = containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "'\(rootType.descriptionName)' containing '\(offending)' cannot be passed directly to '\(operation)'"
+                )
+            }
+            for element in elements {
+                try validatePrintableTypeInner(element, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+            }
         case .custom, .generic:
             guard visited.insert(type).inserted else { return }
             if isSynchronizedObjectType(type, env: ctx.program.env) {

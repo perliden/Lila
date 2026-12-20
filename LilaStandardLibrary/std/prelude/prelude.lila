@@ -1,6 +1,6 @@
 module std.prelude
 
-public open std.collections { Array, FixedArray, Slice, MutSlice, Contiguous, MutContiguous, Iterator, SliceIter, MutSliceIter, SlicePair, MutSlicePair, emptySlice, tryAt, tryAtMut, iter, iterMut }
+public open std.collections { Array, FixedArray, Slice, MutSlice, Contiguous, MutContiguous, Iterator, SliceIter, MutSliceIter, emptySlice, tryAt, tryAtMut, iter, iterMut }
 public open std.string { StringSlice, emptyStringSlice }
 public open std.ranges { Range, ClosedRange }
 public open std.assert { assert, assertEq, panic }

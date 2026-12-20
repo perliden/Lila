@@ -203,8 +203,8 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         await assertPointerError("""
         fn main() {
             let a: multiple const ptr Array<Int> := [1, 2, 3]
-            let pair := a.splitAtMut(1)
-            println(pair.left.count())
+            let (left, right) := a.splitAtMut(1)
+            println(left.count())
         }
         """)
     }
@@ -399,28 +399,28 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             b.set(0, tmp)
         }
 
-        fn sumPair(p: SlicePair<Int>) -> Int {
-            return p.left[0] + p.right[0]
+        fn sumPair(p: (local Slice<Int>, local Slice<Int>)) -> Int {
+            return p.0[0] + p.1[0]
         }
 
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4, 5, 6]
             {
-                var pair := nums.splitAtMut(3)
-                swapHalves(mut pair.left, mut pair.right)
-                pair.left.set(1, pair.right.get(1) * 10)
+                let (var left, var right) := nums.splitAtMut(3)
+                swapHalves(mut left, mut right)
+                left.set(1, right.get(1) * 10)
                 {
-                    var sub := pair.left.splitAtMut(2)
-                    sub.left.set(0, sub.left[0] + 100)
-                    pair.right.set(2, pair.right[2] + 50)
+                    let (var a, var b) := left.splitAtMut(2)
+                    a.set(0, a[0] + 100)
+                    right.set(2, right[2] + 50)
                 }
             }
             println(nums)
 
-            let sp := nums.splitAt(3)
-            println(sp.left.count())
-            println(sp.right.count())
-            println(sumPair(sp))
+            let (left, right) := nums.splitAt(3)
+            println(left.count())
+            println(right.count())
+            println(sumPair((left, right)))
         }
         """, expectedOutput: "[104, 50, 3, 1, 5, 56]\n3\n3\n105\n")
 
@@ -431,8 +431,8 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4]
-            var pair := nums.splitAtMut(2)
-            swapHalves(mut pair.left, mut pair.left)
+            let (var left, var right) := nums.splitAtMut(2)
+            swapHalves(mut left, mut left)
         }
         """)
 
@@ -440,9 +440,9 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         await assertPointerError("""
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4]
-            var pair := nums.splitAtMut(2)
+            let (left, right) := nums.splitAtMut(2)
             nums.add(5)
-            println(pair.left[0])
+            println(left[0])
         }
         """)
 
@@ -450,12 +450,12 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         await assertPointerError("""
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4]
-            var pair := nums.splitAtMut(2)
+            let (var left, var right) := nums.splitAtMut(2)
             {
                 var temp: Array<Int> := [9, 8]
-                pair.left := temp.mutSlice(0, 2)
+                left := temp.mutSlice(0, 2)
             }
-            println(pair.left[0])
+            println(left[0])
         }
         """)
 
@@ -463,8 +463,8 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         await assertRuntimeTrap("""
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
-            let p := nums.splitAt(4)
-            println(p.left.count())
+            let (left, right) := nums.splitAt(4)
+            println(left.count())
         }
         """, containing: "out of bounds")
     }
@@ -562,7 +562,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             @lifetime(self)
             fn asSlice() -> local Slice<Int> = self.vals.asSlice()
             @lifetime(self)
-            fn splitAt(mid: Int) -> local SlicePair<Int> = self.vals.splitAt(mid)
+            fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) = self.vals.splitAt(mid)
         }
         fn main() {
             let d := DuckList([1, 2])
@@ -728,8 +728,9 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
                 assert(reflect.isLocal(Slice<Int>) == true, "Slice<Int>")
                 assert(reflect.isLocal(MutSlice<Int>) == true, "MutSlice<Int>")
                 assert(reflect.isLocal(StringSlice) == true, "StringSlice")
-                assert(reflect.isLocal(SlicePair<Int>) == true, "SlicePair<Int>")
-                assert(reflect.isLocal(MutSlicePair<Int>) == true, "MutSlicePair<Int>")
+                assert(reflect.isLocal((local Slice<Int>, Int)) == true, "local tuple")
+                assert(reflect.isTuple((Int, String)) == true, "tuple")
+                assert(reflect.tupleArity((Int, String)) == 2, "tuple arity")
                 assert(reflect.isLocal(LocalPairView) == true, "LocalPairView")
                 assert(reflect.isLocal(view (Int) -> Int) == true, "view closure")
                 assert(reflect.isLocal(SliceAlias) == true, "SliceAlias")
@@ -742,7 +743,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
                 assert(reflect.isLocal(sync mut ptr SyncObj) == false, "sync mut ptr SyncObj")
 
                 assert(reflect.kind(Slice<Int>) == "object", "Slice kind")
-                assert(reflect.kind(SlicePair<Int>) == "struct", "SlicePair kind")
+                assert(reflect.kind((Int, String)) == "tuple", "tuple kind")
             }
             println("ok")
         }

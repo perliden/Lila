@@ -36,6 +36,21 @@ public final class LilaIRLowerer {
         let name: String
         let fields: [LilaStructField]
         let deinitBody: [LoweredStmt]?
+        let isTuple: Bool
+
+        init(
+            id: IRTypeID,
+            name: String,
+            fields: [LilaStructField],
+            deinitBody: [LoweredStmt]?,
+            isTuple: Bool = false
+        ) {
+            self.id = id
+            self.name = name
+            self.fields = fields
+            self.deinitBody = deinitBody
+            self.isTuple = isTuple
+        }
     }
 
     private struct PendingUnionDef {
@@ -219,7 +234,7 @@ public final class LilaIRLowerer {
         var execStmts: [LoweredStmt] = []
         for stmt in statements {
             switch stmt {
-            case .structDecl, .unionDecl, .objectDecl, .funcDecl, .letDecl, .varDecl:
+            case .structDecl, .unionDecl, .objectDecl, .funcDecl, .letDecl, .letDestructure, .varDecl:
                 declStmts.append(stmt)
             case .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
                  .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
@@ -291,7 +306,7 @@ public final class LilaIRLowerer {
                 names.insert(name)
             case .objectDecl(_, _, _, _, _, let name, _, _, _, _):
                 names.insert(name)
-            case .letDecl, .varDecl, .assignment, .memberAssignment, .ifElse, .whileLoop,
+            case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .ifElse, .whileLoop,
                  .forRangeLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
                  .block, .matchStmt, .comptimeBlock, .expr:
                 break
@@ -465,6 +480,7 @@ public final class LilaIRLowerer {
     /// 3) propagate transitive `needsDrop` flags to a fixed point before lowering any code;
     /// 4) register top-level functions and globals.
     private func registerTopLevelAndNestedTypes(in statements: [LoweredStmt], includeTopLevelFunctions: Bool) throws {
+        registerTupleLayouts(in: statements)
         try scanAndRegisterTypeSkeletons(in: statements)
         populateRegisteredTypes()
         recomputeNeedsDrop()
@@ -483,6 +499,9 @@ public final class LilaIRLowerer {
 
             case .letDecl(_, let name, let type, let valueExpr):
                 registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: false)
+
+            case .letDestructure(_, _, _, _, _):
+                break
 
             case .varDecl(let name, let type, let valueExpr):
                 registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: true)
@@ -571,7 +590,7 @@ public final class LilaIRLowerer {
                 )
                 // Recurse into initializer/deinit/method bodies to discover local nominal type declarations.
                 return true
-            case .letDecl, .varDecl, .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
+            case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
                  .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .matchStmt, .comptimeBlock, .expr:
                 // Recurse into nested blocks/functions to discover local nominal type declarations.
                 return true
@@ -629,6 +648,117 @@ public final class LilaIRLowerer {
         ))
     }
 
+    private func registerTupleLayouts(in statements: [LoweredStmt]) {
+        var found = Set<LilaType>()
+        for type in exprTypes.types.values {
+            collectTupleTypes(in: type, into: &found)
+        }
+        var collector = TupleTypeCollector()
+        // Invariant: `TupleTypeCollector` hooks never throw, so `try!` cannot fail.
+        try! collector.walk(statements)
+        for type in collector.types {
+            collectTupleTypes(in: type, into: &found)
+        }
+        let ordered = found.sorted { LilaTypeChecker.mangleType($0) < LilaTypeChecker.mangleType($1) }
+        for tupleType in ordered {
+            guard case .tuple(let elements) = tupleType else { continue }
+            let name = LilaTypeChecker.mangleType(tupleType)
+            guard module.structIDByName[name] == nil else { continue }
+            let id = module.structs.count
+            module.structs.append(IRStructLayout(id: id, name: name, fields: [], isTuple: true))
+            module.structIDByName[name] = id
+            let fields = elements.enumerated().map { idx, elemType in
+                LilaStructField(name: String(idx), type: elemType)
+            }
+            pendingStructDefs.append(PendingStructDef(
+                id: id,
+                name: name,
+                fields: fields,
+                deinitBody: nil,
+                isTuple: true
+            ))
+        }
+    }
+
+    private func collectTupleTypes(in type: LilaType, into found: inout Set<LilaType>) {
+        switch type {
+        case .tuple(let elements):
+            for element in elements {
+                collectTupleTypes(in: element, into: &found)
+            }
+            found.insert(type)
+        case .pointer(_, let pointee), .buffer(let pointee), .localComposite(let pointee):
+            collectTupleTypes(in: pointee, into: &found)
+        case .invocation(let result, _), .threadHandle(let result):
+            collectTupleTypes(in: result, into: &found)
+        case .generic(_, let args):
+            for arg in args { collectTupleTypes(in: arg, into: &found) }
+        case .function(let params, let ret, _):
+            for param in params { collectTupleTypes(in: param, into: &found) }
+            collectTupleTypes(in: ret, into: &found)
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .custom, .selfType,
+             .associated, .constant, .reflectDescriptor, .inferred:
+            break
+        }
+    }
+
+    private struct TupleTypeCollector: LoweredASTVisitor {
+        var types = Set<LilaType>()
+
+        mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool {
+            switch stmt {
+            case .letDecl(_, _, let type, _), .varDecl(_, let type, _):
+                types.insert(type)
+            case .letDestructure(_, _, let type, _, let bindingTypes):
+                types.insert(type)
+                for bindingType in bindingTypes.values { types.insert(bindingType) }
+            case .funcDecl(_, _, _, _, let params, let returnType, _):
+                for param in params { types.insert(param.type) }
+                types.insert(returnType)
+            case .structDecl(_, _, _, let fields, _):
+                for field in fields { types.insert(field.type) }
+            case .unionDecl(_, _, _, let variants, let methods):
+                for variant in variants {
+                    for field in variant.fields { types.insert(field.type) }
+                }
+                for method in methods {
+                    for param in method.params { types.insert(param.type) }
+                    types.insert(method.returnType)
+                }
+            case .objectDecl(_, _, _, _, _, _, let fields, let initializer, _, let methods):
+                for field in fields { types.insert(field.type) }
+                if let initializer {
+                    for param in initializer.params { types.insert(param.type) }
+                }
+                for method in methods {
+                    for param in method.params { types.insert(param.type) }
+                    types.insert(method.returnType)
+                }
+            case .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
+                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+                 .comptimeBlock, .expr:
+                break
+            }
+            return true
+        }
+
+        mutating func visitExpr(_ expr: LoweredExpr) throws -> Bool {
+            if case .constructTuple(let type, _) = expr.kind {
+                types.insert(type)
+            } else if case .reflectCall(_, let targetType, _) = expr.kind {
+                if let targetType { types.insert(targetType) }
+            } else if case .loweredClosure(_, _, let captures, let params, let returnType, _) = expr.kind {
+                for capture in captures { types.insert(capture.type) }
+                for param in params { types.insert(param.type) }
+                types.insert(returnType)
+            } else if case .numericConvert(let target, _) = expr.kind {
+                types.insert(target)
+            }
+            return true
+        }
+    }
+
     private func scanAndRegisterTypeSkeletons(in stmts: [LoweredStmt]) throws {
         var scanner = TypeSkeletonScanner(lowerer: self)
         try scanner.walk(stmts)
@@ -650,7 +780,13 @@ public final class LilaIRLowerer {
             if let deinitBody = def.deinitBody, deinitFunc == nil {
                 deinitFunc = registerStructDeinit(def: def, body: deinitBody)
             }
-            module.structs[sid] = IRStructLayout(id: sid, name: def.name, fields: loweredFields, deinitFunc: deinitFunc)
+            module.structs[sid] = IRStructLayout(
+                id: sid,
+                name: def.name,
+                fields: loweredFields,
+                deinitFunc: deinitFunc,
+                isTuple: def.isTuple
+            )
         }
         pendingStructDefs.removeAll()
     }

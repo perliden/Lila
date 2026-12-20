@@ -86,6 +86,11 @@ extension LilaTypeChecker {
         case .buffer(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
+        case .tuple(let elements):
+            for element in elements {
+                try ensureTypeReady(element, ctx: &ctx)
+            }
+            return
         case .pointer(let kind, let pointee):
             try ensureTypeReady(pointee, ctx: &ctx)
             if case .multiple(isMutable: false) = kind {
@@ -1511,6 +1516,8 @@ extension LilaTypeChecker {
                 return n != tpName
             case .generic(_, let args):
                 return args.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
+            case .tuple(let elements):
+                return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
@@ -1541,6 +1548,8 @@ extension LilaTypeChecker {
                 return n == tpName || !containsAnyTypeParam(type, [tpName])
             case .generic(_, let args):
                 return args.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
+            case .tuple(let elements):
+                return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
@@ -1643,7 +1652,7 @@ extension LilaTypeChecker {
         case .uint32: return v >= 0 && v <= Int64(UInt32.max)
         case .uint64: return v >= 0
         case .float32, .float64, .string, .bool, .void, .selfType,
-             .custom(_), .generic(_, _), .buffer(_), .pointer(_, _),
+             .custom(_), .generic(_, _), .tuple(_), .buffer(_), .pointer(_, _),
              .associated(_, _), .function(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
              .localComposite(_), .inferred:

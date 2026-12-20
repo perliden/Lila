@@ -98,19 +98,23 @@ public struct IRStructLayout: Equatable, Sendable {
     public let fields: [IRStructFieldLayout]
     public var deinitFunc: IRFuncID?
     public var needsDrop: Bool
+    /// Synthetic positional aggregate lowered from a native tuple type.
+    public let isTuple: Bool
 
     public init(
         id: IRTypeID,
         name: String,
         fields: [IRStructFieldLayout],
         deinitFunc: IRFuncID? = nil,
-        needsDrop: Bool = false
+        needsDrop: Bool = false,
+        isTuple: Bool = false
     ) {
         self.id = id
         self.name = name
         self.fields = fields
         self.deinitFunc = deinitFunc
         self.needsDrop = needsDrop
+        self.isTuple = isTuple
     }
 
     public func fieldIndex(named name: String) -> Int? {
@@ -683,11 +687,17 @@ public struct IRLayoutTable: Equatable, Sendable {
     /// Nominal IDs in the `*IDByName` tables are array indices into the matching layout array.
     private func resolveNominal(_ lilaType: LilaType) -> NominalKind? {
         let name: String
-        if case .custom(let n) = lilaType {
+        switch lilaType {
+        case .custom(let n):
             name = n
-        } else if case .generic = lilaType {
+        case .generic, .tuple:
             name = LilaTypeChecker.mangleType(lilaType)
-        } else {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .buffer, .pointer, .associated, .function,
+             .invocation, .threadHandle, .constant, .reflectDescriptor,
+             .localComposite, .inferred:
             return nil
         }
         if let sid = structIDByName[name] { return .structType(sid) }
@@ -709,6 +719,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return true
         case .buffer(let elem):
             return typeNeedsDrop(elem)
+        case .tuple(let elements):
+            return elements.contains(where: typeNeedsDrop)
         case .custom, .generic:
             switch resolveNominal(lilaType) {
             case .structType(let sid): return structs[sid].needsDrop
@@ -729,6 +741,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return kind.isSync || lilaTypeContainsSyncPtr(inner)
         case .buffer(let elem), .localComposite(let elem):
             return lilaTypeContainsSyncPtr(elem)
+        case .tuple(let elements):
+            return elements.contains(where: lilaTypeContainsSyncPtr)
         case .generic(_, let args):
             return args.contains(where: lilaTypeContainsSyncPtr)
         case .int8, .int16, .int32, .int64,
@@ -751,7 +765,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .function, .reflectDescriptor, .constant, .inferred,
              .pointer, .invocation, .threadHandle:
             return false
-        case .string, .buffer:
+        case .string, .buffer, .tuple:
             return true
         case .custom, .generic:
             switch resolveNominal(lilaType) {
@@ -810,6 +824,11 @@ public struct IRLayoutTable: Equatable, Sendable {
                 return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
             case .unionType(let uid): return .unionType(uid)
             case nil: return .any
+            }
+        case .tuple:
+            switch resolveNominal(lilaType) {
+            case .structType(let sid): return .structType(sid)
+            case nil, .objectType, .unionType: return .any
             }
         case .buffer(let elem):
             return .buffer(lowerType(elem))

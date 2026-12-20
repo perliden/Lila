@@ -114,6 +114,7 @@ enum ReflectMethodCategory: Sendable {
 enum ReflectExtraArgumentKind: Sendable {
     case none
     case string
+    case int
     case reflectSideEffect
 }
 
@@ -162,6 +163,9 @@ enum ReflectMethodTable {
         desc("isFunction", .typeTarget, .bool),
         desc("isPointer", .typeTarget, .bool),
         desc("isArray", .typeTarget, .bool),
+        desc("isTuple", .typeTarget, .bool),
+        desc("tupleArity", .typeTarget, .int64),
+        desc("tupleElement", .typeTarget, extra: .int, .typeInfo),
         desc("pointee", .typeTarget, .typeInfo),
         desc("pointerAccess", .typeTarget, .pointerAccess),
         desc("isPointerMutable", .typeTarget, .bool),

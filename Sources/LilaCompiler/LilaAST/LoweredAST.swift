@@ -240,6 +240,7 @@ public indirect enum LoweredExprKind: Equatable, Sendable {
     case intrinsicCall(name: String, typeArgs: [LilaType], args: [LoweredExpr])
     case constructBuffer(elements: [LoweredExpr], capacity: Int)
     case constructObjectDirect(typeName: String, fields: [LoweredFieldInit])
+    case constructTuple(type: LilaType, elements: [LoweredExpr])
     case comptimeExpr(LoweredExpr)
     case compileError(LoweredExpr)
     case reflectCall(method: String, targetType: LilaType?, args: [LoweredExpr])
@@ -262,6 +263,13 @@ public indirect enum LoweredExprKind: Equatable, Sendable {
 
 public indirect enum LoweredStmt: Equatable, Sendable {
     case letDecl(visibility: LilaVisibility, name: String, type: LilaType, value: LoweredExpr)
+    case letDestructure(
+        visibility: LilaVisibility,
+        pattern: LilaPattern,
+        type: LilaType,
+        value: LoweredExpr,
+        bindingTypes: [String: LilaType]
+    )
     case varDecl(name: String, type: LilaType, value: LoweredExpr)
     case assignment(name: String, value: LoweredExpr)
     case memberAssignment(target: LoweredExpr, member: String, value: LoweredExpr)
@@ -369,6 +377,8 @@ extension LoweredStmt {
         case .letDecl(_, _, _, let value),
              .varDecl(_, _, let value),
              .assignment(_, let value):
+            try visitor.walk(value)
+        case .letDestructure(_, _, _, let value, _):
             try visitor.walk(value)
         case .memberAssignment(let target, _, let value):
             try visitor.walk(target)
@@ -498,6 +508,10 @@ extension LoweredExpr {
         case .constructObjectDirect(_, let fields):
             for field in fields {
                 try visitor.walk(field.expr)
+            }
+        case .constructTuple(_, let elements):
+            for element in elements {
+                try visitor.walk(element)
             }
         case .loweredClosure(_, _, let captures, _, _, let body):
             for cap in captures {

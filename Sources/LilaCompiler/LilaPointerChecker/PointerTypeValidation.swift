@@ -394,6 +394,8 @@ extension LilaTypeChecker {
                             includeFields: includeFields
                         )
                     }
+                case .tuple:
+                    info = nil
                 case .int8, .int16, .int32, .int64,
                      .uint8, .uint16, .uint32, .uint64,
                      .float32, .float64, .string, .bool, .void,
@@ -494,6 +496,8 @@ extension LilaTypeChecker {
             if policy.descendsThreadHandleResults { body(returnType) }
         case .associated(let base, _):
             if policy.descendsAssociatedBases { body(base) }
+        case .tuple(let elements):
+            for element in elements { body(element) }
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -784,6 +788,8 @@ extension LilaTypeChecker {
             }
             return nil
 
+        case .tuple:
+            return nil
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -821,7 +827,13 @@ extension LilaTypeChecker {
     }
 
     static func isLocalCompositeType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        resolveNominalFlagsFollowingAliases(type, env: env, unwrapLocalComposite: true)?.isLocal ?? false
+        if resolveNominalFlagsFollowingAliases(type, env: env, unwrapLocalComposite: true)?.isLocal == true {
+            return true
+        }
+        if case .tuple = type {
+            return containsLocalType(type, env: env)
+        }
+        return false
     }
 
     private static func nonConstantGenericArgs(of type: LilaType) -> [LilaType] {
@@ -896,6 +908,8 @@ extension LilaTypeChecker {
                 return kind.isLocal ? .stop(true) : .descend([pointee])
             case .localComposite:
                 return .stop(true)
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 if case .custom(let name) = current, localTypeParams.contains(name) {
                     return .stop(true)
@@ -944,6 +958,8 @@ extension LilaTypeChecker {
                     return kind.isMutable ? .stop(true) : .skip
                 }
                 return .skip
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
@@ -1006,6 +1022,8 @@ extension LilaTypeChecker {
                     if flags.isIsolated || flags.hasDeinit { return .stop(true) }
                     return .descend(fieldTypes)
                 }
+            case .tuple(let elements):
+                return .descend(elements)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1058,6 +1076,8 @@ extension LilaTypeChecker {
             switch current {
             case .buffer(let elem), .localComposite(let elem):
                 worklist.append(elem)
+            case .tuple(let elements):
+                worklist.append(contentsOf: elements)
             case .custom(let name):
                 if name == unionName { return true }
                 if let aliasT = env.lookupTypeAlias(name) {
@@ -1112,6 +1132,8 @@ extension LilaTypeChecker {
                 }
             case .pointer(_, let pointee):
                 return .descend([pointee])
+            case .tuple(let elements):
+                return .descend(elements)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1150,6 +1172,8 @@ extension LilaTypeChecker {
                 case .multiple:
                     return .descend([pointee])
                 }
+            case .tuple(let elements):
+                return .descend(elements)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1175,6 +1199,8 @@ extension LilaTypeChecker {
             switch current {
             case .pointer(let kind, let inner):
                 return kind.isLink ? .stop(current.descriptionName) : .descend([inner])
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 let children = nominalLookupChildTypes(current, info: info) { flags in
                     !flags.isSynchronized && !flags.isIsolated
@@ -1211,7 +1237,7 @@ extension LilaTypeChecker {
                 current = inner
             case .generic("Optional", let args) where args.count == 1:
                 current = args[0]
-            case .pointer, .generic,
+            case .pointer, .generic, .tuple,
                  .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1287,6 +1313,8 @@ extension LilaTypeChecker {
             switch current {
             case .pointer(let kind, let inner):
                 return kind.isSync ? .stop(current.descriptionName) : .descend([inner])
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 return .descend(nominalLookupChildTypes(current, info: info) { !$0.isSynchronized })
             case .int8, .int16, .int32, .int64,
@@ -1343,6 +1371,15 @@ extension LilaTypeChecker {
             try validateGenericPointerType(type, baseName: baseName, args: args, position: position, ctx: ctx)
         case .custom, .localComposite:
             try validateCustomPointerType(type, position: position, ctx: ctx)
+        case .tuple(let elements):
+            try validateLocalTypePosition(type, position: position, ctx: ctx)
+            var elementPosition = position
+            if case .localPointerPointee = position {
+                elementPosition = .variable(name: "tuple element")
+            }
+            for element in elements {
+                try validatePointerType(element, position: elementPosition, isTake: false, ctx: ctx)
+            }
         case .buffer(let elem):
             try validatePointerType(elem, position: .other(context: "buffer element"), isTake: false, ctx: ctx)
         case .function(let params, let ret, _):
@@ -1618,6 +1655,8 @@ extension LilaTypeChecker {
                 return .stop("contains non-copyable 'Invocation' type")
             case .threadHandle:
                 return .stop("contains non-copyable 'LiThreadHandle' type")
+            case .tuple(let elements):
+                return .descend(elements)
             case .buffer(let elem):
                 return .descend([elem])
             case .pointer(let kind, let inner):
@@ -1685,6 +1724,8 @@ extension LilaTypeChecker {
             switch current {
             case .pointer(_, let inner):
                 return .descend([inner])
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 switch info {
                 case .activeTypeParam:
@@ -1712,8 +1753,16 @@ extension LilaTypeChecker {
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
+        isNonCopyable(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+    }
+
+    static func isNonCopyable(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
         let childPolicy = CompositeChildPolicy.value
-        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .invocation, .threadHandle:
@@ -1738,6 +1787,8 @@ extension LilaTypeChecker {
                     if flags.isIsolated || flags.hasDeinit { return .stop(true) }
                     return .descend(fieldTypes)
                 }
+            case .tuple(let elements):
+                return .descend(elements)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1781,6 +1832,8 @@ extension LilaTypeChecker {
                     return .skip
                 }
                 return .descend([inner])
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 let children = nominalLookupChildTypes(current, info: info) { flags in
                     !(flags.kind == .object && flags.isSynchronized)
@@ -1805,6 +1858,8 @@ extension LilaTypeChecker {
                 return kind == .multiple(isMutable: false) ? .skip : .stop(false)
             case .invocation, .threadHandle, .localComposite:
                 return .stop(false)
+            case .tuple(let elements):
+                return .descend(elements)
             case .custom, .generic:
                 var children: [LilaType] = []
                 if case .generic(let baseName, let args) = current,

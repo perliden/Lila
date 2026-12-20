@@ -13,7 +13,7 @@ public typespec Contiguous<T> = object {
     fn at(index: Int) -> view T
     @lifetime(self)
     @sideEffects(Pure)
-    fn splitAt(mid: Int) -> local SlicePair<T>
+    fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>)
 }
 
 public typespec MutContiguous<T> = Contiguous<T> & object {
@@ -27,17 +27,7 @@ public typespec MutContiguous<T> = Contiguous<T> & object {
     mutating fn swap(i: Int, j: Int)
     @lifetime(mut self)
     @sideEffects(Contained)
-    mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>
-}
-
-public local struct SlicePair<T> {
-    left: local Slice<T>
-    right: local Slice<T>
-}
-
-public local struct MutSlicePair<T> {
-    left: local MutSlice<T>
-    right: local MutSlice<T>
+    mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)
 }
 
 @sideEffects(Contained)
@@ -139,11 +129,11 @@ public local object Slice<T> implements Contiguous<T> {
 
     @lifetime(copy self)
     @sideEffects(Pure)
-    public fn splitAt(mid: Int) -> local SlicePair<T> {
+    public fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>) {
         if mid < 0 or mid > self.len {
             __trap("Slice splitAt index out of bounds")
         }
-        return SlicePair<T>(
+        return (
             Slice<T>(self.buf, self.offset, mid),
             Slice<T>(self.buf, self.offset + mid, self.len - mid)
         )
@@ -316,11 +306,11 @@ public local object MutSlice<T> implements MutContiguous<T> {
 
     @lifetime(copy self)
     @sideEffects(Pure)
-    public fn splitAt(mid: Int) -> local SlicePair<T> {
+    public fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>) {
         if mid < 0 or mid > self.len {
             __trap("MutSlice splitAt index out of bounds")
         }
-        return SlicePair<T>(
+        return (
             Slice<T>(self.buf, self.offset, mid),
             Slice<T>(self.buf, self.offset + mid, self.len - mid)
         )
@@ -328,11 +318,11 @@ public local object MutSlice<T> implements MutContiguous<T> {
 
     @lifetime(copy self)
     @sideEffects(Contained)
-    public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
+    public mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>) {
         if mid < 0 or mid > self.len {
             __trap("MutSlice splitAtMut index out of bounds")
         }
-        return MutSlicePair<T>(
+        return (
             MutSlice<T>(mut self.buf, self.offset, mid),
             MutSlice<T>(mut __bufMutDup(mut self.buf), self.offset + mid, self.len - mid)
         )

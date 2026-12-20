@@ -547,6 +547,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case buffer(LilaType)
     case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
+    /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
+    case tuple([LilaType])
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions.
     case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet)
     /// Deferred invocation type: `[@sideEffects(...)] Invocation<R>`.
@@ -582,6 +584,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return try predicate(inner)
         case .generic(_, let args):
             return try args.contains(where: predicate)
+        case .tuple(let elements):
+            return try elements.contains(where: predicate)
         case .function(let params, let returnType, _):
             return try params.contains(where: predicate) || predicate(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
@@ -602,6 +606,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             try body(inner)
         case .generic(_, let args):
             for arg in args { try body(arg) }
+        case .tuple(let elements):
+            for element in elements { try body(element) }
         case .function(let params, let returnType, _):
             for param in params { try body(param) }
             try body(returnType)
@@ -627,6 +633,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .buffer(try transform(elem))
         case .generic(let name, let args):
             return .generic(name: name, args: try args.map(transform))
+        case .tuple(let elements):
+            return .tuple(try elements.map(transform))
         case .function(let params, let returnType, let effects):
             return .function(
                 params: try params.map(transform),
@@ -722,6 +730,8 @@ extension LilaType {
             return "\(kind.modifierDescription) \(pointee.descriptionName)"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
+        case .tuple(let elements):
+            return "(\(elements.map(Self.tupleElementDisplayName).joined(separator: ", ")))"
         case .function(let params, let returnType, let effects):
             let sig = "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
             return Self.formatEffectPrefix(effects: effects, base: sig)
@@ -743,6 +753,20 @@ extension LilaType {
             return "local \(inner.descriptionName)"
         case .inferred:
             return "<inferred>"
+        }
+    }
+
+    private static func tupleElementDisplayName(_ type: LilaType) -> String {
+        switch type {
+        case .int64: return "Int"
+        case .float64: return "Float"
+        case .tuple, .int8, .int16, .int32,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .string, .bool, .void, .selfType,
+             .custom, .generic, .buffer, .pointer, .associated,
+             .function, .invocation, .threadHandle, .constant,
+             .reflectDescriptor, .localComposite, .inferred:
+            return type.descriptionName
         }
     }
 

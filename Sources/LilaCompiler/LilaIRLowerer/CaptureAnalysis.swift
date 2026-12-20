@@ -94,8 +94,19 @@ enum CaptureAnalyzer {
             switch pat {
             case .binding(let n), .mutableBinding(let n), .identifier(let n):
                 scope[n] = VarEntry(depth: depth, type: .void, isRootOwned: nestingLevel == 0)
-            case .variant(_, _, let subs):
+            case .variant(_, _, let subs), .tuple(let subs):
                 for sub in subs { collectPatternNames(sub, depth: depth, into: &scope) }
+            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+                break
+            }
+        }
+
+        private func collectLoweredPatternNames(_ pat: LilaPattern, into names: inout [String]) {
+            switch pat {
+            case .binding(let n), .mutableBinding(let n), .identifier(let n):
+                names.append(n)
+            case .variant(_, _, let subs), .tuple(let subs):
+                for sub in subs { collectLoweredPatternNames(sub, into: &names) }
             case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
                 break
             }
@@ -120,7 +131,7 @@ enum CaptureAnalyzer {
                  .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
                  .memberAccess, .methodCall, .callValue, .functionRef,
                  .constructUnion, .intrinsicCall, .constructBuffer,
-                 .constructObjectDirect, .comptimeExpr, .compileError,
+                 .constructObjectDirect, .constructTuple, .comptimeExpr, .compileError,
                  .reflectCall, .take, .mutBorrow, .allocPointer,
                  .convertPointer, .createInvocation, .tryExpr, .optionalTake:
                 // Standard LoweredASTVisitor recursion for remaining expression forms.
@@ -179,6 +190,19 @@ enum CaptureAnalyzer {
                 try walk(value)
                 let depth = scopes.count - 1
                 scopes[depth][name] = VarEntry(depth: depth, type: type, isRootOwned: nestingLevel == 0)
+                return false
+            case .letDestructure(_, let pattern, _, let value, let bindingTypes):
+                try walk(value)
+                let depth = scopes.count - 1
+                var names: [String] = []
+                collectLoweredPatternNames(pattern, into: &names)
+                for name in names {
+                    scopes[depth][name] = VarEntry(
+                        depth: depth,
+                        type: bindingTypes[name] ?? .void,
+                        isRootOwned: nestingLevel == 0
+                    )
+                }
                 return false
             case .assignment(let name, let value):
                 recordIdent(name)

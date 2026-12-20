@@ -335,8 +335,8 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         fn main() {
             var arr: Array<Int> := [1, 2, 3, 4, 5, 6]
             var ms := arr.mutSlice(0, 6)
-            var parts := ms.splitAtMut(3)
-            takeBoth(mut parts.left, mut parts.left)
+            let (var left, var right) := ms.splitAtMut(3)
+            takeBoth(mut left, mut left)
         }
         """, matching: { if case .pointerError = $0 { return true }; return false })
 
@@ -344,9 +344,9 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         fn main() {
             var arr: Array<Int> := [1, 2, 3, 4, 5, 6]
             var ms := arr.mutSlice(0, 6)
-            var parts := ms.splitAtMut(3)
+            let (left, right) := ms.splitAtMut(3)
             ms.set(0, 99)
-            println(parts.left.count())
+            println(left.count())
         }
         """, matching: { if case .pointerError = $0 { return true }; return false })
     }
@@ -534,14 +534,14 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             @lifetime(self)
             public fn at(i: Int) -> view (sync mut ptr Counter) { panic("n/a") }
             @lifetime(self)
-            public fn splitAt(mid: Int) -> local SlicePair<sync mut ptr Counter> { panic("n/a") }
+            public fn splitAt(mid: Int) -> (local Slice<sync mut ptr Counter>, local Slice<sync mut ptr Counter>) { panic("n/a") }
             @lifetime(mut self)
             public mutating fn asMutSlice() -> local MutSlice<sync mut ptr Counter> { panic("n/a") }
             @lifetime(mut self)
             public mutating fn atMut(i: Int) -> mut (sync mut ptr Counter) { panic("n/a") }
             public mutating fn swap(i: Int, j: Int) {}
             @lifetime(mut self)
-            public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<sync mut ptr Counter> { panic("n/a") }
+            public mutating fn splitAtMut(mid: Int) -> (local MutSlice<sync mut ptr Counter>, local MutSlice<sync mut ptr Counter>) { panic("n/a") }
         }
         fn main() {
             var w := Wrap(inner: Counter())
@@ -632,10 +632,10 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 ms.set(0, 99)
 
                 // Simultaneous mutation of disjoint splitAtMut halves
-                var parts := ms.splitAtMut(3)
-                swapTwo(mut parts.left, mut parts.right)
-                println(parts.left.get(0))
-                println(parts.right.get(0))
+                let (var left, var right) := ms.splitAtMut(3)
+                swapTwo(mut left, mut right)
+                println(left.get(0))
+                println(right.get(0))
             }
 
             // Nested @lifetime(copy source) chain + outer lock preservation
@@ -697,8 +697,8 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
             {
                 var ms4 := arr1.mutSlice(0, 4)
-                var parts := ms4.splitAtMut(2)
-                var pDisjoint := Pair(parts.left, parts.right)
+                let (left, right) := ms4.splitAtMut(2)
+                var pDisjoint := Pair(left, right)
                 pDisjoint.first.set(0, 11)
                 pDisjoint.second.set(1, 44)
             }
@@ -805,7 +805,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
             @lifetime(self)
             @sideEffects(Pure)
-            public fn splitAt(mid: Int) -> local SlicePair<Cell> {
+            public fn splitAt(mid: Int) -> (local Slice<Cell>, local Slice<Cell>) {
                 panic("unused")
             }
             @lifetime(mut self)
@@ -823,7 +823,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
             public mutating fn swap(i: Int, j: Int) {}
             @lifetime(mut self)
-            public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<Cell> {
+            public mutating fn splitAtMut(mid: Int) -> (local MutSlice<Cell>, local MutSlice<Cell>) {
                 panic("unused")
             }
         }

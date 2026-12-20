@@ -80,7 +80,7 @@ private struct PublicSignatureVisibilityChecker {
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred:
             break
-        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated:
+        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
         }
     }
@@ -513,6 +513,8 @@ extension LilaTypeChecker {
             return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
         case .optionalTake(let target, _):
             return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
+        case .tupleLiteral(let elements):
+            return elements.contains { hasExternalMutableProvenance($0, provenance: provenance, ctx: ctx) }
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary,
@@ -582,6 +584,8 @@ extension LilaTypeChecker {
             return false
         case .buffer(let elem):
             return satisfiesPureDeinitInner(elem, visited: &visited, ctx: ctx)
+        case .tuple(let elements):
+            return elements.allSatisfy { satisfiesPureDeinitInner($0, visited: &visited, ctx: ctx) }
         case .pointer(let kind, let inner):
             switch kind {
             case .sync, .local:
@@ -941,7 +945,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred:
             return nil
-        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated:
+        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             break
         }
         var found: String? = nil
@@ -983,6 +987,8 @@ extension LilaTypeChecker {
                 return .descend([pointee])
             case .invocation(let ret, _), .threadHandle(let ret):
                 return .descend([ret])
+            case .tuple(let elements):
+                return .descend(elements)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,

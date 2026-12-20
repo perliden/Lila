@@ -44,6 +44,8 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case variantCandidates(unionNames: [String], variant: String, args: [LilaCallArg]?)
     /// Lowered union value construction (produced by the type checker).
     case constructUnion(typeName: String, variant: String, args: [LilaCallArg])
+    /// Tuple literal `(e1, e2, ...)` (arity >= 2).
+    case tupleLiteral([LilaExpr])
     /// Array literal `[e1, e2, ...]`.
     case arrayLiteral([LilaExpr])
     /// Array literal `[e1, e2, ...]` parsed where `Collections.Array` was not opened in scope (valid only with an explicit expected array type).
@@ -110,6 +112,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt], strictness: LilaStrictnessLevel?)
     case openDecl(isPublic: Bool, path: [String], kind: LilaOpenKind)
     case letDecl(visibility: LilaVisibility, name: String, type: LilaType?, value: LilaExpr)
+    /// Destructuring `let (a, b[: Type]) := expr` (tuple patterns only).
+    case letDestructure(visibility: LilaVisibility, pattern: LilaPattern, type: LilaType?, value: LilaExpr)
     case varDecl(name: String, type: LilaType?, value: LilaExpr)
     case assignment(name: String, value: LilaExpr)
     case memberAssignment(target: LilaExpr, member: String, value: LilaExpr)
@@ -119,6 +123,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
     case forRangeLoop(varName: String, start: LilaExpr, end: LilaExpr, isInclusive: Bool, body: [LilaStmt])
     case forEachLoop(varName: String, mode: LilaForEachMode = .value, collection: LilaExpr, body: [LilaStmt])
+    /// Tuple-destructuring `for [view|mut] (pattern) in collection { ... }`.
+    case forEachPatternLoop(pattern: LilaPattern, mode: LilaForEachMode = .value, collection: LilaExpr, body: [LilaStmt])
     case breakStmt
     case continueStmt
     case funcDecl(

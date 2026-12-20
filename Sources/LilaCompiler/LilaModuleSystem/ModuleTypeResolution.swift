@@ -25,6 +25,11 @@ extension ModuleResolutionContext {
         case .pointer(let kind, let pointee):
             return .pointer(kind, try resolveType(pointee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
+        case .tuple(let elements):
+            return .tuple(try elements.map {
+                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            })
+
         case .custom(let name):
             return try resolveCustomType(
                 name,

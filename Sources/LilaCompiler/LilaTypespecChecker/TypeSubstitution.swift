@@ -41,6 +41,18 @@ extension LilaTypeChecker {
             guard case .buffer(let cElem) = concrete else { return false }
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .tuple(let pElements):
+            guard case .tuple(let cElements) = concrete,
+                  pElements.count == cElements.count else {
+                return false
+            }
+            for (pElem, cElem) in zip(pElements, cElements) {
+                if !unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings) {
+                    return false
+                }
+            }
+            return true
+
         case .pointer(let pKind, let pPointee):
             if allowTopLevelPointerCoercion {
                 let cPointee = concrete.pointeeType ?? concrete
@@ -116,7 +128,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .inferred:
             return type
-        case .generic, .buffer, .pointer, .associated,
+        case .generic, .tuple, .buffer, .pointer, .associated,
              .function, .invocation, .threadHandle, .localComposite:
             return type.mapChildren { substituteTypeRaw($0, map: map, selfType: selfType) }
         }
@@ -197,7 +209,7 @@ extension LilaTypeChecker {
              .selfType, .custom, .constant, .reflectDescriptor, .inferred:
             return type
 
-        case .generic, .buffer, .pointer, .function,
+        case .generic, .tuple, .buffer, .pointer, .function,
              .invocation, .threadHandle:
             return try type.mapChildren { try resolveAssociatedType($0, ctx: ctx) }
         }
@@ -625,10 +637,11 @@ extension LilaTypeChecker {
                     whereDecls: whereDecls
                 )
 
-            case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-                 .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                 .aliasTypeDecl, .comptimeBlock, .stmtWithWhere, .expr:
+            case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+                 .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+                 .returnStmt, .block, .matchStmt, .aliasTypeDecl, .comptimeBlock,
+                 .stmtWithWhere, .expr:
                 return try stmt.mapChildren(&self)
             }
         }

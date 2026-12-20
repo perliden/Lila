@@ -684,14 +684,14 @@ struct BlockParser: Parser {
 
 func isDocumentableStatement(_ stmt: LilaStmt) -> Bool {
     switch stmt {
-    case .funcDecl, .letDecl, .structDecl, .unionDecl, .objectDecl,
+    case .funcDecl, .letDecl, .letDestructure, .structDecl, .unionDecl, .objectDecl,
          .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
          .moduleDecl, .moduleHeader:
         return true
     case .strictnessDirective, .documented, .openDecl, .varDecl,
          .assignment, .memberAssignment, .subscriptAssignment,
          .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-         .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+         .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
          .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
         return false
     }
@@ -1366,7 +1366,10 @@ struct TypeAnnotation: Parser {
             return try parseAnnotatedType(&input)
         }
         if input.first == "(" {
-            return try parseFunctionType(&input, annotations: .empty)
+            if Self.isFunctionTypeAfterParen(input) {
+                return try parseFunctionType(&input, annotations: .empty)
+            }
+            return try parseParenthesizedType(&input)
         }
         if let (firstWord, _) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
             if let pointerType = try parsePointerModifiedType(&input, firstWord: firstWord) {
@@ -1376,10 +1379,51 @@ struct TypeAnnotation: Parser {
         return try parseNamedType(&input)
     }
 
+    private func parseParenthesizedType(_ input: inout Substring) throws -> LilaType {
+        let start = input
+        input = input.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.first == ")" {
+            input = input.dropFirst()
+            throw LilaSyntaxError(
+                "0-tuples do not exist in LILA; use 'Void' instead of '()'",
+                at: start
+            )
+        }
+        var elements: [LilaType] = []
+        while true {
+            elements.append(try TypeAnnotation().parse(&input))
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ")" {
+                    input = input.dropFirst()
+                    if elements.count == 1 {
+                        throw LilaSyntaxError(
+                            "1-tuples do not exist in LILA; remove the trailing comma in '(... ,)'",
+                            at: start
+                        )
+                    }
+                    return .tuple(elements)
+                }
+                continue
+            }
+            if input.first == ")" {
+                input = input.dropFirst()
+                if elements.count == 1 {
+                    return elements[0]
+                }
+                return .tuple(elements)
+            }
+            throw LilaSyntaxError("expected ',' or ')' in parenthesized type", at: input)
+        }
+    }
+
     private func parseAnnotatedType(_ input: inout Substring) throws -> LilaType {
         let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
         try Spaces(includesLineBreaks: false).parse(&input)
-        if input.first == "(" {
+        if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
             return try parseFunctionType(&input, annotations: annotations)
         }
         if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Invocation" {
@@ -1449,7 +1493,7 @@ struct TypeAnnotation: Parser {
                 let annotationStart = input
                 let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
                 try Spaces(includesLineBreaks: false).parse(&input)
-                if input.first == "(" {
+                if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
                     try Self.rejectFunctionTypePointerModifier(firstWord, at: input)
                     let fnType = try parseFunctionType(&input, annotations: annotations)
                     return .pointer(.local(isMutable: false), fnType)
@@ -1462,11 +1506,7 @@ struct TypeAnnotation: Parser {
                     let fnType = try parseFunctionType(&input, annotations: .empty)
                     return .pointer(.local(isMutable: false), fnType)
                 }
-                input = input.dropFirst()
-                try Spaces(includesLineBreaks: true).parse(&input)
                 let inner = try TypeAnnotation().parse(&input)
-                try Spaces(includesLineBreaks: true).parse(&input)
-                try Symbol(")").parse(&input)
                 return .pointer(ptrKind, inner)
             }
             let pointee = try TypeAnnotation().parse(&input)

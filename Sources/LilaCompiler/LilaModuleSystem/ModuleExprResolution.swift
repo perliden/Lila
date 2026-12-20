@@ -112,6 +112,11 @@ extension ModuleResolutionContext {
                 expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
+        case .tupleLiteral(let elements):
+            return .tupleLiteral(try elements.map {
+                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            })
+
         case .variable(let name):
             return try resolveVariableExpr(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
@@ -542,6 +547,19 @@ extension ModuleResolutionContext {
                 )
             }
             return .variant(typeName: resTypeName, name: variantName, subpatterns: resSubs)
+        case .tuple(let subs):
+            let resSubs = try subs.map {
+                try resolvePattern(
+                    $0,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    isTopLevel: false,
+                    boundNames: &boundNames,
+                    patternCandidates: &patternCandidates
+                )
+            }
+            return .tuple(resSubs)
         }
     }
 }

@@ -52,6 +52,8 @@ extension LilaTypeChecker {
         case .custom(let name): return name
         case .generic(let name, let args):
             return "\(name)__mono<\(args.map(mangleType).joined(separator: ","))>"
+        case .tuple(let elements):
+            return "__Tuple<\(elements.map(mangleType).joined(separator: ","))>"
         case .buffer(let elem):
             return "__Buffer$\(mangleType(elem))"
         case .pointer(let kind, let pointee):
@@ -203,6 +205,7 @@ extension LilaTypeChecker {
         case .selfType: return "Self"
         case .custom(let name): return name
         case .generic(let name, _): return name
+        case .tuple: return nil
         case .buffer: return nil
         case .associated: return nil
         case .function: return nil
@@ -281,6 +284,10 @@ extension LilaTypeChecker {
                 return .skip
             case .invocation, .threadHandle, .inferred, .associated, .selfType, .localComposite:
                 return .stop(false)
+            case .tuple(let elements):
+                // A tuple is non-local iff every element is non-local; descending checks each
+                // element's NoDeinit/Frozen capability (and rejects any local element).
+                return .descend(elements)
             case .function, .buffer:
                 // Plain/owned/local closure function types satisfy NoDeinit regardless of
                 // signature; noBoundary intentionally enumerates only buffer elements here.
@@ -356,6 +363,8 @@ extension LilaTypeChecker {
             case .function(_, _, let effects):
                 guard !effects.hasAmbientEffects else { return .stop(false) }
                 return .descend(compositeChildren(of: current, policy: childPolicy))
+            case .tuple(let elements):
+                return .descend(elements)
             case .pointer(let kind, let inner):
                 switch kind {
                 case .single(isMutable: false), .multiple(isMutable: false):

@@ -722,6 +722,14 @@ public enum VMValue: @unchecked Sendable, Equatable {
         readRef: ((VMRef) throws -> VMValue)?
     ) throws -> String {
         let layout = module.structs[tid]
+        if layout.isTuple {
+            var parts: [String] = []
+            parts.reserveCapacity(fields.count)
+            for value in fields {
+                parts.append(try value.format(in: module, readRef: readRef))
+            }
+            return "(\(parts.joined(separator: ", ")))"
+        }
         if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<"),
            let startIdx = layout.fieldIndex(named: "start"),
            let endIdx = layout.fieldIndex(named: "end") {

@@ -530,13 +530,13 @@ extension LilaTypeChecker {
                         inferredOrder.append(name)
                     }
                 }
-            case .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+            case .varDecl, .letDestructure, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .returnStmt, .block, .comptimeBlock, .structDecl, .unionDecl,
-                 .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
-                 .genericAliasDecl, .typespecDecl, .closureDecl, .stmtWithWhere,
-                 .expr, .moduleHeader, .moduleDecl, .openDecl, .breakStmt,
-                 .continueStmt, .strictnessDirective, .documented:
+                 .forEachPatternLoop, .returnStmt, .block, .comptimeBlock,
+                 .structDecl, .unionDecl, .matchStmt, .objectDecl, .newtypeDecl,
+                 .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+                 .closureDecl, .stmtWithWhere, .expr, .moduleHeader, .moduleDecl,
+                 .openDecl, .breakStmt, .continueStmt, .strictnessDirective, .documented:
                 break
             }
         }
@@ -998,6 +998,22 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
 
+            case .letDestructure(_, let pattern, let rawType, let val):
+                let resolvedAnnotated = resolveDeclaredType(rawType, ctx: ctx)
+                let expSlot: WhereSlotState = resolvedAnnotated.map { .concrete($0.pointeeType ?? $0) } ?? .unknown
+                let valSlot = try inferWalkExpr(
+                    val,
+                    expected: expSlot,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
+                if let patternType = resolvedAnnotated?.pointeeType ?? valSlot.concreteType {
+                    bindInferencePattern(pattern, expectedType: patternType, into: &localVars, ctx: &ctx)
+                }
+
             case .assignment(let name, let val):
                 try inferWalkAssignment(
                     name: name,
@@ -1085,6 +1101,15 @@ extension LilaTypeChecker {
                     changed: &changed,
                     ctx: &ctx
                 )
+
+            case .forEachPatternLoop(let pattern, let mode, let coll, let body):
+                let cSlot = try inferWalkExpr(coll, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                var bodyLocals = localVars
+                if case .concrete(let collType) = cSlot,
+                   let elemType = forEachElementType(collectionType: collType, mode: mode, ctx: ctx) {
+                    bindInferencePattern(pattern, expectedType: elemType, into: &bodyLocals, ctx: &ctx)
+                }
+                try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
             case .returnStmt(let expr):
                 try inferWalkReturnStmt(
@@ -1237,7 +1262,7 @@ extension LilaTypeChecker {
         for arm in arms {
             var armLocals = localVars
             if let subType = subSlot.concreteType {
-                bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
+                bindInferencePattern(arm.pattern, expectedType: subType, into: &armLocals, ctx: &ctx)
             }
             if let guardExpr = arm.guardExpr {
                 _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -1458,31 +1483,36 @@ extension LilaTypeChecker {
 
     private static func bindInferencePattern(
         _ pattern: LilaPattern,
-        expectedUnion: LilaType,
+        expectedType: LilaType,
         into locals: inout [String: WhereSlotState],
         ctx: inout CheckContext
     ) {
-        guard case .variant(let optTypeName, let variantName, let subs) = pattern else { return }
-        let unionType: LilaType
-        if let tn = optTypeName {
-            unionType = (tn == expectedUnion.descriptionName) ? expectedUnion : .custom(tn)
-        } else {
-            unionType = expectedUnion
-        }
-        guard let info = try? lookupCheckedUnionInfo(for: unionType, ctx: &ctx),
-              let variant = info.def.variants.first(where: { $0.name == variantName }) else {
-            return
-        }
-        for (idx, sub) in subs.enumerated() where idx < variant.fields.count {
-            let fType = variant.fields[idx].type
-            switch sub {
-            case .identifier(let n), .binding(let n), .mutableBinding(let n):
-                locals[n] = .concrete(fType)
-            case .variant:
-                bindInferencePattern(sub, expectedUnion: fType, into: &locals, ctx: &ctx)
-            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
-                break
+        switch pattern {
+        case .identifier(let n), .binding(let n), .mutableBinding(let n):
+            locals[n] = .concrete(expectedType.pointeeType ?? expectedType)
+        case .tuple(let subs):
+            guard case .tuple(let elementTypes) = expectedType.pointeeType ?? expectedType else {
+                return
             }
+            for (idx, sub) in subs.enumerated() where idx < elementTypes.count {
+                bindInferencePattern(sub, expectedType: elementTypes[idx], into: &locals, ctx: &ctx)
+            }
+        case .variant(let optTypeName, let variantName, let subs):
+            let unionType: LilaType
+            if let tn = optTypeName {
+                unionType = (tn == expectedType.descriptionName) ? expectedType : .custom(tn)
+            } else {
+                unionType = expectedType
+            }
+            guard let info = try? lookupCheckedUnionInfo(for: unionType, ctx: &ctx),
+                  let variant = info.def.variants.first(where: { $0.name == variantName }) else {
+                return
+            }
+            for (idx, sub) in subs.enumerated() where idx < variant.fields.count {
+                bindInferencePattern(sub, expectedType: variant.fields[idx].type, into: &locals, ctx: &ctx)
+            }
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
         }
     }
 
@@ -1702,6 +1732,9 @@ extension LilaTypeChecker {
 
         case .arrayLiteral(let elems), .unopenedArrayLiteral(let elems):
             return try inferWalkArrayLiteral(elems: elems, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+        case .tupleLiteral(let elems):
+            return try inferWalkTupleLiteral(elems: elems, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .subscriptAccess(let target, let index):
             return try inferWalkSubscriptAccess(target: target, index: index, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -2321,6 +2354,43 @@ extension LilaTypeChecker {
             }
             return isComparison ? .concrete(.bool) : combined
         }
+    }
+
+    private static func inferWalkTupleLiteral(
+        elems: [LilaExpr],
+        expected: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        var expectedElements: [LilaType]? = nil
+        if case .concrete(.tuple(let types)) = expected, types.count == elems.count {
+            expectedElements = types
+        }
+        var elementSlots: [WhereSlotState] = []
+        elementSlots.reserveCapacity(elems.count)
+        for (idx, elem) in elems.enumerated() {
+            let exp: WhereSlotState = expectedElements.map { .concrete($0[idx]) } ?? .unknown
+            var slot = try inferWalkExpr(
+                elem,
+                expected: exp,
+                localVars: localVars,
+                currentFnName: currentFnName,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+            if !slot.isKnownConcrete {
+                _ = promoteLiteralSlot(&slot)
+            }
+            elementSlots.append(slot)
+        }
+        guard elementSlots.allSatisfy(\.isKnownConcrete) else {
+            return .unknown
+        }
+        return .concrete(.tuple(elementSlots.compactMap(\.concreteType)))
     }
 
     private static func inferWalkArrayLiteral(

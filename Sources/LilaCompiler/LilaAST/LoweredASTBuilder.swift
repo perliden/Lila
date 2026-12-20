@@ -237,11 +237,12 @@ public enum LoweredASTBuilder {
             case .documented(_, let inner):
                 seedDirectDecl(inner)
             case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
-                 .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-                 .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                 .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                 .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+                 .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+                 .returnStmt, .block, .matchStmt, .newtypeDecl, .aliasDecl,
+                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeBlock,
+                 .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -360,6 +361,26 @@ public enum LoweredASTBuilder {
                     let subType = idx < fieldTypes.count ? fieldTypes[idx].type : .void
                     bindPattern(sub, subjectType: subType, borrowed: borrowed)
                 }
+            case .tuple(let subs):
+                var base = subjectType
+                while let pointee = base.pointeeType {
+                    if case .localComposite(let inner) = pointee {
+                        base = inner
+                    } else {
+                        base = pointee
+                    }
+                }
+                if case .localComposite(let inner) = base { base = inner }
+                let elementTypes: [LilaType]
+                if case .tuple(let elems) = base {
+                    elementTypes = elems
+                } else {
+                    elementTypes = []
+                }
+                for (idx, sub) in subs.enumerated() {
+                    let subType = idx < elementTypes.count ? elementTypes[idx] : .void
+                    bindPattern(sub, subjectType: subType, borrowed: borrowed)
+                }
             }
         }
 
@@ -428,6 +449,31 @@ public enum LoweredASTBuilder {
                 }
                 bindVar(name, type: resolvedType)
                 return .letDecl(visibility: vis, name: name, type: resolvedType, value: loweredVal)
+
+            case .letDestructure(let vis, let pattern, let type, let value):
+                let loweredVal = try convertExpr(value)
+                let sourceType: LilaType
+                if let type {
+                    sourceType = type
+                } else {
+                    sourceType = try requireExprType(loweredVal.id, context: "destructuring 'let' value")
+                }
+                let bindingTypes = try LilaTypeChecker.destructurePatternBindingTypes(
+                    pattern: pattern,
+                    sourceType: sourceType,
+                    env: typeEnv,
+                    activeTypeParams: [:]
+                )
+                for (name, bindingType) in bindingTypes {
+                    bindVar(name, type: bindingType)
+                }
+                return .letDestructure(
+                    visibility: vis,
+                    pattern: pattern,
+                    type: sourceType,
+                    value: loweredVal,
+                    bindingTypes: bindingTypes
+                )
 
             case .varDecl(let name, let type, let value):
                 let loweredVal = try convertExpr(value)
@@ -558,8 +604,9 @@ public enum LoweredASTBuilder {
                 return .expr(try convertExpr(expr))
 
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
-                 .subscriptAssignment, .forEachLoop, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
-                 .genericAliasDecl, .typespecDecl, .closureDecl, .stmtWithWhere:
+                 .subscriptAssignment, .forEachLoop, .forEachPatternLoop, .newtypeDecl,
+                 .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+                 .closureDecl, .stmtWithWhere:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered statement '\(stmt)'")
             }
         }
@@ -919,6 +966,9 @@ public enum LoweredASTBuilder {
             case .memberAccess(let target, let member):
                 let loweredTarget = try convertExpr(target)
                 let targetType = try requireExprType(loweredTarget.id, context: "member access '\(member)' target")
+                if let tupleFieldType = try tupleMemberAccessType(targetType: targetType, member: member) {
+                    return allocExpr(.memberAccess(target: loweredTarget, member: member), type: tupleFieldType)
+                }
                 guard let typeName = unwrappedNominalName(of: targetType) else {
                     throw LilaIRLowererError.invalidState(
                         "member access '\(member)' on non-nominal type '\(targetType.descriptionName)'"
@@ -956,6 +1006,14 @@ public enum LoweredASTBuilder {
                     .constructUnion(typeName: typeName, variant: variant, args: loweredArgs),
                     type: .custom(typeName)
                 )
+
+            case .tupleLiteral(let elements):
+                let loweredElements = try elements.map { try convertExpr($0) }
+                let elementTypes = try loweredElements.map {
+                    try requireExprType($0.id, context: "tuple literal element")
+                }
+                let tupleType = LilaType.tuple(elementTypes)
+                return allocExpr(.constructTuple(type: tupleType, elements: loweredElements), type: tupleType)
 
             case .intrinsicCall(let name, let typeArgs, let args):
                 let loweredArgs = try args.map { try convertExpr($0) }
@@ -1062,6 +1120,38 @@ public enum LoweredASTBuilder {
                  .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
             }
+        }
+
+        private func tupleMemberAccessType(targetType: LilaType, member: String) throws -> LilaType? {
+            var base = targetType
+            var sawPointer = false
+            var readOnlyPointer = false
+            var seen = Set<LilaType>()
+            while seen.insert(base).inserted {
+                if case .localComposite(let inner) = base {
+                    base = inner
+                    continue
+                }
+                if case .pointer(let pk, let pointee) = base {
+                    sawPointer = true
+                    if !pk.isMutable || pk == .local(isMutable: false) {
+                        readOnlyPointer = true
+                    }
+                    base = pointee
+                    continue
+                }
+                break
+            }
+            guard case .tuple = base else { return nil }
+            let fieldType = try LilaTypeChecker.tupleElementType(base, member: member)
+            if readOnlyPointer, case .pointer(.local(isMutable: true), let pointee) = fieldType {
+                return .pointer(.local(isMutable: false), pointee)
+            }
+            if sawPointer, case .pointer(let outerPK, _) = targetType, outerPK.isLocal,
+               case .pointer(.multiple(isMutable: true), let pointee) = fieldType {
+                return .pointer(.local(isMutable: false), pointee)
+            }
+            return fieldType
         }
 
         /// Lowers call arguments left-to-right; `map` preserves source evaluation order

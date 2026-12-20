@@ -255,11 +255,11 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @lifetime(self)
     @sideEffects(Pure)
-    public fn splitAt(mid: Int) -> local SlicePair<T> {
+    public fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>) {
         if mid < 0 or mid > self.len {
             __trap("Array splitAt index out of bounds")
         }
-        return SlicePair<T>(
+        return (
             Slice<T>(self.storage, 0, mid),
             Slice<T>(self.storage, mid, self.len - mid)
         )
@@ -267,11 +267,11 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @lifetime(mut self)
     @sideEffects(Contained)
-    public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
+    public mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>) {
         if mid < 0 or mid > self.len {
             __trap("Array splitAtMut index out of bounds")
         }
-        return MutSlicePair<T>(
+        return (
             MutSlice<T>(mut self.storage, 0, mid),
             MutSlice<T>(mut __bufMutDup<T>(mut self.storage), mid, self.len - mid)
         )

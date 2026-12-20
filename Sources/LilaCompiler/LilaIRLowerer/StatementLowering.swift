@@ -45,6 +45,14 @@ extension FunctionLowerer {
         case .letDecl(_, let name, let type, let valueExpr):
             try lowerVarBinding(name: name, type: type, valueExpr: valueExpr, isLet: true)
 
+        case .letDestructure(_, let pattern, let type, let valueExpr, let bindingTypes):
+            try lowerLetDestructure(
+                pattern: pattern,
+                sourceType: type,
+                valueExpr: valueExpr,
+                bindingTypes: bindingTypes
+            )
+
         case .varDecl(let name, let type, let valueExpr):
             try lowerVarBinding(name: name, type: type, valueExpr: valueExpr, isLet: false)
 
@@ -146,6 +154,245 @@ extension FunctionLowerer {
             valueReg: valReg,
             needsDrop: lowerer.module.typeNeedsDrop(resolvedType)
         )
+    }
+
+    private func lowerLetDestructure(
+        pattern: LilaPattern,
+        sourceType: LilaType,
+        valueExpr: LoweredExpr,
+        bindingTypes: [String: LilaType]
+    ) throws {
+        pushTempFrame()
+        let (valueReg, valueIRType) = try lowerExpr(valueExpr)
+        flushCurrentTempFrame(excludingReg: valueReg)
+        if case .pointer(let pk, let pointeeType) = sourceType,
+           pk.isLocal,
+           case .tuple = pointeeType {
+            if pk.isMutable {
+                let (baseRef, targetIR) = try emitRefPointerToInnermostPointee(
+                    ptrReg: valueReg,
+                    ptrIRType: valueIRType
+                )
+                try bindPointerDestructure(
+                    pattern: pattern,
+                    tupleType: pointeeType,
+                    refReg: baseRef,
+                    tupleIRType: targetIR,
+                    bindingTypes: bindingTypes
+                )
+            } else {
+                let payloadReg = allocReg(type: emitDerefType(of: valueIRType))
+                emit(.derefPointer(dst: payloadReg, ptr: valueReg))
+                let payloadIR = emitDerefType(of: valueIRType)
+                var discarded: [(reg: IRReg, type: LilaType)] = []
+                try bindValueDestructure(
+                    pattern: pattern,
+                    tupleType: pointeeType,
+                    valueReg: payloadReg,
+                    tupleIRType: payloadIR,
+                    bindingTypes: bindingTypes,
+                    discarded: &discarded
+                )
+            }
+            return
+        }
+        var discarded: [(reg: IRReg, type: LilaType)] = []
+        try bindValueDestructure(
+            pattern: pattern,
+            tupleType: sourceType,
+            valueReg: valueReg,
+            tupleIRType: valueIRType,
+            bindingTypes: bindingTypes,
+            discarded: &discarded
+        )
+        for item in discarded.reversed() where lowerer.module.typeNeedsDrop(item.type) {
+            emit(.dropValue(src: item.reg))
+        }
+    }
+
+    private func emitDerefType(of pointerIRType: IRType) -> IRType {
+        if case .pointer(_, let pointee) = pointerIRType { return pointee }
+        return .any
+    }
+
+    private func tupleFieldLayout(
+        tupleIRType: IRType,
+        index: Int,
+        context: String
+    ) throws -> (fieldIndex: Int, fieldIRType: IRType, fieldLilaType: LilaType) {
+        guard case .structType(let sid) = tupleIRType else {
+            throw LilaIRLowererError.unsupportedConstruct("tuple destructuring on non-tuple IR type \(context)")
+        }
+        let layout = lowerer.module.structs[sid]
+        guard layout.isTuple else {
+            throw LilaIRLowererError.unsupportedConstruct("tuple destructuring on non-tuple layout \(layout.name)")
+        }
+        guard let fieldIndex = layout.fieldIndex(named: String(index)) else {
+            throw LilaIRLowererError.unsupportedConstruct("missing tuple field .\(index) on '\(layout.name)'")
+        }
+        let field = layout.fields[fieldIndex]
+        return (fieldIndex, field.irType, field.type)
+    }
+
+    private func bindValueDestructure(
+        pattern: LilaPattern,
+        tupleType: LilaType,
+        valueReg: IRReg,
+        tupleIRType: IRType,
+        bindingTypes: [String: LilaType],
+        discarded: inout [(reg: IRReg, type: LilaType)]
+    ) throws {
+        guard case .tuple(let elementTypes) = tupleType else {
+            throw LilaIRLowererError.unsupportedConstruct("let destructuring requires tuple type, found \(tupleType.descriptionName)")
+        }
+        guard let subpatterns = tupleSubpatterns(pattern) else {
+            throw LilaIRLowererError.unsupportedConstruct("let destructuring pattern is not a tuple")
+        }
+        guard subpatterns.count == elementTypes.count else {
+            throw LilaIRLowererError.unsupportedConstruct("tuple pattern arity mismatch")
+        }
+        for (index, subpattern) in subpatterns.enumerated() {
+            let field = try tupleFieldLayout(tupleIRType: tupleIRType, index: index, context: tupleType.descriptionName)
+            let fieldReg = allocReg(type: field.fieldIRType)
+            emit(.getField(dst: fieldReg, target: valueReg, fieldIndex: field.fieldIndex))
+            try bindValuePattern(
+                pattern: subpattern,
+                lilaType: field.fieldLilaType,
+                reg: fieldReg,
+                irType: field.fieldIRType,
+                bindingTypes: bindingTypes,
+                discarded: &discarded
+            )
+        }
+    }
+
+    private func bindValuePattern(
+        pattern: LilaPattern,
+        lilaType: LilaType,
+        reg: IRReg,
+        irType: IRType,
+        bindingTypes: [String: LilaType],
+        discarded: inout [(reg: IRReg, type: LilaType)]
+    ) throws {
+        switch pattern {
+        case .wildcard:
+            discarded.append((reg, lilaType))
+        case .binding(let name), .mutableBinding(let name), .identifier(let name):
+            guard let bindingType = bindingTypes[name] else {
+                throw LilaIRLowererError.unsupportedConstruct("missing binding type for '\(name)' in let destructuring")
+            }
+            let bindingIRType = lowerer.module.lowerType(bindingType)
+            if case .pointer(let pk, _) = bindingType, pk.isLocal, bindingIRType != irType {
+                let ptrReg = allocReg(type: bindingIRType)
+                let (madeReg, madeType) = emitMakeLocalPtrFromValue(reg: reg, irType: irType, kind: pk)
+                if madeType != bindingIRType {
+                    throw LilaIRLowererError.unsupportedConstruct("borrowed tuple element pointer type mismatch for '\(name)'")
+                }
+                emit(.copy(dst: ptrReg, src: madeReg))
+                bindLocalSlot(
+                    name: name,
+                    lilaType: bindingType,
+                    irType: bindingIRType,
+                    valueReg: ptrReg,
+                    needsDrop: false
+                )
+            } else {
+                bindLocalSlot(
+                    name: name,
+                    lilaType: bindingType,
+                    irType: irType,
+                    valueReg: reg,
+                    needsDrop: lowerer.module.typeNeedsDrop(bindingType)
+                )
+            }
+        case .tuple(let subs):
+            guard case .tuple = lilaType else {
+                throw LilaIRLowererError.unsupportedConstruct("nested tuple pattern on non-tuple type \(lilaType.descriptionName)")
+            }
+            try bindValueDestructure(
+                pattern: .tuple(subs),
+                tupleType: lilaType,
+                valueReg: reg,
+                tupleIRType: irType,
+                bindingTypes: bindingTypes,
+                discarded: &discarded
+            )
+        case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+            throw LilaIRLowererError.unsupportedConstruct("refutable pattern in let destructuring")
+        }
+    }
+
+    private func bindPointerDestructure(
+        pattern: LilaPattern,
+        tupleType: LilaType,
+        refReg: IRReg,
+        tupleIRType: IRType,
+        bindingTypes: [String: LilaType]
+    ) throws {
+        guard case .tuple(let elementTypes) = tupleType else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed tuple pattern on non-tuple type")
+        }
+        guard let subpatterns = tupleSubpatterns(pattern) else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed let destructuring pattern is not a tuple")
+        }
+        guard subpatterns.count == elementTypes.count else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed tuple pattern arity mismatch")
+        }
+        for (index, subpattern) in subpatterns.enumerated() {
+            let field = try tupleFieldLayout(tupleIRType: tupleIRType, index: index, context: tupleType.descriptionName)
+            let fieldRef = allocReg(type: .ref(field.fieldIRType))
+            emit(.refField(
+                dst: fieldRef,
+                baseRef: refReg,
+                fieldIndex: field.fieldIndex,
+                autoDerefPointer: false
+            ))
+            switch subpattern {
+            case .tuple:
+                try bindPointerDestructure(
+                    pattern: subpattern,
+                    tupleType: field.fieldLilaType,
+                    refReg: fieldRef,
+                    tupleIRType: field.fieldIRType,
+                    bindingTypes: bindingTypes
+                )
+            case .wildcard:
+                break
+            case .binding(let name), .mutableBinding(let name), .identifier(let name):
+                guard let bindingType = bindingTypes[name] else {
+                    throw LilaIRLowererError.unsupportedConstruct("missing binding type for '\(name)' in borrowed let destructuring")
+                }
+                if case .pointer(let pk, _) = bindingType, pk.isLocal {
+                    let ptrIRType = lowerer.module.lowerType(bindingType)
+                    let ptrReg = allocReg(type: ptrIRType)
+                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: pk, ref: fieldRef))
+                    bindLocalSlot(
+                        name: name,
+                        lilaType: bindingType,
+                        irType: ptrIRType,
+                        valueReg: ptrReg,
+                        needsDrop: false
+                    )
+                } else {
+                    let valueReg = allocReg(type: field.fieldIRType)
+                    emit(.loadRef(dst: valueReg, ref: fieldRef))
+                    bindLocalSlot(
+                        name: name,
+                        lilaType: bindingType,
+                        irType: field.fieldIRType,
+                        valueReg: valueReg,
+                        needsDrop: lowerer.module.typeNeedsDrop(bindingType)
+                    )
+                }
+            case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+                throw LilaIRLowererError.unsupportedConstruct("refutable pattern in borrowed let destructuring")
+            }
+        }
+    }
+
+    private func tupleSubpatterns(_ pattern: LilaPattern) -> [LilaPattern]? {
+        if case .tuple(let subs) = pattern { return subs }
+        return nil
     }
 
     private func lowerAssignment(name: String, valueExpr: LoweredExpr) throws {
@@ -340,18 +587,24 @@ extension FunctionLowerer {
             ? newBlock(label: "match_trap")
             : newBlock(label: "match_arm\(armIdx + 1)_test")
 
-        var bindings: [PatternBinding] = []
         try emitPatternCheck(
             pattern: arm.pattern,
             valueReg: subject.reg,
             valueIRType: subject.irType,
             valueLilaType: subject.lilaType,
             onMatch: armMatchBlock,
-            onFail: failBlock,
-            bindings: &bindings
+            onFail: failBlock
         )
 
         switchToBlock(armMatchBlock)
+        var bindings: [PatternBinding] = []
+        try collectPatternBindings(
+            pattern: arm.pattern,
+            valueReg: subject.reg,
+            valueIRType: subject.irType,
+            valueLilaType: subject.lilaType,
+            bindings: &bindings
+        )
         try enterMatchArmAndBind(
             labelPrefix: "match_arm\(armIdx)",
             pattern: arm.pattern,
@@ -542,17 +795,10 @@ extension FunctionLowerer {
         valueIRType: IRType,
         valueLilaType: LilaType,
         onMatch: IRBlockID,
-        onFail: IRBlockID,
-        bindings: inout [PatternBinding]
+        onFail: IRBlockID
     ) throws {
         switch pattern {
-        case .wildcard:
-            terminate(.jump(onMatch))
-
-        case .binding(let name), .mutableBinding(let name), .identifier(let name):
-            let bReg = allocReg(name: name, type: valueIRType)
-            emit(.copy(dst: bReg, src: valueReg))
-            bindings.append(PatternBinding(name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
+        case .wildcard, .binding, .mutableBinding, .identifier:
             terminate(.jump(onMatch))
 
         case .intLiteral(let v):
@@ -565,41 +811,74 @@ extension FunctionLowerer {
         case .stringLiteral(let s):
             emitBranchEqualConst(valueReg: valueReg, const: .string(s), type: .string, onMatch: onMatch, onFail: onFail)
 
+        case .tuple(let subpatterns):
+            guard case .structType(let sid) = valueIRType else {
+                terminate(.jump(onFail))
+                return
+            }
+            let layout = lowerer.module.structs[sid]
+            guard layout.isTuple, subpatterns.count == layout.fields.count else {
+                terminate(.jump(onFail))
+                return
+            }
+            _ = valueLilaType
+            for (index, subpattern) in subpatterns.enumerated() {
+                let field = layout.fields[index]
+                let fieldReg = allocReg(type: field.irType)
+                emit(.getField(dst: fieldReg, target: valueReg, fieldIndex: index))
+                let nextBlock = newBlock(label: "pat_tuple_\(sid)_\(index)")
+                try emitPatternCheck(
+                    pattern: subpattern,
+                    valueReg: fieldReg,
+                    valueIRType: field.irType,
+                    valueLilaType: field.type,
+                    onMatch: nextBlock,
+                    onFail: onFail
+                )
+                switchToBlock(nextBlock)
+            }
+            terminate(.jump(onMatch))
+
         case .variant(let expectedTypeName, let variantName, let subpatterns):
-            try emitUnionVariantPatternCheck(
+            try emitUnionVariantPatternTest(
                 expectedTypeName: expectedTypeName,
                 variantName: variantName,
                 subpatterns: subpatterns,
                 valueReg: valueReg,
                 valueIRType: valueIRType,
                 onMatch: onMatch,
-                onFail: onFail,
-                bindings: &bindings
+                onFail: onFail
             )
         }
     }
 
-    private func resolvePatternUnionID(expectedTypeName: String?, valueIRType: IRType) throws -> IRTypeID {
-        if let expectedTypeName, let found = lowerer.module.unionIDByName[expectedTypeName] {
-            return found
-        }
+    private func resolvePatternUnionID(
+        expectedTypeName: String?,
+        valueIRType: IRType
+    ) throws -> IRTypeID {
         if case .unionType(let id) = valueIRType {
             return id
+        }
+        if let name = expectedTypeName {
+            if let id = lowerer.module.unionIDByName[name] {
+                return id
+            }
+            let mangled = LilaTypeChecker.mangleType(.custom(name))
+            if let id = lowerer.module.unionIDByName[mangled] {
+                return id
+            }
         }
         throw LilaIRLowererError.unsupportedConstruct("unknown union type in pattern")
     }
 
-    /// Emits the tag test and recursive field checks for a union variant pattern.
-    /// Kept out of `emitPatternCheck` so the recursive pattern-check frame stays small.
-    private func emitUnionVariantPatternCheck(
+    private func emitUnionVariantPatternTest(
         expectedTypeName: String?,
         variantName: String,
         subpatterns: [LilaPattern],
         valueReg: IRReg,
         valueIRType: IRType,
         onMatch: IRBlockID,
-        onFail: IRBlockID,
-        bindings: inout [PatternBinding]
+        onFail: IRBlockID
     ) throws {
         let uid = try resolvePatternUnionID(expectedTypeName: expectedTypeName, valueIRType: valueIRType)
         let uLayout = lowerer.module.unions[uid]
@@ -628,12 +907,72 @@ extension FunctionLowerer {
                 valueIRType: fLayout.irType,
                 valueLilaType: fLayout.type,
                 onMatch: nextSubBlock,
-                onFail: onFail,
-                bindings: &bindings
+                onFail: onFail
             )
             switchToBlock(nextSubBlock)
         }
         terminate(.jump(onMatch))
+    }
+
+    private func collectPatternBindings(
+        pattern: LilaPattern,
+        valueReg: IRReg,
+        valueIRType: IRType,
+        valueLilaType: LilaType,
+        bindings: inout [PatternBinding]
+    ) throws {
+        switch pattern {
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        case .binding(let name), .mutableBinding(let name), .identifier(let name):
+            let bReg = allocReg(name: name, type: valueIRType)
+            emit(.copy(dst: bReg, src: valueReg))
+            bindings.append(PatternBinding(name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
+        case .tuple(let subpatterns):
+            guard case .structType(let sid) = valueIRType else {
+                throw LilaIRLowererError.unsupportedConstruct("tuple pattern on non-tuple IR type \(valueIRType.displayName)")
+            }
+            let layout = lowerer.module.structs[sid]
+            guard layout.isTuple, subpatterns.count == layout.fields.count else {
+                throw LilaIRLowererError.unsupportedConstruct("tuple pattern arity mismatch for '\(layout.name)'")
+            }
+            for (index, subpattern) in subpatterns.enumerated() {
+                let field = layout.fields[index]
+                let fieldReg = allocReg(type: field.irType)
+                emit(.getField(dst: fieldReg, target: valueReg, fieldIndex: index))
+                try collectPatternBindings(
+                    pattern: subpattern,
+                    valueReg: fieldReg,
+                    valueIRType: field.irType,
+                    valueLilaType: field.type,
+                    bindings: &bindings
+                )
+            }
+        case .variant(let expectedTypeName, let variantName, let subpatterns):
+            let uid = try resolvePatternUnionID(expectedTypeName: expectedTypeName, valueIRType: valueIRType)
+            let uLayout = lowerer.module.unions[uid]
+            guard let vIdx = uLayout.variantIndex(named: variantName) else {
+                throw LilaIRLowererError.unsupportedConstruct("unknown variant '\(variantName)' in union '\(uLayout.name)'")
+            }
+            let vFields = uLayout.variants[vIdx].fields
+            guard subpatterns.count == vFields.count else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "pattern for variant '\(variantName)' has \(subpatterns.count) fields, expected \(vFields.count)"
+                )
+            }
+            for (fIdx, subpattern) in subpatterns.enumerated() {
+                let field = vFields[fIdx]
+                let fieldReg = allocReg(type: field.irType)
+                emit(.getUnionField(dst: fieldReg, target: valueReg, fieldIndex: fIdx))
+                try collectPatternBindings(
+                    pattern: subpattern,
+                    valueReg: fieldReg,
+                    valueIRType: field.irType,
+                    valueLilaType: field.type,
+                    bindings: &bindings
+                )
+            }
+        }
     }
 
     private static func exactIntPatternConst(_ v: Int64, for irType: IRType) throws -> IRConst {
@@ -888,6 +1227,24 @@ extension FunctionLowerer {
                 let fLayout = vFields[idx]
                 let fReg = allocReg(type: fLayout.irType)
                 emit(.getUnionField(dst: fReg, target: valueReg, fieldIndex: idx))
+                try emitUnusedRvaluePatternDrops(
+                    pattern: subpatterns[idx],
+                    valueReg: fReg,
+                    valueIRType: fLayout.irType
+                )
+            }
+        case .tuple(let subpatterns):
+            guard case .structType(let sid) = valueIRType else {
+                throw LilaIRLowererError.unsupportedConstruct("tuple pattern drops on non-tuple IR type")
+            }
+            let layout = lowerer.module.structs[sid]
+            guard layout.isTuple, subpatterns.count == layout.fields.count else {
+                throw LilaIRLowererError.unsupportedConstruct("tuple pattern arity mismatch in drop emission")
+            }
+            for idx in stride(from: subpatterns.count - 1, through: 0, by: -1) {
+                let fLayout = layout.fields[idx]
+                let fReg = allocReg(type: fLayout.irType)
+                emit(.getField(dst: fReg, target: valueReg, fieldIndex: idx))
                 try emitUnusedRvaluePatternDrops(
                     pattern: subpatterns[idx],
                     valueReg: fReg,

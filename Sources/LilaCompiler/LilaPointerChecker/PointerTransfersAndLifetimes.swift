@@ -602,6 +602,8 @@ extension LilaTypeChecker {
             return containsMutOrMultiplePtr(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
         case .buffer(let elem):
             return containsMutOrMultiplePtr(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+        case .tuple(let elements):
+            return elements.contains { containsMutOrMultiplePtr($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
         case .custom(let name):
             if activeTypeParams[name] != nil { return false }
             guard visited.insert(type).inserted else { return false }
@@ -669,7 +671,7 @@ extension LilaTypeChecker {
             return false
         case .selfRef, .unary, .binary, .call, .genericCall, .methodCall, .callValue,
              .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -1059,7 +1061,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
@@ -1107,7 +1109,7 @@ extension LilaTypeChecker {
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
              .call, .genericCall, .methodCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
-             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .allocPointer,
              .convertPointer, .invocation, .createInvocation, .tryExpr,
