@@ -187,19 +187,30 @@ extension LilaTypeChecker {
             env: ctx.program.env,
             activeTypeParams: ctx.callable.activeTypeParams,
             localTypeParams: ctx.callable.localTypeParams
-        ) && typeHasDeinit(capType, ctx: ctx) {
+        ) {
             throw LilaCompileError.closureError(
-                "closures in v1 cannot capture value '\(pathDesc)' of a type with 'deinit'"
+                "closures in v1 cannot capture value '\(pathDesc)' of type '\(capType.descriptionName)' (does not satisfy 'NoDeinit')"
             )
         }
         if let origin = isolation {
             throw DiagnosticBuilder.closureCannotCaptureIsolated(varName: pathDesc, origin: origin)
         }
+        let isCapCopyable = satisfiesCopyable(
+            capType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
         if case .pointer(let pKind, _) = capType {
             if pKind.isLocal {
                 if pKind.isMutable {
                     throw LilaCompileError.closureError(
                         "closures in v1 cannot capture 'mut' borrow ('\(pathDesc)')"
+                    )
+                }
+                if !isCapCopyable {
+                    throw LilaCompileError.closureError(
+                        "local closures in v1 require 'Copyable & NoDeinit' captures; cannot capture non-copyable '\(pathDesc)' of type '\(capType.descriptionName)'"
                     )
                 }
                 if !isLocalArg {
@@ -210,6 +221,11 @@ extension LilaTypeChecker {
             }
             if case .multiple(let isMut) = pKind {
                 if isMut {
+                    if !isCapCopyable {
+                        throw LilaCompileError.closureError(
+                            "local closures in v1 require 'Copyable & NoDeinit' captures; cannot capture non-copyable '\(pathDesc)' of type '\(capType.descriptionName)'"
+                        )
+                    }
                     if !isLocalArg {
                         throw LilaCompileError.pointerError(
                             "closure capturing '\(pathDesc)' ('\(capType.descriptionName)') is strictly local and cannot escape"
@@ -225,6 +241,11 @@ extension LilaTypeChecker {
             }
         }
         if containsLinkPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+            if !isCapCopyable {
+                throw LilaCompileError.closureError(
+                    "local closures in v1 require 'Copyable & NoDeinit' captures; cannot capture non-copyable '\(pathDesc)' of type '\(capType.descriptionName)'"
+                )
+            }
             if !isLocalArg {
                 throw LilaCompileError.pointerError(
                     "closure capturing '\(pathDesc)' ('\(capType.descriptionName)') is strictly local and cannot escape"
@@ -232,10 +253,15 @@ extension LilaTypeChecker {
             }
             return (capturesLocalPtr: true, capturesSinglePtr: false)
         }
-        if containsLocalType(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-            if containsLocalMutPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if !satisfiesEscapable(
+            capType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) {
+            if !isCapCopyable {
                 throw LilaCompileError.closureError(
-                    "closures in v1 cannot capture mutable local view '\(pathDesc)'"
+                    "local closures in v1 require 'Copyable & NoDeinit' captures; cannot capture non-copyable '\(pathDesc)' of type '\(capType.descriptionName)'"
                 )
             }
             if !isLocalArg {
@@ -374,6 +400,16 @@ extension LilaTypeChecker {
                 "closures in v1 cannot capture '\(syncHit)' ('\(varName)')"
             )
         }
+        if !satisfiesNoDeinit(
+            binding.type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot capture value '\(varName)' of type '\(binding.type.descriptionName)' (does not satisfy 'NoDeinit')"
+            )
+        }
         if isOptionalSinglePtr(binding.type) != nil {
             let (optTakeExpr, optType) = try checkOptionalTake(targetExpr: .variable(varName), expectedType: nil, ctx: &ctx)
             ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
@@ -388,11 +424,6 @@ extension LilaTypeChecker {
             state.capturedBindings.append((name: varName, type: optType))
             state.capturedVarNames.insert(varName)
         } else {
-            if typeHasDeinit(binding.type, ctx: ctx) {
-                throw LilaCompileError.closureError(
-                    "closures in v1 cannot capture value '\(varName)' of a type with 'deinit'"
-                )
-            }
             guard case .pointer(let ptrKind, _) = binding.type else {
                 throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place, found '\(binding.type.descriptionName)'"
                 )
@@ -822,6 +853,12 @@ extension LilaTypeChecker {
                     state: &captureState
                 )
             }
+        }
+
+        if captureState.capturesLocalPtr && captureState.capturesSinglePtr {
+            throw LilaCompileError.closureError(
+                "local closures ('view (...) -> R') require 'Copyable & NoDeinit' captures and cannot combine a local/link capture with 'take'"
+            )
         }
 
         // Synthesize lowered closure function name

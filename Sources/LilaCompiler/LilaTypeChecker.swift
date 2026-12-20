@@ -54,6 +54,7 @@ public enum LilaTypeChecker {
         struct Key: Hashable {
             let type: LilaType
             let bound: LilaTypespecExpr?
+            let isLocalRoot: Bool
         }
 
         private var entries: [Key: TypeCapabilities] = [:]

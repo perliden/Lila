@@ -138,10 +138,10 @@ final class LilaPointerModelV2Tests: XCTestCase {
         }
     }
 
-    // MARK: - 2. NoDeinit, Frozen, single const ptr Inside multiple const ptr, & Reflection
+    // MARK: - 2. NoDeinit, Frozen, multiple const ptr Family DAG, & Reflection
 
     func testNoDeinitFrozenSingleInsideMultipleAndReflection() async throws {
-        // Parametric Frozen => NoDeinit, reflection predicates, ReflectPointerAccess enum, and Family DAG
+        // Parametric Frozen => Escapable & Copyable & NoDeinit, reflection predicates, ReflectPointerAccess enum, and Family DAG
         let source = """
         struct InnerRes {
             id: Int
@@ -151,8 +151,8 @@ final class LilaPointerModelV2Tests: XCTestCase {
         struct Dad { age: Int }
         struct Mum { name: String }
         struct Family {
-            dad: single const ptr Dad
-            mum: single const ptr Mum
+            dad: multiple const ptr Dad
+            mum: multiple const ptr Mum
         }
 
         @sideEffects(Contained)
@@ -201,8 +201,12 @@ final class LilaPointerModelV2Tests: XCTestCase {
 
                 assert(reflect.isFrozen(Int) == true, "Int isFrozen")
                 assert(reflect.isFrozen(Dad) == true, "Dad isFrozen")
-                assert(reflect.isFrozen(Family) == true, "Family (with single const ptr) isFrozen")
-                assert(reflect.isFrozen(single const ptr Dad) == true, "single const ptr Dad isFrozen")
+                assert(reflect.isFrozen(Family) == true, "Family (with multiple const ptr) isFrozen")
+                assert(reflect.isFrozen(multiple const ptr Dad) == true, "multiple const ptr Dad isFrozen")
+                assert(reflect.isFrozen(single const ptr Dad) == false, "single const ptr Dad is not Frozen")
+                assert(reflect.isCopyable(single const ptr Dad) == false, "single const ptr Dad is not Copyable")
+                assert(reflect.isEscapable(single const ptr Dad) == true, "single const ptr Dad is Escapable")
+                assert(reflect.isNoDeinit(single const ptr Dad) == true, "single const ptr Dad is NoDeinit")
                 assert(reflect.isFrozen(single mut ptr Dad) == false, "single mut ptr Dad isFrozen")
                 assert(reflect.isFrozen(sync mut ptr MonitorCounter) == false, "sync isFrozen")
                 assert(reflect.isFrozen(InnerRes) == false, "InnerRes isFrozen")
@@ -216,9 +220,9 @@ final class LilaPointerModelV2Tests: XCTestCase {
 
             var bert: single mut ptr Dad := Dad(age: 40)
             var anna: single mut ptr Mum := Mum(name: "Anna")
-            let frozenBert: single const ptr Dad := take bert
-            let frozenAnna: single const ptr Mum := take anna
-            let family: single const ptr Family := Family(dad: take frozenBert, mum: take frozenAnna)
+            let frozenBert: multiple const ptr Dad := take bert
+            let frozenAnna: multiple const ptr Mum := take anna
+            let family: single const ptr Family := Family(dad: frozenBert, mum: frozenAnna)
             let shared: multiple const ptr Family := shareFrozen(take family)
             let aliasShared := shared
             println(shared.dad.age)
@@ -251,7 +255,7 @@ final class LilaPointerModelV2Tests: XCTestCase {
         fn main() {}
         """, containing: "NoDeinit")
 
-        // multiple const ptr requires Frozen; taking single const ptr field out of multiple const ptr Family rejected
+        // multiple const ptr requires Frozen; single const ptr is not Frozen
         await assertCompileError("""
         struct Box { x: Int }
         struct BadWrap { p: single mut ptr Box }
@@ -263,12 +267,10 @@ final class LilaPointerModelV2Tests: XCTestCase {
         await assertCompileError("""
         struct Dad { age: Int }
         struct Family { dad: single const ptr Dad }
-        fn eatDad(take d: single const ptr Dad) {}
         fn main() {
             let f: multiple const ptr Family := Family(dad: Dad(age: 40))
-            eatDad(take f.dad)
         }
-        """)
+        """, containing: "single const ptr")
     }
 
     // MARK: - 3. Synchronized Objects, sync mut ptr Containers, Gating & By-Value Passing

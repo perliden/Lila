@@ -145,6 +145,11 @@ extension LilaTypeChecker {
                 if arg == .void || ctx.program.env.eraseToRuntimeType(arg) == .void {
                     throw LilaCompileError.typeMismatch(expected: "non-Void type", actual: "Void")
                 }
+                if !tp.allowsLocal && containsLocalType(arg, ctx: ctx) {
+                    throw LilaCompileError.pointerError(
+                        "local type '\(arg.descriptionName)' cannot be passed to escapable-only type parameter '\(tp.name)' of '\(ref.name)'"
+                    )
+                }
                 if let constraint = tp.constraint {
                     let subConstraint = substituteTypespecExprRaw(constraint, map: specMap, selfType: type)
                     if !typeSatisfies(arg, subConstraint, ctx: ctx) {

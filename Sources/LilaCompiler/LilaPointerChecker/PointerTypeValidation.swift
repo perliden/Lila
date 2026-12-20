@@ -1039,15 +1039,13 @@ extension LilaTypeChecker {
     }
 
     static func validateLocalTypeParamConstraints(_ typeParams: [LilaTypeParam], env: LilaTypeEnv) throws {
+        let escapableExpr = LilaTypespecExpr.named(name: "Escapable", typeArgs: [])
         for tp in typeParams where tp.allowsLocal {
             guard let constraint = tp.constraint else { continue }
-            let forbiddenNames = ["NoDeinit", "Frozen", "Number"]
-            for name in forbiddenNames {
-                if constraintImplies(constraint, .named(name: name, typeArgs: []), env: env) {
-                    throw LilaCompileError.pointerError(
-                        "'<local? \(tp.name): \(constraint.descriptionName)>' cannot require '\(name)' because local instantiations do not satisfy '\(name)'; use '<\(tp.name): \(constraint.descriptionName)>' instead"
-                    )
-                }
+            if constraintImplies(constraint, escapableExpr, env: env) {
+                throw LilaCompileError.pointerError(
+                    "'<local? \(tp.name): \(constraint.descriptionName)>' cannot require '\(constraint.descriptionName)' because it implies 'Escapable'; remove 'local?' and use '<\(tp.name): \(constraint.descriptionName)>' instead"
+                )
             }
         }
     }
@@ -1283,6 +1281,16 @@ extension LilaTypeChecker {
         if containsIsolatedObject(pointee, env: ctx.program.env) {
             throw LilaCompileError.isolationError(
                 "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot contain nested 'isolated object'"
+            )
+        }
+        if !satisfiesEscapable(
+            pointee,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) {
+            throw LilaCompileError.pointerError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') requires '\(pointee.descriptionName): Escapable'"
             )
         }
         if !satisfiesNoDeinit(
@@ -1663,11 +1671,13 @@ extension LilaTypeChecker {
                 return .descend([elem])
             case .pointer(let kind, let inner):
                 switch kind {
-                case .single(isMutable: false), .multiple(isMutable: false):
+                case .multiple(isMutable: false):
                     if case .function = inner {
                         return .stop("closure pointers do not satisfy 'Frozen'")
                     }
                     return .descend([inner])
+                case .single(isMutable: false):
+                    return .stop("contains non-copyable 'single const ptr' field of type '\(current.descriptionName)'")
                 case .single(isMutable: true):
                     return .stop("contains mutable 'single mut ptr' field of type '\(current.descriptionName)'")
                 case .sync:
@@ -1683,14 +1693,19 @@ extension LilaTypeChecker {
                     }
                     return .stop("type parameter '\(name)' must conform to 'Frozen'")
                 }
-                if case .generic(let baseName, _) = current,
+                if case .generic(let baseName, let args) = current,
                    baseName == LilaStdlibNames.array
                     || baseName == LilaStdlibNames.fixedArray
                     || baseName == "Optional"
                     || baseName == "Result"
                     || baseName == LilaStdlibNames.range
                     || baseName == LilaStdlibNames.closedRange {
-                    return .descend(nonConstantGenericArgs(of: current))
+                    let elemArgs = args.enumerated().compactMap { idx, arg -> LilaType? in
+                        if case .constant = arg { return nil }
+                        if baseName == "Result", idx == 0, arg == .void { return nil }
+                        return arg
+                    }
+                    return .descend(elemArgs)
                 }
                 switch info {
                 case .activeTypeParam, .none:
@@ -1810,16 +1825,25 @@ extension LilaTypeChecker {
         isIsolatedObject: Bool = false,
         ctx: CheckContext
     ) throws {
-        if let offending = containsDisallowedIsolatedFieldPtr(type, allowLink: isIsolatedObject, ctx: ctx) {
+        if let offending = containsDisallowedIsolatedFieldPtr(type, checkLink: false, skipIsolatedObjects: false, ctx: ctx) {
             throw LilaCompileError.isolationError(
                 "Field '\(objectName).\(fieldName)' cannot be 'isolated' because it reaches '\(offending)'."
+            )
+        }
+        // An isolated object's internal `link` graph is sealed and permitted in isolated fields;
+        // unsealed `link` pointers remain forbidden outside `isolated object`.
+        if !isIsolatedObject,
+           let linkHit = containsDisallowedIsolatedFieldPtr(type, checkLink: true, skipIsolatedObjects: true, ctx: ctx) {
+            throw LilaCompileError.isolationError(
+                "Field '\(objectName).\(fieldName)' cannot be 'isolated' because it reaches '\(linkHit)'."
             )
         }
     }
 
     private static func containsDisallowedIsolatedFieldPtr(
         _ type: LilaType,
-        allowLink: Bool = false,
+        checkLink: Bool,
+        skipIsolatedObjects: Bool,
         ctx: CheckContext
     ) -> String? {
         let childPolicy = CompositeChildPolicy.full
@@ -1827,7 +1851,10 @@ extension LilaTypeChecker {
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
-                if kind.isSync || (kind == .multiple(isMutable: true) && !allowLink) {
+                if !checkLink && kind.isSync {
+                    return .stop(current.descriptionName)
+                }
+                if checkLink && kind == .multiple(isMutable: true) {
                     return .stop(current.descriptionName)
                 }
                 if case .local = kind {
@@ -1838,7 +1865,9 @@ extension LilaTypeChecker {
                 return .descend(elements)
             case .custom, .generic:
                 let children = nominalLookupChildTypes(current, info: info) { flags in
-                    !(flags.kind == .object && flags.isSynchronized)
+                    let isSyncObj = flags.kind == .object && flags.isSynchronized
+                    let isSkippedIso = skipIsolatedObjects && flags.kind == .object && flags.isIsolated
+                    return !isSyncObj && !isSkippedIso
                 }
                 return .descend(children)
             case .int8, .int16, .int32, .int64,

@@ -1600,6 +1600,11 @@ extension LilaTypeChecker {
                         underlying: nt.immediateUnderlying
                     )
                 }
+                if let linkHit = containsLinkPtr(nt.immediateUnderlying, env: ctx.program.env) {
+                    throw LilaCompileError.pointerError(
+                        "newtype '\(ntName)' cannot wrap link-bearing type '\(nt.immediateUnderlying.descriptionName)' (contains '\(linkHit)')"
+                    )
+                }
                 try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
             }
         }

@@ -212,6 +212,14 @@ public struct ReflectMetadataTable: Equatable, Sendable {
         LilaTypeChecker.eraseToRuntimeType(type) { newtypes[$0]?.baseRuntimeType }
     }
 
+    public func satisfiesEscapable(_ type: LilaType) -> Bool {
+        LilaTypeChecker.satisfiesEscapable(type, source: .reflect(self))
+    }
+
+    public func satisfiesCopyable(_ type: LilaType) -> Bool {
+        LilaTypeChecker.satisfiesCopyable(type, source: .reflect(self))
+    }
+
     public func containsLocalType(_ type: LilaType) -> Bool {
         LilaTypeChecker.containsLocalType(type, source: .reflect(self))
     }

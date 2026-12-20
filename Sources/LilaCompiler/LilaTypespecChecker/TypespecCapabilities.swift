@@ -1,7 +1,7 @@
 // TypespecCapabilities.swift
 //
-// Type mangling, built-in operator signatures, semantic typespecs (`NoDeinit`,
-// `Frozen`), compositional implication, satisfaction checks, and capability extraction.
+// Type mangling, built-in operator signatures, semantic capability typespecs (`Escapable`,
+// `Copyable`, `NoDeinit`, `Frozen`), compositional implication, satisfaction checks, and capability extraction.
 
 import Foundation
 
@@ -15,6 +15,8 @@ extension LilaTypeChecker {
         var isNumeric = false
         var isString = false
         var isBool = false
+        var isEscapable = false
+        var isCopyable = false
         var isNoDeinit = false
         var isFrozen = false
         var methods: [String: [LilaObjectMethod]] = [:]
@@ -223,7 +225,7 @@ extension LilaTypeChecker {
         }
     }
 
-    // MARK: - Built-In Semantic Typespecs (`NoDeinit` & `Frozen`)
+    // MARK: - Built-In Semantic Typespecs (`Escapable`, `Copyable`, `NoDeinit`, `Frozen`)
 
     private static let elementwiseContainerGenericNames: Set<String> = [
         LilaStdlibNames.array,
@@ -235,13 +237,18 @@ extension LilaTypeChecker {
     ]
 
     /// Non-constant element arguments of a generic container whose elements are checked
-    /// individually for `NoDeinit`/`Frozen`, or `nil` if `type` is not such a container.
+    /// individually for capability typespecs, or `nil` if `type` is not such a container.
+    /// `Void` in `Result<Void, E>` acts as `Escapable & Copyable & NoDeinit & Frozen`.
     private static func elementwiseContainerArgs(of type: LilaType) -> [LilaType]? {
         guard case .generic(let baseName, let args) = type,
               elementwiseContainerGenericNames.contains(baseName) else {
             return nil
         }
-        return args.filter { if case .constant = $0 { return false }; return true }
+        return args.enumerated().compactMap { idx, arg in
+            if case .constant = arg { return nil }
+            if baseName == "Result", idx == 0, arg == .void { return nil }
+            return arg
+        }
     }
 
     private static func nonConstantGenericArgs(of type: LilaType) -> [LilaType] {
@@ -256,10 +263,42 @@ extension LilaTypeChecker {
         source: NominalLookupSource,
         localTypeParams: Set<String>
     ) -> Bool {
-        guard case .custom(let name) = current, !localTypeParams.contains(name) else { return false }
-        guard let paramBound = activeTypeParams[name] ?? nil,
-              case .env(let env) = source else { return false }
-        return constraintImplies(paramBound, .named(name: capabilityName, typeArgs: []), env: env)
+        guard case .custom(let name) = current,
+              let paramBoundOpt = activeTypeParams[name] else {
+            return false
+        }
+        let isLocalParam = localTypeParams.contains(name)
+        if capabilityName == "Escapable" {
+            if !isLocalParam { return true }
+            guard let paramBound = paramBoundOpt, case .env(let env) = source else { return false }
+            return constraintImplies(paramBound, .named(name: "Escapable", typeArgs: []), env: env)
+        }
+        if capabilityName == "Frozen" && isLocalParam {
+            return false
+        }
+        guard let paramBound = paramBoundOpt, case .env(let env) = source else { return false }
+        let effectiveBound: LilaTypespecExpr = isLocalParam
+            ? paramBound
+            : .intersection(paramBound, .named(name: "Escapable", typeArgs: []))
+        return constraintImplies(effectiveBound, .named(name: capabilityName, typeArgs: []), env: env)
+    }
+
+    static func satisfiesEscapable(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
+    ) -> Bool {
+        !containsLocalType(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
+    }
+
+    static func satisfiesEscapable(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
+    ) -> Bool {
+        !containsLocalType(type, source: source, activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
     }
 
     static func satisfiesNoDeinit(
@@ -286,33 +325,31 @@ extension LilaTypeChecker {
                  .float32, .float64, .string, .bool, .void,
                  .constant, .reflectDescriptor, .channelHandle:
                 return .skip
-            case .invocation, .threadHandle, .inferred, .associated, .selfType, .localComposite:
+            case .invocation, .threadHandle, .inferred, .associated, .selfType:
                 return .stop(false)
+            case .localComposite(let inner):
+                return .descend([inner])
             case .tuple(let elements):
-                // A tuple is non-local iff every element is non-local; descending checks each
-                // element's NoDeinit/Frozen capability (and rejects any local element).
                 return .descend(elements)
-            case .function, .buffer:
-                // Plain/owned/local closure function types satisfy NoDeinit regardless of
-                // signature; noBoundary intentionally enumerates only buffer elements here.
+            case .function:
+                // Plain copyable closures/functions satisfy NoDeinit in v1.
+                return .skip
+            case .buffer:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             case .pointer(let kind, let inner):
                 switch kind {
-                case .sync:
+                case .sync, .local:
                     return .skip
                 case .single:
                     return .descend([inner])
                 case .multiple(isMutable: false), .multiple(isMutable: true):
                     if case .function = inner { return .stop(false) }
-                    return .descend([inner])
-                case .local:
-                    return .stop(false)
+                    return .skip
                 }
             case .custom, .generic:
                 if let containerArgs = elementwiseContainerArgs(of: current) {
                     return .descend(containerArgs)
                 }
-                let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
                 case .activeTypeParam:
                     let satisfied = activeTypeParamSatisfiesCapability(
@@ -328,12 +365,86 @@ extension LilaTypeChecker {
                 case .newtype(let immediateUnderlying, _):
                     return .descend([immediateUnderlying])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isLocal { return .stop(false) }
                     if flags.kind == .object && flags.isSynchronized { return .skip }
                     if flags.hasDeinit { return .stop(false) }
-                    return .descend(fieldTypes + nonConstArgs)
+                    // Descend stored fields only (not type args) so non-owning views like
+                    // Slice<WorkItem>/MutSlice<WorkItem>/SliceIter<WorkItem> never recurse into T.
+                    return .descend(fieldTypes)
                 case .none:
+                    let nonConstArgs = nonConstantGenericArgs(of: current)
                     return nonConstArgs.isEmpty ? .skip : .descend(nonConstArgs)
+                }
+            }
+        } ?? true
+    }
+
+    static func satisfiesCopyable(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
+    ) -> Bool {
+        satisfiesCopyable(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
+    }
+
+    static func satisfiesCopyable(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
+    ) -> Bool {
+        let childPolicy = CompositeChildPolicy.noBoundary
+        var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .constant, .reflectDescriptor:
+                return .skip
+            case .invocation, .threadHandle, .channelHandle, .inferred, .associated, .selfType:
+                return .stop(false)
+            case .localComposite(let inner):
+                return .descend([inner])
+            case .tuple(let elements):
+                return .descend(elements)
+            case .function:
+                return .skip
+            case .buffer:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
+            case .pointer(let kind, _):
+                switch kind {
+                case .single, .local(isMutable: true):
+                    return .stop(false)
+                case .local(isMutable: false), .multiple, .sync:
+                    return .skip
+                }
+            case .custom, .generic:
+                if let containerArgs = elementwiseContainerArgs(of: current) {
+                    return .descend(containerArgs)
+                }
+                switch info {
+                case .activeTypeParam:
+                    let satisfied = activeTypeParamSatisfiesCapability(
+                        current,
+                        activeTypeParams: activeTypeParams,
+                        capabilityName: "Copyable",
+                        source: source,
+                        localTypeParams: localTypeParams
+                    )
+                    return satisfied ? .skip : .stop(false)
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(let immediateUnderlying, _):
+                    return .descend([immediateUnderlying])
+                case .nominal(let flags, let fieldTypes):
+                    if flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
+                        return .stop(false)
+                    }
+                    return .descend(fieldTypes)
+                case .none:
+                    let nonConstArgs = nonConstantGenericArgs(of: current)
+                    return nonConstArgs.isEmpty ? .stop(false) : .descend(nonConstArgs)
                 }
             }
         } ?? true
@@ -360,21 +471,21 @@ extension LilaTypeChecker {
             switch current {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .constant, .channelHandle:
+                 .float32, .float64, .string, .bool, .constant:
                 return .skip
-            case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+            case .void, .invocation, .threadHandle, .channelHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
             case .function(_, _, let effects):
                 guard !effects.hasAmbientEffects else { return .stop(false) }
-                return .descend(compositeChildren(of: current, policy: childPolicy))
+                return .skip
             case .tuple(let elements):
                 return .descend(elements)
             case .pointer(let kind, let inner):
                 switch kind {
-                case .single(isMutable: false), .multiple(isMutable: false):
+                case .multiple(isMutable: false):
                     if case .function = inner { return .stop(false) }
                     return .descend([inner])
-                case .single(isMutable: true), .multiple(isMutable: true), .sync, .local:
+                case .single, .multiple(isMutable: true), .sync, .local:
                     return .stop(false)
                 }
             case .buffer:
@@ -383,7 +494,6 @@ extension LilaTypeChecker {
                 if let containerArgs = elementwiseContainerArgs(of: current) {
                     return .descend(containerArgs)
                 }
-                let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
                 case .activeTypeParam:
                     let satisfied = activeTypeParamSatisfiesCapability(
@@ -402,7 +512,7 @@ extension LilaTypeChecker {
                     if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
                         return .stop(false)
                     }
-                    return .descend(fieldTypes + nonConstArgs)
+                    return .descend(fieldTypes)
                 case .none:
                     return .stop(false)
                 }
@@ -424,7 +534,8 @@ extension LilaTypeChecker {
     }
 
     /// Built-in numeric/capability hierarchy edges checked before a named typespec's own body
-    /// (e.g. `SignedInt` -> `Integer`, `FloatingPoint` -> `Number`, `Number` -> `Equatable`/`Frozen`, `Frozen` -> `NoDeinit`).
+    /// (e.g. `SignedInt` -> `Integer`, `FloatingPoint` -> `Number`, `Number` -> `Equatable`/`Frozen`,
+    /// `Frozen` -> `Escapable`/`Copyable`/`NoDeinit`, `Copyable` -> `NoDeinit`).
     private static func builtInImpliedTypespecNames(for name: String) -> [String] {
         switch name {
         case "SignedInt", "UnsignedInt":
@@ -434,6 +545,8 @@ extension LilaTypeChecker {
         case "Number":
             return ["Equatable", "Comparable", "Hashable", "Frozen"]
         case "Frozen":
+            return ["Escapable", "Copyable", "NoDeinit"]
+        case "Copyable":
             return ["NoDeinit"]
         default:
             return []
@@ -526,10 +639,19 @@ extension LilaTypeChecker {
     ) -> Bool {
         // 1. Type parameter or associated type: check against its own bound.
         if case .custom(let name) = type, let paramBoundOpt = ctx.callable.activeTypeParams[name] {
+            if !ctx.callable.localTypeParams.contains(name) {
+                let escapable = LilaTypespecExpr.named(name: "Escapable", typeArgs: [])
+                let effectiveBound = paramBoundOpt.map { LilaTypespecExpr.intersection($0, escapable) } ?? escapable
+                return constraintImplies(effectiveBound, constraint, env: ctx.program.env)
+            }
             guard let paramBound = paramBoundOpt else { return false }
             return constraintImplies(paramBound, constraint, env: ctx.program.env)
         }
         if case .associated(let base, let member) = type {
+            let escapable = LilaTypespecExpr.named(name: "Escapable", typeArgs: [])
+            if constraintImplies(escapable, constraint, env: ctx.program.env) {
+                return true
+            }
             let assocCaps = capabilities(for: type, ctx: ctx)
             if assocCaps.isInteger && constraintImplies(.named(name: "Integer", typeArgs: []), constraint, env: ctx.program.env) {
                 return true
@@ -539,7 +661,7 @@ extension LilaTypeChecker {
             }
             let baseCaps = capabilities(for: base, ctx: ctx)
             if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
-                return constraintImplies(bound, constraint, env: ctx.program.env)
+                return constraintImplies(.intersection(bound, escapable), constraint, env: ctx.program.env)
             }
             return false
         }
@@ -593,6 +715,20 @@ extension LilaTypeChecker {
         case "Equatable" where type.isBuiltInValueType,
              "Comparable" where type.isBuiltInValueType,
              "Hashable" where type.isBuiltInValueType:
+            results.append([])
+        case "Escapable" where satisfiesEscapable(
+            type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ):
+            results.append([])
+        case "Copyable" where satisfiesCopyable(
+            type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ):
             results.append([])
         case "NoDeinit" where satisfiesNoDeinit(
             type,
@@ -788,11 +924,12 @@ extension LilaTypeChecker {
               let rootBound = ctx.callable.activeTypeParams[rootName] else {
             return TypeCapabilities()
         }
-        let cacheKey = CapabilitiesCache.Key(type: type, bound: rootBound)
+        let isLocalRoot = ctx.callable.localTypeParams.contains(rootName)
+        let cacheKey = CapabilitiesCache.Key(type: type, bound: rootBound, isLocalRoot: isLocalRoot)
         if let cached = ctx.program.capabilitiesCache.get(cacheKey) {
             return cached
         }
-        let result: TypeCapabilities
+        var result: TypeCapabilities
         if case .associated(let base, let member) = type {
             let baseCaps = capabilities(for: base, ctx: ctx)
             if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
@@ -800,10 +937,13 @@ extension LilaTypeChecker {
             } else {
                 result = TypeCapabilities()
             }
+            result.isEscapable = true
         } else if let bound = rootBound {
             result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+            if !isLocalRoot { result.isEscapable = true }
         } else {
             result = TypeCapabilities()
+            if !isLocalRoot { result.isEscapable = true }
         }
         ctx.program.capabilitiesCache.set(result, for: cacheKey)
         return result
@@ -817,6 +957,17 @@ extension LilaTypeChecker {
     ) -> TypeCapabilities {
         switch expr {
         case .named(let name, let args):
+            if name == "Escapable" {
+                var caps = TypeCapabilities()
+                caps.isEscapable = true
+                return caps
+            }
+            if name == "Copyable" {
+                var caps = TypeCapabilities()
+                caps.isCopyable = true
+                caps.isNoDeinit = true
+                return caps
+            }
             if name == "NoDeinit" {
                 var caps = TypeCapabilities()
                 caps.isNoDeinit = true
@@ -824,6 +975,8 @@ extension LilaTypeChecker {
             }
             if name == "Frozen" {
                 var caps = TypeCapabilities()
+                caps.isEscapable = true
+                caps.isCopyable = true
                 caps.isNoDeinit = true
                 caps.isFrozen = true
                 return caps
@@ -916,6 +1069,8 @@ extension LilaTypeChecker {
         caps.isInteger = signedInt || unsignedInt
         caps.isFloat = float
         caps.isNumeric = caps.isInteger || float
+        caps.isEscapable = true
+        caps.isCopyable = true
         caps.isNoDeinit = true
         caps.isFrozen = true
         let pureAnn = LilaAnnotations(sideEffects: .pure)
@@ -972,6 +1127,8 @@ extension LilaTypeChecker {
         res.isNumeric = a.isNumeric || b.isNumeric
         res.isString = a.isString || b.isString
         res.isBool = a.isBool || b.isBool
+        res.isEscapable = a.isEscapable || b.isEscapable
+        res.isCopyable = a.isCopyable || b.isCopyable
         res.isNoDeinit = a.isNoDeinit || b.isNoDeinit
         res.isFrozen = a.isFrozen || b.isFrozen
         for (name, methods) in b.methods {
@@ -1043,6 +1200,8 @@ extension LilaTypeChecker {
         res.isNumeric = a.isNumeric && b.isNumeric
         res.isString = a.isString && b.isString
         res.isBool = a.isBool && b.isBool
+        res.isEscapable = a.isEscapable && b.isEscapable
+        res.isCopyable = a.isCopyable && b.isCopyable
         res.isNoDeinit = a.isNoDeinit && b.isNoDeinit
         res.isFrozen = a.isFrozen && b.isFrozen
 

@@ -209,6 +209,8 @@ final class LilaClosureTests: XCTestCase {
     }
 
     func testLocalClosureOwningSinglePtrAndLocalPtrCleanup() async throws {
+        // Local closures (`view (...) -> R`) require `Copyable & NoDeinit` captures,
+        // so combining `[take owned]` with a `view` capture is rejected.
         let source = """
         struct Payload {
             val: Int
@@ -231,8 +233,12 @@ final class LilaClosureTests: XCTestCase {
             println(runLocal(p))
         }
         """
-        // First call: 1 + 4 + 10 = 15; second call: 15 + 5 + 10 = 30 => sum 45
-        try await assertOutput(source, expectedOutput: "45\n")
+        await assertCompileFails(source) { err in
+            guard case LilaCompileError.closureError(let msg) = err else {
+                return XCTFail("Expected closureError for combining local capture with take, got \(err)")
+            }
+            XCTAssertTrue(msg.contains("Copyable"), "Expected Copyable requirement in message, got: \(msg)")
+        }
     }
 
     func testStatementWhereAndFunctionWherePrecedence() async throws {

@@ -1138,11 +1138,20 @@ final class LilaExternalIteratorsTests: XCTestCase {
             if not reflect.isLocal(SliceIter<Int>) or not reflect.isLocal(MutSliceIter<Int>) {
                 compileError("SliceIter and MutSliceIter must be local")
             }
-            if reflect.isNoDeinit(SliceIter<Int>) or reflect.isNoDeinit(MutSliceIter<Int>) {
-                compileError("SliceIter and MutSliceIter must not satisfy NoDeinit")
+            if reflect.isEscapable(SliceIter<Int>) or reflect.isEscapable(MutSliceIter<Int>) {
+                compileError("SliceIter and MutSliceIter must not be Escapable")
             }
-            if not reflect.hasDeinit(SliceIter<Int>) or not reflect.hasDeinit(MutSliceIter<Int>) {
-                compileError("SliceIter and MutSliceIter must report hasDeinit == true")
+            if not reflect.isNoDeinit(SliceIter<Int>) or not reflect.isNoDeinit(MutSliceIter<Int>) {
+                compileError("SliceIter and MutSliceIter must satisfy NoDeinit")
+            }
+            if reflect.hasDeinit(SliceIter<Int>) or reflect.hasDeinit(MutSliceIter<Int>) {
+                compileError("SliceIter and MutSliceIter must report hasDeinit == false")
+            }
+            if not reflect.isCopyable(SliceIter<Int>) {
+                compileError("SliceIter must be Copyable")
+            }
+            if reflect.isCopyable(MutSliceIter<Int>) {
+                compileError("MutSliceIter must not be Copyable")
             }
             if reflect.isFrozen(SliceIter<Int>) or reflect.isFrozen(MutSliceIter<Int>) {
                 compileError("SliceIter and MutSliceIter must not be Frozen")

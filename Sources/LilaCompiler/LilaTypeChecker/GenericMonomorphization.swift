@@ -704,10 +704,22 @@ extension LilaTypeChecker {
         let tArg = args.count >= 1 ? args[0] : .void
         let eArg = args.count >= 2 ? args[1] : .void
         let hasComptimeOnlyArg = args.contains(where: { containsComptimeOnlyType($0) })
-        let tRestricted = isNonCopyable(tArg, ctx: ctx) || containsLocalType(tArg, ctx: ctx)
+        let tRestricted = !satisfiesEscapable(
+            tArg,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+            || isNonCopyable(tArg, ctx: ctx)
             || containsLinkPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
             || containsComptimeOnlyType(tArg)
-        let eRestricted = isNonCopyable(eArg, ctx: ctx) || containsLocalType(eArg, ctx: ctx)
+        let eRestricted = !satisfiesEscapable(
+            eArg,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+            || isNonCopyable(eArg, ctx: ctx)
             || containsLinkPtr(eArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
             || containsComptimeOnlyType(eArg)
         // Tag-only predicates never copy or return the payload, so keep them available

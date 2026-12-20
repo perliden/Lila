@@ -120,8 +120,8 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         fn main() {}
         """, matching: { if case .pointerError = $0 { return true }; return false })
 
-        // Contradictory bounds
-        for bound in ["NoDeinit", "Frozen", "Number"] {
+        // Contradictory bounds (anything equal to or implying Escapable)
+        for bound in ["Escapable", "Frozen", "Number", "Integer", "SignedInt", "UnsignedInt", "FloatingPoint"] {
             await assertCompileError("""
             fn f<local? T: \(bound)>(x: T) {}
             fn main() {}
@@ -873,10 +873,15 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
 
             comptime {
                 assert(reflect.isNoDeinit(Optional<Int>) == true, "Optional<Int> isNoDeinit")
-                assert(reflect.isNoDeinit(Optional<view Int>) == false, "Optional<view Int> isNoDeinit")
+                assert(reflect.isNoDeinit(Optional<view Int>) == true, "Optional<view Int> isNoDeinit")
+                assert(reflect.hasDeinit(Optional<view Int>) == false, "Optional<view Int> hasDeinit")
+                assert(reflect.isEscapable(Optional<view Int>) == false, "Optional<view Int> isEscapable")
+                assert(reflect.isCopyable(Optional<view Int>) == true, "Optional<view Int> isCopyable")
                 assert(reflect.isNoDeinit(single const ptr Int) == true, "single const ptr Int isNoDeinit")
-                assert(reflect.isNoDeinit(view Int) == false, "view Int isNoDeinit")
-                assert(reflect.hasDeinit(view Int) == true, "view Int hasDeinit")
+                assert(reflect.isNoDeinit(view Int) == true, "view Int isNoDeinit")
+                assert(reflect.hasDeinit(view Int) == false, "view Int hasDeinit")
+                assert(reflect.isEscapable(view Int) == false, "view Int isEscapable")
+                assert(reflect.isCopyable(view Int) == true, "view Int isCopyable")
 
                 assert(reflect.isLocal(Optional<view Int>) == true, "Optional<view Int> isLocal")
                 assert(reflect.isFrozen(Optional<view Int>) == false, "Optional<view Int> isFrozen")

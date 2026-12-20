@@ -569,6 +569,22 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 )
             ])
         ),
+        "Escapable": CheckedTypespecDef(
+            name: "Escapable",
+            isBuiltIn: true,
+            isSealed: true,
+            typeParams: [],
+            permittedTypes: nil,
+            body: nil
+        ),
+        "Copyable": CheckedTypespecDef(
+            name: "Copyable",
+            isBuiltIn: true,
+            isSealed: true,
+            typeParams: [],
+            permittedTypes: nil,
+            body: nil
+        ),
         "NoDeinit": CheckedTypespecDef(
             name: "NoDeinit",
             isBuiltIn: true,

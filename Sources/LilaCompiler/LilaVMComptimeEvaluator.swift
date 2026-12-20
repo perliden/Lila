@@ -529,8 +529,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isSynchronized == true)
         case "isIsolated":
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
+        case "isEscapable":
+            return .bool(reflectMetadata.satisfiesEscapable(try resolveReflectTypeValue()))
         case "isLocal":
             return .bool(reflectMetadata.containsLocalType(try resolveReflectTypeValue()))
+        case "isCopyable":
+            return .bool(reflectMetadata.satisfiesCopyable(try resolveReflectTypeValue()))
         case "hasDeinit":
             return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "deinitSideEffects":

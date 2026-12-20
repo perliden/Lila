@@ -286,10 +286,16 @@ final class LilaTupleTests: XCTestCase {
             let rt := reflect.typeOf((Int, String))
             if not reflect.isTuple(rt) or reflect.tupleArity(rt) != 2 { compileError("handle") }
             if reflect.name(reflect.tupleElement(rt, 0)) != "Int64" { compileError("handle element") }
-            if reflect.isNoDeinit((local Slice<Int>, Int)) or reflect.isFrozen((local Slice<Int>, Int)) {
-                compileError("local tuple capabilities")
+            if reflect.isEscapable((local Slice<Int>, Int)) or not reflect.isLocal((local Slice<Int>, Int)) {
+                compileError("local tuple escapability")
             }
-            if not reflect.isNoDeinit((Int, String)) or not reflect.isFrozen((Int, String)) {
+            if not reflect.isNoDeinit((local Slice<Int>, Int)) or not reflect.isCopyable((local Slice<Int>, Int)) {
+                compileError("local Slice tuple should be NoDeinit and Copyable")
+            }
+            if reflect.isFrozen((local Slice<Int>, Int)) {
+                compileError("local tuple cannot be Frozen")
+            }
+            if not reflect.isNoDeinit((Int, String)) or not reflect.isCopyable((Int, String)) or not reflect.isEscapable((Int, String)) or not reflect.isFrozen((Int, String)) {
                 compileError("frozen tuple")
             }
             let p := (1, "hi")

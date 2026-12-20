@@ -693,7 +693,7 @@ extension LilaType {
     public static let builtInTypespecNames: Set<String> = [
         "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
         "Equatable", "Comparable", "Hashable",
-        "NoDeinit", "Frozen",
+        "Escapable", "Copyable", "NoDeinit", "Frozen",
     ]
 
     /// Maps a type name as written in source to its AST representation.
