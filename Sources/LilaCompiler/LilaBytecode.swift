@@ -82,7 +82,7 @@ public enum BytecodeOp: Equatable, Sendable {
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
-    case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
+    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [LilaType], args: [IRReg])
 
     // Compile-Time Only
     case compileError(msg: IRReg)
@@ -475,8 +475,8 @@ public enum LilaBytecodeCompiler {
             return .unlockMonitor(syncObj: syncObj)
         case .createInvocation(let dst, let funcID, let captures, let args):
             return .createInvocation(dst: dst, funcID: funcID, captures: captures, args: args)
-        case .intrinsic(let dst, let op, let args):
-            return .intrinsic(dst: dst, op: op, args: args)
+        case .intrinsic(let dst, let op, let typeArgs, let args):
+            return .intrinsic(dst: dst, op: op, typeArgs: typeArgs, args: args)
         case .compileError(let msg):
             return .compileError(msg: msg)
         case .reflect(let dst, let method, let targetType, let args):
@@ -623,8 +623,9 @@ extension BytecodeOp {
             return "UNLOCK_MONITOR r\(syncObj)"
         case .createInvocation(let dst, let funcID, let captures, let args):
             return "CREATE_INV r\(dst), fn#\(funcID), caps=[\(regs(captures))], args=(\(regs(args)))"
-        case .intrinsic(let dst, let op, let args):
-            return "INTRINSIC r\(dst), \(op.rawValue)(\(regs(args)))"
+        case .intrinsic(let dst, let op, let typeArgs, let args):
+            let typeSuffix = typeArgs.isEmpty ? "" : "<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+            return "INTRINSIC r\(dst), \(op.rawValue)\(typeSuffix)(\(regs(args)))"
         case .compileError(let msg):
             return "COMPILE_ERROR r\(msg)"
         case .reflect(let dst, let method, let targetType, let args):

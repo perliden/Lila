@@ -78,7 +78,7 @@ private struct PublicSignatureVisibilityChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred:
+             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle:
             break
         case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
@@ -576,7 +576,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .function,
-             .selfType, .associated, .inferred:
+             .selfType, .associated, .inferred, .channelHandle:
             return true
         case .localComposite(let inner):
             return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
@@ -943,7 +943,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred:
+             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle:
             return nil
         case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             break
@@ -992,7 +992,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred:
+                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred, .channelHandle:
                 return .skip
             }
         } ?? false

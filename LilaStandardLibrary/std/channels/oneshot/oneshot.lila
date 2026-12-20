@@ -1,0 +1,61 @@
+module std.channels.oneshot
+
+open std.collections { Array }
+open std.internal { checkTypeTransferable }
+open std.channels { SendResult, RecvResult, TryRecvResult }
+
+@sideEffects(Channels.Send, Blocking)
+public object OneShotSender<T> {
+    private let handle: __ChannelHandle<T>
+
+    @sideEffects(Pure)
+    public fn init(handle: __ChannelHandle<T>) {
+        self.handle := handle
+    }
+
+    @sideEffects(Channels.Send)
+    deinit {
+        __channelCloseSender<T>(self.handle)
+    }
+}
+
+@sideEffects(Channels.Recv, Blocking)
+public object OneShotReceiver<T> {
+    private let handle: __ChannelHandle<T>
+
+    @sideEffects(Pure)
+    public fn init(handle: __ChannelHandle<T>) {
+        self.handle := handle
+    }
+
+    @sideEffects(Channels.Recv)
+    public mutating fn tryRecv() -> TryRecvResult<T> {
+        return __channelTryRecv<T>(self.handle)
+    }
+
+    @sideEffects(Channels.Recv)
+    deinit {
+        __channelCloseReceiver<T>(self.handle)
+    }
+}
+
+@sideEffects(Channels)
+public fn create<T>() -> (single mut ptr OneShotSender<T>, single mut ptr OneShotReceiver<T>) {
+    comptime {
+        checkTypeTransferable(reflect.typeOf(T), false, Array<String>())
+    }
+    let (senderHandle, receiverHandle) := __channelOneShotCreate<T>()
+    let tx: single mut ptr OneShotSender<T> := OneShotSender<T>(handle: senderHandle)
+    let rx: single mut ptr OneShotReceiver<T> := OneShotReceiver<T>(handle: receiverHandle)
+    return (take tx, take rx)
+}
+
+@sideEffects(Channels.Send)
+public fn send<T>(take tx: single mut ptr OneShotSender<T>, value: T) -> SendResult<T> {
+    return __channelOneShotSend<T>(tx, value)
+}
+
+@sideEffects(Channels.Recv, Blocking)
+public fn recv<T>(take rx: single mut ptr OneShotReceiver<T>) -> RecvResult<T> {
+    return __channelOneShotRecv<T>(rx)
+}

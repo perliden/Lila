@@ -81,10 +81,20 @@ extension LilaVM {
 
     func handleIntrinsic(
         op: IRIntrinsic,
+        typeArgs: [LilaType],
         args: [VMValue],
         dstReg: IRReg,
         frame: VMCallFrame
     ) throws -> VMSuspension? {
+        if let channelOp = op.channelKind {
+            return try handleChannelIntrinsic(
+                op: channelOp,
+                typeArgs: typeArgs,
+                args: args,
+                dstReg: dstReg,
+                frame: frame
+            )
+        }
         switch op {
         case .trap:
             guard case .string(let msg) = args[0] else {
@@ -382,6 +392,14 @@ extension LilaVM {
             throw LilaCompileError.comptimeUnsupportedOperation("'__spawnUnchecked' cannot execute at compile time")
         }
         let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(args[0])
+        if channelDebugOwnerTracking {
+            for arg in invArgs {
+                clearChannelOwnerIDsIfNeeded(in: arg)
+            }
+            for cell in caps {
+                clearChannelOwnerIDsIfNeeded(in: cell.value)
+            }
+        }
         let coordinator = LilaTaskContext.coordinator ?? LilaThreadCoordinator()
         let (threadId, threadName) = coordinator.allocateThread()
         let handleBox = VMThreadHandleBox(returnType: invBox.returnType, threadName: threadName)
@@ -389,6 +407,7 @@ extension LilaVM {
         let sharedModule = module
         let sharedGlobals = globals
         let sharedRuntimeHost = runtimeHost
+        let sharedChannelDebugOwnerTracking = channelDebugOwnerTracking
 
         let task = Task.detached(priority: nil) { () async throws -> VMValue in
             return try await LilaTaskContext.$coordinator.withValue(coordinator) {
@@ -398,7 +417,8 @@ extension LilaVM {
                         module: sharedModule,
                         mode: .runtime(output: outputHandler),
                         globals: sharedGlobals,
-                        runtimeHost: sharedRuntimeHost
+                        runtimeHost: sharedRuntimeHost,
+                        channelDebugOwnerTracking: sharedChannelDebugOwnerTracking
                     )
                     do {
                         let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
@@ -415,7 +435,8 @@ extension LilaVM {
                                 module: sharedModule,
                                 mode: .runtime(output: outputHandler),
                                 globals: sharedGlobals,
-                                runtimeHost: sharedRuntimeHost
+                                runtimeHost: sharedRuntimeHost,
+                                channelDebugOwnerTracking: sharedChannelDebugOwnerTracking
                             )
                             cleanerVM.dropStack.append(.dropValue(result))
                             try await cleanerVM.drainDropsAsync()

@@ -693,7 +693,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         var dupDst: IRReg?
         for block in fn.blocks {
             for inst in block.instructions {
-                if case .intrinsic(let dst, let op, _) = inst {
+                if case .intrinsic(let dst, let op, _, _) = inst {
                     if op == .bufGet { getDst = dst }
                     if op == .bufMutDup { dupDst = dst }
                 }

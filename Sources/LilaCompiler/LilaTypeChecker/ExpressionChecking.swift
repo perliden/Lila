@@ -1137,6 +1137,14 @@ extension LilaTypeChecker {
             let inner = try requireIntrinsicTypeArg(typeArgs, intrinsic: name)
             return (expr, .pointer(.single(isMutable: false), .threadHandle(returnType: inner)), nil)
         default:
+            if let op = IRIntrinsic(rawValue: name), op.isChannelFamily {
+                _ = try requireIntrinsicTypeArg(typeArgs, intrinsic: name)
+                let resultType = try op.resultLilaType(
+                    typeArgs: typeArgs,
+                    firstArgIsPointer: false
+                )
+                return (expr, resultType, nil)
+            }
             if let sig = stdlibIntrinsicTable[name] {
                 return (expr, sig.returnType, nil)
             }
@@ -1573,6 +1581,16 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
         }
         let allowReflectTypeEq = ctx.callable.isInComptimeContext && lType == .reflectDescriptor(.typeInfo)
+        if !allowReflectTypeEq && containsChannelEndpointType(
+            lType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams
+        ) {
+            throw LilaCompileError.typeMismatch(
+                expected: "comparable value (channel endpoint equality is not supported)",
+                actual: lType.descriptionName
+            )
+        }
         if !allowReflectTypeEq && (containsFunctionType(lType, env: ctx.program.env) || containsComptimeOnlyType(lType)) {
             throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: lType.descriptionName)
         }

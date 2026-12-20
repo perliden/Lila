@@ -115,7 +115,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return true
         case .tuple(let elements):
             return elements.allSatisfy { isConcreteReflectType($0) }
-        case .buffer(let elem), .pointer(_, let elem), .localComposite(let elem):
+        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcreteReflectType(elem)
         case .function(let params, let returnType, _):
             return params.allSatisfy { isConcreteReflectType($0) } && isConcreteReflectType(returnType)
@@ -189,7 +189,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .void, .uninitialized, .structVal, .objectVal,
-             .syncObject, .unionVal, .buffer, .pointer,
+             .syncObject, .unionVal, .buffer, .channelHandle, .pointer,
              .invocation, .threadHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType:
@@ -413,6 +413,26 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         }
     }
 
+    private func deinitEffects(for type: LilaType, visited initialVisited: Set<LilaType>) -> LilaEffectSet {
+        var visited = initialVisited
+        guard visited.insert(type).inserted else { return .pure }
+        switch type {
+        case .custom(let name):
+            if let st = reflectMetadata.lookupStruct(name) { return st.deinitEffects }
+            if let obj = reflectMetadata.lookupObject(name) { return obj.deinitEffects }
+            if let alias = reflectMetadata.lookupTypeAlias(name) {
+                return deinitEffects(for: alias, visited: visited)
+            }
+            return .pure
+        case .generic:
+            if let st = lookupStructMeta(type) { return st.deinitEffects }
+            if let obj = lookupObjectMeta(type) { return obj.deinitEffects }
+            return .pure
+        default:
+            return .pure
+        }
+    }
+
     public func evaluateReflect(
         method: String,
         targetType: LilaType?,
@@ -513,6 +533,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(reflectMetadata.containsLocalType(try resolveReflectTypeValue()))
         case "hasDeinit":
             return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
+        case "deinitSideEffects":
+            let effects = deinitEffects(for: try resolveReflectTypeValue(), visited: [])
+            return try makeReflectSideEffectArray(effects, module: module)
         case "isNoDeinit":
             return .bool(reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "isFrozen":
@@ -1048,7 +1071,7 @@ public enum LilaVMComptimeEvaluator {
         case .unionVal(let tid, let vIdx, let fieldValues):
             return try unionValueToExpr(typeID: tid, variantIndex: vIdx, fields: fieldValues, module: module)
 
-        case .pointer, .invocation, .threadHandle, .syncObject, .ref, .captureCell:
+        case .pointer, .invocation, .threadHandle, .syncObject, .channelHandle, .ref, .captureCell:
             throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }

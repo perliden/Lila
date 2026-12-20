@@ -295,7 +295,8 @@ public actor LilaREPLSession {
                     exprTypes: checked.exprTypes,
                     coordinator: coordinator,
                     outputHandler: outputHandler,
-                    runtimeHost: runtimeHost
+                    runtimeHost: runtimeHost,
+                    buildMode: buildMode
                 )
             }
         }
@@ -332,7 +333,8 @@ public actor LilaREPLSession {
         exprTypes: CheckedExprTypeTable,
         coordinator: LilaThreadCoordinator,
         outputHandler: @escaping LilaRuntimeHost.OutputHandler,
-        runtimeHost: LilaRuntimeHost
+        runtimeHost: LilaRuntimeHost,
+        buildMode: LilaBuildMode
     ) async throws -> VMValue? {
         let snap = vmState.snapshot()
         do {
@@ -348,7 +350,8 @@ public actor LilaREPLSession {
                     module: vmState.bytecode,
                     mode: .runtime(output: outputHandler),
                     globals: vmState.globals,
-                    runtimeHost: runtimeHost
+                    runtimeHost: runtimeHost,
+                    channelDebugOwnerTracking: buildMode == .debug
                 )
                 let val = try await vm.runAsync(funcID: entryID)
                 if turn.printsLastExpr {
@@ -471,7 +474,12 @@ public final class LilaRunner: Sendable {
 
                 let irModule = try LilaIRLowerer.lowerProgram(loweredProgram)
                 let bcModule = LilaBytecodeCompiler.compile(irModule)
-                let vm = LilaVM(module: bcModule, mode: .runtime(output: outputHandler), runtimeHost: runtimeHost)
+                let vm = LilaVM(
+                    module: bcModule,
+                    mode: .runtime(output: outputHandler),
+                    runtimeHost: runtimeHost,
+                    channelDebugOwnerTracking: buildMode == .debug
+                )
                 return try await vm.runProgram()
             }
         }

@@ -666,7 +666,7 @@ public enum IRVerifier {
              .constructUnion(let dst, _, _, let regs),
              .constructBuffer(let dst, let regs, _),
              .callDirect(let dst, _, let regs),
-             .intrinsic(let dst, _, let regs),
+             .intrinsic(let dst, _, _, let regs),
              .reflect(let dst, _, _, let regs):
             return (regs, [dst])
 

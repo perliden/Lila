@@ -29,7 +29,7 @@ extension LilaTypeChecker {
                  .float32, .float64, .string, .bool, .void,
                  .selfType, .constant, .reflectDescriptor, .inferred:
                 return type
-            case .buffer, .pointer, .function, .invocation,
+            case .buffer, .channelHandle, .pointer, .function, .invocation,
                  .threadHandle, .associated, .localComposite, .tuple:
                 return try type.mapChildren { try rewriteType($0) }
             }

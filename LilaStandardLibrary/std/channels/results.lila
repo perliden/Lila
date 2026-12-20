@@ -1,0 +1,103 @@
+module std.channels
+
+public open std.channels.oneshot { OneShotSender, OneShotReceiver }
+public open std.channels.channel { Sender, Receiver }
+public open std.channels.mpsc { MpscSender, MpscReceiver }
+
+@sideEffects(Pure)
+public union SendResult<T> =
+    | Sent
+    | Disconnected(value: T) {
+    public fn isSent() -> Bool {
+        match self {
+            Sent => { return true }
+            Disconnected(_) => { return false }
+        }
+    }
+
+    public fn isDisconnected() -> Bool {
+        match self {
+            Sent => { return false }
+            Disconnected(_) => { return true }
+        }
+    }
+}
+
+@sideEffects(Pure)
+public union TrySendResult<T> =
+    | Sent
+    | Full(value: T)
+    | Disconnected(value: T) {
+    public fn isSent() -> Bool {
+        match self {
+            Sent => { return true }
+            Full(_) => { return false }
+            Disconnected(_) => { return false }
+        }
+    }
+
+    public fn isFull() -> Bool {
+        match self {
+            Sent => { return false }
+            Full(_) => { return true }
+            Disconnected(_) => { return false }
+        }
+    }
+
+    public fn isDisconnected() -> Bool {
+        match self {
+            Sent => { return false }
+            Full(_) => { return false }
+            Disconnected(_) => { return true }
+        }
+    }
+}
+
+@sideEffects(Pure)
+public union RecvResult<T> =
+    | Value(value: T)
+    | Closed {
+    public fn isValue() -> Bool {
+        match self {
+            Value(_) => { return true }
+            Closed => { return false }
+        }
+    }
+
+    public fn isClosed() -> Bool {
+        match self {
+            Value(_) => { return false }
+            Closed => { return true }
+        }
+    }
+}
+
+@sideEffects(Pure)
+public union TryRecvResult<T> =
+    | Value(value: T)
+    | Empty
+    | Closed {
+    public fn isValue() -> Bool {
+        match self {
+            Value(_) => { return true }
+            Empty => { return false }
+            Closed => { return false }
+        }
+    }
+
+    public fn isEmpty() -> Bool {
+        match self {
+            Value(_) => { return false }
+            Empty => { return true }
+            Closed => { return false }
+        }
+    }
+
+    public fn isClosed() -> Bool {
+        match self {
+            Value(_) => { return false }
+            Empty => { return false }
+            Closed => { return true }
+        }
+    }
+}

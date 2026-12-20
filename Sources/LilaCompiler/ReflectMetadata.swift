@@ -11,19 +11,22 @@ public struct ReflectStructMeta: Equatable, Sendable {
     public let typeParams: [LilaTypeParam]
     public let fields: [LilaStructField]
     public let hasDeinit: Bool
+    public let deinitEffects: LilaEffectSet
 
     public init(
         name: String,
         isLocal: Bool = false,
         typeParams: [LilaTypeParam] = [],
         fields: [LilaStructField],
-        hasDeinit: Bool = false
+        hasDeinit: Bool = false,
+        deinitEffects: LilaEffectSet = .pure
     ) {
         self.name = name
         self.isLocal = isLocal
         self.typeParams = typeParams
         self.fields = fields
         self.hasDeinit = hasDeinit
+        self.deinitEffects = deinitEffects
     }
 }
 
@@ -54,6 +57,7 @@ public struct ReflectObjectMeta: Equatable, Sendable {
     public let typeParams: [LilaTypeParam]
     public let fields: [ReflectObjectFieldMeta]
     public let hasDeinit: Bool
+    public let deinitEffects: LilaEffectSet
     public let annotations: LilaAnnotations
 
     public init(
@@ -64,6 +68,7 @@ public struct ReflectObjectMeta: Equatable, Sendable {
         typeParams: [LilaTypeParam] = [],
         fields: [ReflectObjectFieldMeta],
         hasDeinit: Bool = false,
+        deinitEffects: LilaEffectSet = .pure,
         annotations: LilaAnnotations = .empty
     ) {
         self.name = name
@@ -73,6 +78,7 @@ public struct ReflectObjectMeta: Equatable, Sendable {
         self.typeParams = typeParams
         self.fields = fields
         self.hasDeinit = hasDeinit
+        self.deinitEffects = deinitEffects
         self.annotations = annotations
     }
 }
@@ -276,7 +282,8 @@ extension LilaTypeEnv {
                 isLocal: s.isLocal,
                 typeParams: s.typeParams,
                 fields: s.fields,
-                hasDeinit: s.deinitBody != nil
+                hasDeinit: s.deinitBody != nil,
+                deinitEffects: s.deinitEffects
             )
         }
 
@@ -296,6 +303,9 @@ extension LilaTypeEnv {
                     )
                 },
                 hasDeinit: o.deinitDecl != nil,
+                deinitEffects: o.deinitDecl.map {
+                    LilaTypeChecker.effectiveMemberEffects($0.annotations, on: o)
+                } ?? .pure,
                 annotations: o.annotations
             )
         }

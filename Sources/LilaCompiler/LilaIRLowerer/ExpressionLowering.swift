@@ -523,7 +523,13 @@ extension FunctionLowerer {
 
         if let fid = lowerer.module.funcIDByName[name] {
             let fn = lowerer.module.functions[fid]
-            let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: fn.params.map(\.lilaType))
+            let ownershipIndices = channelSendValueOwnershipIndices(functionName: fn.name)
+                .union(channelSendValueOwnershipIndices(functionName: name))
+            let (argRegs, argGuardBase) = try lowerCallArgs(
+                args,
+                paramTypes: fn.params.map(\.lilaType),
+                ownedFreshValueIndices: ownershipIndices
+            )
             let dst = allocReg(type: fn.returnIRType)
             emit(.callDirect(dst: dst, funcID: fid, args: argRegs))
             popPartialTemps(downTo: argGuardBase)
@@ -680,7 +686,15 @@ extension FunctionLowerer {
             receiverArgReg = targetReg
         }
 
-        let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: methodEntry.params.map(\.type))
+        let ownershipIndices = channelSendValueOwnershipIndices(
+            objectName: objLayout.name,
+            method: methodName
+        )
+        let (argRegs, argGuardBase) = try lowerCallArgs(
+            args,
+            paramTypes: methodEntry.params.map(\.type),
+            ownedFreshValueIndices: ownershipIndices
+        )
         let retIR = lowerer.module.lowerType(methodEntry.returnType)
         let dst = allocReg(type: retIR)
 
@@ -736,7 +750,7 @@ extension FunctionLowerer {
 
         let resType = try intrinsicResultType(for: op, typeArgs: typeArgs, argTypes: argTypes)
         let dst = allocReg(type: resType)
-        emit(.intrinsic(dst: dst, op: op, args: argRegs))
+        emit(.intrinsic(dst: dst, op: op, typeArgs: typeArgs, args: argRegs))
         if materializedTempBuffer,
            case .pointer = resType {
             tempBufferBackedRegs.insert(dst)
@@ -1070,18 +1084,42 @@ extension FunctionLowerer {
     func lowerArgValue(
         _ arg: LoweredCallArg,
         paramType: LilaType?,
-        pushPartial: Bool
+        pushPartial: Bool,
+        transfersValueOwnership: Bool = false
     ) throws -> IRReg {
         if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
             return try lowerPointerTypedArg(arg, paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial)
         }
         let (valReg, valType) = try lowerExpr(arg.expr)
+        if transfersValueOwnership && !Self.isAddressableExpr(arg.expr) {
+            // Channel send consumes a fresh rvalue payload directly; the caller must not
+            // schedule a temporary cleanup for a value now owned by the channel.
+            return valReg
+        }
         recordArgTempOrPush(
             valReg,
             needsDrop: !Self.isAddressableExpr(arg.expr) && needsDropForIRType(valType),
             pushPartial: pushPartial
         )
         return valReg
+    }
+
+    private func channelSendValueOwnershipIndices(objectName: String, method: String) -> Set<Int> {
+        guard objectName.hasPrefix(LilaStdlibNames.channelsPrefix) else { return [] }
+        guard method == "send" || method == "trySend" else { return [] }
+        guard objectName.hasPrefix(LilaStdlibNames.channelSender + "__mono<")
+            || objectName.hasPrefix(LilaStdlibNames.mpscSender + "__mono<") else {
+            return []
+        }
+        return [0]
+    }
+
+    private func channelSendValueOwnershipIndices(functionName: String) -> Set<Int> {
+        let oneShotSend = "std.channels.oneshot.send"
+        if functionName == oneShotSend || functionName.hasPrefix(oneShotSend + "__mono<") {
+            return [1]
+        }
+        return []
     }
 
     private func recordArgTempOrPush(_ reg: IRReg, needsDrop: Bool, pushPartial: Bool) {
@@ -1197,7 +1235,8 @@ extension FunctionLowerer {
     /// values also remain registered in the statement temp frame for normal cleanup.
     func lowerCallArgs(
         _ args: [LoweredCallArg],
-        paramTypes: [LilaType]?
+        paramTypes: [LilaType]?,
+        ownedFreshValueIndices: Set<Int> = []
     ) throws -> (regs: [IRReg], guardBase: Int) {
         let savedPartial = activePartialTemps.count
         let savedCollector = callArgTempCollector
@@ -1213,7 +1252,12 @@ extension FunctionLowerer {
             } else {
                 paramType = nil
             }
-            result.append(try lowerArgValue(arg, paramType: paramType, pushPartial: true))
+            result.append(try lowerArgValue(
+                arg,
+                paramType: paramType,
+                pushPartial: true,
+                transfersValueOwnership: ownedFreshValueIndices.contains(i)
+            ))
         }
         if let collected = callArgTempCollector {
             for reg in collected {
@@ -1639,7 +1683,8 @@ extension FunctionLowerer {
         switch irType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .invocationInfo, .ref, .captureCell, .syncObjectType:
+             .function, .reflectDescriptor, .invocationInfo, .ref, .captureCell, .syncObjectType,
+             .channelHandle:
             return false
         case .pointer(let kind, _):
             if case .single = kind { return true }
@@ -1728,6 +1773,7 @@ extension FunctionLowerer {
         case .objectType(let oid), .syncObjectType(let oid): return .custom(lowerer.module.objects[oid].name)
         case .unionType(let uid): return .custom(lowerer.module.unions[uid].name)
         case .buffer(let e): return .buffer(inferLilaType(from: e))
+        case .channelHandle(let e): return .channelHandle(inferLilaType(from: e))
         case .pointer(let k, let p): return .pointer(k, inferLilaType(from: p))
         case .function: return .function(params: [], returnType: .void)
         case .invocation: return .invocation(returnType: .void)
@@ -1748,7 +1794,7 @@ extension FunctionLowerer {
         case .uint32: return .uint32(1)
         case .uint64: return .uint64(1)
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer, .pointer,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell, .any:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
@@ -1873,7 +1919,7 @@ extension FunctionLowerer {
             let f = obj.fields[fIdx]
             return (fIdx, (f.type, f.irType))
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .pointer,
+             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell, .any:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)

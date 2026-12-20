@@ -35,6 +35,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case syncObjectType(IRTypeID)
     case unionType(IRTypeID)
     case buffer(IRType)
+    case channelHandle(IRType)
     case pointer(LilaPointerKind, IRType)
     case function
     case invocation
@@ -65,6 +66,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .syncObjectType(let id): return "sync#\(id)"
         case .unionType(let id): return "union#\(id)"
         case .buffer(let elem): return "buf<\(elem.displayName)>"
+        case .channelHandle(let elem): return "chan_handle<\(elem.displayName)>"
         case .pointer(let kind, let pointee): return "ptr(\(kind.modifierDescription))<\(pointee.displayName)>"
         case .function: return "fn"
         case .invocation: return "invocation"
@@ -429,6 +431,52 @@ public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
     case timeMonotonicNanos = "__timeMonotonicNanos"
     case timeSleepMillis = "__timeSleepMillis"
     case randUInt64 = "__randUInt64"
+
+    // Channels (`std.channels`; each carries the monomorphized element type `T`)
+    case channelOneShotCreate = "__channelOneShotCreate"
+    case channelBounded = "__channelBounded"
+    case channelRendezvous = "__channelRendezvous"
+    case channelMpscBounded = "__channelMpscBounded"
+    case channelMpscRendezvous = "__channelMpscRendezvous"
+    case channelOneShotSend = "__channelOneShotSend"
+    case channelOneShotRecv = "__channelOneShotRecv"
+    case channelSend = "__channelSend"
+    case channelTrySend = "__channelTrySend"
+    case channelRecv = "__channelRecv"
+    case channelTryRecv = "__channelTryRecv"
+    case channelCloseSender = "__channelCloseSender"
+    case channelCloseReceiver = "__channelCloseReceiver"
+    case channelSenderIsClosed = "__channelSenderIsClosed"
+    case channelReceiverIsClosed = "__channelReceiverIsClosed"
+    case channelMpscCloneSender = "__channelMpscCloneSender"
+
+    var channelKind: IRChannelIntrinsic? {
+        IRChannelIntrinsic(rawValue: rawValue)
+    }
+
+    var isChannelFamily: Bool {
+        channelKind != nil
+    }
+}
+
+/// Channel-family subset of `IRIntrinsic` used for exhaustive dispatch.
+public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
+    case channelOneShotCreate = "__channelOneShotCreate"
+    case channelBounded = "__channelBounded"
+    case channelRendezvous = "__channelRendezvous"
+    case channelMpscBounded = "__channelMpscBounded"
+    case channelMpscRendezvous = "__channelMpscRendezvous"
+    case channelOneShotSend = "__channelOneShotSend"
+    case channelOneShotRecv = "__channelOneShotRecv"
+    case channelSend = "__channelSend"
+    case channelTrySend = "__channelTrySend"
+    case channelRecv = "__channelRecv"
+    case channelTryRecv = "__channelTryRecv"
+    case channelCloseSender = "__channelCloseSender"
+    case channelCloseReceiver = "__channelCloseReceiver"
+    case channelSenderIsClosed = "__channelSenderIsClosed"
+    case channelReceiverIsClosed = "__channelReceiverIsClosed"
+    case channelMpscCloneSender = "__channelMpscCloneSender"
 }
 
 // MARK: - Function & CFG Representation
@@ -565,7 +613,7 @@ public enum IRInst: Equatable, Sendable {
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
-    case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
+    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [LilaType], args: [IRReg])
 
     // Compile-Time Only
     case compileError(msg: IRReg)
@@ -695,7 +743,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .pointer, .associated, .function,
+             .selfType, .buffer, .channelHandle, .pointer, .associated, .function,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -710,7 +758,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         switch lilaType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .constant, .inferred:
+             .function, .reflectDescriptor, .constant, .inferred, .channelHandle:
             return false
         case .pointer(let kind, _):
             if case .single = kind { return true }
@@ -749,7 +797,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .associated, .function,
-             .invocation, .threadHandle, .constant,
+             .invocation, .threadHandle, .constant, .channelHandle,
              .reflectDescriptor, .inferred:
             return false
         }
@@ -763,7 +811,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
              .function, .reflectDescriptor, .constant, .inferred,
-             .pointer, .invocation, .threadHandle:
+             .pointer, .invocation, .threadHandle, .channelHandle:
             return false
         case .string, .buffer, .tuple:
             return true
@@ -832,6 +880,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             }
         case .buffer(let elem):
             return .buffer(lowerType(elem))
+        case .channelHandle(let elem):
+            return .channelHandle(lowerType(elem))
         case .pointer(let kind, let pointee):
             if kind.isSync {
                 return lowerType(pointee)
@@ -1155,8 +1205,9 @@ extension IRInst {
         case .createInvocation(let dst, let funcID, let captures, let args):
             let fnName = functionName(funcID, in: module)
             return "%r\(dst) = create_invocation @\(fnName) captures=[\(regs(captures))] args=(\(regs(args)))"
-        case .intrinsic(let dst, let op, let args):
-            return "%r\(dst) = intrinsic \(op.rawValue)(\(regs(args)))"
+        case .intrinsic(let dst, let op, let typeArgs, let args):
+            let typeSuffix = typeArgs.isEmpty ? "" : "<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+            return "%r\(dst) = intrinsic \(op.rawValue)\(typeSuffix)(\(regs(args)))"
         case .compileError(let msg):
             return "compile_error %r\(msg)"
         case .reflect(let dst, let method, let targetType, let args):

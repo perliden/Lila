@@ -84,7 +84,7 @@ struct RegionGCMarker {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo:
+             .reflectType, .invocationInfo, .channelHandle:
             break
         case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
             for f in fields {
@@ -510,9 +510,9 @@ extension LilaVM {
             case .createInvocation(let dst, let fnID, let capRegs, let argRegs):
                 try executeCreateInvocation(dst: dst, fnID: fnID, capRegs: capRegs, argRegs: argRegs, frame: frame)
 
-            case .intrinsic(let dst, let intrinsicOp, let argRegs):
+            case .intrinsic(let dst, let intrinsicOp, let typeArgs, let argRegs):
                 let args = argRegs.map { frame.registers[$0] }
-                if let susp = try handleIntrinsic(op: intrinsicOp, args: args, dstReg: dst, frame: frame) {
+                if let susp = try handleIntrinsic(op: intrinsicOp, typeArgs: typeArgs, args: args, dstReg: dst, frame: frame) {
                     return .suspend(susp)
                 }
 
@@ -902,7 +902,7 @@ extension LilaVM {
                      .float32, .float64,
                      .string, .bool, .void, .uninitialized,
                      .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-                     .reflectType, .invocationInfo,
+                     .reflectType, .invocationInfo, .channelHandle,
                      .ref, .captureCell:
                     break
 

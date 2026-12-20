@@ -687,7 +687,7 @@ public final class LilaIRLowerer {
                 collectTupleTypes(in: element, into: &found)
             }
             found.insert(type)
-        case .pointer(_, let pointee), .buffer(let pointee), .localComposite(let pointee):
+        case .pointer(_, let pointee), .buffer(let pointee), .channelHandle(let pointee), .localComposite(let pointee):
             collectTupleTypes(in: pointee, into: &found)
         case .invocation(let result, _), .threadHandle(let result):
             collectTupleTypes(in: result, into: &found)

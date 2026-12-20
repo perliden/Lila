@@ -282,7 +282,7 @@ extension LilaTypeChecker {
         }
         if case .variable(let vName) = rawValueExpr {
             if let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx),
-               (contextDesc == "__bufSet" || ctx.flow.bufTakeVariables.contains(moveKey)) {
+               (contextDesc == "__bufSet" || contextDesc == "__channelSend" || ctx.flow.bufTakeVariables.contains(moveKey)) {
                 ctx.flow.movedVariables.insert(moveKey)
                 return .take(.variable(vName))
             }
@@ -489,13 +489,15 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
         }
         if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
-            let isPermittedMove = (contextDesc == "__bufSet")
+            let isOwnershipTransferContext = (contextDesc == "__bufSet" || contextDesc == "__channelSend")
+            let isStdlibReturnMove = contextDesc == "return statement" && ctx.callable.isInsideStdlib
+            let isPermittedMove = isOwnershipTransferContext || isStdlibReturnMove
                 || (allowLocalFieldStore && ctx.callable.selfMode == .initializing && isBorrowOnlyMutableLocal(inferredType, ctx: ctx))
                 || (allowLocalReturn && contextDesc == "return statement"
                     && (ctx.callable.isInsideStdlib || containsLocalType(target, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)))
             if isPermittedMove, let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
                 ctx.flow.movedVariables.insert(moveKey)
-                return (contextDesc == "__bufSet" ? .take(.variable(moveKey.name)) : loweredValue, target, nil)
+                return (isOwnershipTransferContext ? .take(.variable(moveKey.name)) : loweredValue, target, nil)
             }
             throw LilaCompileError.pointerError(
                 "cannot move or copy non-copyable value of type '\(inferredType.descriptionName)'; wrap it in 'single const ptr' or 'single mut ptr' and move with 'take'"
@@ -640,7 +642,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .associated, .function, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .inferred:
+             .channelHandle, .constant, .reflectDescriptor, .inferred:
             return false
         }
     }

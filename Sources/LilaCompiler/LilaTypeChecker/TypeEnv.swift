@@ -219,6 +219,11 @@ public struct CheckedFunctionSig: Equatable, Sendable {
     }
 }
 
+struct StructDeinitCheckResult {
+    let body: [LilaStmt]
+    let usedEffects: LilaEffectSet
+}
+
 public struct CheckedStructDef: Equatable, Sendable {
     public let isLocal: Bool
     public let name: String
@@ -226,6 +231,7 @@ public struct CheckedStructDef: Equatable, Sendable {
     public let conformances: [LilaTypespecRef]
     public let fields: [LilaStructField]
     public let deinitBody: [LilaStmt]?
+    public let deinitEffects: LilaEffectSet
     public let definingScopeDepth: Int
     public let isIsolatedWhereType: Bool
 
@@ -236,6 +242,7 @@ public struct CheckedStructDef: Equatable, Sendable {
         conformances: [LilaTypespecRef] = [],
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil,
+        deinitEffects: LilaEffectSet = .pure,
         definingScopeDepth: Int = 0,
         isIsolatedWhereType: Bool = false
     ) {
@@ -245,6 +252,7 @@ public struct CheckedStructDef: Equatable, Sendable {
         self.conformances = conformances
         self.fields = fields
         self.deinitBody = deinitBody
+        self.deinitEffects = deinitEffects
         self.definingScopeDepth = definingScopeDepth
         self.isIsolatedWhereType = isIsolatedWhereType
     }

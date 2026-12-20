@@ -61,6 +61,7 @@ public final class LilaVM {
     public let mode: VMExecutionMode
     public let globals: VMGlobalStorage
     public let runtimeHost: LilaRuntimeHost
+    let channelDebugOwnerTracking: Bool
 
     var callStack: [VMCallFrame] = []
     var dropStack: [DropAction] = []
@@ -83,6 +84,8 @@ public final class LilaVM {
         case yield
         case lockMonitor(VMSynchronizedBox, String)
         case joinThread(VMThreadHandleBox, IRReg)
+        case channelSend(endpoint: VMChannelEndpoint, value: VMValue, typeArgs: [LilaType], dstReg: IRReg)
+        case channelRecv(endpoint: VMChannelEndpoint, typeArgs: [LilaType], dstReg: IRReg)
     }
 
     enum StepResult {
@@ -94,12 +97,14 @@ public final class LilaVM {
         module: BytecodeModule,
         mode: VMExecutionMode,
         globals: VMGlobalStorage? = nil,
-        runtimeHost: LilaRuntimeHost? = nil
+        runtimeHost: LilaRuntimeHost? = nil,
+        channelDebugOwnerTracking: Bool = true
     ) {
         self.module = module
         self.mode = mode
         self.globals = globals ?? VMGlobalStorage(count: module.globals.count)
         self.globals.ensureCapacity(module.globals.count)
+        self.channelDebugOwnerTracking = channelDebugOwnerTracking
         if let runtimeHost {
             self.runtimeHost = runtimeHost
         } else if case .runtime(let output) = mode {
@@ -174,6 +179,23 @@ public final class LilaVM {
             let joinedVal = try await awaitThreadJoin(handleBox, checkFatalOnJoin: checkFatalOnJoin)
             if let frame = callStack.last {
                 frame.registers[dstReg] = joinedVal
+            }
+        case .channelSend(let endpoint, let value, let typeArgs, let dstReg):
+            let result = try await executeChannelSendSuspension(
+                endpoint: endpoint,
+                value: value,
+                typeArgs: typeArgs
+            )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .channelRecv(let endpoint, let typeArgs, let dstReg):
+            let result = try await executeChannelRecvSuspension(
+                endpoint: endpoint,
+                typeArgs: typeArgs
+            )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
             }
         }
     }

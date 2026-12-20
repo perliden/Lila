@@ -23,6 +23,20 @@ public enum LilaStdlibNames {
     public static let threadsLaunch = "std.threads.launch"
     public static let threadsJoin = "std.threads.join"
     public static let assertPanic = "std.assert.panic"
+    public static let channelsPrefix = "std.channels."
+    public static let channelsSendResult = "std.channels.SendResult"
+    public static let channelsTrySendResult = "std.channels.TrySendResult"
+    public static let channelsRecvResult = "std.channels.RecvResult"
+    public static let channelsTryRecvResult = "std.channels.TryRecvResult"
+    public static let channelsResultUnionNames: Set<String> = [
+        channelsSendResult, channelsTrySendResult, channelsRecvResult, channelsTryRecvResult,
+    ]
+    public static let oneShotSender = "std.channels.oneshot.OneShotSender"
+    public static let oneShotReceiver = "std.channels.oneshot.OneShotReceiver"
+    public static let channelSender = "std.channels.channel.Sender"
+    public static let channelReceiver = "std.channels.channel.Receiver"
+    public static let mpscSender = "std.channels.mpsc.MpscSender"
+    public static let mpscReceiver = "std.channels.mpsc.MpscReceiver"
 }
 
 /// Built-in compile-time ambient side-effect categories in hierarchical order.
@@ -545,6 +559,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaType])
     case buffer(LilaType)
+    /// Stdlib-private opaque channel endpoint handle carrying the monomorphized element type metadata.
+    case channelHandle(LilaType)
     case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
     /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
@@ -580,7 +596,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .constant, .reflectDescriptor, .inferred:
             return false
-        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner):
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             return try predicate(inner)
         case .generic(_, let args):
             return try args.contains(where: predicate)
@@ -602,7 +618,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .constant, .reflectDescriptor, .inferred:
             break
-        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner):
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             try body(inner)
         case .generic(_, let args):
             for arg in args { try body(arg) }
@@ -631,6 +647,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .localComposite(try transform(inner))
         case .buffer(let elem):
             return .buffer(try transform(elem))
+        case .channelHandle(let elem):
+            return .channelHandle(try transform(elem))
         case .generic(let name, let args):
             return .generic(name: name, args: try args.map(transform))
         case .tuple(let elements):
@@ -723,6 +741,8 @@ extension LilaType {
             return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .buffer(let elem):
             return "__Buffer<\(elem.descriptionName)>"
+        case .channelHandle(let elem):
+            return "__ChannelHandle<\(elem.descriptionName)>"
         case .pointer(let kind, let pointee):
             if kind.isLocal, case .pointer = pointee {
                 return "\(kind.modifierDescription) (\(pointee.descriptionName))"
@@ -763,7 +783,7 @@ extension LilaType {
         case .tuple, .int8, .int16, .int32,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .string, .bool, .void, .selfType,
-             .custom, .generic, .buffer, .pointer, .associated,
+             .custom, .generic, .buffer, .channelHandle, .pointer, .associated,
              .function, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return type.descriptionName

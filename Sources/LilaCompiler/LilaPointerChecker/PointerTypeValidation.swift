@@ -399,7 +399,7 @@ extension LilaTypeChecker {
                 case .int8, .int16, .int32, .int64,
                      .uint8, .uint16, .uint32, .uint64,
                      .float32, .float64, .string, .bool, .void,
-                     .selfType, .buffer, .pointer, .associated, .function,
+                     .selfType, .buffer, .channelHandle, .pointer, .associated, .function,
                      .invocation, .threadHandle, .constant, .reflectDescriptor,
                      .localComposite, .inferred:
                     info = nil
@@ -502,7 +502,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .generic, .pointer, .constant,
-             .reflectDescriptor, .inferred:
+             .channelHandle, .reflectDescriptor, .inferred:
             break
         }
     }
@@ -793,7 +793,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .pointer, .associated, .function,
+             .selfType, .buffer, .channelHandle, .pointer, .associated, .function,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -930,7 +930,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .function, .invocation, .threadHandle,
+                 .selfType, .buffer, .channelHandle, .function, .invocation, .threadHandle,
                  .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -977,7 +977,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1027,7 +1027,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .associated,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .associated,
                  .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1099,7 +1099,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .selfType, .channelHandle, .pointer, .associated, .function, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .inferred:
                 break
             }
@@ -1137,7 +1137,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1177,7 +1177,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1209,7 +1209,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1241,7 +1241,7 @@ extension LilaTypeChecker {
                  .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .associated, .function, .invocation, .threadHandle,
+                 .selfType, .buffer, .channelHandle, .associated, .function, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .localComposite, .inferred:
                 return false
             }
@@ -1320,7 +1320,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1393,7 +1393,7 @@ extension LilaTypeChecker {
             try validatePointerType(ret, position: .other(context: "thread handle return type"), isTake: false, ctx: ctx)
         case .associated(let base, _):
             try validatePointerType(base, position: .other(context: "associated base"), isTake: false, ctx: ctx)
-        case .int8, .int16, .int32, .int64,
+        case .channelHandle, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred:
@@ -1655,6 +1655,8 @@ extension LilaTypeChecker {
                 return .stop("contains non-copyable 'Invocation' type")
             case .threadHandle:
                 return .stop("contains non-copyable 'LiThreadHandle' type")
+            case .channelHandle:
+                return .stop("contains non-copyable channel handle type '\(current.descriptionName)'")
             case .tuple(let elements):
                 return .descend(elements)
             case .buffer(let elem):
@@ -1745,7 +1747,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1792,7 +1794,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .associated,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .associated,
                  .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1842,7 +1844,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .selfType, .buffer, .channelHandle, .localComposite, .function, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1890,7 +1892,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .function, .associated, .constant,
+                 .selfType, .buffer, .channelHandle, .function, .associated, .constant,
                  .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }

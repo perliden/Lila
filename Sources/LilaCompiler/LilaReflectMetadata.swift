@@ -171,6 +171,7 @@ enum ReflectMethodTable {
         desc("isPointerMutable", .typeTarget, .bool),
         desc("hasDeinit", .typeTarget, .bool),
         desc("isNoDeinit", .typeTarget, .bool),
+        desc("deinitSideEffects", .typeTarget, .arraySideEffect),
         desc("isFrozen", .typeTarget, .bool),
         desc("elementType", .typeTarget, .typeInfo),
         desc("underlyingType", .typeTarget, .typeInfo),

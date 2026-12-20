@@ -192,6 +192,7 @@ public enum LilaTypeChecker {
         }
 
         mutating func popScope(remainingScopeCount count: Int) {
+            movedVariables = movedVariables.filter { $0.scopeDepth < count }
             isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
             escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
             bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }
@@ -790,6 +791,8 @@ extension LilaTypeChecker {
             return .custom(mangleType(type))
         case .buffer(let elem):
             return .buffer(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
+        case .channelHandle(let elem):
+            return .channelHandle(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .pointer(let kind, let pointee):
             return .pointer(kind, eraseToRuntimeType(pointee, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .invocation(let returnType, let effects):

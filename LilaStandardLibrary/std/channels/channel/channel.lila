@@ -1,0 +1,93 @@
+module std.channels.channel
+
+open std.collections { Array }
+open std.internal { checkTypeTransferable }
+open std.channels { SendResult, TrySendResult, RecvResult, TryRecvResult }
+
+@sideEffects(Channels.Send, Blocking)
+public object Sender<T> {
+    private let handle: __ChannelHandle<T>
+
+    @sideEffects(Pure)
+    public fn init(handle: __ChannelHandle<T>) {
+        self.handle := handle
+    }
+
+    @sideEffects(Channels.Send, Blocking)
+    public mutating fn send(value: T) -> SendResult<T> {
+        return __channelSend<T>(self.handle, value)
+    }
+
+    @sideEffects(Channels.Send)
+    public mutating fn trySend(value: T) -> TrySendResult<T> {
+        return __channelTrySend<T>(self.handle, value)
+    }
+
+    @sideEffects(Channels.Send)
+    public fn isClosed() -> Bool {
+        return __channelSenderIsClosed<T>(self.handle)
+    }
+
+    @sideEffects(Channels.Send)
+    deinit {
+        __channelCloseSender<T>(self.handle)
+    }
+}
+
+@sideEffects(Channels.Recv, Blocking)
+public object Receiver<T> {
+    private let handle: __ChannelHandle<T>
+
+    @sideEffects(Pure)
+    public fn init(handle: __ChannelHandle<T>) {
+        self.handle := handle
+    }
+
+    @sideEffects(Channels.Recv, Blocking)
+    public mutating fn recv() -> RecvResult<T> {
+        return __channelRecv<T>(self.handle)
+    }
+
+    @sideEffects(Channels.Recv)
+    public mutating fn tryRecv() -> TryRecvResult<T> {
+        return __channelTryRecv<T>(self.handle)
+    }
+
+    @sideEffects(Channels.Recv)
+    public fn isClosed() -> Bool {
+        return __channelReceiverIsClosed<T>(self.handle)
+    }
+
+    @sideEffects(Channels.Recv)
+    deinit {
+        __channelCloseReceiver<T>(self.handle)
+    }
+}
+
+@sideEffects(Channels)
+public fn bounded<T>(capacity: Int) -> (single mut ptr Sender<T>, single mut ptr Receiver<T>) {
+    comptime {
+        checkTypeTransferable(reflect.typeOf(T), false, Array<String>())
+    }
+    let (senderHandle, receiverHandle) := __channelBounded<T>(capacity)
+    let tx: single mut ptr Sender<T> := Sender<T>(handle: senderHandle)
+    let rx: single mut ptr Receiver<T> := Receiver<T>(handle: receiverHandle)
+    return (take tx, take rx)
+}
+
+@sideEffects(Channels)
+public fn rendezvous<T>() -> (single mut ptr Sender<T>, single mut ptr Receiver<T>) {
+    comptime {
+        checkTypeTransferable(reflect.typeOf(T), false, Array<String>())
+    }
+    let (senderHandle, receiverHandle) := __channelRendezvous<T>()
+    let tx: single mut ptr Sender<T> := Sender<T>(handle: senderHandle)
+    let rx: single mut ptr Receiver<T> := Receiver<T>(handle: receiverHandle)
+    return (take tx, take rx)
+}
+
+@sideEffects(Channels.Send)
+public fn closeSender<T>(take tx: single mut ptr Sender<T>) {}
+
+@sideEffects(Channels.Recv)
+public fn closeReceiver<T>(take rx: single mut ptr Receiver<T>) {}

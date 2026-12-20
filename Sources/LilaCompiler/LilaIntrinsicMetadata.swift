@@ -26,6 +26,9 @@ enum IntrinsicResultShape: Sendable {
     case mutablePointerToBufferOfElement
     case pointerToThreadHandle
     case bufferOfElementIfValue
+    case channelHandle
+    case channelHandlePair
+    case namedUnion(String)
 }
 
 struct IntrinsicDescriptor: Sendable {
@@ -123,6 +126,23 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
         case .timeNowUnixNanos, .timeMonotonicNanos:
             return IntrinsicDescriptor(result: .int64, bufferArgumentMode: nil)
+        case .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous:
+            return IntrinsicDescriptor(result: .channelHandlePair, bufferArgumentMode: nil)
+        case .channelMpscCloneSender:
+            return IntrinsicDescriptor(result: .channelHandle, bufferArgumentMode: nil)
+        case .channelOneShotSend, .channelSend:
+            return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsSendResult), bufferArgumentMode: nil)
+        case .channelTrySend:
+            return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsTrySendResult), bufferArgumentMode: nil)
+        case .channelOneShotRecv, .channelRecv:
+            return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsRecvResult), bufferArgumentMode: nil)
+        case .channelTryRecv:
+            return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsTryRecvResult), bufferArgumentMode: nil)
+        case .channelCloseSender, .channelCloseReceiver:
+            return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
+        case .channelSenderIsClosed, .channelReceiverIsClosed:
+            return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
         }
     }
 
@@ -162,6 +182,14 @@ extension IRIntrinsic {
                 return .void
             }
             return .buffer(try requireElementType(typeArgs))
+        case .channelHandle:
+            return .channelHandle(try requireElementType(typeArgs))
+        case .channelHandlePair:
+            let elem = try requireElementType(typeArgs)
+            let handle = LilaType.channelHandle(elem)
+            return .tuple([handle, handle])
+        case .namedUnion(let baseName):
+            return .generic(name: baseName, args: [try requireElementType(typeArgs)])
         }
     }
 }

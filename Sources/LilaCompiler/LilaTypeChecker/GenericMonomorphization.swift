@@ -86,6 +86,9 @@ extension LilaTypeChecker {
         case .buffer(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
+        case .channelHandle(let elem):
+            try ensureTypeReady(elem, ctx: &ctx)
+            return
         case .tuple(let elements):
             for element in elements {
                 try ensureTypeReady(element, ctx: &ctx)
@@ -236,7 +239,7 @@ extension LilaTypeChecker {
             isIsolatedWhereType: stDef.isIsolatedWhereType
         )
         ctx.program.env.instantiatedStructs[mangled] = monoDef
-        let loweredDeinit: [LilaStmt]?
+        var deinitResult: StructDeinitCheckResult? = nil
         do {
             let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
             if stDef.isIsolatedWhereType || args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
@@ -261,7 +264,7 @@ extension LilaTypeChecker {
                 try ensureTypeReady(f.type, ctx: &ctx)
             }
             if let rawDeinit = subDeinit {
-                loweredDeinit = try lowerMonomorphizedStructDeinit(
+                deinitResult = try lowerMonomorphizedStructDeinit(
                     rawDeinit,
                     stDef: stDef,
                     monoFields: monoFields,
@@ -270,13 +273,25 @@ extension LilaTypeChecker {
                     args: args,
                     ctx: &ctx
                 )
-            } else {
-                loweredDeinit = nil
             }
         } catch {
             ctx.program.env.instantiatedStructs.removeValue(forKey: mangled)
             throw error
         }
+        if let deinitResult {
+            ctx.program.env.instantiatedStructs[mangled] = CheckedStructDef(
+                isLocal: monoDef.isLocal,
+                name: monoDef.name,
+                typeParams: monoDef.typeParams,
+                conformances: monoDef.conformances,
+                fields: monoDef.fields,
+                deinitBody: monoDef.deinitBody,
+                deinitEffects: deinitResult.usedEffects,
+                definingScopeDepth: monoDef.definingScopeDepth,
+                isIsolatedWhereType: monoDef.isIsolatedWhereType
+            )
+        }
+        let loweredDeinit = deinitResult?.body
         let erasedFields = monoFields.map { LilaStructField(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type)) }
         let monoDecl: LilaStmt = .structDecl(visibility: .private, isLocal: stDef.isLocal, name: mangled, typeParams: [], conformances: [], fields: erasedFields, deinitBody: loweredDeinit)
         ctx.program.env.cachedMonoDecls[mangled] = monoDecl
@@ -292,7 +307,7 @@ extension LilaTypeChecker {
         mangled: String,
         args: [LilaType],
         ctx: inout CheckContext
-    ) throws -> [LilaStmt] {
+    ) throws -> StructDeinitCheckResult {
         let isComptimeOnlyMono = containsComptimeOnlyType(type)
         let whereOwners = collectObjectWhereOwners(in: args)
         return try withScopedWhereOwners(
@@ -300,7 +315,7 @@ extension LilaTypeChecker {
             definingScopeDepth: stDef.definingScopeDepth,
             ctx: &ctx
         ) { ctx in
-            try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
+            try ctx.withMonomorphizedBody { ctx -> StructDeinitCheckResult in
                 ctx.flow.resetForCallable()
                 let deinitKey = "deinit:\(mangled)"
                 ctx.callable.key = deinitKey
@@ -315,6 +330,7 @@ extension LilaTypeChecker {
                 ctx.callable.enclosingLocalSelfContext = false
                 ctx.callable.isInStructDeinit = true
                 ctx.callable.allowedEffects = .all
+                ctx.callable.usedEffects = .pure
                 ctx.callable.isInComptimeContext = isComptimeOnlyMono
                 configureStructDeinitIsolatedLinkContext(
                     isIsolatedWhere: stDef.isIsolatedWhereType,
@@ -343,7 +359,8 @@ extension LilaTypeChecker {
                 defer { ctx.popScope() }
                 let bodyScopeIdx = ctx.program.env.scopes.count - 1
                 ctx.callable.scopeDepth = bodyScopeIdx
-                return try checkStatementList(rawDeinit, ctx: &ctx)
+                let body = try checkStatementList(rawDeinit, ctx: &ctx)
+                return StructDeinitCheckResult(body: body, usedEffects: ctx.callable.usedEffects)
             }
         }
     }
@@ -498,7 +515,9 @@ extension LilaTypeChecker {
                     ? .localField(owner: "\(type.descriptionName).\(v.name)", name: f.name)
                     : .field(owner: "\(type.descriptionName).\(v.name)", name: f.name)
                 try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                if !uDef.isBuiltIn,
+                let permitsSyncPayload = uDef.isBuiltIn
+                    || LilaStdlibNames.channelsResultUnionNames.contains(uDef.name)
+                if !permitsSyncPayload,
                    let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw DiagnosticBuilder.cannotStoreSyncPtr(
                         kind: "union",
@@ -1520,6 +1539,8 @@ extension LilaTypeChecker {
                 return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
+            case .channelHandle(let elem):
+                return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
                 if case .invocation(let ret, _) = pointee {
                     return allowsVoidInReturnOrContainer(ret)
@@ -1551,6 +1572,8 @@ extension LilaTypeChecker {
             case .tuple(let elements):
                 return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
+                return !containsAnyTypeParam(elem, [tpName])
+            case .channelHandle(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
                 if case .invocation(let ret, _) = pointee {
@@ -1608,6 +1631,16 @@ extension LilaTypeChecker {
             try verifyGenericArg(tp, arg: args[i], map: map, ctx: ctx)
             guard case .type = tp.kind else { continue }
             if !tp.allowsLocal && containsLocalType(args[i], ctx: ctx) {
+                if name.hasPrefix(LilaStdlibNames.channelsPrefix) {
+                    let isLocalPointer: Bool = {
+                        if case .pointer(let kind, _) = args[i] { return kind.isLocal }
+                        return false
+                    }()
+                    let reason = isLocalPointer ? "local borrow" : "local view"
+                    throw LilaCompileError.pointerError(
+                        "type '\(args[i].descriptionName)' cannot cross threads: \(reason) cannot cross threads"
+                    )
+                }
                 throw LilaCompileError.pointerError(
                     "local type '\(args[i].descriptionName)' cannot be passed to escapable-only type parameter '\(tp.name)' of '\(name)'"
                 )
@@ -1652,7 +1685,7 @@ extension LilaTypeChecker {
         case .uint32: return v >= 0 && v <= Int64(UInt32.max)
         case .uint64: return v >= 0
         case .float32, .float64, .string, .bool, .void, .selfType,
-             .custom(_), .generic(_, _), .tuple(_), .buffer(_), .pointer(_, _),
+             .custom(_), .generic(_, _), .tuple(_), .buffer(_), .channelHandle(_), .pointer(_, _),
              .associated(_, _), .function(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
              .localComposite(_), .inferred:
@@ -1835,6 +1868,7 @@ extension LilaTypeChecker {
             conformances: stDef.conformances,
             fields: subFields,
             deinitBody: subDeinitBody,
+            deinitEffects: stDef.deinitEffects,
             definingScopeDepth: stDef.definingScopeDepth,
             isIsolatedWhereType: stDef.isIsolatedWhereType
         )

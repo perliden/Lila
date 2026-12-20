@@ -68,6 +68,12 @@ enum LilaTypeResolver {
             }
             return .buffer(try resolve(elem, options: options, lookup: &lookup))
 
+        case .channelHandle(let elem):
+            guard options.allowInternalBuffer else {
+                throw LilaCompileError.intrinsicRestrictedToStdlib("__ChannelHandle")
+            }
+            return .channelHandle(try resolve(elem, options: options, lookup: &lookup))
+
         case .pointer(let kind, let pointee):
             return .pointer(kind, try resolve(pointee, options: options, lookup: &lookup))
 
@@ -92,7 +98,7 @@ enum LilaTypeResolver {
                 return resolvedInner
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .constant, .reflectDescriptor,
-                 .buffer, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .buffer, .channelHandle, .pointer, .associated, .function, .invocation, .threadHandle,
                  .localComposite, .inferred, .tuple:
                 throw DiagnosticBuilder.localModifierRequiresLocalType(found: resolvedInner)
             }
@@ -126,6 +132,20 @@ enum LilaTypeResolver {
                     throw LilaCompileError.voidVariable("__Buffer element")
                 }
                 return .buffer(resolvedArgs[0])
+            }
+            if baseName == "__ChannelHandle" {
+                guard options.allowInternalBuffer else {
+                    throw LilaCompileError.intrinsicRestrictedToStdlib("__ChannelHandle")
+                }
+                guard resolvedArgs.count == 1 else {
+                    throw LilaCompileError.genericArgumentCountMismatch(
+                        name: "__ChannelHandle", expected: 1, actual: resolvedArgs.count
+                    )
+                }
+                if resolvedArgs[0] == .void {
+                    throw LilaCompileError.voidVariable("__ChannelHandle element")
+                }
+                return .channelHandle(resolvedArgs[0])
             }
             return try lookup.resolveGenericApplication(name: baseName, resolvedArgs: resolvedArgs)
 

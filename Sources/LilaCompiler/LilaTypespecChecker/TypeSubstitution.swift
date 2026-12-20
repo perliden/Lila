@@ -41,6 +41,10 @@ extension LilaTypeChecker {
             guard case .buffer(let cElem) = concrete else { return false }
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .channelHandle(let pElem):
+            guard case .channelHandle(let cElem) = concrete else { return false }
+            return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
+
         case .tuple(let pElements):
             guard case .tuple(let cElements) = concrete,
                   pElements.count == cElements.count else {
@@ -128,7 +132,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .inferred:
             return type
-        case .generic, .tuple, .buffer, .pointer, .associated,
+        case .generic, .tuple, .buffer, .channelHandle, .pointer, .associated,
              .function, .invocation, .threadHandle, .localComposite:
             return type.mapChildren { substituteTypeRaw($0, map: map, selfType: selfType) }
         }
@@ -209,7 +213,7 @@ extension LilaTypeChecker {
              .selfType, .custom, .constant, .reflectDescriptor, .inferred:
             return type
 
-        case .generic, .tuple, .buffer, .pointer, .function,
+        case .generic, .tuple, .buffer, .channelHandle, .pointer, .function,
              .invocation, .threadHandle:
             return try type.mapChildren { try resolveAssociatedType($0, ctx: ctx) }
         }

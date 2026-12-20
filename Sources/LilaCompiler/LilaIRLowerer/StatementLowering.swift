@@ -994,7 +994,7 @@ extension FunctionLowerer {
         case .uint64:
             return try checkedIntPatternConst(v, for: irType, as: UInt64.self) { .uint64($0) }
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle,
              .pointer, .function, .invocation, .threadHandle, .reflectDescriptor,
              .invocationInfo, .ref, .captureCell, .any:
             throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")
@@ -1257,7 +1257,7 @@ extension FunctionLowerer {
     private func emitMatchTrap() {
         let msgReg = emitConst(.string("non-exhaustive match at runtime"), type: .string)
         let trapOut = allocReg(type: .void)
-        emit(.intrinsic(dst: trapOut, op: .trap, args: [msgReg]))
+        emit(.intrinsic(dst: trapOut, op: .trap, typeArgs: [], args: [msgReg]))
         terminate(.unreachable)
     }
 

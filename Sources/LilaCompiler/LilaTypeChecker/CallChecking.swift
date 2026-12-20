@@ -559,6 +559,9 @@ extension LilaTypeChecker {
         visited: inout Set<LilaType>,
         ctx: CheckContext
     ) throws {
+        if isChannelEndpointType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
+        }
         switch type {
         case .function, .invocation, .threadHandle:
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
@@ -607,7 +610,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .associated, .constant, .reflectDescriptor, .inferred:
+             .selfType, .associated, .constant, .reflectDescriptor, .inferred, .channelHandle:
             break
         }
     }
@@ -716,6 +719,7 @@ extension LilaTypeChecker {
 
     private static func isStdlibIntrinsicName(_ name: String) -> Bool {
         if stdlibIntrinsicTable[name] != nil { return true }
+        if let op = IRIntrinsic(rawValue: name), op.isChannelFamily { return true }
         switch name {
         case "__bufAlloc", "__bufGet", "__bufSet", "__bufSetMut", "__bufClear", "__bufClearMut", "__bufLen",
              "__bufAt", "__bufAtMut", "__bufSwap", "__bufResize", "__bufTake",
@@ -911,6 +915,14 @@ extension LilaTypeChecker {
         }
         if let label = args.first(where: { $0.label != nil })?.label {
             throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: label)
+        }
+        if let channelOp = IRChannelIntrinsic(rawValue: name) {
+            return try checkChannelIntrinsicCall(
+                op: channelOp,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                ctx: &ctx
+            )
         }
         if let sig = stdlibIntrinsicTable[name] {
             if let ta = explicitTypeArgs, !ta.isEmpty {

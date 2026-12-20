@@ -432,11 +432,23 @@ extension LilaTypeChecker {
             }
             var loweredDeinit: [LilaStmt]? = nil
             if let rawDeinit = def.deinitBody {
-                loweredDeinit = try lowerStructDeinitBody(
+                let deinitResult = try lowerStructDeinitBody(
                     name: name,
                     def: def,
                     rawDeinit: rawDeinit,
                     ctx: &ctx
+                )
+                loweredDeinit = deinitResult.body
+                ctx.program.env.scopes[scopeIdx].structs[name] = CheckedStructDef(
+                    isLocal: def.isLocal,
+                    name: def.name,
+                    typeParams: def.typeParams,
+                    conformances: def.conformances,
+                    fields: def.fields,
+                    deinitBody: def.deinitBody,
+                    deinitEffects: deinitResult.usedEffects,
+                    definingScopeDepth: def.definingScopeDepth,
+                    isIsolatedWhereType: def.isIsolatedWhereType
                 )
             }
             let erasedFields = def.fields.map { LilaStructField(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type)) }
@@ -1271,7 +1283,7 @@ extension LilaTypeChecker {
         def: CheckedStructDef,
         rawDeinit: [LilaStmt],
         ctx: inout CheckContext
-    ) throws -> [LilaStmt] {
+    ) throws -> StructDeinitCheckResult {
         return try ctx.withSavedState { ctx in
             ctx.resetStatementWhereState()
             ctx.flow.resetForCallable()
@@ -1292,6 +1304,7 @@ extension LilaTypeChecker {
             ctx.callable.enclosingLocalSelfContext = false
             ctx.callable.isInStructDeinit = true
             ctx.callable.allowedEffects = .all
+            ctx.callable.usedEffects = .pure
             ctx.callable.isInComptimeContext = false
             configureStructDeinitIsolatedLinkContext(
                 isIsolatedWhere: def.isIsolatedWhereType || (ctx.whereCheckContext?.isInsideIsolatedObject ?? false),
@@ -1319,7 +1332,8 @@ extension LilaTypeChecker {
             defer { ctx.popScope() }
             let bodyScopeIdx = ctx.program.env.scopes.count - 1
             ctx.callable.scopeDepth = bodyScopeIdx
-            return try checkStatementList(rawDeinit, ctx: &ctx)
+            let body = try checkStatementList(rawDeinit, ctx: &ctx)
+            return StructDeinitCheckResult(body: body, usedEffects: ctx.callable.usedEffects)
         }
     }
 

@@ -363,7 +363,7 @@ private struct PostfixParser: Parser {
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
         "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal",
-        "hasDeinit", "isNoDeinit", "isFrozen", "typeOf",
+        "hasDeinit", "isNoDeinit", "isFrozen", "deinitSideEffects", "typeOf",
         "isTuple", "tupleArity", "tupleElement",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",

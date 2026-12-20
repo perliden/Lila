@@ -56,6 +56,8 @@ extension LilaTypeChecker {
             return "__Tuple<\(elements.map(mangleType).joined(separator: ","))>"
         case .buffer(let elem):
             return "__Buffer$\(mangleType(elem))"
+        case .channelHandle(let elem):
+            return "__ChannelHandle$\(mangleType(elem))"
         case .pointer(let kind, let pointee):
             let kindTag: String
             switch kind {
@@ -169,6 +171,7 @@ extension LilaTypeChecker {
         case .equal, .notEqual:
             if type != .void && env.eraseToRuntimeType(type) != .void &&
                !LilaTypeChecker.containsFunctionType(type, env: env) &&
+               !LilaTypeChecker.containsChannelEndpointType(type, env: env) &&
                !LilaTypeChecker.containsSynchronizedObject(type, env: env) &&
                !LilaTypeChecker.containsNonComparableLinkType(type, env: env) {
                 return ([type, type], .bool)
@@ -207,6 +210,7 @@ extension LilaTypeChecker {
         case .generic(let name, _): return name
         case .tuple: return nil
         case .buffer: return nil
+        case .channelHandle: return nil
         case .associated: return nil
         case .function: return nil
         case .constant: return nil
@@ -280,7 +284,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor:
+                 .constant, .reflectDescriptor, .channelHandle:
                 return .skip
             case .invocation, .threadHandle, .inferred, .associated, .selfType, .localComposite:
                 return .stop(false)
@@ -356,7 +360,7 @@ extension LilaTypeChecker {
             switch current {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .constant:
+                 .float32, .float64, .string, .bool, .constant, .channelHandle:
                 return .skip
             case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
