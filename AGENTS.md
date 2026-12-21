@@ -1,13 +1,19 @@
 ## 1. Project Pointers
-- Consult `docs/LANGUAGE_REFERENCE.md` before changing language syntax, semantics, stdlib APIs, or user-facing diagnostics.
-- Finalized feature specs live in `Specifications/`—read only the spec(s) relevant to your task. If a spec conflicts with `docs/LANGUAGE_REFERENCE.md` or existing code, flag the discrepancy rather than silently picking one.
+- Consult `docs/LANGUAGE_REFERENCE.md` and `docs/language/` before changing language syntax, semantics, stdlib APIs, or user-facing diagnostics.
+- Living deep-dive language specifications live in `docs/language/`—read only the doc(s) relevant to your task. If a doc conflicts with `docs/LANGUAGE_REFERENCE.md` or existing code, flag the discrepancy rather than silently picking one.
+- `Prompts/` stores implementation prompts (together with any follow-up clarifications) as a historical archive; do not treat `Prompts/` as authoritative over `docs/LANGUAGE_REFERENCE.md`, `docs/language/`, or compiler source.
+- `Reports/` holds post-implementation and audit summaries referencing the original prompt(s).
 - Ongoing technical debt and deferred cleanups live in `docs/CODE_HEALTH.md` (read it when logging findings or running a cleanup pass, not upfront on every task).
 
-## 2. Verification Gates (Required Before Finishing)
+## 2. Verification Gates & Documentation Workflow (Required Before Finishing)
 - `swift build --build-tests` must succeed with **0 warnings** across all library, executable, and test targets.
 - The **full** `swift test` suite must pass in **debug (`-Onone`) mode** (targeted `--filter` runs are fine while iterating, but run the complete suite before finishing).
 - Negative compiler/runtime tests must assert the **specific expected error case** (and `SourceSpan`, where applicable), not merely that an error was thrown.
-- Update `docs/LANGUAGE_REFERENCE.md` whenever user-facing syntax, semantics, diagnostics, or stdlib APIs change.
+- **Prompt archive (`Prompts/`):** Save new implementation prompts—along with any clarifications resolved during implementation—in `Prompts/`.
+- **Living language documentation (`docs/LANGUAGE_REFERENCE.md` & `docs/language/`):** Whenever user-facing syntax, semantics, diagnostics, or stdlib APIs change:
+  - Update `docs/LANGUAGE_REFERENCE.md` and include a good amount of clear, realistic LILA code examples.
+  - Fold all detailed formal rules, edge cases, and a good amount of examples into the corresponding existing file(s) under `docs/language/`, or create a new focused file in `docs/language/` if applicable and cross-link it from `docs/LANGUAGE_REFERENCE.md`.
+- **Implementation report (`Reports/`):** After each implemented prompt, write a summary file in `Reports/` (e.g., `Reports/<topic>_YYYY-MM-DD.md`) that references the original prompt in `Prompts/` and summarizes all changes made and any findings discovered.
 
 ## 3. Swift Code-Quality Standards
 

@@ -1,0 +1,180 @@
+# Typespecs & Generics
+
+This document specifies LILA's compile-time-only typespec system: the unified built-in capability and numeric lattice, behavioral and marker typespecs, `sealed typespec`, complete type declarations, composition (`&`, `|`), effect-agnostic vs. explicit-contract requirements, `@lifetime` sub-contracting, generics, `<local? T>` locality polymorphism, and `comptime` generic parameters. For a concise overview, see [LANGUAGE_REFERENCE.md](../LANGUAGE_REFERENCE.md#10-typespecs--generics).
+
+---
+
+## 1. Core Principles
+
+- **Zero runtime polymorphism:** Typespecs are strictly compile-time contracts. Generic code is checked parametrically at declaration time and monomorphized statically—no existential boxes, vtables, or dynamic dispatch.
+- **Not value types:** Typespec names cannot be used as variable, field, parameter, or return types (`let x: Number := 1` is an error); use a constrained generic parameter (`fn f<T: Number>(x: T)`).
+- **Complete type declarations:** Every user-defined type declares all fields, methods, operators, associated types, and `implements` conformances in a single declaration. There are no external extensions, retroactive conformances, or structural duck typing (structural `for..in` over `count()` + `get(Int)` is the sole legacy exception).
+
+---
+
+## 2. Built-In Capability & Numeric Typespec Lattice
+
+LILA pre-defines nine **sealed**, compiler-derived typespecs:
+
+```text
+               NoDeinit
+                  ▲
+                  │
+              Copyable        Escapable
+                  ▲               ▲
+                  └───────┬───────┘
+                          │
+                        Frozen
+                          ▲
+                          │
+                        Number
+                     ┌────┴────┐
+                  Integer  FloatingPoint
+                 ┌───┴───┐
+            SignedInt UnsignedInt
+```
+
+### Exact Implication Edges
+
+- `Copyable => NoDeinit`
+- `Frozen => Escapable & Copyable & NoDeinit`
+- `Number => Frozen & Equatable & Comparable & Hashable`
+- `Integer => Number`
+- `FloatingPoint => Number`
+- `SignedInt => Integer`
+- `UnsignedInt => Integer`
+
+`Escapable` is strictly orthogonal to both `Copyable` and `NoDeinit`. Built-in sealed typespecs cannot be redefined or listed in a user `implements` clause, and erase completely during monomorphization.
+
+### Membership Summary
+
+| Typespec | Meaning & Membership |
+| :--- | :--- |
+| `Escapable` | `!isLocal(T)`: values that may outlive their declaring lexical scope. Implicitly required by every unannotated `<T>` and every associated type requirement. |
+| `Copyable` | Values that may be copied implicitly without violating unique ownership, exclusivity, or `deinit` (`Copyable => NoDeinit`). Includes primitives, `String`, `Bool`, `view U`, `local Slice<T>`, `local SliceIter<T>`, `local StringSlice`, `multiple const ptr U`, `sync (const \| mut) ptr C`, `link U`, and plain/local closures. Excludes `single (const \| mut) ptr`, `mut U`, `MutSlice<T>`, `MutSliceIter<T>`, `deinit` types, bare `isolated object` / `synchronized object`, `Invocation<R>`, `LiThreadHandle<R>`, and channel endpoints. |
+| `NoDeinit` | Values that run no custom `deinit` or deterministic resource teardown on drop (decoupled from escapability). Includes primitives, `view U`, `mut U`, `Slice<T>`, `MutSlice<T>`, `SliceIter<T>`, `MutSliceIter<T>`, `StringSlice`, `multiple const ptr U`, `sync (const \| mut) ptr C`, and `link U`. `single (const \| mut) ptr U` satisfies `NoDeinit` iff `U: NoDeinit`. Excludes `deinit` types (e.g., `Guard<view Int>`), `Invocation<R>`, `LiThreadHandle<R>`, and channel endpoints. |
+| `Frozen` | Deeply immutable, copyable, escapable, thread-safe values (`Frozen => Escapable & Copyable & NoDeinit`). Permits primitives, `String`, `Bool`, `Range`/`ClosedRange`, `Array`/`FixedArray`/`Optional`/`Result`/tuples of `Frozen` (`Void` in `Result<Void, E>` acts as `Frozen`), `multiple const ptr U` (not closure pointers), non-ambient plain function types (`@sideEffects(Pure)` or `@sideEffects(Contained)`), and deeply immutable copyable value composites. Excludes `single (const \| mut) ptr`, `link T`, `sync (const \| mut) ptr`, local types, `isolated object`, `synchronized object`, `Invocation<R>`, `LiThreadHandle<R>`, channel endpoints, and ambient-effectful/owned/local closures. |
+| `SignedInt` | `Int8 \| Int16 \| Int32 \| Int64` |
+| `UnsignedInt` | `UInt8 \| UInt16 \| UInt32 \| UInt64` |
+| `Integer` | `SignedInt \| UnsignedInt` |
+| `FloatingPoint` | `Float32 \| Float64` |
+| `Number` | `Integer \| FloatingPoint` |
+
+---
+
+## 3. Built-In Behavioral Typespecs & Compiler-Registered Conformances
+
+Three built-in behavioral typespecs cannot be redefined and may be implemented by user types. Their requirements are unannotated and therefore **effect-agnostic**:
+
+| Built-In Typespec | Required Members |
+| :--- | :--- |
+| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
+| `Comparable` | `fn compare(other: Self) -> Int` |
+| `Hashable` | `fn hash() -> UInt64` |
+
+Built-in value types carry compiler-registered `@sideEffects(Pure)` conformances (so `@sideEffects(Pure)` generic callers like `min<T: Comparable>` succeed at monomorphization):
+
+| Built-In Types | Compiler-Registered Conformances |
+| :--- | :--- |
+| `Int8`, `Int16`, `Int32`, `Int64` (`Int`) | `Equatable`, `Comparable`, `Hashable`, `SignedInt`, `Integer`, `Number` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | `Equatable`, `Comparable`, `Hashable`, `UnsignedInt`, `Integer`, `Number` |
+| `Float32`, `Float64` (`Float`) | `Equatable`, `Comparable`, `Hashable`, `FloatingPoint`, `Number` |
+| `String`, `Bool` | `Equatable`, `Comparable`, `Hashable` |
+
+Built-in value types expose `.compare(other: Self) -> Int` (returning `-1`, `0`, or `1`, with `false < true` for `Bool`) and `.hash() -> UInt64`. This central compiler registration is built-in only and is not available as a user extension mechanism.
+
+---
+
+## 4. Behavioral, Marker & Sealed Typespecs
+
+### Behavioral Typespecs
+
+```lila
+typespec ValueContainer = object {
+    type Element: Number
+    fn first() -> Element
+}
+
+typespec Addable = object {
+    operator +(a: Self, b: Self) -> Self
+}
+```
+
+- Inside `= object { ... }`, `Self` denotes the conforming type.
+- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- A `let` field requirement is satisfied by either `let` or `var`; a `var` requirement requires `var`.
+- A `mutating fn` requirement is satisfied by either `mutating fn` or non-mutating `fn`; a non-mutating requirement requires a non-mutating `fn`.
+- All requirements must be satisfied by `public` members (`isolated` methods cannot satisfy typespec requirements).
+
+### Marker Typespecs
+
+A typespec with no `= ...` body defines a nominal marker:
+
+```lila
+typespec ThreadSafe
+typespec Serializable
+```
+
+Two distinct marker typespecs are never equivalent, and conformance must be declared via `implements`.
+
+### Sealed Typespecs
+
+`sealed typespec` restricts which base types may declare `implements`:
+
+```lila
+sealed typespec KernelHandle for DeviceHandle, PipeHandle = object {
+    fn close()
+}
+```
+
+A `sealed typespec` with no `for` list permits no user conformances.
+
+### Explicit Conformance & Uniqueness
+
+- Duplicate conformances—including transitive duplicates (implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`)—are compile-time errors.
+- Diamond refinement (`A = Base & X`, `B = Base & Y`, implementing `A, B`) is allowed.
+- A `newtype` has no body, so it may conform only to marker typespecs or behavioral typespecs satisfied solely by built-in `==`/`!=` (such as `Equatable`).
+
+---
+
+## 5. Composition (`&`, `|`) & Effect/Lifetime Contracts
+
+`&` (intersection) binds tighter than `|` (union). Union typespecs (`A | B`) cannot appear in `implements`; types implement one constituent branch.
+
+### Effect-Agnostic vs. Explicit-Contract Requirements
+
+- **Unannotated requirement:** Effect-agnostic—no effect check occurs at `implements` time. Calls inside generic bodies are deferred parametrically and effect-checked at monomorphization against the concrete implementation (including enclosing `@sideEffects`/`Pure` bounds, Pure-Read Conditions, mutable-global borrow locks, `synchronized object` ceilings, and `comptime`).
+- **Explicit requirement (`@sideEffects(...)` or `@forbidSideEffects(...)`):** Hard contract verified both at `implements` time (`implEffects ⊆ reqEffects`, plus `Pure` when required) and parametrically inside generic bodies.
+- **Combination under `&`:** An explicit contract overrides an effect-agnostic requirement. Two explicit contracts intersect (`reqA ∩ reqB`, requiring `Pure` if either specifies `Pure`).
+- **Combination under `|`:** If either branch is effect-agnostic, the combined requirement is effect-agnostic. If both are explicit, allowed sets union (`reqA ∪ reqB`, `Pure` only if both are `Pure`).
+
+### `@lifetime` Sub-Contracting
+
+- `@lifetime(immortal)` satisfies any requirement.
+- `@lifetime(copy self)` satisfies `@lifetime(self)` and `@lifetime(mut self)`.
+- `@lifetime(self)` satisfies `@lifetime(mut self)` when the return type contains no mutable local borrows.
+
+---
+
+## 6. Generics, `<local? T>` & `comptime` Parameters
+
+### Type Inference & Parametric Checking
+
+- Functions, `struct`s, `object`s, `union`s, `typespec`s, and parameterized `alias`es may declare `<T, U: Constraint>`.
+- Type arguments may be passed explicitly (`f<Int32>(x)`) or inferred from arguments, expected return/assignment types, and constrained parameters (`<E, C: IndexedContainer<E>>`).
+- Inside generic bodies constrained only by `T: Number`, untyped literals default to `Int64`/`Float64` and unary `-` is rejected (because `Number` includes unsigned integers). Constrain by `SignedInt` or `FloatingPoint` for generic negation.
+- Generic `object`s with `isolated` fields of unconstrained `T` are validated provisionally at declaration time and finalized at monomorphization; similarly, reachable `sync (const | mut) ptr` behind generic `single const ptr T` is checked at monomorphization.
+
+### Locality-Polymorphic Generics (`<local? T>`)
+
+- Every unannotated `<T>` implicitly carries `T: Escapable`.
+- `<local? T>` (placed before any `comptime` parameters) suppresses implicit `Escapable`, accepting both escapable and `!Escapable` types (`view U`, `mut U`, local composites, `view (...) -> R` closures, and conditionally local types).
+- **Valid bounds:** `NoDeinit`, `Copyable`, and marker/behavioral typespecs that do not imply `Escapable`.
+- **Rejected bounds:** Any bound equal to or transitively implying `Escapable` (`Escapable`, `Frozen`, `Number`, `Integer`, `SignedInt`, `UnsignedInt`, `FloatingPoint`, or user refinements of `Escapable`) is a declaration-time error instructing to remove `local?`.
+- **Recursion ban:** Any union participating in a direct or mutual recursion cycle cannot declare `<local? T>` or hold local payloads—all local unions remain stack-allocated.
+- **Restrictions:** Explicit `view T`/`mut T` on a bare `<local? T>` parameter is rejected. User `<local? T>` types still reject `sync (const | mut) ptr`.
+- **Reborrowing & storage:** Passing a borrow-only mutable local (`mut U`, `local MutSlice<U>`) to a `<local? T>` value parameter or constructor (`Some(elem)`, `pick(m1, m2, flag)`) requires no call-site `mut` and holds an Exclusive `cursorLock`. Conditionally local types use inline stack-compatible storage, run `deinit` before releasing borrow locks, and allow `var` bindings on structs/unions (`var opt: Optional<view Int> := None`).
+
+### Compile-Time Generic Parameters (`comptime`)
+
+Generic parameter lists may declare compile-time values (`comptime N: Int`, `String`, `Bool`, fixed-width integers) and compile-time non-generic function references (`comptime cmp: (T, T) -> Bool`). `comptime` parameters must follow all type parameters, cannot be inferred from value arguments, and must be supplied explicitly.

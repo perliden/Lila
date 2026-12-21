@@ -1,0 +1,67 @@
+# Native Tuples `(T1, T2, ...)`
+
+Tuples are fixed-arity, positional, anonymous product types designed for multi-value returns (such as channel creation and disjoint slice splits) without wrapper structs.
+
+---
+
+## 1. Syntax, Arity & Disambiguation
+
+- **Arity ≥ 2 only:** `()` (0-tuple) and `(T,)` / `(e,)` (1-tuple) are parse errors. `(T)` and `(e)` remain grouping. Trailing commas are allowed for arity ≥ 2: `(1, "hi",)`.
+- **Positional access:** Compile-time integer literal indices `.0`, `.1`, etc., including chained `nested.0.1`. Dynamic indices (`pair.i`), exponents, and hex floats are rejected.
+- **`->` lookahead disambiguation:**
+  - `(Int, String)` is a tuple type; `(Int, String) -> Bool` is a 2-parameter function type.
+  - `((Int, String)) -> Bool` is a 1-parameter function taking a tuple.
+  - `view (Int, String)` is a read-only borrow of a tuple; `view (Int, String) -> Bool` is a local closure type.
+- **No `local (T1, T2)`:** Tuple locality is inferred structurally from element types.
+
+---
+
+## 2. Evaluation, Expected Types & Capability Lattice
+
+- **Strict left-to-right evaluation** with within-literal exclusivity: `(arr.atMut(0), arr.atMut(1))` and `(arr.at(0), arr.atMut(0))` are rejected; `(arr.at(0), arr.at(1))` and `(take self.a, take self.b)` are allowed.
+- **Element-wise expected-type propagation:** Numeric sizing, unqualified union variants, `take` freezing/conversions, and fresh-literal `sync mut ptr -> sync const ptr` downgrade all propagate element-by-element. Unannotated `(1, 2.5)` defaults to `(Int, Float)`; `(None, None)` is a type-inference error.
+- **Structural capability lattice:** A tuple satisfies `Escapable`, `Copyable`, `NoDeinit`, or `Frozen` **iff every element does**.
+- **No implicit behavioral conformances:** Tuples never implicitly conform to `Equatable`, `Comparable`, or `Hashable`.
+- **Equality (`==` / `!=`):** Structural element-by-element equality on copyable tuples (including `(view Int, String)`, comparing `view T` by pointed-to value) iff every element supports equality. Rejected on non-copyable tuples, `sync`-bearing tuples, and `link`-bearing tuples.
+- **Printability:** Prints positionally as `(elem0, elem1, ...)`. Both copyable and borrow-only local tuples are printable iff every element is printable; rejected if any element is unprintable (e.g., `sync ptr`, `link T`, functions, channel endpoints).
+- **Sync-bearing tuples:** Allowed in `Array`/`FixedArray`/`Optional`/`Result`, rejected in user composites and `single const ptr`/`multiple const ptr`/`link T` wrappers; existing named sync-bearing tuples do not implicitly covary to `sync const ptr`. Mixed tuples holding both `sync` and `single` handles cannot be passed whole as value parameters.
+
+---
+
+## 3. Destructuring `let`
+
+```lila
+let (a, b) := (1, "hi")
+let (var left, var right) := arr.splitAtMut(2)    // Disjoint sibling lock group
+let (first, _) := makePair()                      // Immediate reverse-order `_` drop
+let ((x, y), z) := nestedPair
+let (code, weight): (Int32, Float32) := (1, 2.5)
+let (p, q) := try openPair()                      // Consumes fresh rvalue from `try`
+```
+
+- **Moves & immediate cleanup:** Fresh rvalue destructuring moves non-copyable elements (`single ptr`, `deinit`) directly with zero copies. `_` wildcards run `deinit` immediately at the end of the `let` statement in reverse positional order (checking enclosing effects). Named non-copyable tuples stay pinned (`let (a, b) := pair` and `take pair` are rejected), while `pair.0` reads and destructive `take optTuple.0` on mutable `Optional<single (const | mut) ptr U>` places work.
+- **Per-element `var`:** Written inside the pattern (`let (var left, var right) := ...`). Rejected on bare `view`/`mut` elements.
+- **File-scope destructuring `let`:** Supported for non-local tuples. `public` / `fileprivate` apply to every binding; `public` rejects any `var` element and requires every element to satisfy `Frozen`.
+
+---
+
+## 4. Tuple `match` Patterns & Tuple `for` Loops
+
+### Tuple `match` Patterns
+
+- Supports `match pair { (a, b) => ... }` and nested tuple patterns inside union arms (`Ok((a, b))`).
+- Product exhaustiveness checks every element domain (e.g., `(Some(_), Some(_))`, `(Some(_), None)`, `(None, _)` exhaust `(Optional<A>, Optional<B>)`). Guarded arms do not contribute to coverage.
+- Same three payload modes as unions (consuming rvalue, read-only borrow, and exclusive reborrow). Consuming rvalue matches test all tags/literals before moving any element, forbid `if` guards on move-bound non-copyable arms, and immediately drop `_`-discarded non-copyable elements in reverse positional order.
+
+### Tuple `for` Loops (Implemented)
+
+- `for (a, b) in expr`, `for (var a, b) in expr`, `for (k, _) in entries`, and nested `for ((a, b), c) in expr` destructure each yielded tuple.
+- `for view (a, b) in c` and `for mut (a, b) in c` iterate `Contiguous<(A, B)>` / `MutContiguous<(A, B)>`. `for mut` creates a disjoint sibling lock group per element while keeping the container locked; nested `for mut ((a, b), c)` recursively splits sibling locks.
+- Rejected: per-element `var` inside `for view`/`for mut`, `for var (a, b)`, and tuple destructuring over scalar ranges (`for (a, b) in 1..5`).
+
+---
+
+## 5. Reflection & v1 Exclusions
+
+- **Reflection:** `reflect.isTuple(T) -> Bool`, `reflect.tupleArity(T) -> Int`, `reflect.tupleElement(T, index: Int) -> ReflectType`. `reflect.kind(T)` returns `"tuple"`, and `reflect.name((A, B))` uses canonical scalar spellings (e.g., `(Int64, String)`). `std.internal.checkTypeTransferable` recursively checks every tuple element for `std.threads.launch` and `std.channels`.
+- **v1 exclusions:** No `var (a, b) := ...`, no destructuring reassignment `(a, b) := (b, a)`, no parameter-list destructuring, and no implicit splatting/auto-tupling.

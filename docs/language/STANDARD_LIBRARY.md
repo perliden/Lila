@@ -1,0 +1,124 @@
+# Standard Library Reference (`std`)
+
+LILA ships its standard library under `LilaStandardLibrary/std/`. All modules follow the 4-domain side-effect lattice (`@sideEffects(Pure)`, `@sideEffects(Contained)`, `Outside`, `Concurrency`, `Blocking`, `Globals`).
+
+---
+
+## 1. Module Tree & Prelude
+
+- **`std.prelude`** *(implicitly open in every file and module)*:
+  - `std.collections`: `Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`
+  - `std.string`: `StringSlice`, `emptyStringSlice`
+  - `std.ranges`: `Range`, `ClosedRange`
+  - `std.assert`: `assert`, `assertEq`, `panic`
+  - `std.io`: `print`, `println`
+- **All other modules** (use qualified paths or explicit `open`): `std.assert`, `std.channels` (`oneshot`, `channel`, `mpsc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
+
+---
+
+## 2. Core & Utility Modules
+
+### `std.assert`
+- `@sideEffects(Pure)`: `panic(message: String)`, `assert(condition: Bool, message: String)`
+- `@sideEffects(Contained)`: `assertEq<T: Equatable>(actual: T, expected: T)`
+- `comptime fn`: `staticAssert(condition: Bool, message: String)`
+
+### `std.optional` & `std.result`
+- Locality-polymorphic checks (`@sideEffects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`.
+- Escapable helpers (`@sideEffects(Pure)`): `unwrapOr`, `unwrapOrElse`, `expect`, `map`, `andThen`, `filter`, `orElse`, `okOr` (and `ok`, `err`, `mapErr` on `Result`).
+
+### `std.cmp`
+- `union Ordering` (`Less | Equal | Greater`)
+- `@sideEffects(Contained)`: `compare<T: Comparable>(a, b) -> Ordering`, `min<T: Comparable>(a, b) -> T`, `max<T: Comparable>(a, b) -> T`, `clamp<T: Comparable>(value, low, high) -> T`.
+
+### `std.convert`
+- `union ParseError`
+- `@sideEffects(Pure)`: `toString<local? T>(value: T)`, `boolToString`, `floatToString`, `intToString`, `uintToString`, `parseBool`, `parseInt`, `parseInt32`, `parseUInt64`, `parseFloat` (returning `Result<..., ParseError>`).
+
+### `std.math`
+- Constants: `PI`, `TAU`, `E`, `SQRT2`, `LN2` (`Float`).
+- Integer/generic (`@sideEffects(Pure)`): `abs<T: SignedInt>`, `absFloat<T: FloatingPoint>`, `sign<T: SignedInt>`, `rem<T: Integer>`, `powInt`, `gcd`, `lcm`.
+- Float (`@sideEffects(Pure)`): `sqrt`, `cbrt`, `pow`, `exp`, `log`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, etc.
+
+### `std.ranges`
+- `struct Range<T: Integer>` (`start..<end`), `struct ClosedRange<T: Integer>` (`start..end`).
+
+---
+
+## 3. Collections (`std.collections`)
+
+### Value Containers
+- **`Array<T>`** (`implements IndexedCollection, MutContiguous<T>`): Dynamic contiguous array (`init`, `count`, `capacity`, `isEmpty`, `get`, `set`, `add`, `remove(at:)`, `clear`, `at`, `atMut`, `tryAt`, `tryAtMut`, `swap`, `slice*`, `asSlice`, `mutSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `toArray`) + `arrayWithCapacity<T>(capacity)`.
+- **`FixedArray<T, comptime N: Int>`** (`implements IndexedCollection, MutContiguous<T>`): Fixed-size contiguous array (same borrow/slice/iter API; `tryGet`, `first`, `last`) + `filledFixedArray<T, comptime N: Int>(value)`.
+- **`Deque<T>`** (`implements IndexedCollection`, `@sideEffects(Contained)`): Double-ended queue (`init`, `count`, `isEmpty`, `get`, `peekFront`, `peekBack`, `pushFront`, `pushBack`, `popFront`, `popBack`, `clear`).
+- **`Map<K: Hashable & Equatable, V>`** (`@sideEffects(Contained)`): Hash map with `struct Entry<K, V>` (`init`, `count`, `isEmpty`, `containsKey`, `get`, `set`, `remove`, `clear`, `keys`, `values`, `entries`).
+- **`Set<T: Hashable & Equatable>`** (`@sideEffects(Contained)`): Hash set (`init`, `count`, `isEmpty`, `contains`, `insert`, `remove`, `clear`, `toArray`, `unionWith`, `intersectionWith`, `differenceWith`, `isSubsetOf`).
+
+### Contiguous Typespecs, Slices & Iterators
+
+- **`Contiguous<T>`** (`@sideEffects(Pure)` on all requirements):
+  - `count() -> Int`
+  - `@lifetime(self) fn asSlice() -> local Slice<T>`
+  - `@lifetime(self) fn at(index: Int) -> view T`
+  - `@lifetime(self) fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>)`
+- **`MutContiguous<T>`** (`Contiguous<T> & ...`, `@sideEffects(Contained)` on added requirements):
+  - `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`
+  - `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`
+  - `mutating fn swap(i: Int, j: Int)`
+  - `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)`
+- **`local object Slice<T>`** (`Copyable`, `implements Contiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods; `emptySlice<T>()` (`@lifetime(immortal) @sideEffects(Pure)`).
+- **`local object MutSlice<T>`** (`!Copyable`, `implements MutContiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods.
+- **`typespec Iterator<local? Item>`**: `@lifetime(mut self) mutating fn next() -> Optional<Item>` (**effect-agnostic**).
+- **`local object SliceIter<T>`** (`implements Iterator<view T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<view T>`.
+- **`local object MutSliceIter<T>`** (`implements Iterator<mut T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<mut T>`.
+- **Free generic helpers (`@sideEffects(Contained)`):**
+  - `@lifetime(c) tryAt<T, C: Contiguous<T>>(c: view C, index: Int) -> Optional<view T>`
+  - `@lifetime(mut c) tryAtMut<T, C: MutContiguous<T>>(c: mut C, index: Int) -> Optional<mut T>`
+  - `@lifetime(c) iter<T, C: Contiguous<T>>(c: view C) -> local SliceIter<T>`
+  - `@lifetime(mut c) iterMut<T, C: MutContiguous<T>>(c: mut C) -> local MutSliceIter<T>`
+
+### Algorithms (`std.collections`)
+- `struct Pair<A, B>`
+- `@sideEffects(Contained)`: `contains<T: Equatable>`, `indexOf<T: Equatable>`, `map<T, U>`, `filter<T>`
+- `@sideEffects(Pure)`: `fold<T, Acc>`, `any<T>`, etc.
+
+---
+
+## 4. Strings & Paths (`std.string`, `std.path`)
+
+### `std.string`
+- **`@sideEffects(Pure)`:** `length`, `byteLength`, `isEmpty`, `charAt`, `slice`, `indexOf`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `trimStart`, `trimEnd`, `toLower`, `toUpper`.
+- **`@sideEffects(Contained)`:** `replace`, `repeat`, `chars`, `split`, `lines`, `join`.
+- **`local object StringSlice`** (`@sideEffects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`.
+- **`object StringBuilder`** (`@sideEffects(Contained)`): `init`, `count`, `isEmpty`, `append`, `appendLine`, `toString`, `clear`.
+
+### `std.path`
+- `@sideEffects(Pure)`: `isAbsolute`, `join`, `dirname`, `basename`, `extension`, `stem`.
+- `@sideEffects(Contained)`: `normalize`.
+
+---
+
+## 5. System & Concurrency Modules
+
+### `std.io`
+- **`@sideEffects(IO.Console)`** (non-blocking): `print<local? T>`, `println<local? T>`, `write<local? T>`, `writeLine<local? T>`, `eprint<local? T>`, `eprintln<local? T>`, `flush()`.
+- **`@sideEffects(IO.Console, Blocking)`**: `readLine() -> Optional<String>`.
+
+### `std.fs`
+- `union FsError`
+- **`@sideEffects(IO.FileSystem, Blocking)`**: `readText`, `writeText`, `appendText`, `exists`, `isFile`, `isDir`, `createDir`, `removeFile`, `removeDir`, `listDir`.
+
+### `std.env`
+- **`@sideEffects(Environment)`**: `args() -> Array<String>`, `get(key: String) -> Optional<String>`, `currentDir() -> Result<String, FsError>`.
+
+### `std.time`
+- `@sideEffects(Pure)`: `object Duration` (`asNanoseconds`, `asMilliseconds`, `asSeconds`, `compare`, `+`, `-`, `==`, `!=`), `durationFromNanoseconds`, `durationFromMilliseconds`, `durationFromSeconds`, `object Instant` (`elapsedSince`, `compare`, `==`, `!=`).
+- **`@sideEffects(Time)`**: `monotonicNow() -> Instant`, `unixTimestampMs() -> Int64`.
+- **`@sideEffects(Time, Blocking)`**: `sleep(duration: Duration) -> Void`.
+
+### `std.random`
+- **`@sideEffects(Contained)`**: `object Rng` (`init(seed: UInt64)`, `nextUInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`).
+- **`@sideEffects(Random)`**: `seed() -> UInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`.
+
+### `std.threads` & `std.channels`
+- See [INVOCATIONS_AND_THREADS.md](INVOCATIONS_AND_THREADS.md) and [CHANNELS.md](CHANNELS.md).

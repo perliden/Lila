@@ -1,0 +1,74 @@
+# Invocations & Threads (`invocation`, `std.threads`)
+
+This document specifies deferred call invocations (`invocation`, `Invocation<R>`, `execute`), `take comptime` specialization, and structured thread launching/joining (`std.threads.launch`, `LiThreadHandle<R>`, `std.threads.join`). For message passing, see [CHANNELS.md](CHANNELS.md); for shared monitors, see [SYNCHRONIZED_OBJECTS.md](SYNCHRONIZED_OBJECTS.md).
+
+---
+
+## 1. Deferred Invocations (`invocation`, `Invocation<R>`, `execute`)
+
+`invocation f(args...)` captures a direct call to a named function and its evaluated arguments into a unique, single-use `single const ptr Invocation<R>` value.
+
+### Evaluation & Semantics
+
+- Arguments evaluate **eagerly left-to-right** when the `invocation` expression runs (before execution begins). For `Optional<single (const | mut) ptr T>`, destructive `take opt` writes `None` back immediately during argument evaluation.
+- Calling a closure, function-valued variable, `comptime fn`, or a nested local function captured by another nested function is rejected.
+- Passing `isolated` fields/state, `link T`, or unwrapped `isolated object` values is rejected.
+- **Local captures (`view`, `mut`, local composites):** `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and lexical borrow locks so it cannot escape local scope or cross threads.
+  - Note on reflection: `reflect.isLocal(ps[0].type())` returns `true` for a captured local argument in `reflect.args(inv)`, whereas `reflect.isLocal(reflect.typeOf(single const ptr Invocation<R>))` returns `false` because the handle type itself erases captured argument types. `std.threads.launch` enforces transferability by inspecting `reflect.args(inv)` / `reflect.params(inv)`.
+- **Deterministic drop:** Dropping an unexecuted `Invocation<R>` runs `deinit` on captured owned arguments in reverse order.
+- **`execute(take inv) -> R`:** Consumes the `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted effects to cover the invocation's effects, and returns `R`.
+
+### Effect Annotations & Subtyping
+
+- Attach effect annotations directly to `Invocation<R>`:
+  - `single const ptr @sideEffects(Pure) Invocation<Int>`
+  - `single const ptr @sideEffects(IO.Console) Invocation<Void>`
+  - `single const ptr @forbidSideEffects(Globals) Invocation<Int>`
+- Unannotated `Invocation<R>` defaults to `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`).
+- Subtyping permits passing a narrower-effect invocation where a wider-effect invocation is expected (`actualEffects ⊆ expectedEffects`).
+- `multiple const ptr Invocation<R>`, `==`/`!=`, and `print`/`println` are rejected.
+
+---
+
+## 2. `take comptime` Parameters
+
+A runtime or generic function may declare:
+
+```lila
+fn run<R>(take comptime job: single const ptr Invocation<R>) -> R
+```
+
+Each call site passing a statically unique invocation specializes the function at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the body to inspect the invocation's arguments, return type, and effects via `reflect.*`. A wrapper forwarding an invocation to `std.threads.launch` must also mark its parameter `take comptime`.
+
+---
+
+## 3. Threads (`std.threads`)
+
+`std.threads` provides task-backed concurrency with compile-time effect and transferability checks:
+
+### Signatures
+
+```lila
+@sideEffects(Threads)
+public fn launch<R>(
+    take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
+) -> single const ptr LiThreadHandle<R>
+
+@sideEffects(Threads, Blocking)
+public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R
+```
+
+### Static Guarantees on `launch`
+
+1. **`Globals` ban:** The `@forbidSideEffects(Globals)` parameter type rejects any invocation permitting `Globals`, `Globals.Read`, or `Globals.Write` (`Outside`, `Concurrency`, and `Blocking` remain allowed).
+2. **Caller effect coverage:** Using `reflect.callerPermitsSideEffect`, `launch` verifies the caller permits `Threads` **and** every side effect required by the invocation.
+3. **Compile-time transferability (`std.internal.checkTypeTransferable`):** Recursively inspects every argument type and the return type:
+   - **Accepted:** `Frozen` values, `single (const | mut) ptr` (including to a sealed `isolated object` whose internal `link` graph is confined and whose external fields are transferable), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, functions forbidding `Globals`, and `Array`/`FixedArray`/`struct`/`object`/`union`/`newtype`/tuples whose elements/fields are transferable.
+   - **Rejected:** `!Escapable` (`view`, `mut`, local composites), `Invocation<R>`, `LiThreadHandle<R>`, bare `isolated object`, standalone `link T` (`ReflectPointerAccess.Isolated`), capturing closure pointers, functions permitting `Globals`, and types whose `deinit` (via `reflect.deinitSideEffects`) uses `Globals`.
+
+### Joining, Detachment & Errors
+
+- `std.threads.join(take handle)` blocks until the thread finishes (`Threads, Blocking`) and returns `R`.
+- Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is dropped automatically on completion.
+- An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker (`LiThread-N`).
+- `LiThreadHandle<R>` is `!Copyable` and `!NoDeinit`, and rejects `==`/`!=` and `print`/`println`.

@@ -15,7 +15,7 @@ Rather than simply following established conventions, LILA experiments with alte
 
 The overarching goal: explore what languages could look like when concurrency, memory management, and compile-time capabilities are fundamental parts of the design rather than features added on top.
 
-Further reading: [docs/LANGUAGE_REFERENCE.md](docs/LANGUAGE_REFERENCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), the [Specifications](Specifications/) folder, and the runnable programs in [Examples](Examples/).
+Further reading: [docs/LANGUAGE_REFERENCE.md](docs/LANGUAGE_REFERENCE.md), [docs/ROADMAP.md](docs/ROADMAP.md), the living deep-dive docs under [docs/language/](docs/language/), the historical [Prompts](Prompts/) archive, and the runnable programs in [Examples](Examples/).
 
 ---
 
@@ -204,7 +204,7 @@ var shared1: multiple mut ptr Data := takes q          // share mutably
 let shared2 := shared1
 shared2.value := 35                                    // shared1.value is now 35
 ```
-See [Examples/pointers.lila](Examples/pointers.lila) and [Specifications/POINTERS_ACCESS_AND_LIFETIME.md](Specifications/POINTERS_ACCESS_AND_LIFETIME.md).
+See [Examples/pointers.lila](Examples/pointers.lila) and [docs/language/POINTERS_AND_OWNERSHIP.md](docs/language/POINTERS_AND_OWNERSHIP.md).
 
 ---
 
@@ -267,7 +267,7 @@ public fn adjustedFirst(values: Array<Int>, _label: String, base: Int) -> Result
 }
 ```
 
-Strictness is purely a compile-time layer: **fundamental safety (types, pointers, isolation, effects, exhaustiveness, checked arithmetic) is enforced at every level**, and runtime behavior is identical. Files and modules can adopt different levels independently. See [Specifications/STRICTNESS_LEVELS.md](Specifications/STRICTNESS_LEVELS.md).
+Strictness is purely a compile-time layer: **fundamental safety (types, pointers, isolation, effects, exhaustiveness, checked arithmetic) is enforced at every level**, and runtime behavior is identical. Files and modules can adopt different levels independently. See [docs/language/STRICTNESS_LEVELS.md](docs/language/STRICTNESS_LEVELS.md).
 
 ---
 
@@ -356,7 +356,7 @@ object IsolatedWorker {
     }
 }
 ```
-A shared `multiple ptr` cannot be `isolated` (declare it `private`). See [Examples/isolation.lila](Examples/isolation.lila) and [Specifications/ISOLATED_OBJECTS.md](Specifications/ISOLATED_OBJECTS.md).
+A shared `multiple ptr` cannot be `isolated` (declare it `private`). See [Examples/isolation.lila](Examples/isolation.lila) and [docs/language/ISOLATED_OBJECTS.md](docs/language/ISOLATED_OBJECTS.md).
 
 ---
 
@@ -417,7 +417,7 @@ public fn launch<R>(
 1. **Compile time:** the `comptime` block (and the parameter's effect-annotated type, which excludes `State`) rejects the program if any argument, return type, or effect is unsafe to move to another thread. `checkTypeTransferable` recursively walks types, rejecting `multiple mut ptr`, `local` access, and invocation/handle types.
 2. **Runtime:** once checks pass, the invocation is handed to the real spawner `__spawnUnchecked`, which is private to standard-library modules so user code cannot bypass the checks.
 
-A wrapper that forwards an invocation to `launch` must mark its own parameter `takes comptime` too, or the visibility is lost and the call is rejected. See [Specifications/INVOCATIONS_AND_LITHREAD_LAUNCH.md](Specifications/INVOCATIONS_AND_LITHREAD_LAUNCH.md).
+A wrapper that forwards an invocation to `launch` must mark its own parameter `take comptime` too, or the visibility is lost and the call is rejected. See [docs/language/INVOCATIONS_AND_THREADS.md](docs/language/INVOCATIONS_AND_THREADS.md).
 
 ---
 
