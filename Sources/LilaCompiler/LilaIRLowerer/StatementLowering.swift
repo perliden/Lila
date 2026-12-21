@@ -863,7 +863,7 @@ extension FunctionLowerer {
             if let id = lowerer.module.unionIDByName[name] {
                 return id
             }
-            let mangled = LilaTypeChecker.mangleType(.custom(name))
+            let mangled = LilaType.custom(name).mangledName
             if let id = lowerer.module.unionIDByName[mangled] {
                 return id
             }

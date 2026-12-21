@@ -396,7 +396,7 @@ extension FunctionLowerer {
         elements: [LoweredExpr],
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
-        let name = LilaTypeChecker.mangleType(type)
+        let name = type.mangledName
         guard let sid = lowerer.module.structIDByName[name] else {
             throw LilaIRLowererError.unsupportedConstruct("missing tuple layout '\(name)'")
         }
@@ -423,7 +423,7 @@ extension FunctionLowerer {
     }
 
     private func lowerOptionalTake(target: LoweredExpr, unionType: LilaType, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
-        let mangled = LilaTypeChecker.mangleType(unionType)
+        let mangled = unionType.mangledName
         guard let uid = lowerer.module.unionIDByName[mangled] else {
             throw LilaIRLowererError.unsupportedConstruct("unknown union '\(mangled)' in Optional.take")
         }
@@ -1321,7 +1321,7 @@ extension FunctionLowerer {
                 pushPartialTemp(r, needsDrop: needsDropForIRType(f.irType))
                 initFieldRegs.append(r)
             } else {
-                initFieldRegs.append(emitConst(.uninitialized, type: .any))
+                initFieldRegs.append(emitConst(.uninitialized, type: f.irType))
             }
         }
         let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: obj.initParams.map(\.type))
@@ -1354,7 +1354,7 @@ extension FunctionLowerer {
         args: [LoweredCallArg],
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
-        let uninitRegs = obj.fields.map { _ in emitConst(.uninitialized, type: .any) }
+        let uninitRegs = obj.fields.map { emitConst(.uninitialized, type: $0.irType) }
         let objReg = allocReg(type: objIRType)
         emit(.constructObject(dst: objReg, typeID: oid, fields: uninitRegs))
         let savedObjectPartial = activePartialTemps.count
@@ -1678,30 +1678,9 @@ extension FunctionLowerer {
     }
 
     func needsDropForIRType(_ irType: IRType) -> Bool {
-        // Synchronized objects are never value-dropped: they are heap-allocated monitor boxes
-        // (matching `IRLayoutTable.typeNeedsDrop` for `.syncObjectType`).
-        switch irType {
-        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .invocationInfo, .ref, .captureCell, .syncObjectType,
-             .channelHandle:
-            return false
-        case .pointer(let kind, _):
-            if case .single = kind { return true }
-            return false
-        case .invocation, .threadHandle:
-            return true
-        case .buffer(let elem):
-            return needsDropForIRType(elem)
-        case .structType(let sid):
-            return lowerer.module.structs[sid].needsDrop
-        case .objectType(let oid):
-            return lowerer.module.objects[oid].needsDrop
-        case .unionType(let uid):
-            return lowerer.module.unions[uid].needsDrop
-        case .any:
-            return true
-        }
+        // Delegates to the single `IRLayoutTable` drop table so lowering, VM, and
+        // future backends agree on synchronized-object and `.any` behavior.
+        lowerer.module.typeNeedsDrop(irType)
     }
 
     func inferFunctionSignature(of expr: LoweredExpr) -> (params: [LilaType], ret: LilaType)? {

@@ -59,6 +59,148 @@ public enum LilaIntrinsicTrap: Error, Sendable {
     case trapped(String)
 }
 
+// MARK: - Typed Intrinsic Result Contracts
+
+/// Structured error codes shared by `std.fs` and `std.env` intrinsics.
+///
+/// Raw values are the exact status tokens exposed in the Lila-level
+/// `__Buffer<String>` ABI (decoded by `std.fs.decodeFsError`).
+public enum LilaFsErrorCode: String, CaseIterable, Equatable, Hashable, Sendable {
+    case notFound = "not_found"
+    case permissionDenied = "permission_denied"
+    case alreadyExists = "already_exists"
+    case isDirectory = "is_dir"
+    case notDirectory = "not_dir"
+    case invalidUtf8 = "invalid_utf8"
+    case ioFailure = "io_failure"
+}
+
+public struct LilaFsError: Equatable, Sendable {
+    public let code: LilaFsErrorCode
+    public let detail: String
+
+    public init(code: LilaFsErrorCode, detail: String) {
+        self.code = code
+        self.detail = detail
+    }
+}
+
+/// Result contract for all `__fs*` intrinsics that return a status envelope.
+///
+/// Canonical `__Buffer<String>` ABI (`bufferElements`):
+/// - `.success` -> `["ok", ""]`
+/// - `.text(s)` -> `["ok", s]`
+/// - `.entries(xs)` -> `["ok", xs[0], xs[1], ...]`
+/// - `.failure(e)` -> `[e.code.rawValue, e.detail]`
+public enum LilaFsResult: Equatable, Sendable {
+    case success
+    case text(String)
+    case entries([String])
+    case failure(LilaFsError)
+
+    public var bufferElements: [String] {
+        switch self {
+        case .success:
+            return ["ok", ""]
+        case .text(let text):
+            return ["ok", text]
+        case .entries(let items):
+            return ["ok"] + items
+        case .failure(let error):
+            return [error.code.rawValue, error.detail]
+        }
+    }
+}
+
+/// Result contract for `__ioReadLine`.
+/// Canonical buffer ABI: `["ok", line]` or `["eof", ""]`.
+public enum LilaReadLineResult: Equatable, Sendable {
+    case line(String)
+    case endOfFile
+
+    public var bufferElements: [String] {
+        switch self {
+        case .line(let line):
+            return ["ok", line]
+        case .endOfFile:
+            return ["eof", ""]
+        }
+    }
+}
+
+/// Result contract for `__envGet`.
+/// Canonical buffer ABI: `["ok", value]` or `["missing", ""]`.
+public enum LilaEnvironmentGetResult: Equatable, Sendable {
+    case value(String)
+    case missing
+
+    public var bufferElements: [String] {
+        switch self {
+        case .value(let value):
+            return ["ok", value]
+        case .missing:
+            return ["missing", ""]
+        }
+    }
+}
+
+/// Result contract for `__envCwd`.
+/// Canonical buffer ABI: `["ok", cwd]`.
+public enum LilaCurrentDirectoryResult: Equatable, Sendable {
+    case path(String)
+
+    public var bufferElements: [String] {
+        switch self {
+        case .path(let path):
+            return ["ok", path]
+        }
+    }
+}
+
+/// Result contract for `__envSetCwd`.
+/// Canonical buffer ABI: `["ok", ""]` or `["err", message]`.
+public enum LilaOperationResult: Equatable, Sendable {
+    case success
+    case failure(String)
+
+    public var bufferElements: [String] {
+        switch self {
+        case .success:
+            return ["ok", ""]
+        case .failure(let message):
+            return ["err", message]
+        }
+    }
+}
+
+/// Typed payload carried by `ScalarValue.stringBuffer` until the VM materializes
+/// the canonical `__Buffer<String>` representation via `elements`.
+public enum LilaStringBuffer: Equatable, Sendable {
+    case readLine(LilaReadLineResult)
+    case fileSystem(LilaFsResult)
+    case environmentGet(LilaEnvironmentGetResult)
+    case currentDirectory(LilaCurrentDirectoryResult)
+    case operation(LilaOperationResult)
+    case arguments([String])
+
+    public var elements: [String] {
+        switch self {
+        case .readLine(let result):
+            return result.bufferElements
+        case .fileSystem(let result):
+            return result.bufferElements
+        case .environmentGet(let result):
+            return result.bufferElements
+        case .currentDirectory(let result):
+            return result.bufferElements
+        case .operation(let result):
+            return result.bufferElements
+        case .arguments(let items):
+            return items
+        }
+    }
+}
+
 /// Shared cross-backend implementations of standard library intrinsics.
 public enum LilaStdlibIntrinsics {
     /// Serializes process-global environment and working-directory mutations against
@@ -304,38 +446,42 @@ public enum LilaStdlibIntrinsics {
 
     // MARK: - Console I/O Intrinsics
 
-    public static func ioReadLine(host: LilaRuntimeHost) -> [String] {
+    public static func ioReadLineResult(host: LilaRuntimeHost) -> LilaReadLineResult {
         if let line = host.readLineHandler() {
-            return ["ok", line]
+            return .line(line)
         }
-        return ["eof", ""]
+        return .endOfFile
+    }
+
+    public static func ioReadLine(host: LilaRuntimeHost) -> [String] {
+        ioReadLineResult(host: host).bufferElements
     }
 
     // MARK: - File System Intrinsics
 
-    private static func classifyFsError(_ error: Error, fallbackDetail: String? = nil) -> [String] {
+    private static func classifyFsError(_ error: Error, fallbackDetail: String? = nil) -> LilaFsError {
         let nsErr = error as NSError
-        func mapNSError(_ err: NSError) -> String? {
+        func mapNSError(_ err: NSError) -> LilaFsErrorCode? {
             if err.domain == NSPOSIXErrorDomain {
                 switch Int32(err.code) {
-                case ENOENT: return "not_found"
-                case EACCES, EPERM: return "permission_denied"
-                case EEXIST: return "already_exists"
-                case EISDIR: return "is_dir"
-                case ENOTDIR: return "not_dir"
+                case ENOENT: return .notFound
+                case EACCES, EPERM: return .permissionDenied
+                case EEXIST: return .alreadyExists
+                case EISDIR: return .isDirectory
+                case ENOTDIR: return .notDirectory
                 default: return nil
                 }
             }
             if err.domain == NSCocoaErrorDomain {
                 switch err.code {
                 case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
-                    return "not_found"
+                    return .notFound
                 case NSFileReadNoPermissionError, NSFileWriteNoPermissionError:
-                    return "permission_denied"
+                    return .permissionDenied
                 case NSFileWriteFileExistsError:
-                    return "already_exists"
+                    return .alreadyExists
                 case NSFileReadInapplicableStringEncodingError:
-                    return "invalid_utf8"
+                    return .invalidUtf8
                 default:
                     if let underlying = err.userInfo[NSUnderlyingErrorKey] as? NSError,
                        let mapped = mapNSError(underlying) {
@@ -345,8 +491,10 @@ public enum LilaStdlibIntrinsics {
             }
             return nil
         }
-        let code = mapNSError(nsErr) ?? "io_failure"
-        return [code, fallbackDetail ?? error.localizedDescription]
+        return LilaFsError(
+            code: mapNSError(nsErr) ?? .ioFailure,
+            detail: fallbackDetail ?? error.localizedDescription
+        )
     }
 
     private static func checkPathExists(_ path: String) -> (exists: Bool, isDir: Bool) {
@@ -355,50 +503,58 @@ public enum LilaStdlibIntrinsics {
         return (exists, isDir.boolValue)
     }
 
-    private static func requireExistingPath(_ path: String, expectDirectory: Bool) -> [String]? {
+    private static func requireExistingPath(_ path: String, expectDirectory: Bool) -> LilaFsError? {
         let (exists, isDir) = checkPathExists(path)
-        guard exists else { return ["not_found", path] }
-        if expectDirectory && !isDir { return ["not_dir", path] }
-        if !expectDirectory && isDir { return ["is_dir", path] }
+        guard exists else { return LilaFsError(code: .notFound, detail: path) }
+        if expectDirectory && !isDir { return LilaFsError(code: .notDirectory, detail: path) }
+        if !expectDirectory && isDir { return LilaFsError(code: .isDirectory, detail: path) }
         return nil
     }
 
-    public static func fsReadText(_ path: String) -> [String] {
-        if let err = requireExistingPath(path, expectDirectory: false) { return err }
+    public static func fsReadTextResult(_ path: String) -> LilaFsResult {
+        if let err = requireExistingPath(path, expectDirectory: false) { return .failure(err) }
         do {
             let text = try String(contentsOfFile: path, encoding: .utf8)
-            return ["ok", text]
+            return .text(text)
         } catch {
             let classified = classifyFsError(error, fallbackDetail: nil)
-            if classified[0] == "not_found" || classified[0] == "invalid_utf8" {
-                return [classified[0], path]
+            if classified.code == .notFound || classified.code == .invalidUtf8 {
+                return .failure(LilaFsError(code: classified.code, detail: path))
             }
-            return classified
+            return .failure(classified)
+        }
+    }
+
+    public static func fsReadText(_ path: String) -> [String] {
+        fsReadTextResult(path).bufferElements
+    }
+
+    public static func fsWriteTextResult(_ path: String, _ contents: String) -> LilaFsResult {
+        if fsIsDir(path) {
+            return .failure(LilaFsError(code: .isDirectory, detail: path))
+        }
+        do {
+            try contents.write(toFile: path, atomically: true, encoding: .utf8)
+            return .success
+        } catch {
+            return .failure(classifyFsError(error, fallbackDetail: path))
         }
     }
 
     public static func fsWriteText(_ path: String, _ contents: String) -> [String] {
-        if fsIsDir(path) {
-            return ["is_dir", path]
-        }
-        do {
-            try contents.write(toFile: path, atomically: true, encoding: .utf8)
-            return ["ok", ""]
-        } catch {
-            return classifyFsError(error, fallbackDetail: path)
-        }
+        fsWriteTextResult(path, contents).bufferElements
     }
 
-    public static func fsAppendText(_ path: String, _ contents: String) -> [String] {
+    public static func fsAppendTextResult(_ path: String, _ contents: String) -> LilaFsResult {
         let fm = FileManager.default
         if !fm.fileExists(atPath: path) {
-            return fsWriteText(path, contents)
+            return fsWriteTextResult(path, contents)
         }
         if fsIsDir(path) {
-            return ["is_dir", path]
+            return .failure(LilaFsError(code: .isDirectory, detail: path))
         }
         guard let data = contents.data(using: .utf8) else {
-            return ["invalid_utf8", path]
+            return .failure(LilaFsError(code: .invalidUtf8, detail: path))
         }
         do {
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
@@ -407,17 +563,21 @@ public enum LilaStdlibIntrinsics {
                 try handle.write(contentsOf: data)
             } catch {
                 try? handle.close()
-                return classifyFsError(error)
+                return .failure(classifyFsError(error))
             }
             do {
                 try handle.close()
-                return ["ok", ""]
+                return .success
             } catch {
-                return classifyFsError(error)
+                return .failure(classifyFsError(error))
             }
         } catch {
-            return classifyFsError(error)
+            return .failure(classifyFsError(error))
         }
+    }
+
+    public static func fsAppendText(_ path: String, _ contents: String) -> [String] {
+        fsAppendTextResult(path, contents).bufferElements
     }
 
     public static func fsExists(_ path: String) -> Bool {
@@ -434,49 +594,63 @@ public enum LilaStdlibIntrinsics {
         return exists && isDir
     }
 
-    public static func fsRemoveFile(_ path: String) -> [String] {
-        if let err = requireExistingPath(path, expectDirectory: false) { return err }
+    public static func fsRemoveFileResult(_ path: String) -> LilaFsResult {
+        if let err = requireExistingPath(path, expectDirectory: false) { return .failure(err) }
         do {
             try FileManager.default.removeItem(atPath: path)
-            return ["ok", ""]
+            return .success
         } catch {
-            return classifyFsError(error)
+            return .failure(classifyFsError(error))
+        }
+    }
+
+    public static func fsRemoveFile(_ path: String) -> [String] {
+        fsRemoveFileResult(path).bufferElements
+    }
+
+    public static func fsRemoveDirResult(_ path: String) -> LilaFsResult {
+        if let err = requireExistingPath(path, expectDirectory: true) { return .failure(err) }
+        do {
+            try FileManager.default.removeItem(atPath: path)
+            return .success
+        } catch {
+            return .failure(classifyFsError(error))
         }
     }
 
     public static func fsRemoveDir(_ path: String) -> [String] {
-        if let err = requireExistingPath(path, expectDirectory: true) { return err }
+        fsRemoveDirResult(path).bufferElements
+    }
+
+    public static func fsCreateDirAllResult(_ path: String) -> LilaFsResult {
+        let (exists, isDir) = checkPathExists(path)
+        if exists && !isDir {
+            return .failure(LilaFsError(code: .notDirectory, detail: path))
+        }
         do {
-            try FileManager.default.removeItem(atPath: path)
-            return ["ok", ""]
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            return .success
         } catch {
-            return classifyFsError(error)
+            return .failure(classifyFsError(error))
         }
     }
 
     public static func fsCreateDirAll(_ path: String) -> [String] {
-        let (exists, isDir) = checkPathExists(path)
-        if exists && !isDir {
-            return ["not_dir", path]
-        }
+        fsCreateDirAllResult(path).bufferElements
+    }
+
+    public static func fsListDirResult(_ path: String) -> LilaFsResult {
+        if let err = requireExistingPath(path, expectDirectory: true) { return .failure(err) }
         do {
-            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-            return ["ok", ""]
+            let items = try FileManager.default.contentsOfDirectory(atPath: path).sorted()
+            return .entries(items)
         } catch {
-            return classifyFsError(error)
+            return .failure(classifyFsError(error))
         }
     }
 
     public static func fsListDir(_ path: String) -> [String] {
-        if let err = requireExistingPath(path, expectDirectory: true) { return err }
-        do {
-            let items = try FileManager.default.contentsOfDirectory(atPath: path).sorted()
-            var out = ["ok"]
-            out.append(contentsOf: items)
-            return out
-        } catch {
-            return classifyFsError(error)
-        }
+        fsListDirResult(path).bufferElements
     }
 
     // MARK: - Environment Intrinsics
@@ -485,13 +659,17 @@ public enum LilaStdlibIntrinsics {
         !name.isEmpty && !name.contains("=")
     }
 
-    public static func envGet(_ name: String) -> [String] {
+    public static func envGetResult(_ name: String) -> LilaEnvironmentGetResult {
         processStateLock.lock()
         defer { processStateLock.unlock() }
         if let val = ProcessInfo.processInfo.environment[name] {
-            return ["ok", val]
+            return .value(val)
         }
-        return ["missing", ""]
+        return .missing
+    }
+
+    public static func envGet(_ name: String) -> [String] {
+        envGetResult(name).bufferElements
     }
 
     public static func envSet(_ name: String, _ value: String) -> Bool {
@@ -508,19 +686,27 @@ public enum LilaStdlibIntrinsics {
         return unsetenv(name) == 0
     }
 
-    public static func envCwd() -> [String] {
+    public static func envCwdResult() -> LilaCurrentDirectoryResult {
         processStateLock.lock()
         defer { processStateLock.unlock() }
-        return ["ok", FileManager.default.currentDirectoryPath]
+        return .path(FileManager.default.currentDirectoryPath)
     }
 
-    public static func envSetCwd(_ path: String) -> [String] {
+    public static func envCwd() -> [String] {
+        envCwdResult().bufferElements
+    }
+
+    public static func envSetCwdResult(_ path: String) -> LilaOperationResult {
         processStateLock.lock()
         defer { processStateLock.unlock() }
         if FileManager.default.changeCurrentDirectoryPath(path) {
-            return ["ok", ""]
+            return .success
         }
-        return ["err", "failed to change directory to '\(path)'"]
+        return .failure("failed to change directory to '\(path)'")
+    }
+
+    public static func envSetCwd(_ path: String) -> [String] {
+        envSetCwdResult(path).bufferElements
     }
 
     // MARK: - Time & System Random Intrinsics
@@ -551,14 +737,14 @@ public enum LilaStdlibIntrinsics {
 
     // MARK: - Unified Cross-Backend Dispatch
 
-    public enum ScalarValue: Sendable {
+    public enum ScalarValue: Equatable, Sendable {
         case void
         case bool(Bool)
         case int64(Int64)
         case uint64(UInt64)
         case float64(Double)
         case string(String)
-        case stringBuffer([String])
+        case stringBuffer(LilaStringBuffer)
     }
 
     private static func expectString(_ args: [ScalarValue], _ idx: Int, _ name: String) throws -> String {
@@ -589,241 +775,240 @@ public enum LilaStdlibIntrinsics {
         return d
     }
 
-    /// Evaluates pure scalar stdlib intrinsics; returns `nil` if `name` is not a pure scalar intrinsic.
-    public static func executePureScalarIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        if let result = try executePureStringIntrinsic(name: name, args: args) { return result }
-        if let result = try executePureFloatConversionIntrinsic(name: name, args: args) { return result }
-        if let result = try executePureUnaryMathIntrinsic(name: name, args: args) { return result }
-        if let result = try executePureBinaryMathIntrinsic(name: name, args: args) { return result }
-        return try executePureRngIntrinsic(name: name, args: args)
-    }
-
-    private static func executePureStringIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__strLen":
+    /// Evaluates pure scalar stdlib intrinsics selected by `IRIntrinsic`.
+    /// Returns `nil` for non-scalar or effectful operations.
+    public static func executePureScalarIntrinsic(
+        _ op: IRIntrinsic,
+        args: [ScalarValue]
+    ) throws -> ScalarValue? {
+        let name = op.rawValue
+        switch op {
+        // String intrinsics
+        case .strLen:
             return .int64(strLen(try expectString(args, 0, name)))
-        case "__strByteLen":
+        case .strByteLen:
             return .int64(strByteLen(try expectString(args, 0, name)))
-        case "__strCharAt":
+        case .strCharAt:
             return .string(try strCharAt(try expectString(args, 0, name), index: try expectInt64(args, 1, name)))
-        case "__strSlice":
+        case .strSlice:
             return .string(try strSlice(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name)))
-        case "__strValidateUtf8Range":
+        case .strValidateUtf8Range:
             try strValidateUtf8Range(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name))
             return .void
-        case "__strByteSlice":
+        case .strByteSlice:
             return .string(try strByteSlice(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name)))
-        case "__strCodePointAt":
+        case .strCodePointAt:
             return .int64(try strCodePointAt(try expectString(args, 0, name), index: try expectInt64(args, 1, name)))
-        case "__strFromCodePoint":
+        case .strFromCodePoint:
             return .string(try strFromCodePoint(try expectInt64(args, 0, name)))
-        case "__strIndexOf":
+        case .strIndexOf:
             return .int64(strIndexOf(try expectString(args, 0, name), needle: try expectString(args, 1, name), start: try expectInt64(args, 2, name)))
-        case "__strLastIndexOf":
+        case .strLastIndexOf:
             return .int64(strLastIndexOf(try expectString(args, 0, name), needle: try expectString(args, 1, name)))
-        case "__strToLower":
+        case .strToLower:
             return .string(strToLower(try expectString(args, 0, name)))
-        case "__strToUpper":
+        case .strToUpper:
             return .string(strToUpper(try expectString(args, 0, name)))
-        case "__strTrim":
+        case .strTrim:
             return .string(strTrim(try expectString(args, 0, name)))
-        case "__strTrimStart":
+        case .strTrimStart:
             return .string(strTrimStart(try expectString(args, 0, name)))
-        case "__strTrimEnd":
+        case .strTrimEnd:
             return .string(strTrimEnd(try expectString(args, 0, name)))
-        default:
-            return nil
-        }
-    }
 
-    private static func executePureFloatConversionIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__floatToString":
+        // Float conversion intrinsics
+        case .floatToString:
             return .string(floatToString(try expectFloat64(args, 0, name)))
-        case "__parseFloatValid":
+        case .parseFloatValid:
             return .bool(parseFloatValid(try expectString(args, 0, name)))
-        case "__parseFloatValue":
+        case .parseFloatValue:
             return .float64(try parseFloatValue(try expectString(args, 0, name)))
-        default:
-            return nil
-        }
-    }
 
-    private static func executePureUnaryMathIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__mathSqrt":
+        // Math intrinsics
+        case .mathSqrt:
             return .float64(mathSqrt(try expectFloat64(args, 0, name)))
-        case "__mathCbrt":
+        case .mathCbrt:
             return .float64(mathCbrt(try expectFloat64(args, 0, name)))
-        case "__mathSin":
+        case .mathSin:
             return .float64(mathSin(try expectFloat64(args, 0, name)))
-        case "__mathCos":
+        case .mathCos:
             return .float64(mathCos(try expectFloat64(args, 0, name)))
-        case "__mathTan":
+        case .mathTan:
             return .float64(mathTan(try expectFloat64(args, 0, name)))
-        case "__mathAsin":
+        case .mathAsin:
             return .float64(mathAsin(try expectFloat64(args, 0, name)))
-        case "__mathAcos":
+        case .mathAcos:
             return .float64(mathAcos(try expectFloat64(args, 0, name)))
-        case "__mathAtan":
+        case .mathAtan:
             return .float64(mathAtan(try expectFloat64(args, 0, name)))
-        case "__mathExp":
+        case .mathExp:
             return .float64(mathExp(try expectFloat64(args, 0, name)))
-        case "__mathLn":
+        case .mathLn:
             return .float64(mathLn(try expectFloat64(args, 0, name)))
-        case "__mathLog10":
+        case .mathLog10:
             return .float64(mathLog10(try expectFloat64(args, 0, name)))
-        case "__mathLog2":
+        case .mathLog2:
             return .float64(mathLog2(try expectFloat64(args, 0, name)))
-        case "__mathFloor":
+        case .mathFloor:
             return .float64(mathFloor(try expectFloat64(args, 0, name)))
-        case "__mathCeil":
+        case .mathCeil:
             return .float64(mathCeil(try expectFloat64(args, 0, name)))
-        case "__mathRound":
+        case .mathRound:
             return .float64(mathRound(try expectFloat64(args, 0, name)))
-        case "__mathTrunc":
+        case .mathTrunc:
             return .float64(mathTrunc(try expectFloat64(args, 0, name)))
-        case "__mathIsNaN":
+        case .mathIsNaN:
             return .bool(mathIsNaN(try expectFloat64(args, 0, name)))
-        case "__mathIsInfinite":
+        case .mathIsInfinite:
             return .bool(mathIsInfinite(try expectFloat64(args, 0, name)))
-        case "__mathIsFinite":
+        case .mathIsFinite:
             return .bool(mathIsFinite(try expectFloat64(args, 0, name)))
-        default:
-            return nil
-        }
-    }
-
-    private static func executePureBinaryMathIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__mathPow":
+        case .mathPow:
             return .float64(mathPow(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
-        case "__mathAtan2":
+        case .mathAtan2:
             return .float64(mathAtan2(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
-        case "__mathHypot":
+        case .mathHypot:
             return .float64(mathHypot(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
-        case "__mathFmod":
+        case .mathFmod:
             return .float64(mathFmod(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
-        default:
-            return nil
-        }
-    }
 
-    private static func executePureRngIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__rngNext":
+        // Deterministic PRNG intrinsics
+        case .rngNext:
             return .uint64(rngNext(try expectUInt64(args, 0, name)))
-        case "__rngMix":
+        case .rngMix:
             return .uint64(rngMix(try expectUInt64(args, 0, name)))
-        case "__rngToUnitFloat":
+        case .rngToUnitFloat:
             return .float64(rngToUnitFloat(try expectUInt64(args, 0, name)))
-        default:
+
+        // Non-scalar, effectful, and runtime-only intrinsics are not handled here.
+        case .trap,
+             .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue, .builtinCompare, .builtinHash,
+             .executeInvocation, .spawnUnchecked, .joinThread,
+             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
+             .debugPrintln, .debugNoOp,
+             .fsReadText, .fsWriteText, .fsAppendText, .fsExists, .fsIsFile, .fsIsDir,
+             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
+             .envGet, .envSet, .envUnset, .envArgs, .envCwd, .envSetCwd,
+             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
             return nil
         }
     }
 
-    /// Evaluates effectful scalar stdlib intrinsics; returns `nil` if `name` is not recognized.
+    /// Evaluates effectful scalar stdlib intrinsics selected by `IRIntrinsic`.
+    /// Returns `nil` for pure, non-scalar, or unsupported runtime-only operations.
     public static func executeEffectfulScalarIntrinsic(
-        name: String,
+        _ op: IRIntrinsic,
         args: [ScalarValue],
         host: LilaRuntimeHost
     ) throws -> ScalarValue? {
-        if let result = try executeEffectfulConsoleIntrinsic(name: name, args: args, host: host) { return result }
-        if let result = try executeEffectfulFileSystemIntrinsic(name: name, args: args) { return result }
-        if let result = try executeEffectfulEnvironmentIntrinsic(name: name, args: args, host: host) { return result }
-        return try executeEffectfulTimeAndRandomIntrinsic(name: name, args: args)
-    }
-
-    private static func executeEffectfulConsoleIntrinsic(
-        name: String,
-        args: [ScalarValue],
-        host: LilaRuntimeHost
-    ) throws -> ScalarValue? {
-        switch name {
-        case "__ioWrite":
+        let name = op.rawValue
+        switch op {
+        // Console I/O
+        case .ioWrite:
             host.output(try expectString(args, 0, name))
             return .void
-        case "__ioWriteLine":
+        case .ioWriteLine:
             host.output(try expectString(args, 0, name) + "\n")
             return .void
-        case "__ioWriteErr":
+        case .ioWriteErr:
             host.errorOutput(try expectString(args, 0, name))
             return .void
-        case "__ioWriteErrLine":
+        case .ioWriteErrLine:
             host.errorOutput(try expectString(args, 0, name) + "\n")
             return .void
-        case "__ioReadLine":
-            return .stringBuffer(ioReadLine(host: host))
-        case "__ioFlush":
+        case .ioReadLine:
+            return .stringBuffer(.readLine(ioReadLineResult(host: host)))
+        case .ioFlush:
             host.flushHandler()
             return .void
-        default:
-            return nil
-        }
-    }
 
-    private static func executeEffectfulFileSystemIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__fsReadText":
-            return .stringBuffer(fsReadText(try expectString(args, 0, name)))
-        case "__fsWriteText":
-            return .stringBuffer(fsWriteText(try expectString(args, 0, name), try expectString(args, 1, name)))
-        case "__fsAppendText":
-            return .stringBuffer(fsAppendText(try expectString(args, 0, name), try expectString(args, 1, name)))
-        case "__fsExists":
+        // File system
+        case .fsReadText:
+            return .stringBuffer(.fileSystem(fsReadTextResult(try expectString(args, 0, name))))
+        case .fsWriteText:
+            return .stringBuffer(.fileSystem(fsWriteTextResult(
+                try expectString(args, 0, name),
+                try expectString(args, 1, name)
+            )))
+        case .fsAppendText:
+            return .stringBuffer(.fileSystem(fsAppendTextResult(
+                try expectString(args, 0, name),
+                try expectString(args, 1, name)
+            )))
+        case .fsExists:
             return .bool(fsExists(try expectString(args, 0, name)))
-        case "__fsIsFile":
+        case .fsIsFile:
             return .bool(fsIsFile(try expectString(args, 0, name)))
-        case "__fsIsDir":
+        case .fsIsDir:
             return .bool(fsIsDir(try expectString(args, 0, name)))
-        case "__fsRemoveFile":
-            return .stringBuffer(fsRemoveFile(try expectString(args, 0, name)))
-        case "__fsRemoveDir":
-            return .stringBuffer(fsRemoveDir(try expectString(args, 0, name)))
-        case "__fsCreateDirAll":
-            return .stringBuffer(fsCreateDirAll(try expectString(args, 0, name)))
-        case "__fsListDir":
-            return .stringBuffer(fsListDir(try expectString(args, 0, name)))
-        default:
-            return nil
-        }
-    }
+        case .fsRemoveFile:
+            return .stringBuffer(.fileSystem(fsRemoveFileResult(try expectString(args, 0, name))))
+        case .fsRemoveDir:
+            return .stringBuffer(.fileSystem(fsRemoveDirResult(try expectString(args, 0, name))))
+        case .fsCreateDirAll:
+            return .stringBuffer(.fileSystem(fsCreateDirAllResult(try expectString(args, 0, name))))
+        case .fsListDir:
+            return .stringBuffer(.fileSystem(fsListDirResult(try expectString(args, 0, name))))
 
-    private static func executeEffectfulEnvironmentIntrinsic(
-        name: String,
-        args: [ScalarValue],
-        host: LilaRuntimeHost
-    ) throws -> ScalarValue? {
-        switch name {
-        case "__envGet":
-            return .stringBuffer(envGet(try expectString(args, 0, name)))
-        case "__envSet":
+        // Environment
+        case .envGet:
+            return .stringBuffer(.environmentGet(envGetResult(try expectString(args, 0, name))))
+        case .envSet:
             return .bool(envSet(try expectString(args, 0, name), try expectString(args, 1, name)))
-        case "__envUnset":
+        case .envUnset:
             return .bool(envUnset(try expectString(args, 0, name)))
-        case "__envArgs":
-            return .stringBuffer(host.programArgs)
-        case "__envCwd":
-            return .stringBuffer(envCwd())
-        case "__envSetCwd":
-            return .stringBuffer(envSetCwd(try expectString(args, 0, name)))
-        default:
-            return nil
-        }
-    }
+        case .envArgs:
+            return .stringBuffer(.arguments(host.programArgs))
+        case .envCwd:
+            return .stringBuffer(.currentDirectory(envCwdResult()))
+        case .envSetCwd:
+            return .stringBuffer(.operation(envSetCwdResult(try expectString(args, 0, name))))
 
-    private static func executeEffectfulTimeAndRandomIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
-        switch name {
-        case "__timeNowUnixNanos":
+        // Time & system random
+        case .timeNowUnixNanos:
             return .int64(timeNowUnixNanos())
-        case "__timeMonotonicNanos":
+        case .timeMonotonicNanos:
             return .int64(timeMonotonicNanos())
-        case "__timeSleepMillis":
+        case .timeSleepMillis:
             try timeSleepMillis(try expectInt64(args, 0, name))
             return .void
-        case "__randUInt64":
+        case .randUInt64:
             return .uint64(randUInt64())
-        default:
+
+        // Non-scalar, pure, and VM-handled intrinsics are not handled here.
+        case .trap,
+             .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue, .builtinCompare, .builtinHash,
+             .executeInvocation, .spawnUnchecked, .joinThread,
+             .debugPrintln, .debugNoOp,
+             .strLen, .strByteLen, .strCharAt, .strSlice,
+             .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+             .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+             .strTrim, .strTrimStart, .strTrimEnd,
+             .floatToString, .parseFloatValid, .parseFloatValue,
+             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+             .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+             .rngNext, .rngMix, .rngToUnitFloat,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
             return nil
         }
     }

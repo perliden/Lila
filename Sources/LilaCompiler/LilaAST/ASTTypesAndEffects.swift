@@ -852,5 +852,82 @@ extension LilaType {
         if case .pointer(_, let pointee) = self { return pointee }
         return nil
     }
+
+    /// Canonical mangled nominal key used by type checking, symbol tables, and IR layouts.
+    /// Kept on `LilaType` itself so IR layout resolution never depends on `LilaTypeChecker`.
+    public var mangledName: String {
+        switch self {
+        case .int8: return "Int8"
+        case .int16: return "Int16"
+        case .int32: return "Int32"
+        case .int64: return "Int64"
+        case .uint8: return "UInt8"
+        case .uint16: return "UInt16"
+        case .uint32: return "UInt32"
+        case .uint64: return "UInt64"
+        case .float32: return "Float32"
+        case .float64: return "Float64"
+        case .string: return "String"
+        case .bool: return "Bool"
+        case .void: return "Void"
+        case .selfType: return "Self"
+        case .custom(let name): return name
+        case .generic(let name, let args):
+            return "\(name)__mono<\(args.map(\.mangledName).joined(separator: ","))>"
+        case .tuple(let elements):
+            return "__Tuple<\(elements.map(\.mangledName).joined(separator: ","))>"
+        case .buffer(let elem):
+            return "__Buffer$\(elem.mangledName)"
+        case .channelHandle(let elem):
+            return "__ChannelHandle$\(elem.mangledName)"
+        case .pointer(let kind, let pointee):
+            let kindTag: String
+            switch kind {
+            case .single(false): kindTag = "SingleConstPtr"
+            case .single(true): kindTag = "SingleMutPtr"
+            case .multiple(false): kindTag = "MultipleConstPtr"
+            case .multiple(true): kindTag = "MultipleMutPtr"
+            case .sync(false): kindTag = "SyncConstPtr"
+            case .sync(true): kindTag = "SyncMutPtr"
+            case .local(false): kindTag = "View"
+            case .local(true): kindTag = "Mut"
+            }
+            return "\(kindTag)<\(pointee.mangledName)>"
+        case .constant(let value):
+            switch value {
+            case .int(let v): return String(v)
+            case .bool(let b): return b ? "true" : "false"
+            case .string(let s):
+                let hexDigits: [Character] = Array("0123456789abcdef")
+                let hex = s.utf8.map { byte in
+                    let hi = (byte >> 4) & 0xF
+                    let lo = byte & 0xF
+                    return String([hexDigits[Int(hi)], hexDigits[Int(lo)]])
+                }.joined()
+                return "str:\(s.utf8.count):\(hex)"
+            case .function(let name): return "fn:\(name)"
+            }
+        case .associated(let base, let member):
+            return "\(base.mangledName).\(member)"
+        case .function(let params, let returnType, let effects):
+            return "Fn<(\(params.map(\.mangledName).joined(separator: ","))),\(returnType.mangledName)\(Self.mangledEffectTag(effects)))>"
+        case .invocation(let returnType, let effects):
+            return "Invocation<\(returnType.mangledName)\(Self.mangledEffectTag(effects))>"
+        case .threadHandle(let returnType):
+            return "LiThreadHandle<\(returnType.mangledName)>"
+        case .reflectDescriptor(let r):
+            return r.descriptionName
+        case .localComposite(let inner):
+            return "Local<\(inner.mangledName)>"
+        case .inferred:
+            return "<inferred>"
+        }
+    }
+
+    private static func mangledEffectTag(_ effects: LilaEffectSet) -> String {
+        if effects.isPure { return "@Pure" }
+        if effects.isContained { return "@Contained" }
+        return "@\(effects.names.joined(separator: "+"))"
+    }
 }
 

@@ -216,6 +216,13 @@ public struct IRObjectLayout: Equatable, Sendable {
     public func fieldIndex(named name: String) -> Int? {
         fields.firstIndex(where: { $0.name == name })
     }
+
+    /// Deterministic declaration-order method list for backend emission.
+    public var orderedMethods: [IRMethodEntry] {
+        methods.values.sorted { lhs, rhs in
+            (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
+        }
+    }
 }
 
 public struct IRUnionVariantLayout: Equatable, Sendable {
@@ -251,6 +258,13 @@ public struct IRUnionLayout: Equatable, Sendable {
 
     public func variantIndex(named name: String) -> Int? {
         variants.firstIndex(where: { $0.name == name })
+    }
+
+    /// Deterministic declaration-order method list for backend emission.
+    public var orderedMethods: [IRMethodEntry] {
+        methods.values.sorted { lhs, rhs in
+            (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
+        }
     }
 }
 
@@ -319,7 +333,7 @@ public enum IRConst: Equatable, Hashable, Sendable {
     }
 }
 
-public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
+public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case trap = "__trap"
     case bufAlloc = "__bufAlloc"
     case bufGet = "__bufGet"
@@ -514,19 +528,25 @@ public struct IRParam: Equatable, Sendable {
     public let irType: IRType
     public let isTake: Bool
     public let passMode: IRParamPassMode
+    /// True when a backend must pass this parameter indirectly (by reference)
+    /// instead of copy-in/copy-out. Required for mutable borrows of values that
+    /// transitively contain cyclic `link T` (`multiple mut ptr T`) graphs.
+    public let requiresReference: Bool
 
     public init(
         name: String,
         lilaType: LilaType,
         irType: IRType,
         isTake: Bool = false,
-        passMode: IRParamPassMode = .byValue
+        passMode: IRParamPassMode = .byValue,
+        requiresReference: Bool = false
     ) {
         self.name = name
         self.lilaType = lilaType
         self.irType = irType
         self.isTake = isTake
         self.passMode = passMode
+        self.requiresReference = requiresReference
     }
 }
 
@@ -739,7 +759,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .custom(let n):
             name = n
         case .generic, .tuple:
-            name = LilaTypeChecker.mangleType(lilaType)
+            name = lilaType.mangledName
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -771,15 +791,145 @@ public struct IRLayoutTable: Equatable, Sendable {
             return elements.contains(where: typeNeedsDrop)
         case .custom, .generic:
             switch resolveNominal(lilaType) {
-            case .structType(let sid): return structs[sid].needsDrop
-            case .objectType(let oid): return objects[oid].needsDrop
-            case .unionType(let uid): return unions[uid].needsDrop
+            case .structType(let sid):
+                guard structs.indices.contains(sid) else { return false }
+                return structs[sid].needsDrop
+            case .objectType(let oid):
+                guard objects.indices.contains(oid) else { return false }
+                return objects[oid].needsDrop
+            case .unionType(let uid):
+                guard unions.indices.contains(uid) else { return false }
+                return unions[uid].needsDrop
             case nil: return false
             }
         case .selfType, .associated:
             return false
         case .localComposite(let inner):
             return typeNeedsDrop(inner)
+        }
+    }
+
+    /// Exact-type drop query used by backends that operate on `IRType` directly
+    /// (matching the lowering-time `needsDropForIRType` contract).
+    public func typeNeedsDrop(_ irType: IRType) -> Bool {
+        var visited = Set<IRType>()
+        return typeNeedsDrop(irType, visited: &visited)
+    }
+
+    private func typeNeedsDrop(_ irType: IRType, visited: inout Set<IRType>) -> Bool {
+        guard visited.insert(irType).inserted else { return false }
+        switch irType {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .function, .reflectDescriptor, .invocationInfo,
+             .ref, .captureCell, .syncObjectType, .channelHandle:
+            return false
+        case .pointer(let kind, _):
+            if case .single = kind { return true }
+            return false
+        case .invocation, .threadHandle:
+            return true
+        case .buffer(let elem):
+            return typeNeedsDrop(elem, visited: &visited)
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return false }
+            return structs[sid].needsDrop
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return false }
+            return objects[oid].needsDrop
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return false }
+            return unions[uid].needsDrop
+        case .any:
+            return true
+        }
+    }
+
+    /// True when `irType` transitively contains a cyclic `link T` pointer
+    /// (`multiple mut ptr T`), directly or through nominal fields/variants.
+    public func containsLinkPointer(_ irType: IRType) -> Bool {
+        var visited = Set<IRType>()
+        return containsLinkPointer(irType, visited: &visited)
+    }
+
+    private func containsLinkPointer(_ irType: IRType, visited: inout Set<IRType>) -> Bool {
+        guard visited.insert(irType).inserted else { return false }
+        switch irType {
+        case .pointer(let kind, let inner):
+            if kind.isLink { return true }
+            return containsLinkPointer(inner, visited: &visited)
+        case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
+            return containsLinkPointer(elem, visited: &visited)
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return false }
+            return structs[sid].fields.contains { containsLinkPointer($0.irType, visited: &visited) }
+        case .objectType(let oid), .syncObjectType(let oid):
+            guard objects.indices.contains(oid) else { return false }
+            return objects[oid].fields.contains { containsLinkPointer($0.irType, visited: &visited) }
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return false }
+            return unions[uid].variants.contains { variant in
+                variant.fields.contains { containsLinkPointer($0.irType, visited: &visited) }
+            }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .function, .invocation, .threadHandle, .reflectDescriptor,
+             .invocationInfo, .any:
+            return false
+        }
+    }
+
+    /// Heap-pointer kind helper (`link T` == `multiple mut ptr T`).
+    public func containsLinkPointer(_ lilaType: LilaType) -> Bool {
+        containsLinkPointer(lowerType(lilaType))
+    }
+
+    /// Backend pass-by-reference requirement: values transitively containing
+    /// cyclic `link T` graphs must not be copied in/out for mutable borrows.
+    public func requiresReferencePass(_ lilaType: LilaType) -> Bool {
+        containsLinkPointer(lilaType)
+    }
+
+    /// Exact-type version of `isBorrowedValueType(_ lilaType:)`.
+    public func isBorrowedValueType(_ irType: IRType) -> Bool {
+        if Self.irTypeContainsSyncPointer(irType) {
+            return false
+        }
+        switch irType {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .void,
+             .function, .reflectDescriptor, .invocationInfo,
+             .pointer, .invocation, .threadHandle, .channelHandle,
+             .ref, .captureCell:
+            return false
+        case .string, .buffer:
+            return true
+        case .structType, .unionType, .any:
+            return true
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return false }
+            return !objects[oid].isSynchronized
+        case .syncObjectType:
+            return false
+        }
+    }
+
+    private static func irTypeContainsSyncPointer(_ irType: IRType) -> Bool {
+        switch irType {
+        case .pointer(let kind, let inner):
+            return kind.isSync || irTypeContainsSyncPointer(inner)
+        case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
+            return irTypeContainsSyncPointer(elem)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .function, .invocation, .threadHandle, .reflectDescriptor,
+             .invocationInfo, .any:
+            return false
         }
     }
 
@@ -803,8 +953,41 @@ public struct IRLayoutTable: Equatable, Sendable {
         }
     }
 
+    private static func lilaTypeContainsLocal(_ type: LilaType) -> Bool {
+        switch type {
+        case .localComposite:
+            return true
+        case .pointer(let kind, let inner):
+            return kind.isLocal || lilaTypeContainsLocal(inner)
+        case .buffer(let inner), .channelHandle(let inner):
+            return lilaTypeContainsLocal(inner)
+        case .tuple(let elements):
+            return elements.contains(where: lilaTypeContainsLocal)
+        case .generic(_, let args):
+            return args.contains(where: lilaTypeContainsLocal)
+        case .function(let params, let returnType, _):
+            return params.contains(where: lilaTypeContainsLocal) || lilaTypeContainsLocal(returnType)
+        case .invocation(let returnType, _), .threadHandle(let returnType):
+            return lilaTypeContainsLocal(returnType)
+        case .associated(let base, _):
+            return lilaTypeContainsLocal(base)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+            return false
+        }
+    }
+
     public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
         if Self.lilaTypeContainsSyncPtr(lilaType) {
+            return false
+        }
+        // Matches the checker's Option B rule: ordinary link-bearing values are not
+        // automatically borrowed read-only (their cyclic handle graphs are explicit).
+        if !lilaType.isPointer
+            && !Self.lilaTypeContainsLocal(lilaType)
+            && containsLinkPointer(lilaType) {
             return false
         }
         switch lilaType {
@@ -832,8 +1015,12 @@ public struct IRLayoutTable: Equatable, Sendable {
         }
     }
 
-    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
-        if case .pointer(let kind, _) = param.type {
+    public func paramPassMode(
+        for lilaType: LilaType,
+        isTake: Bool = false,
+        isMutable: Bool = false
+    ) -> IRParamPassMode {
+        if case .pointer(let kind, _) = lilaType {
             switch kind {
             case .local(false): return .borrowReadOnly
             case .local(true): return .borrowMutable
@@ -841,13 +1028,17 @@ public struct IRLayoutTable: Equatable, Sendable {
             case .multiple, .sync: return .sharedPointer
             }
         }
-        if param.isTake {
+        if isTake {
             return .ownedTransfer
         }
-        if param.isMutable {
+        if isMutable {
             return .borrowMutable
         }
-        return isBorrowedValueType(param.type) ? .borrowReadOnly : .byValue
+        return isBorrowedValueType(lilaType) ? .borrowReadOnly : .byValue
+    }
+
+    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
+        paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable)
     }
 
     public func lowerType(_ lilaType: LilaType) -> IRType {
@@ -960,12 +1151,40 @@ public struct IRModule: Equatable, Sendable {
         layouts.typeNeedsDrop(lilaType)
     }
 
+    public func typeNeedsDrop(_ irType: IRType) -> Bool {
+        layouts.typeNeedsDrop(irType)
+    }
+
     public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
         layouts.isBorrowedValueType(lilaType)
     }
 
+    public func isBorrowedValueType(_ irType: IRType) -> Bool {
+        layouts.isBorrowedValueType(irType)
+    }
+
+    public func containsLinkPointer(_ lilaType: LilaType) -> Bool {
+        layouts.containsLinkPointer(lilaType)
+    }
+
+    public func containsLinkPointer(_ irType: IRType) -> Bool {
+        layouts.containsLinkPointer(irType)
+    }
+
+    public func requiresReferencePass(_ lilaType: LilaType) -> Bool {
+        layouts.requiresReferencePass(lilaType)
+    }
+
     public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
         layouts.paramPassMode(for: param)
+    }
+
+    public func paramPassMode(
+        for lilaType: LilaType,
+        isTake: Bool = false,
+        isMutable: Bool = false
+    ) -> IRParamPassMode {
+        layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable)
     }
 
     public func lowerType(_ lilaType: LilaType) -> IRType {
@@ -1045,7 +1264,8 @@ extension IRModule {
                 case .ownedTransfer: modePrefix = "take "
                 case .byValue, .sharedPointer: modePrefix = ""
                 }
-                return "\(modePrefix)\($0.name): \($0.irType.displayName)"
+                let refSuffix = $0.requiresReference ? " [byref]" : ""
+                return "\(modePrefix)\($0.name): \($0.irType.displayName)\(refSuffix)"
             }.joined(separator: ", ")
             let capStr = fn.captureCount > 0 ? " captures=\(fn.captureCount)" : ""
             let mainStr = (mainFuncID == fn.id) ? " [entry]" : ""

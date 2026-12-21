@@ -276,8 +276,31 @@ extension LilaVM {
             ptrBox.isCleanedUp = true
             return .joinThread(handleBox, dstReg)
 
-        default:
-            // Remaining IRIntrinsic cases are scalar stdlib intrinsics dispatched by name below.
+        case .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+            // Channel-family intrinsics are dispatched above via `op.channelKind`.
+            throw LilaRuntimeError.invalidControlFlow("unhandled channel intrinsic '\(op.rawValue)'")
+
+        case .strLen, .strByteLen, .strCharAt, .strSlice,
+             .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+             .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+             .strTrim, .strTrimStart, .strTrimEnd,
+             .floatToString, .parseFloatValid, .parseFloatValue,
+             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+             .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+             .rngNext, .rngMix, .rngToUnitFloat,
+             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
+             .fsReadText, .fsWriteText, .fsAppendText, .fsExists, .fsIsFile, .fsIsDir,
+             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
+             .envGet, .envSet, .envUnset, .envArgs, .envCwd, .envSetCwd,
+             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64:
             frame.registers[dstReg] = try executeScalarStdlibIntrinsic(op: op, args: args)
         }
         return nil
@@ -474,7 +497,17 @@ extension LilaVM {
         case .uint64(let u): return .uint64(u)
         case .float64(let d): return .float64(d)
         case .string(let s): return .string(s)
-        default: return .void
+        case .int8, .int16, .int32,
+             .uint8, .uint16, .uint32,
+             .float32, .uninitialized,
+             .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
+             .pointer, .invocation, .threadHandle, .ref, .captureCell,
+             .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .reflectType, .invocationInfo:
+            throw LilaRuntimeError.typeMismatch(
+                expected: "scalar intrinsic argument",
+                actual: unwrapped.typeName(in: module)
+            )
         }
     }
 
@@ -486,7 +519,8 @@ extension LilaVM {
         case .uint64(let u): return .uint64(u)
         case .float64(let d): return .float64(d)
         case .string(let s): return .string(s)
-        case .stringBuffer(let items):
+        case .stringBuffer(let payload):
+            let items = payload.elements
             return .buffer(elements: items.map { VMValue.string($0) }, capacity: items.count)
         }
     }
@@ -495,12 +529,12 @@ extension LilaVM {
         let scalarArgs = try args.map { try scalarValue(from: $0) }
         let result: LilaStdlibIntrinsics.ScalarValue
         do {
-            if let pureRes = try LilaStdlibIntrinsics.executePureScalarIntrinsic(name: op.rawValue, args: scalarArgs) {
+            if let pureRes = try LilaStdlibIntrinsics.executePureScalarIntrinsic(op, args: scalarArgs) {
                 result = pureRes
             } else if mode.isComptime {
                 throw LilaCompileError.comptimeUnsupportedOperation("'\(op.rawValue)' cannot execute at compile time")
             } else if let effRes = try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(
-                name: op.rawValue,
+                op,
                 args: scalarArgs,
                 host: runtimeHost
             ) {

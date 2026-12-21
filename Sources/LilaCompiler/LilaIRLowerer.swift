@@ -134,12 +134,12 @@ public final class LilaIRLowerer {
             .reflectDescriptor(.paramInfo),
         ]
         for elemType in reflectArrayElementTypes {
-            let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
+            let typeName = LilaType.generic(name: LilaStdlibNames.array, args: [elemType]).mangledName
             guard module.objectIDByName[typeName] == nil,
                   !declaredNominalNames.contains(typeName) else { continue }
             let id = module.objects.count
             let fields = [
-                IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(.any), isMutable: true, visibility: .private),
+                IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(module.lowerType(elemType)), isMutable: true, visibility: .private),
                 IRObjectFieldLayout(name: "len", type: .int64, irType: .int64, isMutable: true, visibility: .private),
                 IRObjectFieldLayout(name: "cap", type: .int64, irType: .int64, isMutable: true, visibility: .private),
             ]
@@ -469,7 +469,8 @@ public final class LilaIRLowerer {
                 lilaType: $0.type,
                 irType: module.lowerType($0.type),
                 isTake: $0.isTake,
-                passMode: module.paramPassMode(for: $0)
+                passMode: module.paramPassMode(for: $0.type, isTake: $0.isTake, isMutable: $0.isMutable),
+                requiresReference: module.requiresReferencePass($0.type)
             )
         }
     }
@@ -659,10 +660,10 @@ public final class LilaIRLowerer {
         for type in collector.types {
             collectTupleTypes(in: type, into: &found)
         }
-        let ordered = found.sorted { LilaTypeChecker.mangleType($0) < LilaTypeChecker.mangleType($1) }
+        let ordered = found.sorted { $0.mangledName < $1.mangledName }
         for tupleType in ordered {
             guard case .tuple(let elements) = tupleType else { continue }
-            let name = LilaTypeChecker.mangleType(tupleType)
+            let name = tupleType.mangledName
             guard module.structIDByName[name] == nil else { continue }
             let id = module.structs.count
             module.structs.append(IRStructLayout(id: id, name: name, fields: [], isTuple: true))
@@ -776,24 +777,31 @@ public final class LilaIRLowerer {
             let loweredFields = def.fields.map {
                 IRStructFieldLayout(name: $0.name, type: $0.type, irType: module.lowerType($0.type))
             }
-            var deinitFunc = module.structs[sid].deinitFunc
-            if let deinitBody = def.deinitBody, deinitFunc == nil {
-                deinitFunc = registerStructDeinit(def: def, body: deinitBody)
-            }
+            // Populate fields before registering `deinit` so self-pass metadata can
+            // inspect the complete field graph for cyclic `link` pointers.
             module.structs[sid] = IRStructLayout(
                 id: sid,
                 name: def.name,
                 fields: loweredFields,
-                deinitFunc: deinitFunc,
+                deinitFunc: module.structs[sid].deinitFunc,
                 isTuple: def.isTuple
             )
+            if let deinitBody = def.deinitBody, module.structs[sid].deinitFunc == nil {
+                module.structs[sid].deinitFunc = registerStructDeinit(def: def, body: deinitBody)
+            }
         }
         pendingStructDefs.removeAll()
     }
 
     private func registerStructDeinit(def: PendingStructDef, body: [LoweredStmt]) -> IRFuncID {
         let sid = def.id
-        let selfParam = IRParam(name: "self", lilaType: .custom(def.name), irType: .ref(.structType(sid)), passMode: .borrowMutable)
+        let selfParam = IRParam(
+            name: "self",
+            lilaType: .custom(def.name),
+            irType: .ref(.structType(sid)),
+            passMode: .borrowMutable,
+            requiresReference: module.requiresReferencePass(.custom(def.name))
+        )
         let fid = allocateFunctionStub(
             name: "\(def.name).__deinit",
             displayName: "\(def.name).deinit",
@@ -833,7 +841,13 @@ public final class LilaIRLowerer {
 
     private func registerUnionMethod(_ method: LoweredObjectMethod, on def: PendingUnionDef) {
         let uid = def.id
-        let selfParam = IRParam(name: "self", lilaType: .custom(def.name), irType: .unionType(uid), passMode: .borrowReadOnly)
+        let selfParam = IRParam(
+            name: "self",
+            lilaType: .custom(def.name),
+            irType: .unionType(uid),
+            passMode: .borrowReadOnly,
+            requiresReference: module.requiresReferencePass(.custom(def.name))
+        )
         let canonicalMethodName = "\(def.name).\(method.name)"
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
@@ -951,7 +965,13 @@ public final class LilaIRLowerer {
         selfPassMode: IRParamPassMode
     ) {
         let oid = def.id
-        let selfParam = IRParam(name: "self", lilaType: .custom(def.name), irType: mutSelfIRType, passMode: selfPassMode)
+        let selfParam = IRParam(
+            name: "self",
+            lilaType: .custom(def.name),
+            irType: mutSelfIRType,
+            passMode: selfPassMode,
+            requiresReference: module.requiresReferencePass(.custom(def.name))
+        )
         let fid = allocateFunctionStub(
             name: "\(def.name).__init",
             displayName: "\(def.name).init",
@@ -980,7 +1000,13 @@ public final class LilaIRLowerer {
         selfPassMode: IRParamPassMode
     ) {
         let oid = def.id
-        let selfParam = IRParam(name: "self", lilaType: .custom(def.name), irType: mutSelfIRType, passMode: selfPassMode)
+        let selfParam = IRParam(
+            name: "self",
+            lilaType: .custom(def.name),
+            irType: mutSelfIRType,
+            passMode: selfPassMode,
+            requiresReference: module.requiresReferencePass(.custom(def.name))
+        )
         let fid = allocateFunctionStub(
             name: "\(def.name).__deinit",
             displayName: "\(def.name).deinit",
@@ -1010,7 +1036,13 @@ public final class LilaIRLowerer {
         let oid = def.id
         let methodSelfType = method.isMutating ? mutSelfIRType : selfIRType
         let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : (method.isMutating ? .borrowMutable : .borrowReadOnly)
-        let selfParam = IRParam(name: "self", lilaType: .custom(def.name), irType: methodSelfType, passMode: selfPassMode)
+        let selfParam = IRParam(
+            name: "self",
+            lilaType: .custom(def.name),
+            irType: methodSelfType,
+            passMode: selfPassMode,
+            requiresReference: module.requiresReferencePass(.custom(def.name))
+        )
         let canonicalMethodName = "\(def.name).\(method.name)"
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
@@ -1041,6 +1073,18 @@ public final class LilaIRLowerer {
     }
 
     private func recomputeNeedsDrop() {
+        // Reset to base conditions first so incremental REPL lowering cannot keep
+        // stale transitive `needsDrop` flags from a previous pass.
+        for i in module.structs.indices {
+            module.structs[i].needsDrop = module.structs[i].deinitFunc != nil
+        }
+        for i in module.objects.indices {
+            let o = module.objects[i]
+            module.objects[i].needsDrop = !o.isSynchronized && (o.isIsolated || o.deinitFunc != nil)
+        }
+        for i in module.unions.indices {
+            module.unions[i].needsDrop = false
+        }
         var changed = true
         while changed {
             changed = false

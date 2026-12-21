@@ -166,36 +166,46 @@ An `IRModule` contains everything needed to run or transpile a program:
 | `mainFuncID: IRFuncID?` | Entry point (`main`), if present |
 | `globalInitOrder: [IRGlobalID]` | Top-level initialization order |
 
+`IRLayoutTable` is the single layout/drop/type-query surface for backends: it resolves nominal `LilaType`s to `IRType` IDs via `LilaType.mangledName` (no `LilaTypeChecker` call), exposes `typeNeedsDrop(IRType)`, `isBorrowedValueType(IRType)`, `containsLinkPointer(IRType)` / `requiresReferencePass(LilaType)`, and deterministic `orderedMethods` accessors on object/union layouts. Object/struct `deinitFunc` slots point to lowered IR functions whose `self` parameter uses a mutable reference for value types and a by-value monitor handle for synchronized objects. Monitor enter/exit is explicit via `lockMonitor`/`unlockMonitor`; `IRVerifier` enforces LIFO balance.
+
 ### 3.2 `IRType`
 
 Every register in `IRFunction.locals` has a static `IRType`:
-- Primitives: `int16`, `int32`, `int64`, `uint16`, `uint32`, `uint64`, `float32`, `float64`, `string`, `bool`, `void`
+- Primitives: `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`, `float64`, `string`, `bool`, `void`
 - Aggregates: `structType(IRTypeID)`, `objectType(IRTypeID)`, `syncObjectType(IRTypeID)`, `unionType(IRTypeID)`, `buffer(IRType)`
 - References & Memory: `pointer(LilaPointerKind, IRType)`, `ref(IRType)`, `captureCell(IRType)`
-- Callables & Concurrency: `function`, `invocation`, `threadHandle`
+- Callables & Concurrency: `function`, `invocation`, `threadHandle`, `channelHandle(IRType)`
 - Compile-time Only: `reflectDescriptor(LilaReflectType)`, `invocationInfo`
-- Fallback: `any` (used for generic/comptime values whose runtime representation varies)
+- Fallback: `any` (comptime/generic fallback and some pre-backend erasure sites; not a complete runtime representation)
+
+Every `IRParam` carries a lowered `IRType`, an `IRParamPassMode` (`byValue`, `borrowReadOnly`, `borrowMutable`, `ownedTransfer`, `sharedPointer`), and `requiresReference`. The latter is true whenever a parameter's type transitively contains a cyclic `link T` (`multiple mut ptr T`) graph, preserving LILA's rule that cyclic `mut T` values are passed by reference rather than copy-in/copy-out.
 
 ### 3.3 Instructions & Terminators
 
 Key instruction groups in `IRInst`:
 - **Constants & Data Movement**: `loadConst`, `copy`, `numericConvert`
-- **Arithmetic & Logic**: `unary` (`negate`, `not`), `binary` (`+`, `-`, `*`, `/`, `++`, `==`, `!=`, `<`, `<=`, `>`, `>=`)
-- **Globals**: `loadGlobal`, `storeGlobal`
+- **Arithmetic & Logic**: `unary` (`negate`, `not`, `bitNot`), `binary` (`+`, `-`, `*`, `/`, `++`, `==`, `!=`, `<`, `<=`, `>`, `>=`)
+- **Globals**: `loadGlobal`, `storeGlobal`, `takeGlobal`, `markGlobalMoved`
 - **Closures**: `allocCell`, `loadCell`, `storeCell`, `makeClosure`, `loadCapture`
 - **Aggregates**: `constructStruct`, `constructObject`, `constructSyncObject`, `constructUnion`, `constructBuffer`, `getField`, `getUnionTag`, `getUnionField`
-- **Mutable References**: `refLocal`, `refGlobal`, `refCell`, `refPointer`, `refField`, `loadRef`, `storeRef`, `makeLocalPtrFromRef`
+- **Mutable References**: `refLocal`, `refGlobal`, `refCell`, `refPointer`, `refField`, `loadRef`, `storeRef`, `swapRef`, `makeLocalPtrFromRef`
 - **Pointers**: `allocPointer`, `convertPointer`, `derefPointer`
-- **Ownership & Cleanup**: `initMoveFlag`, `markMoved`, `markLive`, `checkNotMoved`, `dropValue`, `dropIfLive`
-- **Calls & Concurrency**: `callDirect`, `callIndirect`, `printValue`, `lockMonitor`, `unlockMonitor`, `createInvocation`, `intrinsic` (`__trap`, `__bufAlloc`, `__bufGet`, `__bufSet`, `__bufClear`, `__builtinCompare`, `__builtinHash`, `__executeInvocation`, `__spawnUnchecked`, `__joinThread`)
+- **Ownership & Cleanup**: `initMoveFlag`, `markMoved`, `markLive`, `checkNotMoved`, `dropValue`, `dropIfLive`, `pushDropGuard`, `popDropGuard`, `pushRegion`, `popRegion`
+- **Calls & Concurrency**: `callDirect`, `callIndirect`, `lockMonitor`, `unlockMonitor`, `createInvocation`, `intrinsic(dst:op:typeArgs:args:)` (exhaustive `IRIntrinsic` enum covering buffer, string, math, PRNG, I/O, filesystem, environment, time/random, debug, invocation/thread, and channel families)
 - **Comptime Only**: `compileError`, `reflect`, `reflectMethod`
 
 Block terminators (`IRTerminator`):
 - `jump(IRBlockID)`
 - `branch(cond: IRReg, thenBlock: IRBlockID, elseBlock: IRBlockID)`
-- `switchTag(tagReg: IRReg, cases: [(Int, IRBlockID)], defaultBlock: IRBlockID)`
+- `switchTag(tagReg: IRReg, cases: [IRSwitchCase], defaultBlock: IRBlockID)`
 - `returnValue(IRReg?)`
 - `unreachable`
+
+### 3.4 Backend Boundary Contract & Known Gaps
+
+For a C/native backend, `IRModule` + `IRLayoutTable` are self-contained at the value/operation level: no `LilaTypeEnv`, AST node, or incremental checker state is needed to interpret layouts, drops, monitors, or calls. `IRType` query helpers and deterministic `orderedMethods` are provided on the layout table, and intrinsic scalar signatures/result shapes live in `LilaIntrinsicMetadata.swift`.
+
+Remaining pre-backend gaps (tracked in `docs/CODE_HEALTH.md`) include: AST/checker value types (`LilaType`, `LilaEffectSet`, `LilaAnnotations`, `LilaParam`, `InvocationDescriptor`) embedded as metadata; erasure of signatures on `IRType.function`/`.invocation`/`.threadHandle` and fallback `.any` sites; lack of explicit byte sizes/alignments/tag encoding, buffer/channel/closure layout records, and global destructor/moved-state metadata; synthesized union drop rules (unions have no `deinitFunc`); and trap-path monitor cleanup that relies on VM frame tracking rather than explicit IR unlock edges.
 
 ---
 
@@ -229,7 +239,7 @@ For `invocation f(args...)`:
 - Basic blocks are laid out sequentially (`bb0`, `bb1`, ...).
 - Each block's starting instruction index (`pc`) is recorded, and `jump` / `branch` / `switchTag` targets are patched to integer PCs.
 - Redundant `jump` instructions targeting the immediately following block (`pc + 1`) are omitted.
-- Constants (`Int16`–`Int64`, `UInt16`–`UInt64`, `Float32`, `Float64`, `String`, `Bool`, `Void`, `LilaType`) are stored inline or in a per-module constant pool.
+- Constants (`IRConst`: signed/unsigned integers, floats, `String`, `Bool`, `Void`, `uninitialized`, and comptime `invocationInfo`) are stored inline or in a per-module constant pool.
 - Bytecode lives **in-memory only** for now (no on-disk `.lilac` serialization format yet).
 
 ---

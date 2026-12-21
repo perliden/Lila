@@ -53,7 +53,7 @@ struct VMChannelResultBuilder {
 
     private func makeUnion(base: String, variant: String, fields: [VMValue]) throws -> VMValue {
         let genericType = LilaType.generic(name: base, args: [elementType])
-        let mangled = LilaTypeChecker.mangleType(genericType)
+        let mangled = genericType.mangledName
         guard let unionID = module.unionIDByName[mangled] else {
             throw LilaRuntimeError.invalidControlFlow("missing monomorphized channel result union '\(mangled)'")
         }
@@ -287,7 +287,7 @@ extension LilaVM {
         let sender = state.createEndpoint(role: .sender, ownerThread: thread)
         let receiver = state.createEndpoint(role: .receiver, ownerThread: thread)
         let tupleType: LilaType = .tuple([.channelHandle(elementType), .channelHandle(elementType)])
-        let tupleName = LilaTypeChecker.mangleType(tupleType)
+        let tupleName = tupleType.mangledName
         guard let tupleID = module.structIDByName[tupleName] else {
             throw LilaRuntimeError.invalidControlFlow("missing channel handle tuple layout '\(tupleName)'")
         }

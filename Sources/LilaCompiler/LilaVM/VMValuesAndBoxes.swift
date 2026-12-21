@@ -872,7 +872,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return target1 == target2
 
         case (.reflectType(let a), .reflectType(let b)):
-            return a == b || LilaTypeChecker.mangleType(a) == LilaTypeChecker.mangleType(b)
+            return a == b || a.mangledName == b.mangledName
 
         default:
             return lhs == rhs

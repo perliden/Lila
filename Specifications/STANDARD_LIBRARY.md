@@ -294,11 +294,29 @@ Migrated from `LiThreads.lila`:
 ## 4. Runtime Intrinsic Surface (`__*`)
 
 Only standard-library modules (`LilaModuleNode.isStdlib == true`) may reference `__Buffer<T>` or invoke `__*` intrinsics. Every intrinsic maps 1:1 to a dedicated `IRIntrinsic` executed by `LilaVM` (in both `.runtime` and `.comptime` modes, with effectful intrinsics rejected in `comptime` contexts):
-- **Buffer & Formatting (`@pure`)**: `__bufAlloc`, `__bufLen`, `__bufGet`, `__bufSet`, `__bufClear`, `__trap`, `__formatValue`, `__builtinCompare`, `__builtinHash`
-- **String (`@pure`)**: `__strLen`, `__strByteLen`, `__strCharAt`, `__strSlice`, `__strCodePointAt`, `__strFromCodePoint`, `__strIndexOf`, `__strLastIndexOf`, `__strToLower`, `__strToUpper`, `__strTrim`, `__strTrimStart`, `__strTrimEnd`, `__floatToString`, `__parseFloatValid`, `__parseFloatValue`
+- **Buffer & Formatting (`@pure`)**: `__bufAlloc`, `__bufLen`, `__bufGet`, `__bufSet`, `__bufSetMut`, `__bufClear`, `__bufClearMut`, `__bufAt`, `__bufAtMut`, `__bufSwap`, `__bufResize`, `__bufTake`, `__bufShiftRight`, `__bufShiftLeft`, `__bufMutDup`, `__bufEmpty`, `__trap`, `__formatValue`, `__builtinCompare`, `__builtinHash`
+- **String (`@pure`)**: `__strLen`, `__strByteLen`, `__strCharAt`, `__strSlice`, `__strValidateUtf8Range`, `__strByteSlice`, `__strCodePointAt`, `__strFromCodePoint`, `__strIndexOf`, `__strLastIndexOf`, `__strToLower`, `__strToUpper`, `__strTrim`, `__strTrimStart`, `__strTrimEnd`, `__floatToString`, `__parseFloatValid`, `__parseFloatValue`
 - **Math (`@pure`)**: `__mathSqrt`, `__mathCbrt`, `__mathPow`, `__mathExp`, `__mathLn`, `__mathLog2`, `__mathLog10`, `__mathFloor`, `__mathCeil`, `__mathRound`, `__mathTrunc`, `__mathFmod`, `__mathSin`, `__mathCos`, `__mathTan`, `__mathAsin`, `__mathAcos`, `__mathAtan`, `__mathAtan2`, `__mathHypot`, `__mathIsNaN`, `__mathIsInfinite`, `__mathIsFinite`
 - **Deterministic PRNG (`@pure`)**: `__rngNext`, `__rngMix`, `__rngToUnitFloat`
 - **System (runtime-only)**: `__ioWrite`, `__ioWriteLine`, `__ioWriteErr`, `__ioWriteErrLine`, `__ioReadLine`, `__ioFlush`, `__fsReadText`, `__fsWriteText`, `__fsAppendText`, `__fsExists`, `__fsIsFile`, `__fsIsDir`, `__fsCreateDirAll`, `__fsRemoveFile`, `__fsRemoveDir`, `__fsListDir`, `__envArgs`, `__envGet`, `__envSet`, `__envUnset`, `__envCwd`, `__envSetCwd`, `__timeMonotonicNanos`, `__timeNowUnixNanos`, `__timeSleepMillis`, `__randUInt64`, `__executeInvocation`, `__spawnUnchecked`, `__joinThread`
+- **Channels (`std.channels`)**: `__channelOneShotCreate`, `__channelBounded`, `__channelRendezvous`, `__channelMpscBounded`, `__channelMpscRendezvous`, `__channelOneShotSend`, `__channelOneShotRecv`, `__channelSend`, `__channelTrySend`, `__channelRecv`, `__channelTryRecv`, `__channelCloseSender`, `__channelCloseReceiver`, `__channelSenderIsClosed`, `__channelReceiverIsClosed`, `__channelMpscCloneSender`
+- **Compiler-generated only** (not source-callable): `__builtinCompare`, `__builtinHash`, `__executeInvocation`, `__spawnUnchecked`, `__joinThread`, `__debugPrintln`, `__debugNoOp`
+
+### 4.1 Typed Intrinsic Contracts & `__Buffer<String>` Result Shapes
+
+Scalar intrinsic signatures (parameter types, return type, effect set) live in one metadata table (`IRIntrinsic.scalarSignature` / `scalarIntrinsicTable` in `LilaIntrinsicMetadata.swift`) consumed by both type checking and runtime dispatch; runtime dispatch switches on `IRIntrinsic` rather than raw names. `IRIntrinsic.stringBufferContract` records the exact ABI shape of intrinsics returning `__Buffer<String>`:
+
+| Contract | Intrinsics | Canonical element layout |
+| --- | --- | --- |
+| `readLine` | `__ioReadLine` | `["ok", line]` or `["eof", ""]` |
+| `fileSystemStatusPayload` | `__fsReadText`, `__fsWriteText`, `__fsAppendText`, `__fsRemoveFile`, `__fsRemoveDir`, `__fsCreateDirAll` | `["ok", payload]` or `[errorCode, detail]` |
+| `fileSystemStatusList` | `__fsListDir` | `["ok", entry, ...]` (sorted entries) or `[errorCode, detail]` |
+| `environmentGet` | `__envGet` | `["ok", value]` or `["missing", ""]` |
+| `environmentCurrentDirectory` | `__envCwd` | `["ok", cwd]` |
+| `operationStatus` | `__envSetCwd` | `["ok", ""]` or `["err", message]` |
+| `stringList` | `__envArgs` | raw `[arg, ...]` list (no status envelope) |
+
+Filesystem error status tokens are `"not_found"`, `"permission_denied"`, `"already_exists"`, `"is_dir"`, `"not_dir"`, `"invalid_utf8"`, and `"io_failure"`. Swift-side implementations return typed result enums (`LilaReadLineResult`, `LilaFsResult` + `LilaFsErrorCode`, `LilaEnvironmentGetResult`, `LilaCurrentDirectoryResult`, `LilaOperationResult`) and encode to the canonical `__Buffer<String>` layout only at the runtime boundary; `ScalarValue.stringBuffer` carries a typed `LilaStringBuffer` payload rather than a bare `[String]`.
 
 ---
 

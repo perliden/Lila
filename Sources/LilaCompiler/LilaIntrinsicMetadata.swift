@@ -36,6 +36,240 @@ struct IntrinsicDescriptor: Sendable {
     let bufferArgumentMode: IntrinsicBufferArgumentMode?
 }
 
+/// Fixed-arity scalar intrinsic signature (parameter types, result type, effects),
+/// shared by type checking and future C/native backend stub generation.
+public struct LilaIntrinsicSignature: Equatable, Sendable {
+    public let params: [LilaType]
+    public let returnType: LilaType
+    public let effects: LilaEffectSet
+
+    public init(_ params: [LilaType], _ returnType: LilaType, _ effects: LilaEffectSet = .pure) {
+        self.params = params
+        self.returnType = returnType
+        self.effects = LilaEffectSet.normalizedAmbient(effects)
+    }
+}
+
+/// Documents the exact element layout of `__Buffer<String>` results for intrinsics
+/// that return string buffers, so C/native backends emit a matching ABI wrapper.
+public enum IntrinsicStringBufferContract: Equatable, Sendable {
+    /// `["ok", line]` or `["eof", ""]`.
+    case readLine
+    /// `["ok", payload]` or `[fileSystemErrorCode, detail]`.
+    case fileSystemStatusPayload
+    /// `["ok", entry, ...]` or `[fileSystemErrorCode, detail]`.
+    case fileSystemStatusList
+    /// `["ok", value]` or `["missing", ""]`.
+    case environmentGet
+    /// `["ok", cwd]`.
+    case environmentCurrentDirectory
+    /// `["ok", ""]` or `["err", message]`.
+    case operationStatus
+    /// Raw string list (no status envelope).
+    case stringList
+}
+
+extension IRIntrinsic {
+    /// Fixed-arity scalar stdlib signature, or `nil` for generic buffer/channel/VM intrinsics.
+    public var scalarSignature: LilaIntrinsicSignature? {
+        switch self {
+        case .trap:
+            return LilaIntrinsicSignature([.string], .void)
+
+        case .strLen, .strByteLen:
+            return LilaIntrinsicSignature([.string], .int64)
+        case .strCharAt:
+            return LilaIntrinsicSignature([.string, .int64], .string)
+        case .strSlice, .strValidateUtf8Range, .strByteSlice:
+            return LilaIntrinsicSignature([.string, .int64, .int64], self == .strValidateUtf8Range ? .void : .string)
+        case .strCodePointAt:
+            return LilaIntrinsicSignature([.string, .int64], .int64)
+        case .strFromCodePoint:
+            return LilaIntrinsicSignature([.int64], .string)
+        case .strIndexOf:
+            return LilaIntrinsicSignature([.string, .string, .int64], .int64)
+        case .strLastIndexOf:
+            return LilaIntrinsicSignature([.string, .string], .int64)
+        case .strToLower, .strToUpper, .strTrim, .strTrimStart, .strTrimEnd:
+            return LilaIntrinsicSignature([.string], .string)
+
+        case .floatToString:
+            return LilaIntrinsicSignature([.float64], .string)
+        case .parseFloatValid:
+            return LilaIntrinsicSignature([.string], .bool)
+        case .parseFloatValue:
+            return LilaIntrinsicSignature([.string], .float64)
+
+        case .mathSqrt, .mathCbrt, .mathSin, .mathCos, .mathTan, .mathAsin, .mathAcos,
+             .mathAtan, .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc:
+            return LilaIntrinsicSignature([.float64], .float64)
+        case .mathPow, .mathAtan2, .mathHypot, .mathFmod:
+            return LilaIntrinsicSignature([.float64, .float64], .float64)
+        case .mathIsNaN, .mathIsInfinite, .mathIsFinite:
+            return LilaIntrinsicSignature([.float64], .bool)
+
+        case .rngNext, .rngMix:
+            return LilaIntrinsicSignature([.uint64], .uint64)
+        case .rngToUnitFloat:
+            return LilaIntrinsicSignature([.uint64], .float64)
+
+        case .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine:
+            return LilaIntrinsicSignature([.string], .void, .ioConsole)
+        case .ioReadLine:
+            return LilaIntrinsicSignature([], .buffer(.string), [.ioConsole, .blocking])
+        case .ioFlush:
+            return LilaIntrinsicSignature([], .void, .ioConsole)
+
+        case .fsReadText:
+            return LilaIntrinsicSignature([.string], .buffer(.string), [.ioFileSystem, .blocking])
+        case .fsWriteText, .fsAppendText:
+            return LilaIntrinsicSignature([.string, .string], .buffer(.string), [.ioFileSystem, .blocking])
+        case .fsExists, .fsIsFile, .fsIsDir:
+            return LilaIntrinsicSignature([.string], .bool, [.ioFileSystem, .blocking])
+        case .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir:
+            return LilaIntrinsicSignature([.string], .buffer(.string), [.ioFileSystem, .blocking])
+
+        case .envGet:
+            return LilaIntrinsicSignature([.string], .buffer(.string), .environment)
+        case .envSet:
+            return LilaIntrinsicSignature([.string, .string], .bool, .environment)
+        case .envUnset:
+            return LilaIntrinsicSignature([.string], .bool, .environment)
+        case .envArgs:
+            return LilaIntrinsicSignature([], .buffer(.string), .environment)
+        case .envCwd:
+            return LilaIntrinsicSignature([], .buffer(.string), .environment)
+        case .envSetCwd:
+            return LilaIntrinsicSignature([.string], .buffer(.string), .environment)
+
+        case .timeNowUnixNanos, .timeMonotonicNanos:
+            return LilaIntrinsicSignature([], .int64, .time)
+        case .timeSleepMillis:
+            return LilaIntrinsicSignature([.int64], .void, [.time, .blocking])
+        case .randUInt64:
+            return LilaIntrinsicSignature([], .uint64, .random)
+
+        // Compiler-generated debug hooks, generic buffer/format/call intrinsics,
+        // and channel-family intrinsics are checked/dispatched separately.
+        case .debugPrintln, .debugNoOp,
+             .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue, .builtinCompare, .builtinHash,
+             .executeInvocation, .spawnUnchecked, .joinThread,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+            return nil
+        }
+    }
+
+    /// Stable lookup table of scalar stdlib intrinsic signatures keyed by IR name.
+    public static let scalarIntrinsicTable: [String: LilaIntrinsicSignature] = {
+        var table: [String: LilaIntrinsicSignature] = [:]
+        for op in IRIntrinsic.allCases {
+            if let sig = op.scalarSignature {
+                table[op.rawValue] = sig
+            }
+        }
+        return table
+    }()
+
+    /// String-buffer result layout for intrinsics returning `__Buffer<String>`.
+    public var stringBufferContract: IntrinsicStringBufferContract? {
+        switch self {
+        case .ioReadLine:
+            return .readLine
+        case .fsReadText, .fsWriteText, .fsAppendText,
+             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll:
+            return .fileSystemStatusPayload
+        case .fsListDir:
+            return .fileSystemStatusList
+        case .envGet:
+            return .environmentGet
+        case .envCwd:
+            return .environmentCurrentDirectory
+        case .envSetCwd:
+            return .operationStatus
+        case .envArgs:
+            return .stringList
+        case .trap,
+             .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue, .builtinCompare, .builtinHash,
+             .executeInvocation, .spawnUnchecked, .joinThread,
+             .debugPrintln, .debugNoOp,
+             .strLen, .strByteLen, .strCharAt, .strSlice,
+             .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+             .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+             .strTrim, .strTrimStart, .strTrimEnd,
+             .floatToString, .parseFloatValid, .parseFloatValue,
+             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+             .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+             .rngNext, .rngMix, .rngToUnitFloat,
+             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush,
+             .fsExists, .fsIsFile, .fsIsDir,
+             .envSet, .envUnset,
+             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+            return nil
+        }
+    }
+
+    /// Names that may be invoked from stdlib `.lila` source (excludes compiler-synthesized
+    /// intrinsics such as `__builtinCompare`, `__executeInvocation`, and debug hooks).
+    public static func isSourceCallableStdlibIntrinsicName(_ name: String) -> Bool {
+        guard let op = IRIntrinsic(rawValue: name) else { return false }
+        switch op {
+        case .builtinCompare, .builtinHash,
+             .executeInvocation, .spawnUnchecked, .joinThread,
+             .debugPrintln, .debugNoOp:
+            return false
+        case .trap,
+             .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue,
+             .strLen, .strByteLen, .strCharAt, .strSlice,
+             .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+             .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+             .strTrim, .strTrimStart, .strTrimEnd,
+             .floatToString, .parseFloatValid, .parseFloatValue,
+             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+             .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+             .rngNext, .rngMix, .rngToUnitFloat,
+             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
+             .fsReadText, .fsWriteText, .fsAppendText, .fsExists, .fsIsFile, .fsIsDir,
+             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
+             .envGet, .envSet, .envUnset, .envArgs, .envCwd, .envSetCwd,
+             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+            return true
+        }
+    }
+}
+
 extension IRIntrinsic {
     private func requireElementType(_ typeArgs: [LilaType]) throws -> LilaType {
         guard let elem = typeArgs.first else {
