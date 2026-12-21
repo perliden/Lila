@@ -82,7 +82,11 @@ final class ModuleResolutionContext {
         case .moderate:
             warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation", span: span))
         case .laborious:
-            throw LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
+            let error = LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
+            if let span {
+                LilaDiagnosticSpanStore.shared.attach(span, to: error)
+            }
+            throw error
         }
     }
 

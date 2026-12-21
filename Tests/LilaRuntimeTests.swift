@@ -1556,7 +1556,7 @@ final class LilaRuntimeTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: wrongReturnType)) { err in
-            XCTAssertTrue(err is LilaCompileError)
+            XCTAssertEqual(err as? LilaCompileError, .typeMismatch(expected: "Bool", actual: "Int32"))
         }
 
         // Returning a non-Void expression from a `-> Void` single-expression function is rejected.
@@ -1565,7 +1565,7 @@ final class LilaRuntimeTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: nonVoidInVoid)) { err in
-            XCTAssertTrue(err is LilaCompileError)
+            XCTAssertEqual(err as? LilaCompileError, .typeMismatch(expected: "Void", actual: "Int64"))
         }
 
         // Unannotated single-expression functions default to Outside (so println works);
@@ -1582,7 +1582,12 @@ final class LilaRuntimeTests: XCTestCase {
         fn main() { printHello() }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: disallowedSideEffects)) { err in
-            XCTAssertTrue(err is LilaCompileError)
+            guard case LilaCompileError.sideEffectNotPermitted(_, let required, let allowed) = err else {
+                XCTFail("Expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertEqual(required, "IO.Console")
+            XCTAssertEqual(allowed, "Contained")
         }
     }
 }

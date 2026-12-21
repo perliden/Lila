@@ -425,11 +425,11 @@ extension FunctionLowerer {
     private func lowerOptionalTake(target: LoweredExpr, unionType: LilaType, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
         let mangled = unionType.mangledName
         guard let uid = lowerer.module.unionIDByName[mangled] else {
-            throw LilaIRLowererError.unsupportedConstruct("unknown union '\(mangled)' in Optional.take")
+            throw LilaIRLowererError.unsupportedConstruct("unknown union '\(unionType.descriptionName)' in Optional.take")
         }
         let uLayout = lowerer.module.unions[uid]
         guard let noneIdx = uLayout.variantIndex(named: "None") else {
-            throw LilaIRLowererError.unsupportedConstruct("missing 'None' variant on '\(mangled)'")
+            throw LilaIRLowererError.unsupportedConstruct("missing 'None' variant on '\(unionType.descriptionName)'")
         }
         let targetRef = try resolveMutableRef(target)
         let noneReg = allocReg(type: .unionType(uid))

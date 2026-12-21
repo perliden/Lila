@@ -239,3 +239,58 @@ public struct SourceSpanTable: Equatable, Sendable {
         declSpans[name]
     }
 }
+
+
+/// Process-wide side table mapping diagnostic values to the source span at
+/// which they were produced. Enum diagnostics remain value types with unchanged
+/// equality/case shape; reporters query the attached span via `.span`.
+/// Safe as `@unchecked Sendable`: `lock` guards all dictionary access.
+final class LilaDiagnosticSpanStore: @unchecked Sendable {
+    static let shared = LilaDiagnosticSpanStore()
+    private let lock = NSLock()
+    private var compileSpans: [String: SourceSpan] = [:]
+    private var runtimeSpans: [String: SourceSpan] = [:]
+    private var compileOrder: [String] = []
+    private var runtimeOrder: [String] = []
+    private let maxEntries = 2048
+
+    private init() {}
+
+    func attach(_ span: SourceSpan, to error: LilaCompileError) {
+        let key = String(reflecting: error)
+        lock.lock()
+        compileSpans[key] = span
+        compileOrder.append(key)
+        if compileOrder.count > maxEntries {
+            let evicted = compileOrder.removeFirst()
+            compileSpans.removeValue(forKey: evicted)
+        }
+        lock.unlock()
+    }
+
+    func attach(_ span: SourceSpan, to error: LilaRuntimeError) {
+        let key = String(reflecting: error)
+        lock.lock()
+        runtimeSpans[key] = span
+        runtimeOrder.append(key)
+        if runtimeOrder.count > maxEntries {
+            let evicted = runtimeOrder.removeFirst()
+            runtimeSpans.removeValue(forKey: evicted)
+        }
+        lock.unlock()
+    }
+
+    func span(for error: LilaCompileError) -> SourceSpan? {
+        let key = String(reflecting: error)
+        lock.lock()
+        defer { lock.unlock() }
+        return compileSpans[key]
+    }
+
+    func span(for error: LilaRuntimeError) -> SourceSpan? {
+        let key = String(reflecting: error)
+        lock.lock()
+        defer { lock.unlock() }
+        return runtimeSpans[key]
+    }
+}

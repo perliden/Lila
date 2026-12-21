@@ -129,7 +129,7 @@ enum LilaTypeResolver {
                     )
                 }
                 if resolvedArgs[0] == .void {
-                    throw LilaCompileError.voidVariable("__Buffer element")
+                    throw LilaCompileError.voidVariable("Array element")
                 }
                 return .buffer(resolvedArgs[0])
             }
@@ -143,7 +143,7 @@ enum LilaTypeResolver {
                     )
                 }
                 if resolvedArgs[0] == .void {
-                    throw LilaCompileError.voidVariable("__ChannelHandle element")
+                    throw LilaCompileError.voidVariable("channel handle element")
                 }
                 return .channelHandle(resolvedArgs[0])
             }

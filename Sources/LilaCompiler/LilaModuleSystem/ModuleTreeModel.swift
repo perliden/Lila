@@ -176,6 +176,8 @@ public struct LilaModuleTree: Equatable, Sendable {
     public var nextFileID: FileID = 1
     public var declVisibilityMap: [String: DeclVisibilityInfo] = [:]
     public var declSpans: [String: SourceSpan] = [:]
+    public var fileSources: [String: String] = [:]
+    public var fileTokens: [String: [LilaToken]] = [:]
     public var buildWarnings: [LilaCompileWarning] = []
 
     public init() {

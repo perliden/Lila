@@ -176,13 +176,23 @@ extension LilaTypeChecker {
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let prevExpression = ctx.currentExpression
+        ctx.currentExpression = expr
+        defer { ctx.currentExpression = prevExpression }
         ctx.lastExprProvenance = .empty
-        let result = try checkExprFullInner(expr, expectedType: expectedType, ctx: &ctx)
-        if !containsLocalType(result.type, ctx: ctx)
-            && !(ctx.lastExprContainsLocalAccess && isInvocationType(result.type)) {
-            ctx.lastExprProvenance = .empty
+        do {
+            let result = try checkExprFullInner(expr, expectedType: expectedType, ctx: &ctx)
+            if !containsLocalType(result.type, ctx: ctx)
+                && !(ctx.lastExprContainsLocalAccess && isInvocationType(result.type)) {
+                ctx.lastExprProvenance = .empty
+            }
+            ctx.lastCheckedExpression = expr
+            return result
+        } catch let error as LilaCompileError {
+            ctx.lastCheckedExpression = expr
+            attachDiagnosticSpan(error, expr: expr, ctx: &ctx)
+            throw error
         }
-        return result
     }
 
     private static func checkExprFullInner(
@@ -730,7 +740,7 @@ extension LilaTypeChecker {
         }
         let fnType = try functionValueType(
             for: fn,
-            displayName: canonical,
+            displayName: LilaDiagnosticFormatting.callableDisplayName(canonical),
             isInComptimeContext: ctx.callable.isInComptimeContext
         )
         return (.functionRef(canonical), fnType, nil)

@@ -128,7 +128,7 @@ LILA `match` is strictly statement-only. Tuple patterns are supported both direc
   - **Behavioral typespecs (`Equatable`, `Comparable`, `Hashable`, etc.)**: Tuples do not implicitly conform to behavioral typespecs in v1, preserving LILA's No Structural Duck Typing invariant.
 - **`comptime` & `reflect.*`**:
   - Tuples are usable in `comptime` (subject to the standard rule that local tuples cannot escape `comptime` into runtime).
-  - Canonical `reflect.name((A, B))` formats as `(A, B)`.
+  - Canonical `reflect.name((A, B))` formats element names using the same canonical spellings as scalar `reflect.name` (so `(Int, String)` formats as `(Int64, String)`).
   - `reflect.kind(T)` returns `"tuple"`.
   - Add three reflection helpers—all accepting both type expressions and `ReflectType` handles:
     - `reflect.isTuple(T) -> Bool`
@@ -189,7 +189,7 @@ public mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>
 - Migrated `splitAt` / `splitAtMut` with sibling-disjoint mutable destructuring: `let (var left, var right) := arr.splitAtMut(mid)` followed by `merge(mut left, mut right)` and recursive `let (var a, var b) := left.splitAtMut(k)` while `arr` stays locked until scope exit.
 - Destructive `take` on `var pair.0`, `single mut ptr p.0`, and `mut` borrow `m.0` of `(Optional<single mut ptr A>, Int)`.
 - Returning `(sync mut ptr Counter, single mut ptr Handle)` and `(sync const ptr Config, Int)`, plus auto-deref through `single ptr (Int, String)`.
-- Structural `==`/`!=` on copyable tuples (including `(view Int, String)`), `println((1, "hi"))` → `(1, hi)`, `Debug.println((1, "hi"))` → `(1, hi)`, `NoDeinit`/`Frozen` inference (`false` for local tuples), `comptime` tuples, `reflect.name((Int, String)) == "(Int, String)"`, and `reflect.kind(T) == "tuple"` / `reflect.isTuple` / `reflect.tupleArity` / `reflect.tupleElement` on both type expressions and `ReflectType` handles.
+- Structural `==`/`!=` on copyable tuples (including `(view Int, String)`), `println((1, "hi"))` → `(1, hi)`, `Debug.println((1, "hi"))` → `(1, hi)`, `NoDeinit`/`Frozen` inference (`false` for local tuples), `comptime` tuples, `reflect.name((Int, String)) == "(Int64, String)"`, and `reflect.kind(T) == "tuple"` / `reflect.isTuple` / `reflect.tupleArity` / `reflect.tupleElement` on both type expressions and `ReflectType` handles.
 - `std.threads.launch` accepting a transferable tuple (e.g., `(Int, single mut ptr A)` or `(Int, sync const ptr C)`).
 
 ### Reject

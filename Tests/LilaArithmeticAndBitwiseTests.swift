@@ -379,7 +379,10 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
 
         // Unary negate on UInt8 is compile error
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let a: UInt8 := 1\nlet b := -a }")) { err in
-            XCTAssertTrue(err is LilaCompileError)
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .typeMismatch(expected: "signed numeric type", actual: "UInt8")
+            )
         }
 
         // Conversion overflow

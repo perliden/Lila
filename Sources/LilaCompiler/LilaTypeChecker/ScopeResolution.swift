@@ -140,6 +140,7 @@ extension LilaTypeChecker {
         _ statements: [LilaStmt],
         isTopLevelProgram: Bool = false,
         isInteractiveRoot: Bool = false,
+        statementSpans: [SourceSpan?] = [],
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         if !isTopLevelProgram && !isInteractiveRoot {
@@ -165,6 +166,7 @@ extension LilaTypeChecker {
             statements,
             isTopLevelProgram: isTopLevelProgram,
             isInteractiveRoot: isInteractiveRoot,
+            statementSpans: statementSpans,
             ctx: &ctx
         )
     }
@@ -198,6 +200,7 @@ extension LilaTypeChecker {
         isInteractiveRoot: Bool,
         afterPass3_7: ((inout [LilaStmt], inout CheckContext) throws -> Void)? = nil,
         stopAfterSignatures: Bool = false,
+        statementSpans: [SourceSpan?] = [],
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         var mutableStatements = statements
@@ -446,12 +449,18 @@ extension LilaTypeChecker {
 
         // Pass 4: Type-check and lower statements.
         if isTopLevelProgram {
-            return try lowerTopLevelStatements(mutableStatements, scopeIdx: scopeIdx, ctx: &ctx)
+            return try lowerTopLevelStatements(
+                mutableStatements,
+                scopeIdx: scopeIdx,
+                statementSpans: statementSpans,
+                ctx: &ctx
+            )
         }
         return try lowerNestedStatements(
             mutableStatements,
             scopeIdx: scopeIdx,
             isInteractiveRoot: isInteractiveRoot,
+            statementSpans: isInteractiveRoot ? statementSpans : [],
             ctx: &ctx
         )
     }
@@ -2347,13 +2356,24 @@ extension LilaTypeChecker {
     private static func lowerTopLevelStatements(
         _ statements: [LilaStmt],
         scopeIdx: Int,
+        statementSpans: [SourceSpan?],
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         var loweredModuleConsts: [LilaStmt] = []
         var loweredEntryGlobals: [LilaStmt] = []
         let savedTopStrictness = ctx.callable.strictness
-        defer { ctx.callable.strictness = savedTopStrictness }
-        for stmt in statements {
+        let savedRegion = ctx.currentRegionSpan
+        let savedSearchStart = ctx.diagnosticSearchStartOffset
+        defer {
+            ctx.callable.strictness = savedTopStrictness
+            ctx.currentRegionSpan = savedRegion
+            ctx.diagnosticSearchStartOffset = savedSearchStart
+        }
+        for (stmtIdx, stmt) in statements.enumerated() {
+            if statementSpans.indices.contains(stmtIdx) {
+                ctx.currentRegionSpan = statementSpans[stmtIdx]
+                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+            }
             switch stmt {
             case .letDecl(_, let name, _, _):
                 let isModuleConst: Bool
@@ -2401,6 +2421,10 @@ extension LilaTypeChecker {
         var loweredDecls: [LilaStmt] = []
         var loweredComptimeBlocks: [LilaStmt] = []
         for (stmtIdx, stmt) in statements.enumerated() {
+            if statementSpans.indices.contains(stmtIdx) {
+                ctx.currentRegionSpan = statementSpans[stmtIdx]
+                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+            }
             switch stmt {
             case .letDecl, .letDestructure, .varDecl:
                 continue
@@ -2433,11 +2457,22 @@ extension LilaTypeChecker {
         _ statements: [LilaStmt],
         scopeIdx: Int,
         isInteractiveRoot: Bool,
+        statementSpans: [SourceSpan?] = [],
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         var loweredStatements: [LilaStmt] = []
+        let savedRegion = ctx.currentRegionSpan
+        let savedSearchStart = ctx.diagnosticSearchStartOffset
+        defer {
+            ctx.currentRegionSpan = savedRegion
+            ctx.diagnosticSearchStartOffset = savedSearchStart
+        }
         for (stmtIdx, stmt) in statements.enumerated() {
             let prevStrictness = ctx.callable.strictness
+            if statementSpans.indices.contains(stmtIdx) {
+                ctx.currentRegionSpan = statementSpans[stmtIdx]
+                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+            }
             if isInteractiveRoot, case .comptimeBlock = stmt {
                 ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
             }

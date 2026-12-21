@@ -62,6 +62,7 @@ public final class LilaVM {
     public let globals: VMGlobalStorage
     public let runtimeHost: LilaRuntimeHost
     let channelDebugOwnerTracking: Bool
+    let diagnosticSourceIndex: DiagnosticSourceIndex
 
     var callStack: [VMCallFrame] = []
     var dropStack: [DropAction] = []
@@ -98,11 +99,14 @@ public final class LilaVM {
         mode: VMExecutionMode,
         globals: VMGlobalStorage? = nil,
         runtimeHost: LilaRuntimeHost? = nil,
-        channelDebugOwnerTracking: Bool = true
+        channelDebugOwnerTracking: Bool = true,
+        sourceFiles: [String: String] = [:],
+        sourceTokens: [String: [LilaToken]] = [:]
     ) {
         self.module = module
         self.mode = mode
         self.globals = globals ?? VMGlobalStorage(count: module.globals.count)
+        self.diagnosticSourceIndex = DiagnosticSourceIndex(sources: sourceFiles, tokens: sourceTokens)
         self.globals.ensureCapacity(module.globals.count)
         self.channelDebugOwnerTracking = channelDebugOwnerTracking
         if let runtimeHost {
@@ -260,7 +264,7 @@ public final class LilaVM {
         dropStack.removeAll(keepingCapacity: true)
         regionStack.removeAll(keepingCapacity: true)
         guard funcID >= 0 && funcID < module.functions.count else {
-            throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
+            throw LilaRuntimeError.undefinedFunction("unknown function")
         }
         let fn = module.functions[funcID]
         let frame = VMCallFrame(funcID: funcID, function: fn, captures: captures, dstReg: nil)

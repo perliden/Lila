@@ -607,7 +607,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         case "elementType":
             let t = try resolveReflectTypeValue()
             guard let elem = arrayElementType(t) else {
-                throw LilaCompileError.comptimeError("reflect.elementType requires an Array, FixedArray, or __Buffer type, found '\(t.descriptionName)'")
+                throw LilaCompileError.comptimeError("reflect.elementType requires an Array or FixedArray type, found '\(t.descriptionName)'")
             }
             return .reflectType(elem)
 

@@ -278,7 +278,7 @@ final class LilaTupleTests: XCTestCase {
             return (42, Box(v: 7))
         }
         comptime {
-            if reflect.name((Int, String)) != "(Int, String)" { compileError("name") }
+            if reflect.name((Int, String)) != "(Int64, String)" { compileError("name") }
             if reflect.kind((Int, String)) != "tuple" { compileError("kind") }
             if not reflect.isTuple((Int, String)) { compileError("isTuple") }
             if reflect.tupleArity((Int, String)) != 2 { compileError("arity") }

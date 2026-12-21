@@ -437,17 +437,25 @@ public struct LilaParsedFile: Equatable, Sendable {
     public let statements: [LilaStmt]
     public let filePath: String?
     public let spans: SourceSpanTable
+    /// Original source text retained for diagnostic source-span resolution.
+    public let source: String?
+    /// Pre-lexed token stream aligned with `source` (empty when synthesized).
+    public let tokens: [LilaToken]
 
     public init(
         name: String,
         statements: [LilaStmt],
         filePath: String? = nil,
-        spans: SourceSpanTable = .empty
+        spans: SourceSpanTable = .empty,
+        source: String? = nil,
+        tokens: [LilaToken] = []
     ) {
         self.name = name
         self.statements = statements
         self.filePath = filePath
         self.spans = spans
+        self.source = source
+        self.tokens = tokens
     }
 }
 

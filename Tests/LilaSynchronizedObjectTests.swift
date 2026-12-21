@@ -1039,7 +1039,12 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         await assertThrowsAsync(
             try await LilaRunner.runInteractiveAndCaptureOutput(source: badTurn, session: env)
         ) { err in
-            XCTAssertTrue(err is LilaCompileError, "Expected LilaCompileError, got \(err)")
+            guard case LilaCompileError.sideEffectNotPermitted(_, let required, let allowed) = err else {
+                XCTFail("Expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertTrue(required.contains("Sync.Write"), "got: \(required)")
+            XCTAssertEqual(allowed, "Contained")
         }
     }
 

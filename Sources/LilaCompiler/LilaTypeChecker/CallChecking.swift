@@ -863,7 +863,7 @@ extension LilaTypeChecker {
             } else {
                 let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
                 guard case .buffer(let elemType) = bufType else {
-                    throw LilaCompileError.typeMismatch(expected: "__Buffer<T>", actual: bufType.descriptionName)
+                    throw LilaCompileError.typeMismatch(expected: "Array<T>", actual: bufType.descriptionName)
                 }
                 return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr]), .int64)
             }
@@ -894,7 +894,7 @@ extension LilaTypeChecker {
             }
             let elemType = ta[0]
             guard elemType != .void && ctx.program.env.eraseToRuntimeType(elemType) != .void else {
-                throw LilaCompileError.voidVariable("__Buffer element")
+                throw LilaCompileError.voidVariable("Array element")
             }
             try forbidComptimeOnlyTypeAtRuntime(elemType, contextDesc: "__bufAlloc", allowComptimeOnly: ctx.callable.isInComptimeContext)
             guard args.count == 1 else {
@@ -1652,7 +1652,11 @@ extension LilaTypeChecker {
         // Recursive call to currently monomorphizing function (e.g. from type readiness).
         guard !ctx.program.activeMonoKeys.contains(monoName) else { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(monoName)
+            let baseDisplay = LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName)
+            let display = typeArgs.isEmpty
+                ? baseDisplay
+                : "\(baseDisplay)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+            throw LilaCompileError.genericRecursionLimitExceeded(display)
         }
         ctx.program.activeMonoKeys.append(monoName)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -1758,10 +1762,14 @@ extension LilaTypeChecker {
                 subWhere = []
                 subBody = subBodyRaw
             }
+            let baseCallableDisplay = LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName)
+            let callableDisplay = typeArgs.isEmpty
+                ? baseCallableDisplay
+                : "\(baseCallableDisplay)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
             let (checkedMonoBody, _) = try checkCallableBody(
                 body: subBody,
                 whereDecls: subWhere,
-                displayName: monoName,
+                displayName: callableDisplay,
                 params: subParams,
                 returnType: subRet,
                 comptimeParamDescriptors: comptimeParamDescriptors,
@@ -1771,7 +1779,10 @@ extension LilaTypeChecker {
             )
             return checkedMonoBody
         }
-        try enforceDefiniteReturn(body: loweredBody, returnType: subRet, callableName: sig.canonicalName)
+        let definiteName = typeArgs.isEmpty
+            ? LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName)
+            : "\(LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName))<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+        try enforceDefiniteReturn(body: loweredBody, returnType: subRet, callableName: definiteName)
 
         if sig.isComptime {
             let fullSig = CheckedFunctionSig(

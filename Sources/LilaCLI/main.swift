@@ -16,10 +16,16 @@ private func loadSourceFiles(paths: [String]) -> (files: [LilaSourceFile], sourc
 
 private func formatCLIError(_ error: Error) -> String {
     switch error {
-    case let e as LilaParseError: return "Parse \(e.description)"
-    case let e as LilaCompileError: return e.description
-    case let e as LilaRuntimeError: return e.description
-    default: return "Error: \(error)"
+    case let e as LilaParseError:
+        return "Parse \(e.description)"
+    case let e as LilaCompileError:
+        if let span = e.span { return "\(span): \(e.description)" }
+        return e.description
+    case let e as LilaRuntimeError:
+        if let span = e.span { return "\(span): \(e.description)" }
+        return e.description
+    default:
+        return "Error: \(error)"
     }
 }
 

@@ -319,9 +319,12 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
         let savedCondCtx = ctx.readOnlyConditionContext
+        let savedDisplayName = ctx.callable.displayName
         ctx.readOnlyConditionContext = nil
+        ctx.callable.displayName = LilaDiagnosticFormatting.callableDisplayName(displayName)
         defer {
             ctx.readOnlyConditionContext = savedCondCtx
+            ctx.callable.displayName = savedDisplayName
         }
         let loweredBody: [LilaStmt]
         let finalInitState: InitDefiniteState?

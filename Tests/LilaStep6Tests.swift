@@ -6,9 +6,14 @@ final class LilaStep6Tests: XCTestCase {
         try await LilaRunner.runAndCaptureOutput(source: body)
     }
 
-    private func assertCompileError(_ source: String, file: StaticString = #filePath, line: UInt = #line) async {
+    private func assertCompileError(
+        _ source: String,
+        expected: LilaCompileError,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            XCTAssertTrue(error is LilaCompileError, "expected compile error, got \(error)", file: file, line: line)
+            XCTAssertEqual(error as? LilaCompileError, expected, "Unexpected compile error: \(error)", file: file, line: line)
         }
     }
 
@@ -46,7 +51,7 @@ final class LilaStep6Tests: XCTestCase {
         await assertCompileError("""
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn main() { var operation: (String) -> String := add }
-        """)
+        """, expected: .typeMismatch(expected: "(String) -> String", actual: "(Int64, Int64) -> Int64"))
     }
 
     func testFunctionTypeAlias() async throws {
@@ -148,33 +153,33 @@ final class LilaStep6Tests: XCTestCase {
         await assertCompileError("""
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn main() { var f := add; println(f(1)) }
-        """)
+        """, expected: .argumentCountMismatch(expected: 2, actual: 1))
         await assertCompileError("""
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn main() { var f := add; println(f("x", 2)) }
-        """)
+        """, expected: .typeMismatch(expected: "Int64", actual: "String"))
         await assertCompileError("""
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn main() { var f := add; println(f(a: 1, b: 2)) }
-        """)
+        """, expected: .typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: "a"))
         await assertCompileError("""
         fn main() { var n := 5; println(n(1)) }
-        """)
+        """, expected: .undefinedFunction("n"))
     }
 
     func testFunctionEqualityAndPrintingRejected() async throws {
         await assertCompileError("""
         fn a() -> Int { return 1 }
         fn main() { println(a == a) }
-        """)
+        """, expected: .typeMismatch(expected: "comparable value (function equality is not supported)", actual: "() -> Int64"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         fn main() { println(a) }
-        """)
+        """, expected: .typeMismatch(expected: "printable value", actual: "() -> Int64"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         fn main() { print(a) }
-        """)
+        """, expected: .typeMismatch(expected: "printable value", actual: "() -> Int64"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         struct Holder { cb: () -> Int }
@@ -183,7 +188,7 @@ final class LilaStep6Tests: XCTestCase {
             let h2 := Holder(cb: a)
             println(h1 == h2)
         }
-        """)
+        """, expected: .typeMismatch(expected: "comparable value (function equality is not supported)", actual: "Holder"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         object Worker { public let cb: () -> Int }
@@ -192,7 +197,7 @@ final class LilaStep6Tests: XCTestCase {
             let w2 := Worker(cb: a)
             println(w1 != w2)
         }
-        """)
+        """, expected: .typeMismatch(expected: "comparable value (function equality is not supported)", actual: "Worker"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         union Action =
@@ -203,7 +208,7 @@ final class LilaStep6Tests: XCTestCase {
             let y := Stop
             println(x == y)
         }
-        """)
+        """, expected: .typeMismatch(expected: "comparable value (function equality is not supported)", actual: "Action"))
         await assertCompileError("""
         fn a() -> Int { return 1 }
         newtype Thunk = () -> Int
@@ -212,7 +217,7 @@ final class LilaStep6Tests: XCTestCase {
             let t2 := Thunk(a)
             println(t1 == t2)
         }
-        """)
+        """, expected: .typeMismatch(expected: "comparable value (function equality is not supported)", actual: "Thunk"))
     }
 
     func testCustomEqualityAllowedOnObjectWithFunctionField() async throws {
@@ -241,7 +246,7 @@ final class LilaStep6Tests: XCTestCase {
         await assertCompileError("""
         fn id<T>(v: T) -> T { return v }
         fn main() { var f := id }
-        """)
+        """, expected: .typeMismatch(expected: "non-generic function", actual: "generic function 'id'"))
     }
 
     func testAnonymousFunctionNotSupported() async throws {
@@ -253,9 +258,9 @@ final class LilaStep6Tests: XCTestCase {
         }
         """), "5\n")
         // Omitting parameter type on standalone closure is rejected.
-        await assertThrowsAsync(try await run("""
+        await assertCompileError("""
         fn main() { var f := fn(a) -> Int { return a } }
-        """))
+        """, expected: .closureError("standalone closure parameter 'a' must have an explicit type"))
     }
 
     func testNestedFunctionAsValue() async throws {
@@ -276,10 +281,10 @@ final class LilaStep6Tests: XCTestCase {
             let t := Thunk(a)
             println(t)
         }
-        """)
+        """, expected: .typeMismatch(expected: "printable value", actual: "Thunk"))
         await assertCompileError("""
         newtype Nothing = Void
         fn main() {}
-        """)
+        """, expected: .voidVariable("Nothing"))
     }
 }

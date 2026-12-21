@@ -209,14 +209,25 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case trap(String)
     case threadError(thread: String, message: String)
 
+    public var span: SourceSpan? {
+        LilaDiagnosticSpanStore.shared.span(for: self)
+    }
+
     public var description: String {
+        LilaDiagnosticFormatting.canonicalMessage(rawDescription)
+    }
+
+    private var rawDescription: String {
         switch self {
         case .undefinedVariable(let name):
-            return "runtime error: undefined variable '\(name)'"
+            return "runtime error: undefined variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .cannotAssignToImmutableVariable(let name):
             return "runtime error: cannot assign to immutable variable '\(name)'"
         case .undefinedFunction(let name):
-            return "runtime error: undefined function '\(name)'"
+            let display = LilaDiagnosticFormatting.callableDisplayName(name)
+            return display == "unknown function"
+                ? "runtime error: undefined function"
+                : "runtime error: undefined function '\(display)'"
         case .argumentCountMismatch(let expected, let actual):
             return "runtime error: argument count mismatch: expected \(expected), found \(actual)"
         case .typeMismatch(let expected, let actual):
@@ -448,14 +459,43 @@ public final class LilaRunner: Sendable {
         guard checked.mainName != nil else {
             throw LilaCompileError.missingEntryPoint("main")
         }
-        return try await executeCheckedProgram(checked.lowered)
+        var sourceFiles: [String: String] = [:]
+        var sourceTokens: [String: [LilaToken]] = [:]
+        for parsed in parsedFiles {
+            if let source = parsed.source {
+                for key in [parsed.spans.file, parsed.filePath, parsed.name].compactMap({ $0 }) {
+                    sourceFiles[key] = source
+                    sourceTokens[key] = parsed.tokens
+                }
+            }
+        }
+        return try await executeCheckedProgram(
+            checked.lowered,
+            sourceFiles: sourceFiles,
+            sourceTokens: sourceTokens
+        )
     }
 
     /// Parses and executes a LILA program.
     @discardableResult
     public func run(source: String) async throws -> Int32 {
-        let statements = try parseLila(source: source)
-        return try await run(statements: statements)
+        let (statements, spans, tokens) = try parseLilaWithSpans(source: source)
+        let checked = try LilaTypeChecker.checkAndLowerProgram(
+            files: [LilaParsedFile(name: "main.lila", statements: statements, spans: spans, source: source, tokens: tokens)],
+            requireEntryFile: true,
+            defaultStrictness: strictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
+        )
+        emitWarnings(checked.warnings)
+        guard checked.mainName != nil else {
+            throw LilaCompileError.missingEntryPoint("main")
+        }
+        return try await executeCheckedProgram(
+            checked.lowered,
+            sourceFiles: ["main.lila": source],
+            sourceTokens: ["main.lila": tokens]
+        )
     }
 
     private func emitWarnings(_ warnings: [LilaCompileWarning]) {
@@ -465,7 +505,9 @@ public final class LilaRunner: Sendable {
     }
 
     private func executeCheckedProgram(
-        _ loweredProgram: LoweredProgram
+        _ loweredProgram: LoweredProgram,
+        sourceFiles: [String: String] = [:],
+        sourceTokens: [String: [LilaToken]] = [:]
     ) async throws -> Int32 {
         let coordinator = LilaThreadCoordinator()
         return try await LilaTaskContext.$coordinator.withValue(coordinator) {
@@ -478,7 +520,9 @@ public final class LilaRunner: Sendable {
                     module: bcModule,
                     mode: .runtime(output: outputHandler),
                     runtimeHost: runtimeHost,
-                    channelDebugOwnerTracking: buildMode == .debug
+                    channelDebugOwnerTracking: buildMode == .debug,
+                    sourceFiles: sourceFiles,
+                    sourceTokens: sourceTokens
                 )
                 return try await vm.runProgram()
             }
@@ -508,8 +552,15 @@ public final class LilaRunner: Sendable {
     private static func parseSourceFiles(_ files: [LilaSourceFile]) throws -> [LilaParsedFile] {
         try files.map {
             let fileName = $0.filePath ?? $0.name
-            let (statements, spans, _) = try parseLilaWithSpans(source: $0.source, fileName: fileName)
-            return LilaParsedFile(name: $0.name, statements: statements, filePath: $0.filePath, spans: spans)
+            let (statements, spans, tokens) = try parseLilaWithSpans(source: $0.source, fileName: fileName)
+            return LilaParsedFile(
+                name: $0.name,
+                statements: statements,
+                filePath: $0.filePath,
+                spans: spans,
+                source: $0.source,
+                tokens: tokens
+            )
         }
     }
 

@@ -13,7 +13,7 @@ extension LilaVM {
         case .pointer(_, let target): return target
         case .ref(let r): return .ref(r)
         default:
-            throw LilaRuntimeError.typeMismatch(expected: "mut __Buffer", actual: val.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "mutable Array", actual: val.typeName(in: module))
         }
     }
 
@@ -59,7 +59,7 @@ extension LilaVM {
     private func mutateBufferAtTarget(_ ptrTarget: VMPointerTarget, index: Int64, newValue: VMValue?) throws {
         let deref = try Self.readPointerTarget(ptrTarget)
         guard case .buffer(var elems, let cap) = deref else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: deref.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: deref.typeName(in: module))
         }
         let i = try requireBufferIndex(index, count: elems.count)
         try setBufferElement(&elems, at: i, to: newValue)
@@ -125,7 +125,7 @@ extension LilaVM {
         case .bufGet:
             let bufVal = try unwrapPointerOrSelf(args[0])
             guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             guard let val = elems[i] else {
@@ -136,7 +136,7 @@ extension LilaVM {
         case .bufSetMut:
             let ptrTarget = try extractBufferPointerTarget(args[0])
             guard case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
             }
             try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
             frame.registers[dstReg] = .void
@@ -144,14 +144,14 @@ extension LilaVM {
         case .bufSet:
             if case .pointer(_, let ptrTarget) = args[0] {
                 guard case .int64(let idx) = args[1] else {
-                    throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+                    throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
                 }
                 try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
                 frame.registers[dstReg] = .void
                 return nil
             }
             guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[0].typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             try setBufferElement(&elems, at: i, to: args[2])
@@ -159,7 +159,7 @@ extension LilaVM {
 
         case .bufClear:
             guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[0].typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             elems[i] = nil
@@ -168,7 +168,7 @@ extension LilaVM {
         case .bufClearMut:
             let ptrTarget = try extractBufferPointerTarget(args[0])
             guard case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
             }
             try mutateBufferAtTarget(ptrTarget, index: idx, newValue: nil)
             frame.registers[dstReg] = .void
@@ -176,17 +176,17 @@ extension LilaVM {
         case .bufLen:
             let bufVal = try unwrapPointerOrSelf(args[0])
             guard case .buffer(_, let cap) = bufVal else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array", actual: bufVal.typeName(in: module))
             }
             frame.registers[dstReg] = .int64(Int64(cap))
 
         case .bufAt, .bufAtMut:
             guard case .pointer(let bufKind, let ptrTarget) = args[0] else {
-                throw LilaRuntimeError.typeMismatch(expected: "view __Buffer", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "view Array", actual: args[0].typeName(in: module))
             }
             let bufVal = try Self.readPointerTarget(ptrTarget)
             guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             guard elems[i] != nil else {
@@ -312,7 +312,7 @@ extension LilaVM {
         guard case .buffer(var elems, let cap) = bufVal,
               case .int64(let i) = args[1],
               case .int64(let j) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
         }
         guard i >= 0 && i < Int64(elems.count) && j >= 0 && j < Int64(elems.count) else {
             throw trapOrComptime("buffer swap indices \(i), \(j) out of bounds")
@@ -329,7 +329,7 @@ extension LilaVM {
         guard case .buffer(let elems, _) = deref,
               case .int64(let len) = args[1],
               case .int64(let newCap) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: deref.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: deref.typeName(in: module))
         }
         guard newCap >= 0 && len >= 0 && len <= Int64(elems.count) && len <= newCap else {
             throw trapOrComptime("invalid __bufResize parameters len=\(len) newCap=\(newCap)")
@@ -345,7 +345,7 @@ extension LilaVM {
         let ptrTarget = try extractBufferPointerTarget(args[0])
         let bufVal = try Self.readPointerTarget(ptrTarget)
         guard case .buffer(var elems, let cap) = bufVal, case .int64(let idx) = args[1] else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
         }
         guard idx >= 0 && idx < Int64(elems.count), let taken = elems[Int(idx)] else {
             throw trapOrComptime("buffer take index \(idx) out of bounds or uninitialized")
@@ -361,7 +361,7 @@ extension LilaVM {
         guard case .buffer(var elems, let cap) = bufVal,
               case .int64(let fromIdx) = args[1],
               case .int64(let len) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
         }
         guard fromIdx >= 0 && len >= fromIdx && len < Int64(elems.count) else {
             throw trapOrComptime("buffer shiftRight range \(fromIdx)..\(len) out of bounds")
@@ -381,7 +381,7 @@ extension LilaVM {
         guard case .buffer(var elems, let cap) = bufVal,
               case .int64(let fromIdx) = args[1],
               case .int64(let len) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
         }
         guard fromIdx >= 0 && len > fromIdx && len <= Int64(elems.count) else {
             throw trapOrComptime("buffer shiftLeft range \(fromIdx)..\(len) out of bounds")
@@ -471,10 +471,14 @@ extension LilaVM {
                         throw err
                     } catch {
                         let wrapped: LilaRuntimeError
+                        let capturedSpan = (error as? LilaRuntimeError)?.span
                         if let existing = error as? LilaRuntimeError, case .threadError = existing {
                             wrapped = existing
                         } else {
                             wrapped = .threadError(thread: threadName, message: String(describing: error))
+                            if let capturedSpan {
+                                LilaDiagnosticSpanStore.shared.attach(capturedSpan, to: wrapped)
+                            }
                         }
                         handleBox.markFailed(with: wrapped)
                         coordinator.recordFatalError(wrapped)

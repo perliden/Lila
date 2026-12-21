@@ -55,10 +55,10 @@ struct VMChannelResultBuilder {
         let genericType = LilaType.generic(name: base, args: [elementType])
         let mangled = genericType.mangledName
         guard let unionID = module.unionIDByName[mangled] else {
-            throw LilaRuntimeError.invalidControlFlow("missing monomorphized channel result union '\(mangled)'")
+            throw LilaRuntimeError.invalidControlFlow("missing channel result union '\(genericType.descriptionName)'")
         }
         guard let variantIndex = module.unions[unionID].variantIndex(named: variant) else {
-            throw LilaRuntimeError.invalidControlFlow("missing variant '\(variant)' in '\(mangled)'")
+            throw LilaRuntimeError.invalidControlFlow("missing variant '\(variant)' in '\(genericType.descriptionName)'")
         }
         return .unionVal(typeID: unionID, variantIndex: variantIndex, fields: fields)
     }
@@ -289,7 +289,7 @@ extension LilaVM {
         let tupleType: LilaType = .tuple([.channelHandle(elementType), .channelHandle(elementType)])
         let tupleName = tupleType.mangledName
         guard let tupleID = module.structIDByName[tupleName] else {
-            throw LilaRuntimeError.invalidControlFlow("missing channel handle tuple layout '\(tupleName)'")
+            throw LilaRuntimeError.invalidControlFlow("missing channel handle tuple layout '\(tupleType.descriptionName)'")
         }
         return .structVal(typeID: tupleID, fields: [
             .channelHandle(VMChannelHandleBox(endpoint: sender, elementType: elementType)),
@@ -343,7 +343,7 @@ extension LilaVM {
                   case .channelHandle(let box) = fields[handleIndex] else {
                 throw LilaRuntimeError.typeMismatch(
                     expected: "channel endpoint object with 'handle' field",
-                    actual: layout.name
+                    actual: LilaDiagnosticFormatting.displayName(layout.name)
                 )
             }
             return box.endpoint

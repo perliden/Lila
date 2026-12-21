@@ -792,8 +792,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
     }
 
     private func strippedFunctionName(_ fid: IRFuncID, in module: BytecodeModule) -> String {
-        let raw = fid >= 0 && fid < module.functions.count ? module.functions[fid].displayName : "fn#\(fid)"
-        return raw.split(separator: "#").first.map(String.init) ?? raw
+        guard fid >= 0 && fid < module.functions.count else { return "unknown function" }
+        return LilaDiagnosticFormatting.callableDisplayName(module.functions[fid].displayName)
     }
 
     public static func == (lhs: VMValue, rhs: VMValue) -> Bool {
@@ -894,11 +894,20 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .string: return "String"
         case .bool: return "Bool"
         case .void, .uninitialized: return "Void"
-        case .structVal(let tid, _): return tid >= 0 && tid < module.structs.count ? module.structs[tid].name : "Struct"
-        case .objectVal(let tid, _, _), .syncObject(let tid, _): return tid >= 0 && tid < module.objects.count ? module.objects[tid].name : "Object"
-        case .unionVal(let tid, _, _): return tid >= 0 && tid < module.unions.count ? module.unions[tid].name : "Union"
-        case .buffer: return "__Buffer"
-        case .channelHandle(let box): return "__ChannelHandle<\(box.elementType.descriptionName)>"
+        case .structVal(let tid, _):
+            return tid >= 0 && tid < module.structs.count
+                ? LilaDiagnosticFormatting.displayName(module.structs[tid].name)
+                : "Struct"
+        case .objectVal(let tid, _, _), .syncObject(let tid, _):
+            return tid >= 0 && tid < module.objects.count
+                ? LilaDiagnosticFormatting.displayName(module.objects[tid].name)
+                : "Object"
+        case .unionVal(let tid, _, _):
+            return tid >= 0 && tid < module.unions.count
+                ? LilaDiagnosticFormatting.displayName(module.unions[tid].name)
+                : "Union"
+        case .buffer: return "Array"
+        case .channelHandle(let box): return "ChannelHandle<\(box.elementType.descriptionName)>"
         case .closure(let fid, _):
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
@@ -951,7 +960,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return try formatObject(typeID: tid, fields: fields, in: module, readRef: readRef)
         case .syncObject(let tid, _):
             guard module.objects.indices.contains(tid) else { return "<synchronized ?>" }
-            return "<synchronized \(module.objects[tid].name)>"
+            return "<synchronized \(LilaDiagnosticFormatting.displayName(module.objects[tid].name))>"
         case .unionVal(let tid, let vIdx, let fieldValues):
             let variants = module.unions[tid].variants
             guard variants.indices.contains(vIdx) else { return "<invalid-union>" }
@@ -1103,6 +1112,8 @@ public final class VMCallFrame: @unchecked Sendable {
     public var captures: [VMCaptureCell]
     public var heldMonitors: [VMSynchronizedBox] = []
     public var guardedDropRegs: [IRReg] = []
+    /// Per-frame execution counts for diagnostic token occurrence selection.
+    var diagnosticOpCounts: [String: Int] = [:]
     public var pushedRegionCount: Int = 0
     /// Drop-stack boundary inherited from the innermost suspended deinit frame;
     /// nested `drainDrops()` calls must not pop actions below this index.

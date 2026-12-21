@@ -1054,7 +1054,7 @@ final class LilaStep4Tests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: negNumber)) { err in
-            XCTAssertTrue(err is LilaCompileError)
+            XCTAssertEqual(err as? LilaCompileError, .typeMismatch(expected: "signed numeric type", actual: "T"))
         }
 
         // `Void` rejected in variables, parameters, struct fields, and generic arguments
@@ -1064,9 +1064,15 @@ final class LilaStep4Tests: XCTestCase {
             "struct Bad { x: Void } ; fn main() {}",
             "struct Box<T> { x: T } ; fn main() { let b: Box<Void> := 1 }",
         ]
-        for bad in voidSources {
+        let voidExpected: [LilaCompileError] = [
+            .voidVariable("x"),
+            .voidVariable("x"),
+            .voidVariable("x"),
+            .typeMismatch(expected: "non-Void type", actual: "Void"),
+        ]
+        for (bad, expected) in zip(voidSources, voidExpected) {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: bad)) { err in
-                XCTAssertTrue(err is LilaCompileError)
+                XCTAssertEqual(err as? LilaCompileError, expected)
             }
         }
     }

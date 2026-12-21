@@ -956,7 +956,7 @@ extension LilaTypeChecker {
         }
         if let resolvedType = pending.resolvedType {
             guard let (_, depth) = ctx.program.env.lookupVariableWithDepth(pending.mangledName) else {
-                throw LilaCompileError.undefinedVariable(pending.mangledName)
+                throw LilaCompileError.undefinedVariable(name)
             }
             let varKey = VarKey(scopeDepth: depth, name: pending.mangledName)
             if ctx.flow.movedVariables.contains(varKey) {

@@ -12,10 +12,11 @@ public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringCon
     }
 
     public var description: String {
+        let rendered = LilaDiagnosticFormatting.canonicalMessage(message)
         if let span {
-            return "\(span): Warning: \(message)"
+            return "\(span): Warning: \(rendered)"
         }
-        return "Warning: \(message)"
+        return "Warning: \(rendered)"
     }
 }
 
@@ -185,12 +186,20 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     // Definite Return Analysis
     case missingReturn(function: String, expectedReturnType: String)
 
+    public var span: SourceSpan? {
+        LilaDiagnosticSpanStore.shared.span(for: self)
+    }
+
     public var description: String {
+        LilaDiagnosticFormatting.canonicalMessage(rawDescription)
+    }
+
+    private var rawDescription: String {
         switch self {
         case .undefinedVariable(let name):
-            return "compile error: undefined variable '\(name)'"
+            return "compile error: undefined variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .duplicateVariable(let name):
-            return "compile error: variable '\(name)' has already been declared in this scope"
+            return "compile error: variable '\(LilaDiagnosticFormatting.displayName(name))' has already been declared in this scope"
         case .duplicateDeclaration(let name):
             return "compile error: '\(name)' has already been declared in this scope"
         case .duplicateMember(let type, let member):
@@ -200,11 +209,14 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
         case .duplicateArgumentLabel(let type, let label):
             return "compile error: duplicate argument label '\(label)' in constructor for '\(type)'"
         case .cannotAssignToImmutableVariable(let name):
-            return "compile error: cannot assign to immutable variable '\(name)'"
+            return "compile error: cannot assign to immutable variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .undefinedFunction(let name):
-            return "compile error: undefined function '\(name)'"
+            let display = LilaDiagnosticFormatting.callableDisplayName(name)
+            return display == "unknown function"
+                ? "compile error: undefined function"
+                : "compile error: undefined function '\(display)'"
         case .undefinedType(let name):
-            return "compile error: undefined type '\(name)'"
+            return "compile error: undefined type '\(LilaDiagnosticFormatting.displayName(name))'"
         case .undefinedMember(let type, let member):
             return "compile error: type '\(type)' has no member '\(member)'"
         case .argumentCountMismatch(let expected, let actual):
@@ -302,7 +314,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
                 "compile error: generic argument count mismatch for '\(name)': expected \(expected), found \(actual)"
         case .cannotInferTypeArgument(let param, let target):
             return
-                "compile error: cannot infer type argument for parameter '\(param)' of '\(target)'"
+                "compile error: cannot infer type argument for parameter '\(param)' of '\(LilaDiagnosticFormatting.callableDisplayName(target))'"
         case .selfTypeOutsideTypeContext:
             return
                 "compile error: 'Self' can only be used inside a typespec, object, union, or implements declaration"
@@ -317,10 +329,11 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return
                 "compile error: anonymous 'object { ... }' behavioral constraint is not allowed inline; declare a named 'typespec' instead"
         case .genericRecursionLimitExceeded(let name):
-            return "compile error: generic instantiation recursion limit exceeded for '\(name)'"
+            return "compile error: generic instantiation recursion limit exceeded for '\(LilaDiagnosticFormatting.displayName(name))'"
         case .comptimeArgumentRequired(let param, let target):
+            let displayTarget = LilaDiagnosticFormatting.callableDisplayName(target)
             return
-                "compile error: compile-time parameter '\(param)' of '\(target)' cannot be inferred and must be supplied explicitly (e.g. '\(target)<...>(...)')"
+                "compile error: compile-time parameter '\(param)' of '\(displayTarget)' cannot be inferred and must be supplied explicitly (e.g. '\(displayTarget)<...>(...)')"
         case .invalidComptimeArgument(let param, let expected, let actual):
             return
                 "compile error: invalid argument for generic parameter '\(param)': expected \(expected), found '\(actual)'"
@@ -453,22 +466,22 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: \(kind) is not allowed inside a 'where' module"
         case .whereDeclConflictsWithEnclosing(let name, let enclosing):
             return
-                "compile error: 'where' declaration '\(name)' cannot have the same name as enclosing callable '\(enclosing)'"
+                "compile error: 'where' declaration '\(name)' cannot have the same name as enclosing callable '\(LilaDiagnosticFormatting.callableDisplayName(enclosing))'"
         case .whereDeclConflictsWithParameter(let name, let param, let enclosing):
             return
-                "compile error: 'where' declaration '\(name)' conflicts with parameter '\(param)' of enclosing callable '\(enclosing)'"
+                "compile error: 'where' declaration '\(name)' conflicts with parameter '\(param)' of enclosing callable '\(LilaDiagnosticFormatting.callableDisplayName(enclosing))'"
         case .cannotInferWhereParamType(let funcName, let paramName):
             return
-                "compile error: cannot infer type for parameter '\(paramName)' of 'where' function '\(funcName)'; add an explicit type annotation or call it with a concrete argument"
+                "compile error: cannot infer type for parameter '\(paramName)' of 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))'; add an explicit type annotation or call it with a concrete argument"
         case .cannotInferWhereReturnType(let funcName):
             return
-                "compile error: cannot infer return type for 'where' function '\(funcName)'; add an explicit return type"
+                "compile error: cannot infer return type for 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))'; add an explicit return type"
         case .conflictingInferredType(let funcName, let subject, let first, let second):
             return
-                "compile error: conflicting inferred types for \(subject) in 'where' function '\(funcName)': '\(first)' vs '\(second)'"
+                "compile error: conflicting inferred types for \(subject) in 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))': '\(first)' vs '\(second)'"
         case .whereExceedsEnclosingEffects(let funcName, let enclosing, let declared, let allowed):
             return
-                "compile error: 'where' function '\(funcName)' requires '@sideEffects(\(declared))', exceeding enclosing '\(enclosing)' bound '@sideEffects(\(allowed))'"
+                "compile error: 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))' requires '@sideEffects(\(declared))', exceeding enclosing '\(LilaDiagnosticFormatting.callableDisplayName(enclosing))' bound '@sideEffects(\(allowed))'"
         case .cannotCaptureLocalVariable(let name, let whereContext):
             return
                 "compile error: 'where' module '\(whereContext)' cannot capture or reference enclosing parameter or local variable '\(name)'"
@@ -479,7 +492,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
         case .strictnessUnusedLocal(let name):
             return "compile error: [unusedLocal] unused local variable '\(name)'"
         case .strictnessUnusedParameter(let name, let callable):
-            return "compile error: [unusedParameter] unused parameter '\(name)' in '\(callable)'"
+            return "compile error: [unusedParameter] unused parameter '\(LilaDiagnosticFormatting.displayName(name))' in '\(LilaDiagnosticFormatting.callableDisplayName(callable))'"
         case .strictnessUnusedOpen(let description):
             return "compile error: [unusedOpen] unused '\(description)'"
         case .strictnessUnnecessaryMutability(let target, let reason):
@@ -505,8 +518,176 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: \(message)"
         case .missingReturn(let function, let expectedReturnType):
             return
-                "compile error: missing return in '\(function)' expected to return '\(expectedReturnType)'"
+                "compile error: missing return in '\(LilaDiagnosticFormatting.callableDisplayName(function))' expected to return '\(expectedReturnType)'"
         }
+    }
+}
+
+// MARK: - Diagnostic Formatting Helpers
+
+/// Canonical user-facing name rendering for compiler diagnostics.
+/// Strips synthetic variable/function suffixes and decodes internal mangled type
+/// spellings so messages never leak implementation-only identifiers.
+enum LilaDiagnosticFormatting {
+    static func displayName(_ raw: String) -> String {
+        if raw.isEmpty { return raw }
+        if raw.hasPrefix("fn#") { return "unknown function" }
+        let withoutFileprivate = raw.replacingOccurrences(of: "\\b__fp\\d+\\.", with: "", options: .regularExpression)
+        if withoutFileprivate.hasPrefix("$__iter_coll") { return "loop collection" }
+        if withoutFileprivate.hasPrefix("$__iter_range") { return "range" }
+        if withoutFileprivate.hasPrefix("$__iter_len") { return "collection length" }
+        if withoutFileprivate.hasPrefix("$__iter_idx") { return "loop index" }
+        if withoutFileprivate.hasPrefix("$__for_iter_lock") { return "iterated collection" }
+        if withoutFileprivate.hasPrefix("$__iter") { return "iterator" }
+        if withoutFileprivate.hasPrefix("$__keep") { return "temporary value" }
+        if withoutFileprivate.hasPrefix("$__tuple_destructure") { return "tuple value" }
+        if withoutFileprivate.hasPrefix("$__tuple_item") { return "tuple element" }
+        if withoutFileprivate.hasPrefix("__inv_meta") { return "invocation" }
+        if withoutFileprivate.hasPrefix("__stmt_closure_") {
+            let tail = withoutFileprivate.dropFirst("__stmt_closure_".count)
+            if let last = tail.split(separator: "_").last, !last.isEmpty {
+                return String(last)
+            }
+            return "closure"
+        }
+        if withoutFileprivate.hasPrefix("__op_"), let op = operatorDisplay(fromMangledMethod: withoutFileprivate) {
+            return op
+        }
+        return LilaType.displayName(forStoredTypeName: stripFreshSuffix(withoutFileprivate))
+    }
+
+    static func callableDisplayName(_ raw: String) -> String {
+        if raw.hasPrefix("fn#") { return "unknown function" }
+        let withoutFresh = stripFreshSuffix(raw)
+        let sanitized = displayName(withoutFresh)
+        let components = sanitized.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if components.count >= 3 {
+            // Synthetic where-module functions are stored as `enclosing.where.helper`.
+            if let idx = components.firstIndex(of: "where"), idx + 2 == components.count {
+                return "\(components[idx - 1]).\(components[idx + 1])"
+            }
+        }
+        return sanitized
+    }
+
+    static func stripFreshSuffix(_ raw: String) -> String {
+        guard let hash = raw.lastIndex(of: "#") else { return raw }
+        let suffix = raw[raw.index(after: hash)...]
+        guard !suffix.isEmpty, suffix.allSatisfy(\.isASCII), suffix.allSatisfy(\.isNumber) else {
+            return raw
+        }
+        return String(raw[..<hash])
+    }
+
+    private static func operatorDisplay(fromMangledMethod raw: String) -> String? {
+        let body = raw.dropFirst("__op_".count)
+        for op in LilaOperatorSymbol.allCases {
+            let prefix = "\(op.mangledName)_"
+            if body.hasPrefix(prefix) {
+                let arity = body.dropFirst(prefix.count)
+                if arity == "1" || arity == "2" {
+                    return "operator \(op.rawValue)"
+                }
+            }
+        }
+        return nil
+    }
+
+    static func canonicalMessage(_ message: String) -> String {
+        // Defensive net for any diagnostic payload assembled from internal names.
+        // LILA identifiers cannot contain `$`, `#`, or `__op_`/`__mono` markers, so
+        // rewriting these patterns never changes a user-chosen name.
+        var result = message
+        let replacements: [(String, String)] = [
+            ("\\b__stmt_closure_\\d+_([A-Za-z_][A-Za-z0-9_]*)", "$1"),
+            ("\\$__for_iter_lock(?:#\\d+)?", "iterated collection"),
+            ("\\$__iter_coll(?:#\\d+)?", "loop collection"),
+            ("\\$__iter_range(?:#\\d+)?", "range"),
+            ("\\$__iter_len(?:#\\d+)?", "collection length"),
+            ("\\$__iter_idx(?:#\\d+)?", "loop index"),
+            ("\\$__iter(?:#\\d+)?", "iterator"),
+            ("\\$__tuple_destructure(?:#\\d+)?", "tuple value"),
+            ("\\$__tuple_item(?:#\\d+)?", "tuple element"),
+            ("\\$__keep(?:#\\d+)?", "temporary value"),
+            ("\\b__inv_meta(?:#\\d+)?", "invocation"),
+            ("\\b__op_add_[12]\\b", "operator +"),
+            ("\\b__op_sub_[12]\\b", "operator -"),
+            ("\\b__op_mul_[12]\\b", "operator *"),
+            ("\\b__op_div_[12]\\b", "operator /"),
+            ("\\b__op_idiv_[12]\\b", "operator div"),
+            ("\\b__op_mod_[12]\\b", "operator mod"),
+            ("\\b__op_concat_[12]\\b", "operator ++"),
+            ("\\b__op_eq_[12]\\b", "operator =="),
+            ("\\b__op_neq_[12]\\b", "operator !="),
+            ("\\b__op_lt_[12]\\b", "operator <"),
+            ("\\b__op_lte_[12]\\b", "operator <="),
+            ("\\b__op_gt_[12]\\b", "operator >"),
+            ("\\b__op_gte_[12]\\b", "operator >="),
+            ("\\b__op_shl_[12]\\b", "operator shl"),
+            ("\\b__op_shr_[12]\\b", "operator shr"),
+            ("\\b__op_bitand_[12]\\b", "operator bitAnd"),
+            ("\\b__op_bitor_[12]\\b", "operator bitOr"),
+            ("\\b__op_bitxor_[12]\\b", "operator bitXor"),
+            ("\\b__op_bitnot_[12]\\b", "operator bitNot"),
+            ("\\b__op_not_[12]\\b", "operator not"),
+            ("\\bfn#\\d+\\b", "unknown function"),
+            ("\\b__fp\\d+\\.", ""),
+            ("\\b([A-Za-z_][A-Za-z0-9_]*)#\\d+\\b", "$1"),
+        ]
+        for (pattern, replacement) in replacements {
+            result = result.replacingOccurrences(
+                of: pattern,
+                with: replacement,
+                options: .regularExpression
+            )
+        }
+        return decodeEmbeddedMangledTypes(in: result)
+    }
+
+    private static func decodeEmbeddedMangledTypes(in input: String) -> String {
+        var result = input
+        var searchStart = result.startIndex
+        while true {
+            let nextMarker = ["__mono<", "__Tuple<"].compactMap {
+                result.range(of: $0, range: searchStart..<result.endIndex)
+            }.min { $0.lowerBound < $1.lowerBound }
+            guard let markerRange = nextMarker else { break }
+            var start = markerRange.lowerBound
+            if !result[markerRange.lowerBound...].hasPrefix("__Tuple<") {
+                while start > result.startIndex {
+                    let prev = result.index(before: start)
+                    let ch = result[prev]
+                    if ch.isLetter || ch.isNumber || ch == "_" || ch == "." {
+                        start = prev
+                    } else {
+                        break
+                    }
+                }
+            }
+            var depth = 0
+            var end = markerRange.upperBound
+            var foundEnd = false
+            while end < result.endIndex {
+                let ch = result[end]
+                if ch == "<" {
+                    depth += 1
+                } else if ch == ">" {
+                    depth -= 1
+                    if depth == 0 {
+                        end = result.index(after: end)
+                        foundEnd = true
+                        break
+                    }
+                }
+                end = result.index(after: end)
+            }
+            guard foundEnd else { break }
+            let raw = String(result[start..<end])
+            let decoded = LilaType.displayName(forStoredTypeName: raw)
+            result.replaceSubrange(start..<end, with: decoded)
+            searchStart = result.index(start, offsetBy: decoded.count)
+        }
+        return result
     }
 }
 
@@ -532,7 +713,7 @@ public enum DiagnosticBuilder {
         isExclusive: Bool
     ) -> LilaCompileError {
         .pointerError(
-            "cannot \(isWrite ? "mutate" : "read") '\(pathRootName)' while \(isExclusive ? "exclusive mutable" : "read-only") borrow '\(ownerVarName)' is in scope"
+            "cannot \(isWrite ? "mutate" : "read") '\(LilaDiagnosticFormatting.displayName(pathRootName))' while \(isExclusive ? "exclusive mutable" : "read-only") borrow '\(LilaDiagnosticFormatting.displayName(ownerVarName))' is in scope"
         )
     }
 

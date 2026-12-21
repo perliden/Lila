@@ -736,13 +736,14 @@ extension LilaType {
         case .bool: return "Bool"
         case .void: return "Void"
         case .selfType: return "Self"
-        case .custom(let name): return name
+        case .custom(let name):
+            return Self.displayName(forStoredTypeName: name)
         case .generic(let name, let args):
-            return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
+            return "\(Self.displayName(forStoredTypeName: name))<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .buffer(let elem):
-            return "__Buffer<\(elem.descriptionName)>"
+            return "Array<\(elem.descriptionName)>"
         case .channelHandle(let elem):
-            return "__ChannelHandle<\(elem.descriptionName)>"
+            return "ChannelHandle<\(elem.descriptionName)>"
         case .pointer(let kind, let pointee):
             if kind.isLocal, case .pointer = pointee {
                 return "\(kind.modifierDescription) (\(pointee.descriptionName))"
@@ -751,7 +752,7 @@ extension LilaType {
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
         case .tuple(let elements):
-            return "(\(elements.map(Self.tupleElementDisplayName).joined(separator: ", ")))"
+            return "(\(elements.map(\.descriptionName).joined(separator: ", ")))"
         case .function(let params, let returnType, let effects):
             let sig = "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
             return Self.formatEffectPrefix(effects: effects, base: sig)
@@ -765,7 +766,7 @@ extension LilaType {
             case .int(let v): return String(v)
             case .bool(let b): return b ? "true" : "false"
             case .string(let s): return "\"\(s)\""
-            case .function(let name): return name
+            case .function(let name): return Self.displayName(forStoredTypeName: name)
             }
         case .reflectDescriptor(let r):
             return r.descriptionName
@@ -776,18 +777,82 @@ extension LilaType {
         }
     }
 
-    private static func tupleElementDisplayName(_ type: LilaType) -> String {
-        switch type {
-        case .int64: return "Int"
-        case .float64: return "Float"
-        case .tuple, .int8, .int16, .int32,
-             .uint8, .uint16, .uint32, .uint64,
-             .float32, .string, .bool, .void, .selfType,
-             .custom, .generic, .buffer, .channelHandle, .pointer, .associated,
-             .function, .invocation, .threadHandle, .constant,
-             .reflectDescriptor, .localComposite, .inferred:
-            return type.descriptionName
+    /// Renders a type name stored in a `LilaType` value in canonical user-facing form.
+    /// Runtime erasure and monomorphization sometimes store mangled nominal names in
+    /// `.custom`; decode them here so diagnostics never expose `__mono`, `__Tuple`,
+    /// `__Buffer$`, or internal pointer tag spellings.
+    static func displayName(forStoredTypeName raw: String) -> String {
+        guard let decoded = decodeStoredTypeName(raw) else { return raw }
+        return decoded
+    }
+
+    private static func decodeStoredTypeName(_ raw: String) -> String? {
+        if raw.hasPrefix("__Tuple<") {
+            guard let (args, rest) = splitAngleList(raw, prefix: "__Tuple<"), rest.isEmpty else { return nil }
+            return "(\(args.map(displayName(forStoredTypeName:)).joined(separator: ", ")))"
         }
+        if raw.hasPrefix("__Buffer$") {
+            let inner = String(raw.dropFirst("__Buffer$".count))
+            return "Array<\(displayName(forStoredTypeName: inner))>"
+        }
+        if raw.hasPrefix("__ChannelHandle$") {
+            let inner = String(raw.dropFirst("__ChannelHandle$".count))
+            return "ChannelHandle<\(displayName(forStoredTypeName: inner))>"
+        }
+        if raw.hasPrefix("Local<") {
+            guard let (args, rest) = splitAngleList(raw, prefix: "Local<"), rest.isEmpty, args.count == 1 else { return nil }
+            return "local \(displayName(forStoredTypeName: args[0]))"
+        }
+        let pointerTags: [(String, String)] = [
+            ("SingleConstPtr<", "single const ptr "),
+            ("SingleMutPtr<", "single mut ptr "),
+            ("MultipleConstPtr<", "multiple const ptr "),
+            ("MultipleMutPtr<", "link "),
+            ("SyncConstPtr<", "sync const ptr "),
+            ("SyncMutPtr<", "sync mut ptr "),
+            ("View<", "view "),
+            ("Mut<", "mut "),
+        ]
+        for (prefix, label) in pointerTags where raw.hasPrefix(prefix) {
+            guard let (args, rest) = splitAngleList(raw, prefix: prefix), rest.isEmpty, args.count == 1 else { return nil }
+            return "\(label)\(displayName(forStoredTypeName: args[0]))"
+        }
+        if let marker = raw.range(of: "__mono<") {
+            guard let (args, rest) = splitAngleList(String(raw[marker.lowerBound...]), prefix: "__mono<") else { return nil }
+            let base = displayName(forStoredTypeName: String(raw[..<marker.lowerBound]))
+            let decoded = args.isEmpty
+                ? "\(base)<>"
+                : "\(base)<\(args.map(displayName(forStoredTypeName:)).joined(separator: ", "))>"
+            return decoded + rest
+        }
+        return nil
+    }
+
+    private static func splitAngleList(_ raw: String, prefix: String) -> (args: [String], rest: String)? {
+        guard raw.hasPrefix(prefix) else { return nil }
+        let start = raw.index(raw.startIndex, offsetBy: prefix.count)
+        var depth = 1
+        var currentStart = start
+        var args: [String] = []
+        var idx = start
+        while idx < raw.endIndex {
+            let ch = raw[idx]
+            if ch == "<" {
+                depth += 1
+            } else if ch == ">" {
+                depth -= 1
+                if depth == 0 {
+                    args.append(String(raw[currentStart..<idx]))
+                    let rest = String(raw[raw.index(after: idx)...])
+                    return args.count == 1 && args[0].isEmpty ? ([] as [String], rest) : (args, rest)
+                }
+            } else if ch == "," && depth == 1 {
+                args.append(String(raw[currentStart..<idx]))
+                currentStart = raw.index(after: idx)
+            }
+            idx = raw.index(after: idx)
+        }
+        return nil
     }
 
     private static func formatEffectPrefix(effects: LilaEffectSet, base: String) -> String {

@@ -1348,7 +1348,12 @@ final class LilaPointerTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertThrowsAsync(try await run(badDeinitEffect))
+        await assertThrowsAsync(try await run(badDeinitEffect)) { err in
+            guard case LilaCompileError.sideEffectNotPermitted = err else {
+                XCTFail("Expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+        }
 
         let badExplicitDeinitEffect = """
         @sideEffects(Contained)
@@ -1359,7 +1364,14 @@ final class LilaPointerTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertThrowsAsync(try await run(badExplicitDeinitEffect))
+        await assertThrowsAsync(try await run(badExplicitDeinitEffect)) { err in
+            guard case LilaCompileError.methodExceedsObjectEffects(let object, let member, _, _) = err else {
+                XCTFail("Expected methodExceedsObjectEffects, got \(err)")
+                return
+            }
+            XCTAssertEqual(object, "Bounded")
+            XCTAssertEqual(member, "deinit")
+        }
 
         let validExplicitDeinitEffect = """
         @sideEffects(IO.Console, Blocking)

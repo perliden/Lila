@@ -234,9 +234,27 @@ extension LilaVM {
             throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetVal.typeName(in: module))
         }
         if case .uninitialized = value {
-            throw LilaRuntimeError.uninitializedField(type: targetVal.typeName(in: module), field: "#\(fieldIndex)")
+            throw LilaRuntimeError.uninitializedField(
+                type: targetVal.typeName(in: module),
+                field: fieldName(in: targetVal, at: fieldIndex)
+            )
         }
         return value
+    }
+
+    private func fieldName(in value: VMValue, at fieldIndex: Int) -> String {
+        switch value {
+        case .structVal(let tid, _):
+            guard tid >= 0 && tid < module.structs.count else { return "field \(fieldIndex + 1)" }
+            let fields = module.structs[tid].fields
+            return fields.indices.contains(fieldIndex) ? fields[fieldIndex].name : "field \(fieldIndex + 1)"
+        case .objectVal(let tid, _, _), .syncObject(let tid, _):
+            guard tid >= 0 && tid < module.objects.count else { return "field \(fieldIndex + 1)" }
+            let fields = module.objects[tid].fields
+            return fields.indices.contains(fieldIndex) ? fields[fieldIndex].name : "field \(fieldIndex + 1)"
+        default:
+            return "field \(fieldIndex + 1)"
+        }
     }
 
     private func enqueueAndDrain(_ val: VMValue) throws {
@@ -273,7 +291,17 @@ extension LilaVM {
 
             let op = frame.function.instructions[frame.pc]
             frame.pc += 1
+            let diagnosticKey = LilaVM.diagnosticOpKey(op)
+            let opOccurrence: Int
+            if let diagnosticKey {
+                let next = (frame.diagnosticOpCounts[diagnosticKey] ?? 0) + 1
+                frame.diagnosticOpCounts[diagnosticKey] = next
+                opOccurrence = next
+            } else {
+                opOccurrence = 1
+            }
 
+            do {
             switch op {
             case .loadConst(let dst, let constIdx):
                 let c = module.constants[constIdx]
@@ -569,6 +597,54 @@ extension LilaVM {
             case .unreachable:
                 throw LilaRuntimeError.invalidControlFlow("executed unreachable instruction")
             }
+            } catch let error as LilaRuntimeError {
+                var attached = false
+                for candidateFrame in callStack.reversed() {
+                    let isFailingFrame = candidateFrame === frame
+                    let candidateOp: BytecodeOp
+                    let candidateOccurrence: Int
+                    if isFailingFrame {
+                        candidateOp = op
+                        candidateOccurrence = opOccurrence
+                    } else if candidateFrame.pc > 0,
+                              candidateFrame.pc - 1 < candidateFrame.function.instructions.count {
+                        let callerOp = candidateFrame.function.instructions[candidateFrame.pc - 1]
+                        candidateOp = callerOp
+                        if let key = LilaVM.diagnosticOpKey(callerOp) {
+                            candidateOccurrence = candidateFrame.diagnosticOpCounts[key] ?? 1
+                        } else {
+                            candidateOccurrence = 1
+                        }
+                    } else {
+                        continue
+                    }
+                    let hints = LilaVM.scalarArgumentHints(
+                        frame: candidateFrame,
+                        op: candidateOp
+                    )
+                    if let span = diagnosticSourceIndex.locateRuntimeFailure(
+                        functionName: candidateFrame.function.displayName,
+                        error: error,
+                        op: isFailingFrame ? op : candidateOp,
+                        occurrence: candidateOccurrence,
+                        argumentHints: hints
+                    ) {
+                        LilaDiagnosticSpanStore.shared.attach(span, to: error)
+                        attached = true
+                        break
+                    }
+                }
+                if !attached, let span = diagnosticSourceIndex.locateRuntimeFailure(
+                    functionName: frame.function.displayName,
+                    error: error,
+                    op: op,
+                    occurrence: opOccurrence,
+                    argumentHints: LilaVM.scalarArgumentHints(frame: frame, op: op)
+                ) {
+                    LilaDiagnosticSpanStore.shared.attach(span, to: error)
+                }
+                throw error
+            }
         }
         return .completed(.void)
     }
@@ -625,7 +701,10 @@ extension LilaVM {
             let fieldVal = try Self.readRefStatic(fieldRef)
             if case .pointer(let kind, let target) = fieldVal {
                 guard kind.isMutable else {
-                    throw LilaRuntimeError.cannotAssignToImmutableField(type: parentVal.typeName(in: module), field: "#\(fieldIndex)")
+                    throw LilaRuntimeError.cannotAssignToImmutableField(
+                        type: parentVal.typeName(in: module),
+                        field: fieldName(in: parentVal, at: fieldIndex)
+                    )
                 }
                 frame.registers[dst] = .ref(target.asVMRef)
                 return
@@ -769,7 +848,7 @@ extension LilaVM {
             throw LilaCompileError.comptimeLimitExceeded("exceeded maximum recursion depth (\(maxCallDepth))")
         }
         guard funcID >= 0 && funcID < module.functions.count else {
-            throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
+            throw LilaRuntimeError.undefinedFunction("unknown function")
         }
         let fn = module.functions[funcID]
         guard args.count == fn.paramRegisters.count else {
@@ -1008,4 +1087,49 @@ extension LilaVM {
             try drainDrops()
         }
     }
+    static func diagnosticOpKey(_ op: BytecodeOp) -> String? {
+        if case .binary(_, let binOp, _, _) = op { return "binary:\(binOp.symbol)" }
+        if case .unary(_, let unaryOp, _) = op {
+            switch unaryOp {
+            case .negate: return "unary:-"
+            case .not: return "unary:not"
+            case .bitNot: return "unary:bitNot"
+            }
+        }
+        if case .numericConvert(_, let target, _) = op { return "convert:\(target.descriptionName)" }
+        if case .intrinsic(_, let intrinsic, _, _) = op { return "intrinsic:\(intrinsic.rawValue)" }
+        if case .callDirect(_, let funcID, _) = op { return "call:\(funcID)" }
+        if case .callIndirect = op { return "callIndirect" }
+        if case .createInvocation = op { return "createInvocation" }
+        if case .makeClosure = op { return "makeClosure" }
+        if case .compileError = op { return "compileError" }
+        return nil
+    }
+
+    static func scalarArgumentHints(frame: VMCallFrame, op: BytecodeOp) -> [String] {
+        var regs: [IRReg] = []
+        if case .callDirect(_, _, let args) = op {
+            regs = args
+        } else if case .callIndirect(_, _, let args) = op {
+            regs = args
+        } else if case .intrinsic(_, _, _, let args) = op {
+            regs = args
+        } else if case .createInvocation(_, _, _, let args) = op {
+            regs = args
+        }
+        var hints: [String] = []
+        for reg in regs where reg >= 0 && reg < frame.registers.count {
+            let value = frame.registers[reg]
+            if case .int8(let v) = value { hints.append(String(v)) }
+            else if case .int16(let v) = value { hints.append(String(v)) }
+            else if case .int32(let v) = value { hints.append(String(v)) }
+            else if case .int64(let v) = value { hints.append(String(v)) }
+            else if case .uint8(let v) = value { hints.append(String(v)) }
+            else if case .uint16(let v) = value { hints.append(String(v)) }
+            else if case .uint32(let v) = value { hints.append(String(v)) }
+            else if case .uint64(let v) = value { hints.append(String(v)) }
+        }
+        return hints
+    }
+
 }

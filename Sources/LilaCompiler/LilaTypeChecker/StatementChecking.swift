@@ -293,6 +293,34 @@ extension LilaTypeChecker {
         _ stmt: LilaStmt,
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
+        let prevStatement = ctx.currentStatement
+        let prevExpression = ctx.currentExpression
+        let prevLastExpression = ctx.lastCheckedExpression
+        ctx.currentStatement = stmt
+        ctx.currentExpression = nil
+        ctx.lastCheckedExpression = nil
+        defer {
+            ctx.currentStatement = prevStatement
+            ctx.currentExpression = prevExpression
+            ctx.lastCheckedExpression = prevLastExpression
+        }
+        do {
+            return try checkStatementInner(stmt, ctx: &ctx)
+        } catch let error as LilaCompileError {
+            attachDiagnosticSpan(
+                error,
+                expr: prevExpression ?? ctx.lastCheckedExpression,
+                stmt: stmt,
+                ctx: &ctx
+            )
+            throw error
+        }
+    }
+
+    private static func checkStatementInner(
+        _ stmt: LilaStmt,
+        ctx: inout CheckContext
+    ) throws -> LilaStmt? {
         switch stmt {
         case .moduleHeader, .strictnessDirective, .documented:
             throw LilaCompileError.invalidTopLevelStatement("module header")
@@ -1150,7 +1178,7 @@ extension LilaTypeChecker {
                containsLocalType(expectedRet, ctx: ctx),
                retDerivedThroughLink {
                 throw LilaCompileError.isolationError(
-                    "returning a borrow derived through internal 'link' from public method '\(ctx.callable.key ?? "")' is not yet supported; keep 'link'-derived borrows inside the 'isolated object'"
+                    "returning a borrow derived through internal 'link' from public method '\(LilaDiagnosticFormatting.callableDisplayName(ctx.callable.displayName))' is not yet supported; keep 'link'-derived borrows inside the 'isolated object'"
                 )
             }
             if let origin = exprIsolation {
@@ -1219,7 +1247,7 @@ extension LilaTypeChecker {
                 }
                 try verifyReturnLifetime(
                     provenance: effectiveRetProv,
-                    callableName: ctx.callable.key ?? "<function>",
+                    callableName: LilaDiagnosticFormatting.callableDisplayName(ctx.callable.displayName),
                     allowedSources: ctx.callable.lifetime,
                     paramScopeDepth: ctx.callable.paramScopeDepth ?? (ctx.callable.scopeDepth ?? 1),
                     params: ctx.callable.params,

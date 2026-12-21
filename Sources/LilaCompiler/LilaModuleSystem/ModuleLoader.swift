@@ -205,8 +205,8 @@ public enum LilaModuleLoader {
             guard let source = String(data: data, encoding: .utf8) else {
                 throw LilaSourceLoadError.unreadableFile(rec.path)
             }
-            let (stmts, spans, _) = try parseLilaWithSpans(source: source, fileName: rec.path)
-            let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans)
+            let (stmts, spans, tokens) = try parseLilaWithSpans(source: source, fileName: rec.path)
+            let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans, source: source, tokens: tokens)
             freshEntries.append(StdlibCacheEntry(path: rec.path, mtime: rec.mtime, file: parsed))
         }
 

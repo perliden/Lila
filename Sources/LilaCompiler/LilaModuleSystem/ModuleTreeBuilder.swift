@@ -113,6 +113,13 @@ extension LilaModuleSystem {
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
+        for file in stdlibFiles + userFiles {
+            guard let source = file.source else { continue }
+            for key in [file.spans.file, file.filePath, file.name].compactMap({ $0 }) {
+                tree.fileSources[key] = source
+                tree.fileTokens[key] = file.tokens
+            }
+        }
 
         var entryCandidates: [EntryFileCandidate] = []
         var moduleFiles: [FileModuleEntry] = []

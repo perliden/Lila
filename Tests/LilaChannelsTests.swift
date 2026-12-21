@@ -8,15 +8,16 @@ final class LilaChannelsTests: XCTestCase {
 
     private func assertCompileError(
         _ source: String,
+        matching check: (LilaCompileError) -> Bool,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard let compileError = error as? LilaCompileError else {
-                XCTFail("Expected LilaCompileError, got \(error)", file: file, line: line)
+            guard let compileError = error as? LilaCompileError, check(compileError) else {
+                XCTFail("Unexpected compile error: \(error)", file: file, line: line)
                 return
             }
-            XCTAssertFalse(compileError.description.isEmpty, file: file, line: line)
+            XCTAssertNotNil(compileError.span, "Expected diagnostic span, got \(compileError)", file: file, line: line)
         }
     }
 
@@ -297,7 +298,14 @@ final class LilaChannelsTests: XCTestCase {
             """
         ]
         for source in rejectedSources {
-            await assertCompileError(source)
+            await assertCompileError(source) { err in
+                switch err {
+                case .pointerError(let msg), .comptimeError(let msg):
+                    return msg.contains("cannot cross threads")
+                default:
+                    return false
+                }
+            }
         }
     }
 
@@ -311,7 +319,14 @@ final class LilaChannelsTests: XCTestCase {
             let h := std.threads.launch(invocation worker(take b))
             println(std.threads.join(take h))
         }
-        """)
+        """) { err in
+            switch err {
+            case .pointerError(let msg), .comptimeError(let msg):
+                return msg.contains("cannot cross threads")
+            default:
+                return false
+            }
+        }
     }
 
     func testEndpointEqualityPrintingAndEffectsRejections() async throws {
@@ -320,7 +335,10 @@ final class LilaChannelsTests: XCTestCase {
             let (tx, rx) := channel.bounded<Int>(1)
             if tx == tx { println("eq") }
         }
-        """)
+        """) { err in
+            guard case .typeMismatch(let expected, _) = err else { return false }
+            return expected.contains("channel endpoint equality")
+        }
         await assertCompileError(channelsImports + """
         struct Holder { tx: single mut ptr Sender<Int> }
         fn main() {
@@ -328,28 +346,43 @@ final class LilaChannelsTests: XCTestCase {
             let h := Holder(tx: take tx)
             if h == h { println("eq") }
         }
-        """)
+        """) { err in
+            guard case .typeMismatch(let expected, _) = err else { return false }
+            return expected.contains("channel endpoint equality")
+        }
         await assertCompileError(channelsImports + """
         fn main() {
             let (tx, rx) := channel.bounded<Int>(1)
             println(tx)
         }
-        """)
+        """) { err in
+            guard case .pointerError(let msg) = err else { return false }
+            return msg.contains("marker mismatch")
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Contained)
         fn bad(take tx: single mut ptr Sender<Int>) { let _ := tx.send(1) }
         fn main() {}
-        """)
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            return req.contains("Channels.Send") && allowed == "Contained"
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Outside)
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
-        """)
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            return req == "Channels" && allowed == "Outside"
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Pure)
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
-        """)
+        """) { err in
+            guard case .pureViolation = err else { return false }
+            return true
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Contained)
         synchronized object Monitor {
@@ -359,13 +392,19 @@ final class LilaChannelsTests: XCTestCase {
             }
         }
         fn main() {}
-        """)
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            return req.contains("Channels.Send") && allowed == "Contained"
+        }
         await assertCompileError(channelsImports + """
         fn main() {
             let (tx, rx) := channel.bounded<Int>(1)
             if tx.trySend(1).isSent() { println("bad") }
         }
-        """)
+        """) { err in
+            guard case .pureReadConditionViolation(let msg) = err else { return false }
+            return msg.contains("trySend")
+        }
 
         await assertCompileError(channelsImports + """
         @sideEffects(Channels.Send)
@@ -373,7 +412,10 @@ final class LilaChannelsTests: XCTestCase {
             let _ := tx.send(1)
         }
         fn main() {}
-        """)
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            return req.contains("Channels.Send") && allowed == "Channels.Send"
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Channels)
         synchronized object Monitor {
@@ -383,19 +425,28 @@ final class LilaChannelsTests: XCTestCase {
             }
         }
         fn main() {}
-        """)
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            return req.contains("Channels.Recv") && allowed == "Channels"
+        }
         await assertCompileError(channelsImports + """
         @sideEffects(Pure)
         fn bad(take tx: single mut ptr Sender<Int>) {}
         fn main() {}
-        """)
+        """) { err in
+            guard case .pureViolation(let reason) = err else { return false }
+            return reason.contains("cannot take ownership")
+        }
         await assertCompileError(channelsImports + """
         fn main() {
             comptime {
                 let (tx, rx) := channel.bounded<Int>(1)
             }
         }
-        """)
+        """) { err in
+            guard case .comptimeUnsupportedOperation = err else { return false }
+            return true
+        }
 
         let validEffects = channelsImports + """
         @sideEffects(Channels.Send)

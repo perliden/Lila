@@ -121,6 +121,9 @@ public enum LilaTypeChecker {
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
         var unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage] = [:]
+        var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
+        var topLevelStatementSpans: [SourceSpan?] = []
+        var attachedDiagnosticErrorKeys: Set<String> = []
 
         init(env: LilaTypeEnv) {
             self.env = env
@@ -145,6 +148,7 @@ public enum LilaTypeChecker {
         var paramScopeDepth: Int? = nil
         var scopeDepth: Int? = nil
         var key: String? = nil
+        var displayName: String = "<function>"
         var lifetime: [LilaLifetimeSource]? = nil
         var isInComptimeContext: Bool = false
         var isInComptimeBlockOrExpr: Bool = false
@@ -228,6 +232,11 @@ public enum LilaTypeChecker {
         var lastExprDerivedThroughLink: Bool = false
         var isCheckingMemberAccessBase: Bool = false
         var readOnlyConditionContext: ConditionRestrictionContext? = nil
+        var currentExpression: LilaExpr? = nil
+        var lastCheckedExpression: LilaExpr? = nil
+        var currentStatement: LilaStmt? = nil
+        var currentRegionSpan: SourceSpan? = nil
+        var diagnosticSearchStartOffset: Int? = nil
 
         init(env: LilaTypeEnv) {
             self.program = ProgramCheckState(env: env)
@@ -374,6 +383,130 @@ public enum LilaTypeChecker {
     struct LValueInfo {
         let type: LilaType
         let canAssignLetField: Bool
+    }
+
+    static func attachDiagnosticSpan(
+        _ error: LilaCompileError,
+        expr: LilaExpr? = nil,
+        stmt: LilaStmt? = nil,
+        ctx: inout CheckContext
+    ) {
+        let key = String(reflecting: error)
+        guard !ctx.program.attachedDiagnosticErrorKeys.contains(key) else { return }
+        guard let region = ctx.currentRegionSpan else { return }
+        ctx.program.attachedDiagnosticErrorKeys.insert(key)
+        let sourceIndex = ctx.program.diagnosticSourceIndex
+        let startOffset = ctx.diagnosticSearchStartOffset
+        if let rawExpr = expr ?? ctx.currentExpression,
+           let located = sourceIndex.locate(expr: rawExpr, in: region, searchStartOffset: startOffset) {
+            LilaDiagnosticSpanStore.shared.attach(located, to: error)
+            ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+            return
+        }
+        let rawStatement = stmt ?? ctx.currentStatement
+        let preferMessage: Bool = {
+            guard expr == nil, ctx.currentExpression == nil, let rawStatement else { return false }
+            switch rawStatement {
+            case .letDecl, .letDestructure, .varDecl:
+                return true
+            default:
+                return false
+            }
+        }()
+        if preferMessage,
+           let located = sourceIndex.locate(
+               diagnosticMessage: error.description,
+               in: region,
+               searchStartOffset: startOffset
+           ) {
+            LilaDiagnosticSpanStore.shared.attach(located, to: error)
+            ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+            return
+        }
+        if let rawStmt = rawStatement,
+           let located = sourceIndex.locate(stmt: rawStmt, in: region, searchStartOffset: startOffset) {
+            LilaDiagnosticSpanStore.shared.attach(located, to: error)
+            ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+            return
+        }
+        if let located = sourceIndex.locate(
+            diagnosticMessage: error.description,
+            in: region,
+            searchStartOffset: startOffset
+        ) {
+            LilaDiagnosticSpanStore.shared.attach(located, to: error)
+            ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+            return
+        }
+        LilaDiagnosticSpanStore.shared.attach(region, to: error)
+    }
+
+    static func attachDiagnosticSpanByMessage(
+        _ error: LilaCompileError,
+        spans: [SourceSpan?],
+        sourceIndex: DiagnosticSourceIndex
+    ) {
+        guard error.span == nil else { return }
+        for case let span? in spans {
+            if let located = sourceIndex.locate(
+                diagnosticMessage: error.description,
+                in: span,
+                searchStartOffset: nil
+            ) {
+                LilaDiagnosticSpanStore.shared.attach(located, to: error)
+                return
+            }
+        }
+    }
+
+    static func topLevelStatementSpan(
+        _ stmt: LilaStmt,
+        tree: LilaModuleTree,
+        index: ProgramSymbolIndex
+    ) -> SourceSpan? {
+        func lookup(_ name: String) -> SourceSpan? {
+            index.span(forCanonical: name) ?? tree.declSpans[name]
+        }
+        func firstPatternName(_ pattern: LilaPattern) -> String? {
+            switch pattern {
+            case .identifier(let n), .binding(let n), .mutableBinding(let n):
+                return n
+            case .tuple(let subs):
+                for sub in subs { if let n = firstPatternName(sub) { return n } }
+                return nil
+            case .variant(_, _, let subs):
+                for sub in subs { if let n = firstPatternName(sub) { return n } }
+                return nil
+            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+                return nil
+            }
+        }
+        switch stmt {
+        case .documented(_, let inner):
+            return topLevelStatementSpan(inner, tree: tree, index: index)
+        case .letDecl(_, let name, _, _):
+            return lookup(name)
+        case .letDestructure(_, let pattern, _, _):
+            return firstPatternName(pattern).flatMap(lookup)
+        case .varDecl(let name, _, _):
+            return lookup(name)
+        case .funcDecl(_, _, _, let name, _, _, _, _, _, _),
+             .structDecl(_, _, let name, _, _, _, _),
+             .unionDecl(_, _, let name, _, _, _, _, _, _),
+             .objectDecl(_, _, _, _, _, let name, _, _, _, _, _, _, _, _, _),
+             .newtypeDecl(_, let name, _, _),
+             .aliasDecl(_, let name, _),
+             .aliasTypeDecl(_, let name, _),
+             .genericAliasDecl(_, let name, _, _),
+             .typespecDecl(_, let name, _, _, _, _):
+            return lookup(name)
+        case .comptimeBlock, .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
+             .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
+             .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
+             .continueStmt, .returnStmt, .block, .matchStmt, .closureDecl,
+             .stmtWithWhere, .expr:
+            return nil
+        }
     }
 
     static func markTargetRootMutated(_ expr: LilaExpr, ctx: inout CheckContext) {
@@ -539,6 +672,10 @@ public enum LilaTypeChecker {
         ctx.program.declStrictness = resolved.declStrictness
         ctx.program.entryStrictness = resolved.entryStrictness
         ctx.program.buildMode = buildMode
+        ctx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
+            sources: resolved.moduleTree.fileSources,
+            tokens: resolved.moduleTree.fileTokens
+        )
         ctx.callable.strictness = resolved.entryStrictness
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
@@ -547,17 +684,57 @@ public enum LilaTypeChecker {
         }
 
         let allInputDecls = resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
-        var lowered = try checkStatementList(
-            allInputDecls,
-            isTopLevelProgram: true,
-            ctx: &ctx
-        )
-        try PostCheckAudits.runProgramAudits(
-            tree: resolved.moduleTree,
-            env: ctx.program.env,
-            canonicalAliasTargets: resolved.canonicalAliasTargets,
-            strictness: &ctx.program.strictness
-        )
+        let topLevelSpans = allInputDecls.map {
+            topLevelStatementSpan($0, tree: resolved.moduleTree, index: resolved.symbolIndex)
+        }
+        ctx.program.topLevelStatementSpans = topLevelSpans
+        var lowered: [LilaStmt]
+        do {
+            lowered = try checkStatementList(
+                allInputDecls,
+                isTopLevelProgram: true,
+                statementSpans: topLevelSpans,
+                ctx: &ctx
+            )
+        } catch let error as LilaCompileError {
+            if error.span == nil {
+                let sourceIndex = ctx.program.diagnosticSourceIndex
+                var located = false
+                for (idx, span) in topLevelSpans.enumerated() {
+                    guard let span else { continue }
+                    ctx.currentRegionSpan = span
+                    if let found = sourceIndex.locate(
+                        diagnosticMessage: error.description,
+                        in: span,
+                        searchStartOffset: nil
+                    ) {
+                        LilaDiagnosticSpanStore.shared.attach(found, to: error)
+                        located = true
+                        break
+                    }
+                    _ = idx
+                }
+                if !located {
+                    attachDiagnosticSpan(error, ctx: &ctx)
+                }
+            }
+            throw error
+        }
+        do {
+            try PostCheckAudits.runProgramAudits(
+                tree: resolved.moduleTree,
+                env: ctx.program.env,
+                canonicalAliasTargets: resolved.canonicalAliasTargets,
+                strictness: &ctx.program.strictness
+            )
+        } catch let error as LilaCompileError {
+            attachDiagnosticSpanByMessage(
+                error,
+                spans: topLevelSpans,
+                sourceIndex: ctx.program.diagnosticSourceIndex
+            )
+            throw error
+        }
 
         var mainName: String? = nil
         var mainReturnType: LilaType = .void
@@ -591,11 +768,20 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
-        lowered = try LilaVMComptimeEvaluator.evaluatePass(
-            statements: lowered,
-            typeEnv: ctx.program.env,
-            runtimeHost: runtimeHost
-        )
+        do {
+            lowered = try LilaVMComptimeEvaluator.evaluatePass(
+                statements: lowered,
+                typeEnv: ctx.program.env,
+                runtimeHost: runtimeHost
+            )
+        } catch let error as LilaCompileError {
+            attachDiagnosticSpanByMessage(
+                error,
+                spans: topLevelSpans,
+                sourceIndex: ctx.program.diagnosticSourceIndex
+            )
+            throw error
+        }
         let loweredProgram = try LoweredASTBuilder.lowerProgram(
             statements: lowered,
             mainName: mainName,

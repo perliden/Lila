@@ -220,7 +220,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedStructs[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(mangled)
+            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -387,7 +387,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedUnions[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(mangled)
+            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -629,7 +629,7 @@ extension LilaTypeChecker {
             let (loweredBody, _) = try checkCallableBody(
                 body: m.body,
                 whereDecls: m.whereDecls,
-                displayName: "\(mangled).\(m.name)",
+                displayName: "\(type.descriptionName).\(m.name)",
                 params: m.params,
                 returnType: m.returnType,
                 selfMode: ctx.callable.selfMode,
@@ -679,7 +679,7 @@ extension LilaTypeChecker {
             let (loweredBody, _) = try checkCallableBody(
                 body: opDecl.body,
                 whereDecls: opDecl.whereDecls,
-                displayName: "\(mangled).operator \(opDecl.op.rawValue)",
+                displayName: "\(type.descriptionName).operator \(opDecl.op.rawValue)",
                 params: opDecl.params,
                 returnType: opDecl.returnType,
                 ensureParamTypesReady: true,
@@ -763,7 +763,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedObjects[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(mangled)
+            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -1166,7 +1166,7 @@ extension LilaTypeChecker {
         let (loweredBody, finalInitState) = try checkCallableBody(
             body: initDef.body,
             whereDecls: initDef.whereDecls,
-            displayName: "\(mangled).init",
+            displayName: "\(type.descriptionName).init",
             params: initDef.params,
             returnType: .void,
             initState: initStateVal,
@@ -1218,7 +1218,7 @@ extension LilaTypeChecker {
         let (loweredDeinitBody, _) = try checkCallableBody(
             body: deinitDef.body,
             whereDecls: deinitDef.whereDecls,
-            displayName: "\(mangled).deinit",
+            displayName: "\(type.descriptionName).deinit",
             params: [],
             returnType: .void,
             selfMode: .deinitializing,
@@ -1287,7 +1287,7 @@ extension LilaTypeChecker {
             let (loweredBody, _) = try checkCallableBody(
                 body: m.body,
                 whereDecls: m.whereDecls,
-                displayName: "\(mangled).\(m.name)",
+                displayName: "\(type.descriptionName).\(m.name)",
                 params: m.params,
                 returnType: m.returnType,
                 selfMode: ctx.callable.selfMode,
@@ -1364,7 +1364,7 @@ extension LilaTypeChecker {
             let (loweredBody, _) = try checkCallableBody(
                 body: opDecl.body,
                 whereDecls: opDecl.whereDecls,
-                displayName: "\(mangled).operator \(opDecl.op.rawValue)",
+                displayName: "\(type.descriptionName).operator \(opDecl.op.rawValue)",
                 params: opDecl.params,
                 returnType: opDecl.returnType,
                 ensureParamTypesReady: true,
