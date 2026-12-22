@@ -456,13 +456,13 @@ extension LilaVM {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 let r = try requireRef(frame.registers[refReg])
-                frame.registers[dst] = .pointer(kind: kind, target: .ref(r))
+                frame.registers[dst] = .pointer(kind: kind.lilaPointerKind, target: .ref(r))
 
             case .allocPointer(let dst, let kind, let src):
-                try executeAllocPointer(dst: dst, kind: kind, src: src, frame: frame)
+                try executeAllocPointer(dst: dst, kind: kind.lilaPointerKind, src: src, frame: frame)
 
             case .convertPointer(let dst, let kind, let src):
-                try executeConvertPointer(dst: dst, kind: kind, src: src, frame: frame)
+                try executeConvertPointer(dst: dst, kind: kind.lilaPointerKind, src: src, frame: frame)
 
             case .derefPointer(let dst, let ptrReg):
                 let pointer = try requirePointer(frame.registers[ptrReg])
@@ -482,10 +482,10 @@ extension LilaVM {
                     throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(varName)' after 'take'")
                 }
 
-            case .dropValue(let src):
+            case .dropValue(let src, _):
                 try enqueueAndDrain(frame.registers[src])
 
-            case .dropIfLive(let src, let flagReg):
+            case .dropIfLive(let src, let flagReg, _):
                 if case .bool(false) = frame.registers[flagReg] {
                     try enqueueAndDrain(frame.registers[src])
                 }
@@ -540,7 +540,8 @@ extension LilaVM {
 
             case .intrinsic(let dst, let intrinsicOp, let typeArgs, let argRegs):
                 let args = argRegs.map { frame.registers[$0] }
-                if let susp = try handleIntrinsic(op: intrinsicOp, typeArgs: typeArgs, args: args, dstReg: dst, frame: frame) {
+                let lilaTypeArgs = typeArgs.map { $0.toLilaType() }
+                if let susp = try handleIntrinsic(op: intrinsicOp, typeArgs: lilaTypeArgs, args: args, dstReg: dst, frame: frame) {
                     return .suspend(susp)
                 }
 
@@ -558,10 +559,11 @@ extension LilaVM {
                     throw LilaRuntimeError.invalidControlFlow("reflect.* cannot execute at runtime")
                 }
                 let args = argRegs.map { frame.registers[$0] }
+                let lilaTargetType = targetType?.toLilaType()
                 if let aware = host as? VMTypeMetadataAwareComptimeHost {
                     frame.registers[dst] = try aware.evaluateReflect(
                         method: method,
-                        targetType: targetType,
+                        targetType: lilaTargetType,
                         args: args,
                         module: module,
                         metadata: typeMetadata
@@ -569,14 +571,14 @@ extension LilaVM {
                 } else {
                     frame.registers[dst] = try host.evaluateReflect(
                         method: method,
-                        targetType: targetType,
+                        targetType: lilaTargetType,
                         args: args,
                         module: module
                     )
                 }
 
-            case .reflectMethod(let dst, let targetReg, let method, let argRegs):
-                try executeReflectMethod(dst: dst, targetReg: targetReg, method: method, argRegs: argRegs, frame: frame)
+            case .reflectMethod(let dst, let targetReg, let method, let methodID, let argRegs):
+                try executeReflectMethod(dst: dst, targetReg: targetReg, method: method, methodID: methodID, argRegs: argRegs, frame: frame)
 
             case .jump(let pc):
                 frame.pc = pc
@@ -598,11 +600,12 @@ extension LilaVM {
                 }
 
             case .ret(let reg):
-                if reg == nil && frame.function.returnType != .void {
+                if reg == nil && frame.function.returnIRType != .void {
+                    let expectedName = frame.function.returnType.descriptionName
                     if mode.isComptime {
-                        throw LilaCompileError.typeMismatch(expected: frame.function.returnType.descriptionName, actual: "Void")
+                        throw LilaCompileError.typeMismatch(expected: expectedName, actual: "Void")
                     }
-                    throw LilaRuntimeError.typeMismatch(expected: frame.function.returnType.descriptionName, actual: "Void")
+                    throw LilaRuntimeError.typeMismatch(expected: expectedName, actual: "Void")
                 }
                 let retVal = reg.map { frame.registers[$0] } ?? .void
                 if let finalVal = try handleReturn(value: retVal) {
@@ -871,8 +874,8 @@ extension LilaVM {
             funcID: fnID,
             captures: caps,
             args: args,
-            returnType: fnMeta.returnType,
-            effects: fnMeta.effects
+            returnType: fnMeta.returnType.toLilaType(),
+            effects: fnMeta.effects.lilaEffectSet
         )
         frame.registers[dst] = .pointer(kind: .single(isMutable: false), target: .heapBox(VMHeapBox(.invocation(invBox))))
     }
@@ -881,16 +884,24 @@ extension LilaVM {
         dst: IRReg,
         targetReg: IRReg,
         method: String,
+        methodID: IRMethodID?,
         argRegs: [IRReg],
         frame: VMCallFrame
     ) throws {
         let targetVal = frame.registers[targetReg]
         let args = argRegs.map { frame.registers[$0] }
-        if case .objectVal(let tid, _, _) = targetVal,
-           let objectInfo = typeMetadata.objectInfo(for: tid),
-           let methodFuncID = objectInfo.methodFuncIDsByName[method] {
-            try pushCallFrame(funcID: methodFuncID, captures: [], args: [targetVal] + args, dstReg: dst)
-            return
+        if case .objectVal(let tid, _, _) = targetVal {
+            if let methodID,
+               tid >= 0 && tid < module.objects.count,
+               let entry = module.objects[tid].methodEntry(id: methodID) {
+                try pushCallFrame(funcID: entry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
+                return
+            }
+            if let objectInfo = typeMetadata.objectInfo(for: tid),
+               let methodFuncID = objectInfo.methodFuncIDsByName[method] {
+                try pushCallFrame(funcID: methodFuncID, captures: [], args: [targetVal] + args, dstReg: dst)
+                return
+            }
         }
         guard case .comptime(let host, _, _) = mode else {
             throw LilaRuntimeError.invalidControlFlow("reflect method cannot execute at runtime")
@@ -963,7 +974,7 @@ extension LilaVM {
         let fn = module.functions[funcID]
         var drops: [VMValue] = []
         for (idx, param) in fn.params.enumerated() where idx < args.count {
-            if !param.passMode.calleeOwnsParameter && module.typeNeedsDrop(param.lilaType) {
+            if !param.passMode.calleeOwnsParameter && module.typeNeedsDrop(param.irType) {
                 drops.append(args[idx])
             }
         }
@@ -1028,7 +1039,7 @@ extension LilaVM {
 
     // MARK: - Deterministic Cleanup (`dropStack`)
 
-    private func enqueueDroppableFields(_ fields: [VMValue], fieldTypes: [LilaType]) {
+    private func enqueueDroppableFields(_ fields: [VMValue], fieldTypes: [IRType]) {
         // Push in forward order onto LIFO dropStack so fields drop in reverse declaration order.
         for (idx, fVal) in fields.enumerated() where idx < fieldTypes.count {
             if module.typeNeedsDrop(fieldTypes[idx]) {
@@ -1064,10 +1075,10 @@ extension LilaVM {
             case .dropFieldsAfterDeinit(let box, let isStruct, let typeID):
                 if isStruct {
                     if case .structVal(_, let fields) = box.value {
-                        enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.type))
+                        enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.irType))
                     }
                 } else if case .objectVal(_, let fields, _) = box.value {
-                    enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.type))
+                    enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.irType))
                 }
 
             case .disposeRegion(let region):
@@ -1105,7 +1116,7 @@ extension LilaVM {
                         try enqueueDeinitFrame(for: val, isStruct: true, typeID: tid, deinitFunc: deinitFn)
                         return // Execute deinit frame first; handleReturn will resume drainDrops()!
                     }
-                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
+                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
 
                 case .objectVal(let tid, let fields, let region):
                     let layout = module.objects[tid]
@@ -1116,7 +1127,7 @@ extension LilaVM {
                         try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
                         return
                     }
-                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
+                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
 
                 case .unionVal(_, _, let fieldValues):
                     for fVal in fieldValues {
@@ -1198,7 +1209,7 @@ extension LilaVM {
             case .bitNot: return "unary:bitNot"
             }
         }
-        if case .numericConvert(_, let target, _) = op { return "convert:\(target.descriptionName)" }
+        if case .numericConvert(_, let target, _) = op { return "convert:\(target.lilaDiagnosticName)" }
         if case .intrinsic(_, let intrinsic, _, _) = op { return "intrinsic:\(intrinsic.rawValue)" }
         if case .callDirect(_, let funcID, _) = op { return "call:\(funcID)" }
         if case .callIndirect = op { return "callIndirect" }

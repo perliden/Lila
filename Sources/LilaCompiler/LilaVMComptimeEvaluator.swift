@@ -157,10 +157,10 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
                 )
             }
             return ReflectCallableInfo(
-                params: fn.params.map { makeParamInfo(name: $0.name, type: $0.lilaType, isTake: $0.isTake) },
-                returnType: fn.returnType,
-                annotations: fn.annotations,
-                effectiveEffects: fn.effects
+                params: fn.params.map { makeParamInfo(name: $0.name, type: $0.type.toLilaType(), isTake: $0.isTake) },
+                returnType: fn.returnType.toLilaType(),
+                annotations: fn.annotations.lilaAnnotations,
+                effectiveEffects: fn.effects.lilaEffectSet
             )
         case .invocationInfo(let desc):
             let items = desc.args.map {
@@ -1043,14 +1043,73 @@ public enum LilaVMComptimeEvaluator {
             }
         }
 
+        private func typeContainsComptimeOnly(_ type: LilaType, visited: inout Set<String>) -> Bool {
+            if LilaTypeChecker.containsComptimeOnlyType(type) { return true }
+            var childFound = false
+            type.forEachChild { child in
+                if typeContainsComptimeOnly(child, visited: &visited) {
+                    childFound = true
+                }
+            }
+            if childFound { return true }
+            var candidateNames: [String] = []
+            switch type {
+            case .custom(let name):
+                candidateNames = [name]
+            case .generic(let base, _):
+                candidateNames = [LilaTypeChecker.mangleType(type), base]
+            case .localComposite(let inner):
+                return typeContainsComptimeOnly(inner, visited: &visited)
+            default:
+                candidateNames = []
+            }
+            for name in candidateNames where visited.insert(name).inserted {
+                if let obj = typeEnv.instantiatedObjects[name] ?? typeEnv.lookupObject(name) {
+                    for field in obj.fields where typeContainsComptimeOnly(field.type, visited: &visited) {
+                        return true
+                    }
+                    for method in obj.methods.values {
+                        if typeContainsComptimeOnly(method.returnType, visited: &visited) { return true }
+                        for param in method.params where typeContainsComptimeOnly(param.type, visited: &visited) {
+                            return true
+                        }
+                    }
+                }
+                if let st = typeEnv.instantiatedStructs[name] ?? typeEnv.lookupStruct(name) {
+                    for field in st.fields where typeContainsComptimeOnly(field.type, visited: &visited) {
+                        return true
+                    }
+                }
+                if let un = typeEnv.instantiatedUnions[name] ?? typeEnv.lookupUnion(name) {
+                    for variant in un.variants {
+                        for field in variant.fields where typeContainsComptimeOnly(field.type, visited: &visited) {
+                            return true
+                        }
+                    }
+                    for method in un.methods.values {
+                        if typeContainsComptimeOnly(method.returnType, visited: &visited) { return true }
+                        for param in method.params where typeContainsComptimeOnly(param.type, visited: &visited) {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
+        private func containsComptimeOnlyTypeTransitive(_ type: LilaType) -> Bool {
+            var visited = Set<String>()
+            return typeContainsComptimeOnly(type, visited: &visited)
+        }
+
         private mutating func rewriteObjectDecl(_ stmt: LilaStmt) throws -> LilaStmt? {
             guard case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops, let whereDecls) = stmt else {
                 throw LilaCompileError.comptimeError("internal error: rewriteObjectDecl called with a non-object statement")
             }
-            let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
+            let hasComptimeOnlyMember = fields.contains(where: { containsComptimeOnlyTypeTransitive($0.type) }) ||
                 methods.contains(where: {
-                    LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
-                    $0.params.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) })
+                    containsComptimeOnlyTypeTransitive($0.returnType) ||
+                    $0.params.contains(where: { containsComptimeOnlyTypeTransitive($0.type) })
                 })
             if hasComptimeOnlyMember {
                 return nil
@@ -1108,8 +1167,8 @@ public enum LilaVMComptimeEvaluator {
                 throw LilaCompileError.comptimeError("internal error: rewriteUnionDecl called with a non-union statement")
             }
             let hasComptimeOnlyMember = methods.contains(where: {
-                LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
-                $0.params.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) })
+                containsComptimeOnlyTypeTransitive($0.returnType) ||
+                $0.params.contains(where: { containsComptimeOnlyTypeTransitive($0.type) })
             })
             if hasComptimeOnlyMember {
                 return nil

@@ -3,6 +3,9 @@
 // Typed Control-Flow Graph (CFG) Intermediate Representation for LILA.
 // Serves as the single lowered target for both compile-time (`comptime`)
 // and runtime execution via LilaBytecode + LilaVM, as well as future C and LLVM backends.
+//
+// All metadata stored in IR objects is IR-owned value data (see IRValueTypes.swift);
+// AST/checker value types are only accepted by lowering/bridge helper methods.
 
 import Foundation
 
@@ -13,6 +16,23 @@ public typealias IRBlockID = Int
 public typealias IRFuncID = Int
 public typealias IRGlobalID = Int
 public typealias IRTypeID = Int
+public typealias IRMethodID = Int
+
+// MARK: - Type lowering error
+
+public enum IRTypeLoweringError: Error, Equatable, Sendable, CustomStringConvertible {
+    case unknownNominalType(String)
+    case unsupportedType(String)
+
+    public var description: String {
+        switch self {
+        case .unknownNominalType(let name):
+            return "IR type lowering error: unknown nominal type '\(name)' (no registered layout)"
+        case .unsupportedType(let name):
+            return "IR type lowering error: unsupported runtime type '\(name)'"
+        }
+    }
+}
 
 // MARK: - Lowered IR Types
 
@@ -36,15 +56,17 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case unionType(IRTypeID)
     case buffer(IRType)
     case channelHandle(IRType)
-    case pointer(LilaPointerKind, IRType)
-    case function
-    case invocation
-    case threadHandle
-    case reflectDescriptor(LilaReflectType)
+    case pointer(IRPointerKind, IRType)
+    case function(IRFunctionSignature)
+    case invocation(IRFunctionSignature)
+    case threadHandle(IRFunctionSignature)
+    case reflectDescriptor(IRReflectType)
     case invocationInfo
     case ref(IRType)
     case captureCell(IRType)
     case any
+
+    public var descriptionName: String { displayName }
 
     public var displayName: String {
         switch self {
@@ -68,9 +90,9 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .buffer(let elem): return "buf<\(elem.displayName)>"
         case .channelHandle(let elem): return "chan_handle<\(elem.displayName)>"
         case .pointer(let kind, let pointee): return "ptr(\(kind.modifierDescription))<\(pointee.displayName)>"
-        case .function: return "fn"
-        case .invocation: return "invocation"
-        case .threadHandle: return "thread_handle"
+        case .function(let sig): return "fn(\(sig.params.map(\.displayName).joined(separator: ",")))->\(sig.returnType.displayName)"
+        case .invocation(let sig): return "invocation->\(sig.returnType.displayName)"
+        case .threadHandle(let sig): return "thread_handle->\(sig.returnType.displayName)"
         case .reflectDescriptor(let r): return r.descriptionName
         case .invocationInfo: return "InvocationInfo"
         case .ref(let inner): return "ref<\(inner.displayName)>"
@@ -78,30 +100,288 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .any: return "any"
         }
     }
+
+    /// Human-readable name resolved against module layouts when available.
+    public func displayName(in module: IRModule) -> String {
+        displayName(in: module.layouts)
+    }
+
+    public func displayName(in layouts: IRLayoutTable) -> String {
+        switch self {
+        case .structType(let id):
+            return layouts.structs.indices.contains(id) ? layouts.structs[id].name : "struct#\(id)"
+        case .objectType(let id), .syncObjectType(let id):
+            return layouts.objects.indices.contains(id) ? layouts.objects[id].name : "obj#\(id)"
+        case .unionType(let id):
+            return layouts.unions.indices.contains(id) ? layouts.unions[id].name : "union#\(id)"
+        case .buffer(let elem): return "__Buffer<\(elem.displayName(in: layouts))>"
+        case .channelHandle(let elem): return "__ChannelHandle<\(elem.displayName(in: layouts))>"
+        case .pointer(let kind, let pointee):
+            return "\(kind.modifierDescription) \(pointee.displayName(in: layouts))"
+        case .function(let sig):
+            let params = sig.params.map { $0.displayName(in: layouts) }.joined(separator: ", ")
+            return "fn(\(params)) -> \(sig.returnType.displayName(in: layouts))"
+        case .invocation(let sig):
+            return "Invocation<\(sig.returnType.displayName(in: layouts))>"
+        case .threadHandle(let sig):
+            return "LiThreadHandle<\(sig.returnType.displayName(in: layouts))>"
+        case .ref(let inner): return "Ref<\(inner.displayName(in: layouts))>"
+        case .captureCell(let inner): return "CaptureCell<\(inner.displayName(in: layouts))>"
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .reflectDescriptor, .invocationInfo, .any:
+            return displayName
+        }
+    }
+
+    /// Canonical mangled name for module-independent runtime type keys.
+    public func mangledName(in layouts: IRLayoutTable) -> String {
+        switch self {
+        case .int8: return "Int8"
+        case .int16: return "Int16"
+        case .int32: return "Int32"
+        case .int64: return "Int64"
+        case .uint8: return "UInt8"
+        case .uint16: return "UInt16"
+        case .uint32: return "UInt32"
+        case .uint64: return "UInt64"
+        case .float32: return "Float32"
+        case .float64: return "Float64"
+        case .string: return "String"
+        case .bool: return "Bool"
+        case .void: return "Void"
+        case .structType(let id):
+            return layouts.structs.indices.contains(id) ? layouts.structs[id].name : "struct#\(id)"
+        case .objectType(let id), .syncObjectType(let id):
+            return layouts.objects.indices.contains(id) ? layouts.objects[id].name : "obj#\(id)"
+        case .unionType(let id):
+            return layouts.unions.indices.contains(id) ? layouts.unions[id].name : "union#\(id)"
+        case .buffer(let elem): return "__Buffer$\(elem.mangledName(in: layouts))"
+        case .channelHandle(let elem): return "__ChannelHandle$\(elem.mangledName(in: layouts))"
+        case .pointer(let kind, let pointee):
+            let tag: String
+            switch kind {
+            case .single(false): tag = "SingleConstPtr"
+            case .single(true): tag = "SingleMutPtr"
+            case .multiple(false): tag = "MultipleConstPtr"
+            case .multiple(true): tag = "MultipleMutPtr"
+            case .sync(false): tag = "SyncConstPtr"
+            case .sync(true): tag = "SyncMutPtr"
+            case .local(false): tag = "View"
+            case .local(true): tag = "Mut"
+            }
+            return "\(tag)<\(pointee.mangledName(in: layouts))>"
+        case .function(let sig):
+            let params = sig.params.map { $0.mangledName(in: layouts) }.joined(separator: ",")
+            let eff = sig.effects.isPure ? "@Pure" : sig.effects.isContained ? "@Contained" : "@\(sig.effects.names.joined(separator: "+"))"
+            return "Fn<(\(params)),\(sig.returnType.mangledName(in: layouts))\(eff)>"
+        case .invocation(let sig):
+            let eff = sig.effects.isPure ? "@Pure" : sig.effects.isContained ? "@Contained" : "@\(sig.effects.names.joined(separator: "+"))"
+            return "Invocation<\(sig.returnType.mangledName(in: layouts))\(eff)>"
+        case .threadHandle(let sig):
+            return "LiThreadHandle<\(sig.returnType.mangledName(in: layouts))>"
+        case .reflectDescriptor(let r): return r.descriptionName
+        case .invocationInfo: return "InvocationInfo"
+        case .ref(let inner): return "Ref<\(inner.mangledName(in: layouts))>"
+        case .captureCell(let inner): return "CaptureCell<\(inner.mangledName(in: layouts))>"
+        case .any: return "Any"
+        }
+    }
+
+    /// Recursive child types for validation and layout traversal.
+    public func forEachChild(_ body: (IRType) throws -> Void) rethrows {
+        switch self {
+        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
+             .ref(let elem), .captureCell(let elem):
+            try body(elem)
+        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            for param in sig.params { try body(param) }
+            try body(sig.returnType)
+            for capture in sig.captures { try body(capture.type) }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .reflectDescriptor, .invocationInfo, .any:
+            break
+        }
+    }
+}
+
+// MARK: - ABI / Cleanup Metadata
+
+public enum IRStorageRepresentation: String, Equatable, Hashable, Sendable {
+    case value
+    case heapBox
+    case regionHeap
+    case sharedHandle
+    case bufferStorage
+    case captureCell
+    case closureEnv
+    case stringValue
+    case reference
+}
+
+public enum IRUnionTagEncoding: String, Equatable, Hashable, Sendable {
+    case uint32VariantIndex
+
+    public var byteWidth: Int {
+        switch self {
+        case .uint32VariantIndex: return 4
+        }
+    }
+
+    public var byteAlignment: Int {
+        switch self {
+        case .uint32VariantIndex: return 4
+        }
+    }
+}
+
+/// Single drop/deinit ABI for IR nominal values:
+/// - `T_deinit(T*)` / `T_drop(T*)` always takes the value indirectly as `.ref(T)`.
+/// - For struct/object types with a declared `deinit`, `deinitFunc` is `T_deinit(T*)`
+///   and fields are dropped in reverse declaration order after it returns.
+/// - Unions synthesize `deinitFunc` as a tag-switched drop `T_drop(T*)` when needed.
+public enum IRDestructorABI: String, Equatable, Hashable, Sendable {
+    case none
+    case userDeinitThenFields
+    case synthesizedUnionDrop
+    case pointerBox
+    case bufferElements
+    case closureCaptures
+    case captureCell
+    case channelHandle
+    case invocationPayload
+    case threadHandle
+    case valueRecord
+}
+
+public struct IRDestructorRecord: Equatable, Hashable, Sendable {
+    public let abi: IRDestructorABI
+    public let deinitFunc: IRFuncID?
+    public let dropsFieldsAfterDeinit: Bool
+
+    public static let none = IRDestructorRecord(abi: .none, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+
+    public init(abi: IRDestructorABI, deinitFunc: IRFuncID? = nil, dropsFieldsAfterDeinit: Bool = false) {
+        self.abi = abi
+        self.deinitFunc = deinitFunc
+        self.dropsFieldsAfterDeinit = dropsFieldsAfterDeinit
+    }
+}
+
+public struct IRDropRecord: Equatable, Hashable, Sendable {
+    public let type: IRType
+    public let needsDrop: Bool
+    public let destructor: IRDestructorRecord
+    public let representation: IRStorageRepresentation
+
+    public init(
+        type: IRType,
+        needsDrop: Bool,
+        destructor: IRDestructorRecord,
+        representation: IRStorageRepresentation
+    ) {
+        self.type = type
+        self.needsDrop = needsDrop
+        self.destructor = destructor
+        self.representation = representation
+    }
+}
+
+public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIterable {
+    case string
+    case buffer
+    case channelHandle
+    case closure
+    case captureCell
+    case invocation
+    case threadHandle
+    case ref
+    case invocationInfo
+    case any
+}
+
+public struct IRBuiltinLayout: Equatable, Hashable, Sendable {
+    public let kind: IRBuiltinLayoutKind
+    public let size: Int
+    public let alignment: Int
+    public let representation: IRStorageRepresentation
+    public let needsDrop: Bool
+    public let destructorABI: IRDestructorABI
+
+    public init(
+        kind: IRBuiltinLayoutKind,
+        size: Int,
+        alignment: Int,
+        representation: IRStorageRepresentation,
+        needsDrop: Bool,
+        destructorABI: IRDestructorABI
+    ) {
+        self.kind = kind
+        self.size = size
+        self.alignment = alignment
+        self.representation = representation
+        self.needsDrop = needsDrop
+        self.destructorABI = destructorABI
+    }
+}
+
+/// Deterministic ABI sizing/alignment constants used by `IRLayoutTable.finalizeABI()`.
+public enum IRABI {
+    public static let pointerSize = 8
+    public static let pointerAlignment = 8
+    public static let unionTagEncoding: IRUnionTagEncoding = .uint32VariantIndex
+    public static let unionTagWidth = unionTagEncoding.byteWidth
+
+    public static func alignUp(_ value: Int, to alignment: Int) -> Int {
+        guard alignment > 1 else { return value }
+        let rem = value % alignment
+        return rem == 0 ? value : value + (alignment - rem)
+    }
 }
 
 // MARK: - Module Metadata & Layouts
 
 public struct IRStructFieldLayout: Equatable, Sendable {
     public let name: String
-    public let type: LilaType
+    public let type: IRTypeDescriptor
     public let irType: IRType
+    public var offset: Int
+    public var size: Int
+    public var alignment: Int
 
-    public init(name: String, type: LilaType, irType: IRType) {
+    public init(
+        name: String,
+        type: IRTypeDescriptor,
+        irType: IRType,
+        offset: Int = 0,
+        size: Int = 0,
+        alignment: Int = 1
+    ) {
         self.name = name
         self.type = type
         self.irType = irType
+        self.offset = offset
+        self.size = size
+        self.alignment = alignment
     }
 }
 
 public struct IRStructLayout: Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
-    public let fields: [IRStructFieldLayout]
+    public var fields: [IRStructFieldLayout]
     public var deinitFunc: IRFuncID?
     public var needsDrop: Bool
     /// Synthetic positional aggregate lowered from a native tuple type.
     public let isTuple: Bool
+    public var size: Int
+    public var alignment: Int
+    public var representation: IRStorageRepresentation
+    public var destructor: IRDestructorRecord
 
     public init(
         id: IRTypeID,
@@ -109,7 +389,11 @@ public struct IRStructLayout: Equatable, Sendable {
         fields: [IRStructFieldLayout],
         deinitFunc: IRFuncID? = nil,
         needsDrop: Bool = false,
-        isTuple: Bool = false
+        isTuple: Bool = false,
+        size: Int = 0,
+        alignment: Int = 1,
+        representation: IRStorageRepresentation = .value,
+        destructor: IRDestructorRecord = .none
     ) {
         self.id = id
         self.name = name
@@ -117,6 +401,10 @@ public struct IRStructLayout: Equatable, Sendable {
         self.deinitFunc = deinitFunc
         self.needsDrop = needsDrop
         self.isTuple = isTuple
+        self.size = size
+        self.alignment = alignment
+        self.representation = representation
+        self.destructor = destructor
     }
 
     public func fieldIndex(named name: String) -> Int? {
@@ -126,19 +414,25 @@ public struct IRStructLayout: Equatable, Sendable {
 
 public struct IRObjectFieldLayout: Equatable, Sendable {
     public let name: String
-    public let type: LilaType
+    public let type: IRTypeDescriptor
     public let irType: IRType
     public let isMutable: Bool
-    public let visibility: LilaVisibility
+    public let visibility: IRVisibility
     public var defaultFunc: IRFuncID?
+    public var offset: Int
+    public var size: Int
+    public var alignment: Int
 
     public init(
         name: String,
-        type: LilaType,
+        type: IRTypeDescriptor,
         irType: IRType,
         isMutable: Bool,
-        visibility: LilaVisibility,
-        defaultFunc: IRFuncID? = nil
+        visibility: IRVisibility,
+        defaultFunc: IRFuncID? = nil,
+        offset: Int = 0,
+        size: Int = 0,
+        alignment: Int = 1
     ) {
         self.name = name
         self.type = type
@@ -146,31 +440,40 @@ public struct IRObjectFieldLayout: Equatable, Sendable {
         self.isMutable = isMutable
         self.visibility = visibility
         self.defaultFunc = defaultFunc
+        self.offset = offset
+        self.size = size
+        self.alignment = alignment
     }
 }
 
 public struct IRMethodEntry: Equatable, Sendable {
     public let name: String
+    public var methodID: IRMethodID
     public let funcID: IRFuncID
     public let isMutating: Bool
-    public let visibility: LilaVisibility
-    public let params: [LilaParam]
-    public let returnType: LilaType
+    public let visibility: IRVisibility
+    public let params: [IRParam]
+    public let returnType: IRTypeDescriptor
+    public let returnIRType: IRType
 
     public init(
         name: String,
+        methodID: IRMethodID = 0,
         funcID: IRFuncID,
         isMutating: Bool,
-        visibility: LilaVisibility,
-        params: [LilaParam],
-        returnType: LilaType
+        visibility: IRVisibility,
+        params: [IRParam],
+        returnType: IRTypeDescriptor,
+        returnIRType: IRType? = nil
     ) {
         self.name = name
+        self.methodID = methodID
         self.funcID = funcID
         self.isMutating = isMutating
         self.visibility = visibility
         self.params = params
         self.returnType = returnType
+        self.returnIRType = returnIRType ?? returnType.primitiveIRType ?? .void
     }
 }
 
@@ -179,13 +482,17 @@ public struct IRObjectLayout: Equatable, Sendable {
     public let name: String
     public let isSynchronized: Bool
     public let isIsolated: Bool
-    public let fields: [IRObjectFieldLayout]
+    public var fields: [IRObjectFieldLayout]
     public var initFunc: IRFuncID?
-    public let initVisibility: LilaVisibility
-    public let initParams: [LilaParam]
+    public let initVisibility: IRVisibility
+    public var initParams: [IRParam]
     public var deinitFunc: IRFuncID?
-    public var methods: [String: IRMethodEntry]
+    public var methods: [IRMethodEntry]
     public var needsDrop: Bool
+    public var size: Int
+    public var alignment: Int
+    public var representation: IRStorageRepresentation
+    public var destructor: IRDestructorRecord
 
     public init(
         id: IRTypeID,
@@ -194,11 +501,15 @@ public struct IRObjectLayout: Equatable, Sendable {
         isIsolated: Bool = false,
         fields: [IRObjectFieldLayout],
         initFunc: IRFuncID? = nil,
-        initVisibility: LilaVisibility = .public,
-        initParams: [LilaParam] = [],
+        initVisibility: IRVisibility = .public,
+        initParams: [IRParam] = [],
         deinitFunc: IRFuncID? = nil,
-        methods: [String: IRMethodEntry] = [:],
-        needsDrop: Bool = false
+        methods: [IRMethodEntry] = [],
+        needsDrop: Bool = false,
+        size: Int = 0,
+        alignment: Int = 1,
+        representation: IRStorageRepresentation = .value,
+        destructor: IRDestructorRecord = .none
     ) {
         self.id = id
         self.name = name
@@ -211,15 +522,48 @@ public struct IRObjectLayout: Equatable, Sendable {
         self.deinitFunc = deinitFunc
         self.methods = methods
         self.needsDrop = needsDrop
+        self.size = size
+        self.alignment = alignment
+        self.representation = representation
+        self.destructor = destructor
+        self.normalizeMethods()
+    }
+
+    public mutating func normalizeMethods() {
+        methods.sort { lhs, rhs in
+            (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
+        }
+        for idx in methods.indices {
+            methods[idx].methodID = idx
+        }
+    }
+
+    public mutating func addMethod(_ entry: IRMethodEntry) {
+        methods.append(entry)
+        normalizeMethods()
     }
 
     public func fieldIndex(named name: String) -> Int? {
         fields.firstIndex(where: { $0.name == name })
     }
 
-    /// Deterministic declaration-order method list for backend emission.
+    public func methodIndex(named name: String) -> Int? {
+        methods.firstIndex(where: { $0.name == name })
+    }
+
+    public func methodEntry(named name: String) -> IRMethodEntry? {
+        guard let idx = methodIndex(named: name) else { return nil }
+        return methods[idx]
+    }
+
+    public func methodEntry(id: IRMethodID) -> IRMethodEntry? {
+        guard methods.indices.contains(id), methods[id].methodID == id else { return nil }
+        return methods[id]
+    }
+
+    /// Deterministic ordered method list for backend emission.
     public var orderedMethods: [IRMethodEntry] {
-        methods.values.sorted { lhs, rhs in
+        methods.sorted { lhs, rhs in
             (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
         }
     }
@@ -227,11 +571,23 @@ public struct IRObjectLayout: Equatable, Sendable {
 
 public struct IRUnionVariantLayout: Equatable, Sendable {
     public let name: String
-    public let fields: [IRStructFieldLayout]
+    public var fields: [IRStructFieldLayout]
+    public var payloadOffset: Int
+    public var payloadSize: Int
+    public var payloadAlignment: Int
 
-    public init(name: String, fields: [IRStructFieldLayout]) {
+    public init(
+        name: String,
+        fields: [IRStructFieldLayout],
+        payloadOffset: Int = 0,
+        payloadSize: Int = 0,
+        payloadAlignment: Int = 1
+    ) {
         self.name = name
         self.fields = fields
+        self.payloadOffset = payloadOffset
+        self.payloadSize = payloadSize
+        self.payloadAlignment = payloadAlignment
     }
 }
 
@@ -240,29 +596,82 @@ public struct IRUnionLayout: Equatable, Sendable {
     public let name: String
     public var variants: [IRUnionVariantLayout]
     public var needsDrop: Bool
-    public var methods: [String: IRMethodEntry]
+    public var methods: [IRMethodEntry]
+    public var deinitFunc: IRFuncID?
+    public var tagWidth: Int
+    public var tagEncoding: IRUnionTagEncoding
+    public var payloadOffset: Int
+    public var size: Int
+    public var alignment: Int
+    public var representation: IRStorageRepresentation
+    public var destructor: IRDestructorRecord
 
     public init(
         id: IRTypeID,
         name: String,
         variants: [IRUnionVariantLayout],
         needsDrop: Bool = false,
-        methods: [String: IRMethodEntry] = [:]
+        methods: [IRMethodEntry] = [],
+        deinitFunc: IRFuncID? = nil,
+        tagWidth: Int = 0,
+        tagEncoding: IRUnionTagEncoding = .uint32VariantIndex,
+        payloadOffset: Int = 0,
+        size: Int = 0,
+        alignment: Int = 1,
+        representation: IRStorageRepresentation = .value,
+        destructor: IRDestructorRecord = .none
     ) {
         self.id = id
         self.name = name
         self.variants = variants
         self.needsDrop = needsDrop
         self.methods = methods
+        self.deinitFunc = deinitFunc
+        self.tagWidth = tagWidth
+        self.tagEncoding = tagEncoding
+        self.payloadOffset = payloadOffset
+        self.size = size
+        self.alignment = alignment
+        self.representation = representation
+        self.destructor = destructor
+        self.normalizeMethods()
+    }
+
+    public mutating func normalizeMethods() {
+        methods.sort { lhs, rhs in
+            (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
+        }
+        for idx in methods.indices {
+            methods[idx].methodID = idx
+        }
+    }
+
+    public mutating func addMethod(_ entry: IRMethodEntry) {
+        methods.append(entry)
+        normalizeMethods()
     }
 
     public func variantIndex(named name: String) -> Int? {
         variants.firstIndex(where: { $0.name == name })
     }
 
-    /// Deterministic declaration-order method list for backend emission.
+    public func methodIndex(named name: String) -> Int? {
+        methods.firstIndex(where: { $0.name == name })
+    }
+
+    public func methodEntry(named name: String) -> IRMethodEntry? {
+        guard let idx = methodIndex(named: name) else { return nil }
+        return methods[idx]
+    }
+
+    public func methodEntry(id: IRMethodID) -> IRMethodEntry? {
+        guard methods.indices.contains(id), methods[id].methodID == id else { return nil }
+        return methods[id]
+    }
+
+    /// Deterministic ordered method list for backend emission.
     public var orderedMethods: [IRMethodEntry] {
-        methods.values.sorted { lhs, rhs in
+        methods.sorted { lhs, rhs in
             (lhs.funcID, lhs.name) < (rhs.funcID, rhs.name)
         }
     }
@@ -271,22 +680,33 @@ public struct IRUnionLayout: Equatable, Sendable {
 public struct IRGlobal: Equatable, Sendable {
     public let id: IRGlobalID
     public let name: String
-    public let type: LilaType
+    public let type: IRTypeDescriptor
     public let irType: IRType
     public let isMutable: Bool
     public var initFunc: IRFuncID?
     /// Non-nil when this global is initialized together with other bindings by
     /// a single grouped initializer function (e.g. top-level destructuring).
     public var initGroupID: Int?
+    public var needsDrop: Bool
+    public var destructor: IRDestructorRecord
+    public var hasMovedState: Bool
+
+    /// Convenience alias for the global destructor slot (`T_deinit(T*)`/`T_drop(T*)`).
+    public var deinitFunc: IRFuncID? { destructor.deinitFunc }
+    /// Convenience alias for the moved-bit storage requirement.
+    public var isMoveTracked: Bool { hasMovedState }
 
     public init(
         id: IRGlobalID,
         name: String,
-        type: LilaType,
+        type: IRTypeDescriptor,
         irType: IRType,
         isMutable: Bool,
         initFunc: IRFuncID? = nil,
-        initGroupID: Int? = nil
+        initGroupID: Int? = nil,
+        needsDrop: Bool = false,
+        destructor: IRDestructorRecord = .none,
+        hasMovedState: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -295,6 +715,9 @@ public struct IRGlobal: Equatable, Sendable {
         self.isMutable = isMutable
         self.initFunc = initFunc
         self.initGroupID = initGroupID
+        self.needsDrop = needsDrop
+        self.destructor = destructor
+        self.hasMovedState = hasMovedState
     }
 }
 
@@ -315,7 +738,7 @@ public enum IRConst: Equatable, Hashable, Sendable {
     case bool(Bool)
     case void
     case uninitialized
-    case invocationInfo(InvocationDescriptor)
+    case invocationInfo(IRInvocationDescriptor)
 
     public var displayString: String {
         switch self {
@@ -500,36 +923,20 @@ public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Senda
 
 // MARK: - Function & CFG Representation
 
-/// Unified ownership & borrowing convention for lowered IR parameters and `self` receivers.
-/// Maps today's `local [mut|multiple] ptr`, `mutating self`, and Option B automatic borrows
-/// onto one ABI so `local ptr` can later be replaced by explicit `borrow` / `mut borrow`
-/// syntax without changing IR/VM ownership or C/LLVM calling conventions.
 public enum IRParamPassMode: Equatable, Hashable, Sendable {
-    /// Small scalar or handle copied directly by value (`Int`, `Float`, `Bool`, `Void`, `synchronized object`).
     case byValue
-    /// Non-owning read-only borrow (Option B aggregates/strings, `local [multiple] ptr`, read-only `self`).
     case borrowReadOnly
-    /// Non-owning exclusive mutable borrow (`local mut ptr`, `mutating`/`init`/`deinit` `self`, future `mut borrow`).
     case borrowMutable
-    /// Ownership transferred into the callee (`takes single [mut] ptr`; callee runs `deinit`/drop).
     case ownedTransfer
-    /// Persistent shared pointer handle (`multiple [mut] ptr`).
     case sharedPointer
 
-    /// Whether the callee takes ownership and is responsible for dropping this parameter on exit.
-    public var calleeOwnsParameter: Bool {
-        self == .ownedTransfer
-    }
-
-    /// Whether this parameter is a temporary, non-owning borrow (read-only or mutable).
-    public var isBorrow: Bool {
-        self == .borrowReadOnly || self == .borrowMutable
-    }
+    public var calleeOwnsParameter: Bool { self == .ownedTransfer }
+    public var isBorrow: Bool { self == .borrowReadOnly || self == .borrowMutable }
 }
 
 public struct IRParam: Equatable, Sendable {
     public let name: String
-    public let lilaType: LilaType
+    public let type: IRTypeDescriptor
     public let irType: IRType
     public let isTake: Bool
     public let passMode: IRParamPassMode
@@ -540,14 +947,14 @@ public struct IRParam: Equatable, Sendable {
 
     public init(
         name: String,
-        lilaType: LilaType,
+        type: IRTypeDescriptor,
         irType: IRType,
         isTake: Bool = false,
         passMode: IRParamPassMode = .byValue,
         requiresReference: Bool = false
     ) {
         self.name = name
-        self.lilaType = lilaType
+        self.type = type
         self.irType = irType
         self.isTake = isTake
         self.passMode = passMode
@@ -577,9 +984,9 @@ public enum IRInst: Equatable, Sendable {
     case copy(dst: IRReg, src: IRReg)
 
     // Arithmetic, Logic, Comparisons & Conversions
-    case unary(dst: IRReg, op: LilaUnaryOp, src: IRReg)
-    case binary(dst: IRReg, op: LilaBinaryOp, lhs: IRReg, rhs: IRReg)
-    case numericConvert(dst: IRReg, target: LilaType, src: IRReg)
+    case unary(dst: IRReg, op: IRUnaryOp, src: IRReg)
+    case binary(dst: IRReg, op: IRBinaryOp, lhs: IRReg, rhs: IRReg)
+    case numericConvert(dst: IRReg, target: IRType, src: IRReg)
 
     // Globals
     case loadGlobal(dst: IRReg, globalID: IRGlobalID)
@@ -613,11 +1020,11 @@ public enum IRInst: Equatable, Sendable {
     case loadRef(dst: IRReg, ref: IRReg)
     case storeRef(ref: IRReg, src: IRReg, dropOld: Bool)
     case swapRef(dst: IRReg, ref: IRReg, src: IRReg)
-    case makeLocalPtrFromRef(dst: IRReg, kind: LilaPointerKind, ref: IRReg)
+    case makeLocalPtrFromRef(dst: IRReg, kind: IRPointerKind, ref: IRReg)
 
     // Pointers
-    case allocPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
-    case convertPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
+    case allocPointer(dst: IRReg, kind: IRPointerKind, src: IRReg)
+    case convertPointer(dst: IRReg, kind: IRPointerKind, src: IRReg)
     case derefPointer(dst: IRReg, ptr: IRReg)
 
     // Ownership & Deterministic Cleanup
@@ -625,8 +1032,8 @@ public enum IRInst: Equatable, Sendable {
     case markMoved(flag: IRReg)
     case markLive(flag: IRReg)
     case checkNotMoved(flag: IRReg, name: String)
-    case dropValue(src: IRReg)
-    case dropIfLive(src: IRReg, flag: IRReg)
+    case dropValue(src: IRReg, drop: IRDropRecord)
+    case dropIfLive(src: IRReg, flag: IRReg, drop: IRDropRecord)
     case pushDropGuard(reg: IRReg)
     case popDropGuard(count: Int)
     case pushRegion(obj: IRReg)
@@ -638,12 +1045,12 @@ public enum IRInst: Equatable, Sendable {
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
-    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [LilaType], args: [IRReg])
+    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [IRTypeDescriptor], args: [IRReg])
 
     // Compile-Time Only
     case compileError(msg: IRReg)
-    case reflect(dst: IRReg, method: String, targetType: LilaType?, args: [IRReg])
-    case reflectMethod(dst: IRReg, target: IRReg, method: String, args: [IRReg])
+    case reflect(dst: IRReg, method: String, targetType: IRTypeDescriptor?, args: [IRReg])
+    case reflectMethod(dst: IRReg, target: IRReg, method: String, methodID: IRMethodID?, args: [IRReg])
 }
 
 public struct IRSwitchCase: Equatable, Sendable {
@@ -664,22 +1071,138 @@ public enum IRTerminator: Equatable, Sendable {
     case unreachable
 }
 
+/// Explicit frame-unwind contract for monitor locks and trap edges.
+/// A non-VM backend must, when a trap/unreachable edge exits a frame, unlock
+/// each monitor listed for the active site in reverse acquisition order.
+public struct IRMonitorUnwindSite: Equatable, Sendable {
+    public let blockID: IRBlockID
+    /// Instruction index within the block, or `nil` for the block terminator.
+    public let instructionIndex: Int?
+    /// Active monitors at this site in acquisition order (unlock in reverse).
+    public let monitors: [IRReg]
+
+    public init(blockID: IRBlockID, instructionIndex: Int?, monitors: [IRReg]) {
+        self.blockID = blockID
+        self.instructionIndex = instructionIndex
+        self.monitors = monitors
+    }
+}
+
+public struct IRMonitorUnwindContract: Equatable, Sendable {
+    public enum Policy: String, Equatable, Sendable {
+        case none
+        case unlockActiveLIFO
+    }
+
+    public let policy: Policy
+    public let sites: [IRMonitorUnwindSite]
+
+    public init(policy: Policy, sites: [IRMonitorUnwindSite]) {
+        self.policy = policy
+        self.sites = sites
+    }
+
+    public static let none = IRMonitorUnwindContract(policy: .none, sites: [])
+
+    public var hasMonitors: Bool { policy == .unlockActiveLIFO }
+
+    /// Computes the deterministic trap/unwind sites from CFG monitor stacks.
+    public static func compute(blocks: [IRBasicBlock]) -> IRMonitorUnwindContract {
+        guard !blocks.isEmpty else { return .none }
+        var entryMonitors = [IRBlockID: [IRReg]](minimumCapacity: blocks.count)
+        entryMonitors[0] = []
+        var worklist: [IRBlockID] = [0]
+        var seen = Set<IRBlockID>([0])
+        var hasAnyLock = false
+        while !worklist.isEmpty {
+            let blockID = worklist.removeFirst()
+            guard let startStack = entryMonitors[blockID] else { continue }
+            let block = blocks[blockID]
+            var stack = startStack
+            for inst in block.instructions {
+                switch inst {
+                case .lockMonitor(let reg):
+                    hasAnyLock = true
+                    stack.append(reg)
+                case .unlockMonitor(let reg):
+                    if let idx = stack.lastIndex(of: reg) {
+                        stack.remove(at: idx)
+                    }
+                default:
+                    break
+                }
+            }
+            let successors: [IRBlockID]
+            switch block.terminator {
+            case .jump(let target): successors = [target]
+            case .branch(_, let thenBlock, let elseBlock): successors = [thenBlock, elseBlock]
+            case .switchTag(_, let cases, let defaultBlock): successors = cases.map(\.block) + [defaultBlock]
+            case .returnValue, .unreachable: successors = []
+            }
+            for succ in successors where blocks.indices.contains(succ) {
+                if entryMonitors[succ] == nil {
+                    entryMonitors[succ] = stack
+                }
+                if seen.insert(succ).inserted {
+                    worklist.append(succ)
+                }
+            }
+        }
+        guard hasAnyLock else { return .none }
+        var sites: [IRMonitorUnwindSite] = []
+        for block in blocks {
+            guard let startStack = block.entryMonitorsForUnwind(initial: entryMonitors[block.id] ?? []) else { continue }
+            var stack = startStack
+            for (idx, inst) in block.instructions.enumerated() {
+                switch inst {
+                case .lockMonitor(let reg):
+                    stack.append(reg)
+                case .unlockMonitor(let reg):
+                    if let pos = stack.lastIndex(of: reg) { stack.remove(at: pos) }
+                default:
+                    break
+                }
+                if !stack.isEmpty {
+                    sites.append(IRMonitorUnwindSite(blockID: block.id, instructionIndex: idx, monitors: stack))
+                }
+            }
+            if !stack.isEmpty {
+                sites.append(IRMonitorUnwindSite(blockID: block.id, instructionIndex: nil, monitors: stack))
+            }
+        }
+        return IRMonitorUnwindContract(policy: .unlockActiveLIFO, sites: sites)
+    }
+}
+
+private extension IRBasicBlock {
+    /// Helper preserving deterministic entry monitor stack computation above.
+    func entryMonitorsForUnwind(initial: [IRReg]) -> [IRReg]? {
+        initial
+    }
+}
+
 public struct IRBasicBlock: Equatable, Sendable {
     public let id: IRBlockID
     public let label: String
     public var instructions: [IRInst]
     public var terminator: IRTerminator
+    /// Active monitors that may need release on a trap edge from this block,
+    /// in acquisition order (outermost-to-innermost). Exact per-site stacks are
+    /// recorded on `IRFunction.monitorUnwind`.
+    public var trapUnwindMonitors: [IRReg]
 
     public init(
         id: IRBlockID,
         label: String,
         instructions: [IRInst] = [],
-        terminator: IRTerminator = .unreachable
+        terminator: IRTerminator = .unreachable,
+        trapUnwindMonitors: [IRReg] = []
     ) {
         self.id = id
         self.label = label
         self.instructions = instructions
         self.terminator = terminator
+        self.trapUnwindMonitors = trapUnwindMonitors
     }
 }
 
@@ -688,36 +1211,49 @@ public struct IRFunction: Equatable, Sendable {
     public let name: String
     public let displayName: String
     public let params: [IRParam]
-    public let returnType: LilaType
+    public let returnType: IRTypeDescriptor
     public let returnIRType: IRType
-    public let effects: LilaEffectSet
-    public let annotations: LilaAnnotations
+    public let effects: IREffectSet
+    public let annotations: IRAnnotations
     public let captureCount: Int
+    public let captures: [IRCaptureSignature]
     public let isSynchronizedMethod: Bool
     public let isIsolatedObjectMethod: Bool
     public let isComptimeOnly: Bool
     public var paramRegs: [IRReg]
     public var locals: [IRLocal]
     public var blocks: [IRBasicBlock]
+    public var monitorUnwind: IRMonitorUnwindContract
 
     public var isPure: Bool { effects.isPure }
+
+    public var signature: IRFunctionSignature {
+        IRFunctionSignature(
+            params: params.map(\.irType),
+            returnType: returnIRType,
+            effects: effects,
+            captures: captures
+        )
+    }
 
     public init(
         id: IRFuncID,
         name: String,
         displayName: String? = nil,
         params: [IRParam],
-        returnType: LilaType,
+        returnType: IRTypeDescriptor,
         returnIRType: IRType,
-        effects: LilaEffectSet = .contained,
-        annotations: LilaAnnotations = .empty,
+        effects: IREffectSet = .contained,
+        annotations: IRAnnotations = .empty,
         captureCount: Int = 0,
+        captures: [IRCaptureSignature] = [],
         isSynchronizedMethod: Bool = false,
         isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool = false,
         paramRegs: [IRReg] = [],
         locals: [IRLocal] = [],
-        blocks: [IRBasicBlock] = []
+        blocks: [IRBasicBlock] = [],
+        monitorUnwind: IRMonitorUnwindContract? = nil
     ) {
         self.id = id
         self.name = name
@@ -728,12 +1264,426 @@ public struct IRFunction: Equatable, Sendable {
         self.effects = effects
         self.annotations = annotations
         self.captureCount = captureCount
+        self.captures = captures
         self.isSynchronizedMethod = isSynchronizedMethod
         self.isIsolatedObjectMethod = isIsolatedObjectMethod
         self.isComptimeOnly = isComptimeOnly
         self.paramRegs = paramRegs
         self.locals = locals
         self.blocks = blocks
+        self.monitorUnwind = monitorUnwind ?? IRMonitorUnwindContract.compute(blocks: blocks)
+    }
+
+    /// Recomputes block trap-unwind metadata and the explicit frame contract.
+    public mutating func refreshMonitorUnwind() {
+        let contract = IRMonitorUnwindContract.compute(blocks: blocks)
+        monitorUnwind = contract
+        var perBlock: [IRBlockID: [IRReg]] = [:]
+        for site in contract.sites {
+            var target = perBlock[site.blockID] ?? []
+            for mon in site.monitors where !target.contains(mon) {
+                target.append(mon)
+            }
+            perBlock[site.blockID] = target
+        }
+        for idx in blocks.indices {
+            blocks[idx].trapUnwindMonitors = perBlock[blocks[idx].id] ?? []
+        }
+    }
+}
+
+/// Data-flow-derived ABI metadata for an entire module (deterministically computed).
+public extension IRLayoutTable {
+    mutating func finalizeABI() throws {
+        normalizeLayouts()
+        try computeNominalABI()
+        applyBuiltinABI()
+        applyGlobalABI()
+        applyDestructorABI()
+    }
+
+    mutating func normalizeLayouts() {
+        for idx in objects.indices {
+            objects[idx].normalizeMethods()
+        }
+        for idx in unions.indices {
+            unions[idx].normalizeMethods()
+        }
+    }
+
+    private mutating func applyGlobalABI() {
+        for idx in globals.indices {
+            let irType = globals[idx].irType
+            let needsDrop = typeNeedsDrop(irType)
+            globals[idx].needsDrop = needsDrop
+            globals[idx].destructor = needsDrop ? destructorRecord(for: irType) : .none
+            globals[idx].hasMovedState = true
+        }
+    }
+
+    private mutating func applyDestructorABI() {
+        for idx in structs.indices {
+            let needs = structs[idx].needsDrop
+            let deinitFn = structs[idx].deinitFunc
+            let abi: IRDestructorABI
+            if deinitFn != nil {
+                abi = .userDeinitThenFields
+            } else if needs {
+                abi = .valueRecord
+            } else {
+                abi = .none
+            }
+            structs[idx].destructor = IRDestructorRecord(
+                abi: abi,
+                deinitFunc: deinitFn,
+                dropsFieldsAfterDeinit: needs
+            )
+        }
+        for idx in objects.indices {
+            let needs = objects[idx].needsDrop
+            let deinitFn = objects[idx].deinitFunc
+            let abi: IRDestructorABI
+            if deinitFn != nil {
+                abi = .userDeinitThenFields
+            } else if needs {
+                abi = .valueRecord
+            } else {
+                abi = .none
+            }
+            objects[idx].destructor = IRDestructorRecord(
+                abi: abi,
+                deinitFunc: deinitFn,
+                dropsFieldsAfterDeinit: needs
+            )
+        }
+        for idx in unions.indices {
+            let needs = unions[idx].needsDrop
+            let deinitFn = unions[idx].deinitFunc
+            let abi: IRDestructorABI = (needs && deinitFn != nil) ? .synthesizedUnionDrop : (needs ? .valueRecord : .none)
+            unions[idx].destructor = IRDestructorRecord(
+                abi: abi,
+                deinitFunc: deinitFn,
+                dropsFieldsAfterDeinit: needs
+            )
+        }
+    }
+
+    private mutating func applyBuiltinABI() {
+        builtinLayouts = [
+            IRBuiltinLayout(kind: .string, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .stringValue, needsDrop: false, destructorABI: .none),
+            IRBuiltinLayout(kind: .buffer, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .bufferStorage, needsDrop: true, destructorABI: .bufferElements),
+            IRBuiltinLayout(kind: .channelHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .channelHandle),
+            IRBuiltinLayout(kind: .closure, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .closureEnv, needsDrop: true, destructorABI: .closureCaptures),
+            IRBuiltinLayout(kind: .captureCell, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .captureCell, needsDrop: false, destructorABI: .captureCell),
+            IRBuiltinLayout(kind: .invocation, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .heapBox, needsDrop: true, destructorABI: .invocationPayload),
+            IRBuiltinLayout(kind: .threadHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .threadHandle),
+            IRBuiltinLayout(kind: .ref, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .reference, needsDrop: false, destructorABI: .none),
+            IRBuiltinLayout(kind: .invocationInfo, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .value, needsDrop: false, destructorABI: .none),
+            IRBuiltinLayout(kind: .any, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .value, needsDrop: true, destructorABI: .valueRecord),
+        ]
+    }
+
+    private mutating func computeNominalABI() throws {
+        var state: [String: Int] = [:] // 1 visiting, 2 done
+        var memo: [String: (size: Int, alignment: Int)] = [:]
+        var localStructs = structs
+        var localObjects = objects
+        var localUnions = unions
+
+        func layoutType(_ type: IRType, path: [String]) throws -> (size: Int, alignment: Int) {
+            switch type {
+            case .int8, .uint8, .bool:
+                return (1, 1)
+            case .int16, .uint16:
+                return (2, 2)
+            case .int32, .uint32, .float32:
+                return (4, 4)
+            case .int64, .uint64, .float64:
+                return (8, 8)
+            case .void:
+                return (0, 1)
+            case .string, .pointer, .ref, .captureCell, .channelHandle, .function, .invocation, .threadHandle, .invocationInfo, .any:
+                return (IRABI.pointerSize, IRABI.pointerAlignment)
+            case .buffer:
+                return (IRABI.pointerSize, IRABI.pointerAlignment)
+            case .reflectDescriptor:
+                return (IRABI.pointerSize, IRABI.pointerAlignment)
+            case .structType(let sid):
+                guard localStructs.indices.contains(sid) else { return (0, 1) }
+                let key = "struct#\(sid)"
+                guard let result = try computeNominal(key: key, path: path) else { return (0, 1) }
+                return result
+            case .objectType(let oid):
+                guard localObjects.indices.contains(oid) else { return (0, 1) }
+                if localObjects[oid].isSynchronized {
+                    return (IRABI.pointerSize, IRABI.pointerAlignment)
+                }
+                let key = "object#\(oid)"
+                guard let result = try computeNominal(key: key, path: path) else { return (0, 1) }
+                return result
+            case .syncObjectType(let oid):
+                guard localObjects.indices.contains(oid) else { return (0, 1) }
+                return (IRABI.pointerSize, IRABI.pointerAlignment)
+            case .unionType(let uid):
+                guard localUnions.indices.contains(uid) else { return (0, 1) }
+                let key = "union#\(uid)"
+                guard let result = try computeNominal(key: key, path: path) else { return (0, 1) }
+                return result
+            }
+        }
+
+        func computeNominal(key: String, path: [String]) throws -> (size: Int, alignment: Int)? {
+            if let done = memo[key] { return done }
+            if state[key] == 1 {
+                // Value-recursive layouts are rejected by `IRVerifier`; keep ABI
+                // computation deterministic and terminating here so lowering/type
+                // checking can still report source-level diagnostics first.
+                return (0, 1)
+            }
+            state[key] = 1
+            let nextPath = path + [key]
+            if key.hasPrefix("struct#"), let sid = Int(key.dropFirst("struct#".count)), localStructs.indices.contains(sid) {
+                var offset = 0
+                var maxAlign = 1
+                var updated = localStructs[sid]
+                for idx in updated.fields.indices {
+                    let field = updated.fields[idx]
+                    let layout = try layoutType(field.irType, path: nextPath)
+                    let align = max(1, layout.alignment)
+                    offset = IRABI.alignUp(offset, to: align)
+                    updated.fields[idx].offset = offset
+                    updated.fields[idx].size = layout.size
+                    updated.fields[idx].alignment = align
+                    offset += layout.size
+                    maxAlign = max(maxAlign, align)
+                }
+                let size = IRABI.alignUp(offset, to: maxAlign)
+                updated.size = size
+                updated.alignment = maxAlign
+                updated.representation = .value
+                localStructs[sid] = updated
+                let result = (size, maxAlign)
+                memo[key] = result
+                state[key] = 2
+                return result
+            }
+            if key.hasPrefix("object#"), let oid = Int(key.dropFirst("object#".count)), localObjects.indices.contains(oid) {
+                var offset = 0
+                var maxAlign = 1
+                var updated = localObjects[oid]
+                for idx in updated.fields.indices {
+                    let field = updated.fields[idx]
+                    let layout = try layoutType(field.irType, path: nextPath)
+                    let align = max(1, layout.alignment)
+                    offset = IRABI.alignUp(offset, to: align)
+                    updated.fields[idx].offset = offset
+                    updated.fields[idx].size = layout.size
+                    updated.fields[idx].alignment = align
+                    offset += layout.size
+                    maxAlign = max(maxAlign, align)
+                }
+                let size = IRABI.alignUp(offset, to: maxAlign)
+                updated.size = size
+                updated.alignment = maxAlign
+                updated.representation = updated.isIsolated ? .regionHeap : .value
+                localObjects[oid] = updated
+                let result = (size, maxAlign)
+                memo[key] = result
+                state[key] = 2
+                return result
+            }
+            if key.hasPrefix("union#"), let uid = Int(key.dropFirst("union#".count)), localUnions.indices.contains(uid) {
+                var updated = localUnions[uid]
+                let tagWidth = IRABI.unionTagWidth
+                let tagEncoding = IRABI.unionTagEncoding
+                let tagAlign = tagEncoding.byteAlignment
+                var maxVariantAlign = 1
+                var variantMeasured: [(size: Int, fields: [IRStructFieldLayout])] = []
+                for variant in updated.variants {
+                    var off = 0
+                    var align = 1
+                    var fields = variant.fields
+                    for idx in fields.indices {
+                        let field = fields[idx]
+                        let layout = try layoutType(field.irType, path: nextPath)
+                        let fieldAlign = max(1, layout.alignment)
+                        off = IRABI.alignUp(off, to: fieldAlign)
+                        fields[idx].offset = off
+                        fields[idx].size = layout.size
+                        fields[idx].alignment = fieldAlign
+                        off += layout.size
+                        align = max(align, fieldAlign)
+                    }
+                    let payloadSize = IRABI.alignUp(off, to: align)
+                    maxVariantAlign = max(maxVariantAlign, align)
+                    variantMeasured.append((payloadSize, fields))
+                }
+                let totalAlign = max(tagAlign, maxVariantAlign)
+                let payloadOffset = IRABI.alignUp(tagWidth, to: totalAlign)
+                let maxPayload = variantMeasured.map(\.size).max() ?? 0
+                let totalSize = IRABI.alignUp(payloadOffset + maxPayload, to: totalAlign)
+                for idx in updated.variants.indices {
+                    updated.variants[idx].fields = variantMeasured[idx].fields
+                    updated.variants[idx].payloadSize = variantMeasured[idx].size
+                    updated.variants[idx].payloadOffset = payloadOffset
+                    updated.variants[idx].payloadAlignment = maxVariantAlign
+                }
+                updated.tagWidth = tagWidth
+                updated.tagEncoding = tagEncoding
+                updated.payloadOffset = payloadOffset
+                updated.size = totalSize
+                updated.alignment = totalAlign
+                updated.representation = .value
+                localUnions[uid] = updated
+                let result = (totalSize, totalAlign)
+                memo[key] = result
+                state[key] = 2
+                return result
+            }
+            state[key] = 2
+            return nil
+        }
+
+        for sid in localStructs.indices {
+            _ = try computeNominal(key: "struct#\(sid)", path: [])
+        }
+        for oid in localObjects.indices {
+            _ = try computeNominal(key: "object#\(oid)", path: [])
+        }
+        for uid in localUnions.indices {
+            _ = try computeNominal(key: "union#\(uid)", path: [])
+        }
+        structs = localStructs
+        objects = localObjects
+        unions = localUnions
+    }
+
+    func layoutSizeAndAlignment(of irType: IRType) -> (size: Int, alignment: Int) {
+        switch irType {
+        case .int8, .uint8, .bool: return (1, 1)
+        case .int16, .uint16: return (2, 2)
+        case .int32, .uint32, .float32: return (4, 4)
+        case .int64, .uint64, .float64: return (8, 8)
+        case .void: return (0, 1)
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return (0, 1) }
+            return (structs[sid].size, structs[sid].alignment)
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return (0, 1) }
+            if objects[oid].isSynchronized { return (IRABI.pointerSize, IRABI.pointerAlignment) }
+            return (objects[oid].size, objects[oid].alignment)
+        case .syncObjectType:
+            return (IRABI.pointerSize, IRABI.pointerAlignment)
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return (0, 1) }
+            return (unions[uid].size, unions[uid].alignment)
+        case .buffer, .pointer, .function, .invocation, .threadHandle,
+             .channelHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string, .any:
+            return (IRABI.pointerSize, IRABI.pointerAlignment)
+        }
+    }
+
+    /// Unified drop metadata for any IR type (used by `dropValue`/`dropIfLive`).
+    func dropRecord(for irType: IRType) -> IRDropRecord {
+        let needsDrop = typeNeedsDrop(irType)
+        let destructor = needsDrop ? destructorRecord(for: irType) : .none
+        return IRDropRecord(
+            type: irType,
+            needsDrop: needsDrop,
+            destructor: destructor,
+            representation: representation(for: irType)
+        )
+    }
+
+    func destructorRecord(for irType: IRType) -> IRDestructorRecord {
+        switch irType {
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return .none }
+            return structs[sid].destructor
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return .none }
+            return objects[oid].destructor
+        case .syncObjectType:
+            return .none
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return .none }
+            return unions[uid].destructor
+        case .pointer(.single, _):
+            return IRDestructorRecord(abi: .pointerBox, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .buffer:
+            return IRDestructorRecord(abi: .bufferElements, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .function:
+            return IRDestructorRecord(abi: .closureCaptures, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .captureCell:
+            return IRDestructorRecord(abi: .captureCell, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .channelHandle:
+            return IRDestructorRecord(abi: .channelHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .invocation:
+            return IRDestructorRecord(abi: .invocationPayload, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .threadHandle:
+            return IRDestructorRecord(abi: .threadHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .any:
+            return IRDestructorRecord(abi: .valueRecord, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .pointer, .reflectDescriptor, .invocationInfo, .ref:
+            return .none
+        }
+    }
+
+    func representation(for irType: IRType) -> IRStorageRepresentation {
+        switch irType {
+        case .structType(let sid):
+            return structs.indices.contains(sid) ? structs[sid].representation : .value
+        case .objectType(let oid):
+            return objects.indices.contains(oid) ? objects[oid].representation : .value
+        case .unionType(let uid):
+            return unions.indices.contains(uid) ? unions[uid].representation : .value
+        case .syncObjectType:
+            return .sharedHandle
+        case .buffer: return .bufferStorage
+        case .channelHandle, .threadHandle: return .sharedHandle
+        case .function: return .closureEnv
+        case .captureCell: return .captureCell
+        case .invocation: return .heapBox
+        case .pointer(.single, _): return .heapBox
+        case .pointer(.multiple(true), _): return .regionHeap
+        case .pointer: return .reference
+        case .ref: return .reference
+        case .string: return .stringValue
+        case .invocationInfo: return .value
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .void,
+             .reflectDescriptor, .any:
+            return .value
+        }
+    }
+
+    func builtinLayout(for kind: IRBuiltinLayoutKind) -> IRBuiltinLayout? {
+        builtinLayouts.first(where: { $0.kind == kind })
+    }
+
+    func layoutRecord(for irType: IRType) -> IRBuiltinLayout? {
+        switch irType {
+        case .string: return builtinLayout(for: .string)
+        case .buffer: return builtinLayout(for: .buffer)
+        case .channelHandle: return builtinLayout(for: .channelHandle)
+        case .function: return builtinLayout(for: .closure)
+        case .captureCell: return builtinLayout(for: .captureCell)
+        case .invocation: return builtinLayout(for: .invocation)
+        case .threadHandle: return builtinLayout(for: .threadHandle)
+        case .ref: return builtinLayout(for: .ref)
+        case .invocationInfo: return builtinLayout(for: .invocationInfo)
+        case .any: return builtinLayout(for: .any)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .pointer, .reflectDescriptor:
+            return nil
+        }
     }
 }
 
@@ -743,6 +1693,7 @@ public struct IRLayoutTable: Equatable, Sendable {
     public var unions: [IRUnionLayout] = []
     public var globals: [IRGlobal] = []
     public var globalInitOrder: [IRGlobalID] = []
+    public var builtinLayouts: [IRBuiltinLayout] = []
 
     public var structIDByName: [String: IRTypeID] = [:]
     public var objectIDByName: [String: IRTypeID] = [:]
@@ -783,8 +1734,12 @@ public struct IRLayoutTable: Equatable, Sendable {
         switch lilaType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .constant, .inferred, .channelHandle:
+             .reflectDescriptor, .constant, .inferred:
             return false
+        case .function:
+            return true
+        case .channelHandle:
+            return true
         case .pointer(let kind, _):
             if case .single = kind { return true }
             return false
@@ -814,8 +1769,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         }
     }
 
-    /// Exact-type drop query used by backends that operate on `IRType` directly
-    /// (matching the lowering-time `needsDropForIRType` contract).
+    /// Exact-type drop query used by backends that operate on `IRType` directly.
     public func typeNeedsDrop(_ irType: IRType) -> Bool {
         var visited = Set<IRType>()
         return typeNeedsDrop(irType, visited: &visited)
@@ -827,14 +1781,13 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .invocationInfo,
-             .ref, .captureCell, .syncObjectType, .channelHandle:
+             .reflectDescriptor, .invocationInfo,
+             .ref, .captureCell, .syncObjectType:
             return false
-        case .pointer(let kind, _):
-            if case .single = kind { return true }
-            return false
-        case .invocation, .threadHandle:
+        case .function, .channelHandle, .invocation, .threadHandle:
             return true
+        case .pointer(let kind, _):
+            return kind.isSingle
         case .buffer(let elem):
             return typeNeedsDrop(elem, visited: &visited)
         case .structType(let sid):
@@ -877,22 +1830,58 @@ public struct IRLayoutTable: Equatable, Sendable {
             return unions[uid].variants.contains { variant in
                 variant.fields.contains { containsLinkPointer($0.irType, visited: &visited) }
             }
+        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            return sig.params.contains { containsLinkPointer($0, visited: &visited) }
+                || containsLinkPointer(sig.returnType, visited: &visited)
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .function, .invocation, .threadHandle, .reflectDescriptor,
-             .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo, .any:
             return false
         }
     }
 
     /// Heap-pointer kind helper (`link T` == `multiple mut ptr T`).
     public func containsLinkPointer(_ lilaType: LilaType) -> Bool {
-        containsLinkPointer(lowerType(lilaType))
+        switch lilaType {
+        case .pointer(let kind, let inner):
+            if kind.isLink { return true }
+            return containsLinkPointer(inner)
+        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+            return containsLinkPointer(elem)
+        case .tuple(let elements):
+            return elements.contains(where: containsLinkPointer)
+        case .function(let params, let returnType, _):
+            return params.contains(where: containsLinkPointer) || containsLinkPointer(returnType)
+        case .invocation(let returnType, _), .threadHandle(let returnType):
+            return containsLinkPointer(returnType)
+        case .associated(let base, _):
+            return containsLinkPointer(base)
+        case .custom, .generic:
+            if case .generic(_, let args) = lilaType, args.contains(where: containsLinkPointer) {
+                return true
+            }
+            if let resolved = resolveNominal(lilaType) {
+                switch resolved {
+                case .structType(let sid):
+                    return structs.indices.contains(sid) && structs[sid].fields.contains { containsLinkPointer($0.irType) }
+                case .objectType(let oid):
+                    return objects.indices.contains(oid) && objects[oid].fields.contains { containsLinkPointer($0.irType) }
+                case .unionType(let uid):
+                    return unions.indices.contains(uid) && unions[uid].variants.contains { variant in
+                        variant.fields.contains { containsLinkPointer($0.irType) }
+                    }
+                }
+            }
+            return false
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        }
     }
 
-    /// Backend pass-by-reference requirement: values transitively containing
-    /// cyclic `link T` graphs must not be copied in/out for mutable borrows.
     public func requiresReferencePass(_ lilaType: LilaType) -> Bool {
         containsLinkPointer(lilaType)
     }
@@ -928,12 +1917,13 @@ public struct IRLayoutTable: Equatable, Sendable {
             return kind.isSync || irTypeContainsSyncPointer(inner)
         case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
             return irTypeContainsSyncPointer(elem)
+        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            return sig.params.contains(where: irTypeContainsSyncPointer) || irTypeContainsSyncPointer(sig.returnType)
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .function, .invocation, .threadHandle, .reflectDescriptor,
-             .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo, .any:
             return false
         }
     }
@@ -988,8 +1978,6 @@ public struct IRLayoutTable: Equatable, Sendable {
         if Self.lilaTypeContainsSyncPtr(lilaType) {
             return false
         }
-        // Matches the checker's Option B rule: ordinary link-bearing values are not
-        // automatically borrowed read-only (their cyclic handle graphs are explicit).
         if !lilaType.isPointer
             && !Self.lilaTypeContainsLocal(lilaType)
             && containsLinkPointer(lilaType) {
@@ -1006,7 +1994,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .custom, .generic:
             switch resolveNominal(lilaType) {
             case .objectType(let oid):
-                return !objects[oid].isSynchronized
+                return objects.indices.contains(oid) && !objects[oid].isSynchronized
             case .structType, .unionType:
                 return true
             case nil:
@@ -1054,7 +2042,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable)
     }
 
-    public func lowerType(_ lilaType: LilaType) -> IRType {
+    public func lowerType(_ lilaType: LilaType) throws -> IRType {
         switch lilaType {
         case .int8: return .int8
         case .int16: return .int16
@@ -1075,34 +2063,83 @@ public struct IRLayoutTable: Equatable, Sendable {
             case .objectType(let oid):
                 return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
             case .unionType(let uid): return .unionType(uid)
-            case nil: return .any
+            case nil:
+                throw IRTypeLoweringError.unknownNominalType(lilaType.descriptionName)
             }
         case .tuple:
             switch resolveNominal(lilaType) {
             case .structType(let sid): return .structType(sid)
-            case nil, .objectType, .unionType: return .any
+            case .objectType, .unionType:
+                throw IRTypeLoweringError.unsupportedType("tuple type '\(lilaType.descriptionName)' resolved to a non-struct nominal layout")
+            case nil:
+                throw IRTypeLoweringError.unknownNominalType(lilaType.descriptionName)
             }
         case .buffer(let elem):
-            return .buffer(lowerType(elem))
+            return .buffer(try lowerType(elem))
         case .channelHandle(let elem):
-            return .channelHandle(lowerType(elem))
+            return .channelHandle(try lowerType(elem))
         case .pointer(let kind, let pointee):
             if kind.isSync {
-                return lowerType(pointee)
+                return try lowerType(pointee)
             }
-            return .pointer(kind, lowerType(pointee))
-        case .function:
-            return .function
-        case .invocation:
-            return .invocation
-        case .threadHandle:
-            return .threadHandle
+            return .pointer(IRPointerKind(kind), try lowerType(pointee))
+        case .function(let params, let returnType, let effects):
+            let sig = IRFunctionSignature(
+                params: try params.map { try lowerType($0) },
+                returnType: try lowerType(returnType),
+                effects: IREffectSet(effects),
+                captures: []
+            )
+            return .function(sig)
+        case .invocation(let returnType, let effects):
+            let sig = IRFunctionSignature(
+                params: [],
+                returnType: try lowerType(returnType),
+                effects: IREffectSet(effects),
+                captures: []
+            )
+            return .invocation(sig)
+        case .threadHandle(let returnType):
+            let sig = IRFunctionSignature(
+                params: [],
+                returnType: try lowerType(returnType),
+                effects: .unannotatedDefault,
+                captures: []
+            )
+            return .threadHandle(sig)
         case .reflectDescriptor(let r):
-            return .reflectDescriptor(r)
+            return .reflectDescriptor(IRReflectType(r))
         case .localComposite(let inner):
-            return lowerType(inner)
+            return try lowerType(inner)
         case .selfType, .associated, .constant, .inferred:
-            return .any
+            throw IRTypeLoweringError.unsupportedType(lilaType.descriptionName)
+        }
+    }
+}
+
+public extension IRTypeDescriptor {
+    /// Best-effort primitive lowering used only by convenience initializers.
+    var primitiveIRType: IRType? {
+        switch self {
+        case .int8: return .int8
+        case .int16: return .int16
+        case .int32: return .int32
+        case .int64: return .int64
+        case .uint8: return .uint8
+        case .uint16: return .uint16
+        case .uint32: return .uint32
+        case .uint64: return .uint64
+        case .float32: return .float32
+        case .float64: return .float64
+        case .string: return .string
+        case .bool: return .bool
+        case .void: return .void
+        case .reflectDescriptor(let r): return .reflectDescriptor(r)
+        case .buffer(let e): return e.primitiveIRType.map { .buffer($0) }
+        case .channelHandle(let e): return e.primitiveIRType.map { .channelHandle($0) }
+        case .pointer(let k, let p): return p.primitiveIRType.map { .pointer(k, $0) }
+        case .localComposite(let inner): return inner.primitiveIRType
+        default: return nil
         }
     }
 }
@@ -1158,6 +2195,11 @@ public struct IRModule: Equatable, Sendable {
     public var globalInitOrder: [IRGlobalID] {
         get { layouts.globalInitOrder }
         set { layouts.globalInitOrder = newValue }
+    }
+
+    public var builtinLayouts: [IRBuiltinLayout] {
+        get { layouts.builtinLayouts }
+        set { layouts.builtinLayouts = newValue }
     }
 
     public var structIDByName: [String: IRTypeID] {
@@ -1222,8 +2264,12 @@ public struct IRModule: Equatable, Sendable {
         layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable)
     }
 
-    public func lowerType(_ lilaType: LilaType) -> IRType {
-        layouts.lowerType(lilaType)
+    public func lowerType(_ lilaType: LilaType) throws -> IRType {
+        try layouts.lowerType(lilaType)
+    }
+
+    public func dropRecord(for irType: IRType) -> IRDropRecord {
+        layouts.dropRecord(for: irType)
     }
 }
 
@@ -1234,8 +2280,10 @@ extension IRModule {
         id.map { " \(label)=fn#\($0)" } ?? ""
     }
 
-    private func dropSuffix(_ needsDrop: Bool) -> String {
-        needsDrop ? " [needsDrop]" : ""
+    private func formatDestructor(_ record: IRDestructorRecord) -> String {
+        guard record.abi != .none else { return "" }
+        let fnPart = record.deinitFunc.map { " fn#\($0)" } ?? ""
+        return " [drop=\(record.abi.rawValue)\(fnPart)]"
     }
 
     public func dump() -> String {
@@ -1246,10 +2294,12 @@ extension IRModule {
             lines.append("")
             lines.append("-- Structs --")
             for st in structs {
-                let fieldStr = st.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+                let fieldStr = st.fields.map {
+                    "\($0.name)@\($0.offset): \($0.irType.displayName) [size=\($0.size), align=\($0.alignment)]"
+                }.joined(separator: ", ")
                 let deinitStr = funcRefSuffix("deinit", st.deinitFunc)
-                let dropStr = dropSuffix(st.needsDrop)
-                lines.append("struct#\(st.id) \(st.name) { \(fieldStr) }\(deinitStr)\(dropStr)")
+                let dropStr = (st.needsDrop ? " [needsDrop]" : "") + formatDestructor(st.destructor)
+                lines.append("struct#\(st.id) \(st.name) [size=\(st.size), align=\(st.alignment), repr=\(st.representation.rawValue)] { \(fieldStr) }\(deinitStr)\(dropStr)")
             }
         }
 
@@ -1258,11 +2308,14 @@ extension IRModule {
             lines.append("-- Objects --")
             for obj in objects {
                 let kind = obj.isSynchronized ? "synchronized object" : (obj.isIsolated ? "isolated object" : "object")
-                let fieldStr = obj.fields.map { "\($0.isMutable ? "var" : "let") \($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+                let fieldStr = obj.fields.map {
+                    "\($0.isMutable ? "var" : "let") \($0.name)@\($0.offset): \($0.irType.displayName) [size=\($0.size), align=\($0.alignment)]"
+                }.joined(separator: ", ")
                 let initStr = funcRefSuffix("init", obj.initFunc)
                 let deinitStr = funcRefSuffix("deinit", obj.deinitFunc)
-                let dropStr = dropSuffix(obj.needsDrop)
-                lines.append("\(kind)#\(obj.id) \(obj.name) { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)")
+                let dropStr = (obj.needsDrop ? " [needsDrop]" : "") + formatDestructor(obj.destructor)
+                let methodStr = obj.methods.isEmpty ? "" : " methods=[\(obj.methods.map { "\($0.name)#\($0.methodID):fn#\($0.funcID)" }.joined(separator: ", "))]"
+                lines.append("\(kind)#\(obj.id) \(obj.name) [size=\(obj.size), align=\(obj.alignment), repr=\(obj.representation.rawValue)] { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)\(methodStr)")
             }
         }
 
@@ -1271,11 +2324,13 @@ extension IRModule {
             lines.append("-- Unions --")
             for u in unions {
                 let variants = u.variants.enumerated().map { idx, v in
-                    let fStr = v.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
-                    return fStr.isEmpty ? "#\(idx) \(v.name)" : "#\(idx) \(v.name)(\(fStr))"
+                    let fStr = v.fields.map { "\($0.name)@\($0.offset): \($0.irType.displayName)" }.joined(separator: ", ")
+                    return fStr.isEmpty ? "#\(idx) \(v.name)@payload=\(v.payloadOffset)" : "#\(idx) \(v.name)@payload=\(v.payloadOffset)(\(fStr))"
                 }.joined(separator: " | ")
-                let dropStr = dropSuffix(u.needsDrop)
-                lines.append("union#\(u.id) \(u.name) = \(variants)\(dropStr)")
+                let deinitStr = funcRefSuffix("deinit", u.deinitFunc)
+                let dropStr = (u.needsDrop ? " [needsDrop]" : "") + formatDestructor(u.destructor)
+                let methodStr = u.methods.isEmpty ? "" : " methods=[\(u.methods.map { "\($0.name)#\($0.methodID):fn#\($0.funcID)" }.joined(separator: ", "))]"
+                lines.append("union#\(u.id) \(u.name) [size=\(u.size), align=\(u.alignment), tag=\(u.tagEncoding.rawValue):\(u.tagWidth), payload=\(u.payloadOffset), repr=\(u.representation.rawValue)] = \(variants)\(deinitStr)\(dropStr)\(methodStr)")
             }
         }
 
@@ -1285,7 +2340,18 @@ extension IRModule {
             for g in globals {
                 let mutStr = g.isMutable ? "var" : "let"
                 let initStr = funcRefSuffix("init", g.initFunc)
-                lines.append("global#\(g.id) \(mutStr) \(g.name): \(g.irType.displayName)\(initStr)")
+                let dropStr = g.needsDrop ? " [needsDrop]" : ""
+                let destructorStr = formatDestructor(g.destructor)
+                let moveStr = g.hasMovedState ? " [movedState]" : ""
+                lines.append("global#\(g.id) \(mutStr) \(g.name): \(g.irType.displayName)\(initStr)\(dropStr)\(destructorStr)\(moveStr)")
+            }
+        }
+
+        if !builtinLayouts.isEmpty {
+            lines.append("")
+            lines.append("-- Builtin ABI Layouts --")
+            for layout in builtinLayouts {
+                lines.append("builtin \(layout.kind.rawValue): size=\(layout.size), align=\(layout.alignment), repr=\(layout.representation.rawValue), drop=\(layout.destructorABI.rawValue)")
             }
         }
 
@@ -1302,15 +2368,28 @@ extension IRModule {
                 let refSuffix = $0.requiresReference ? " [byref]" : ""
                 return "\(modePrefix)\($0.name): \($0.irType.displayName)\(refSuffix)"
             }.joined(separator: ", ")
-            let capStr = fn.captureCount > 0 ? " captures=\(fn.captureCount)" : ""
+            let capStr = fn.captureCount > 0
+                ? " captures=\(fn.captureCount)[\(fn.captures.map { "\($0.name):\($0.type.displayName)" }.joined(separator: ", "))]"
+                : ""
             let mainStr = (mainFuncID == fn.id) ? " [entry]" : ""
             lines.append("func#\(fn.id) \(fn.name)(\(paramStr)) -> \(fn.returnIRType.displayName)\(capStr)\(mainStr) {")
+            lines.append("  ; effects: \(fn.effects.canonicalString)")
+            if fn.monitorUnwind.hasMonitors {
+                let sites = fn.monitorUnwind.sites.prefix(8).map { site in
+                    let idx = site.instructionIndex.map(String.init) ?? "term"
+                    return "bb\(site.blockID):\(idx)=[\(site.monitors.map { "%r\($0)" }.joined(separator: ", "))]"
+                }.joined(separator: "; ")
+                lines.append("  ; monitor-unwind policy=\(fn.monitorUnwind.policy.rawValue) sites=[\(sites)]")
+            }
             if !fn.locals.isEmpty {
                 let localDecls = fn.locals.map { "%r\($0.reg):\($0.type.displayName)\($0.name.isEmpty ? "" : "(\($0.name))")" }
                 lines.append("  ; locals: \(localDecls.joined(separator: ", "))")
             }
             for block in fn.blocks {
-                lines.append("  bb\(block.id) (\(block.label)):")
+                let trapStr = block.trapUnwindMonitors.isEmpty
+                    ? ""
+                    : " trapUnwind=[\(block.trapUnwindMonitors.map { "%r\($0)" }.joined(separator: ", "))]"
+                lines.append("  bb\(block.id) (\(block.label))\(trapStr):")
                 for inst in block.instructions {
                     lines.append("    \(inst.format(in: self))")
                 }
@@ -1362,7 +2441,7 @@ extension IRInst {
         case .binary(let dst, let op, let lhs, let rhs):
             return "%r\(dst) = binary '\(op.symbol)' %r\(lhs), %r\(rhs)"
         case .numericConvert(let dst, let target, let src):
-            return "%r\(dst) = convert \(target.descriptionName) %r\(src)"
+            return "%r\(dst) = convert \(target.displayName) %r\(src)"
         case .loadGlobal(let dst, let gid):
             let name = globalName(gid, in: module)
             return "%r\(dst) = load_global @\(name) (#\(gid))"
@@ -1436,10 +2515,10 @@ extension IRInst {
             return "mark_live %r\(flag)"
         case .checkNotMoved(let flag, let name):
             return "check_not_moved %r\(flag), '\(name)'"
-        case .dropValue(let src):
-            return "drop %r\(src)"
-        case .dropIfLive(let src, let flag):
-            return "drop_if_live %r\(src), flag=%r\(flag)"
+        case .dropValue(let src, let drop):
+            return "drop %r\(src) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
+        case .dropIfLive(let src, let flag, let drop):
+            return "drop_if_live %r\(src), flag=%r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
         case .pushDropGuard(let reg):
             return "push_drop_guard %r\(reg)"
         case .popDropGuard(let count):
@@ -1468,8 +2547,9 @@ extension IRInst {
         case .reflect(let dst, let method, let targetType, let args):
             let tt = targetType.map { "<\($0.descriptionName)>" } ?? ""
             return "%r\(dst) = reflect.\(method)\(tt)(\(regs(args)))"
-        case .reflectMethod(let dst, let target, let method, let args):
-            return "%r\(dst) = reflect_method %r\(target).\(method)(\(regs(args)))"
+        case .reflectMethod(let dst, let target, let method, let methodID, let args):
+            let idPart = methodID.map { "#\($0)" } ?? ""
+            return "%r\(dst) = reflect_method %r\(target).\(method)\(idPart)(\(regs(args)))"
         }
     }
 }

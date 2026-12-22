@@ -97,9 +97,9 @@ enum ReflectReturnShape: Sendable {
             }
             return .unionType(rpaID)
         case .arrayFieldInfo, .arrayVariantInfo, .arrayParamInfo, .arraySideEffect, .arrayString:
-            return module.lowerType(rawLilaType)
+            return try module.lowerType(rawLilaType)
         case .string, .bool, .int64, .typeInfo, .void:
-            return module.lowerType(rawLilaType)
+            return try module.lowerType(rawLilaType)
         }
     }
 }

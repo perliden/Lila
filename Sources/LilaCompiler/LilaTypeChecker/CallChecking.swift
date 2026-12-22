@@ -1756,8 +1756,8 @@ extension LilaTypeChecker {
             let rawWhere = sig.rawWhereDecls ?? []
             let oldWherePrefix = "\(sig.canonicalName).where"
             let newWherePrefix = "\(monoName).where"
-            let subWhere: [LilaStmt]
-            let subBody: [LilaStmt]
+            var subWhere: [LilaStmt]
+            var subBody: [LilaStmt]
             if !rawWhere.isEmpty {
                 let subWhereRaw = try rawWhere.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
                 subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
@@ -1765,6 +1765,12 @@ extension LilaTypeChecker {
             } else {
                 subWhere = []
                 subBody = subBodyRaw
+            }
+            let localNominalNames = collectLocalNominalNames(in: subBody + subWhere)
+            if !localNominalNames.isEmpty {
+                var renamer = LocalNominalRenamer(prefix: monoName, localNames: localNominalNames)
+                subBody = try renamer.rewriteStmts(subBody)
+                subWhere = try renamer.rewriteStmts(subWhere)
             }
             let baseCallableDisplay = LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName)
             let callableDisplay = typeArgs.isEmpty
@@ -1829,4 +1835,137 @@ extension LilaTypeChecker {
         instantiationCompleted = true
     }
 
+}
+
+// MARK: - Local nominal declaration renaming for generic monomorphizations
+
+private struct LocalNominalCollector: LilaASTVisitor {
+    var names = Set<String>()
+
+    mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+        switch stmt {
+        case .structDecl(_, _, let name, let typeParams, _, _, _),
+             .unionDecl(_, _, let name, let typeParams, _, _, _, _, _),
+             .objectDecl(_, _, _, _, _, let name, let typeParams, _, _, _, _, _, _, _, _):
+            if typeParams.isEmpty {
+                names.insert(name)
+            }
+        default:
+            break
+        }
+        return true
+    }
+}
+
+private func collectLocalNominalNames(in stmts: [LilaStmt]) -> Set<String> {
+    var collector = LocalNominalCollector()
+    // Invariant: collector never throws.
+    try! collector.walk(stmts)
+    return collector.names
+}
+
+private struct LocalNominalRenamer: LilaASTRewriter {
+    let map: [String: String]
+
+    init(prefix: String, localNames: Set<String>) {
+        var map: [String: String] = [:]
+        for name in localNames {
+            map[name] = "\(prefix).\(name)"
+        }
+        self.map = map
+    }
+
+    private func rename(_ name: String) -> String {
+        map[name] ?? name
+    }
+
+    mutating func rewriteType(_ type: LilaType) throws -> LilaType {
+        switch type {
+        case .custom(let n):
+            return .custom(rename(n))
+        case .generic(let n, let args):
+            return .generic(name: assignOnly(rename(n)), args: try args.map { try rewriteType($0) })
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return type
+        case .buffer, .channelHandle, .pointer, .function, .invocation,
+             .threadHandle, .associated, .localComposite, .tuple:
+            return try type.mapChildren { try rewriteType($0) }
+        }
+    }
+
+    private func assignOnly(_ name: String) -> String { name }
+
+    mutating func rewritePattern(_ pattern: LilaPattern) throws -> LilaPattern {
+        switch pattern {
+        case .wildcard, .identifier, .binding, .mutableBinding, .intLiteral, .boolLiteral, .stringLiteral:
+            return pattern
+        case .variant(let tn, let name, let subs):
+            return .variant(typeName: tn.map(rename), name: name, subpatterns: try subs.map { try rewritePattern($0) })
+        case .tuple(let subs):
+            return .tuple(try subs.map { try rewritePattern($0) })
+        }
+    }
+
+    mutating func rewriteTypespecRef(_ ref: LilaTypespecRef) throws -> LilaTypespecRef {
+        LilaTypespecRef(name: rename(ref.name), typeArgs: try ref.typeArgs.map { try rewriteType($0) })
+    }
+
+    mutating func rewriteTypespecExpr(_ expr: LilaTypespecExpr) throws -> LilaTypespecExpr {
+        if case .named(let n, let args) = expr {
+            return .named(name: rename(n), typeArgs: try args.map { try rewriteType($0) })
+        }
+        return try defaultRewriteTypespecExpr(expr)
+    }
+
+    mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
+        let mapped = try stmt.mapChildren(&self)
+        switch mapped {
+        case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
+            return .structDecl(visibility: vis, isLocal: isLocal, name: rename(name), typeParams: tp, conformances: conf, fields: fields, deinitBody: deinitBody)
+        case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
+            return .unionDecl(visibility: vis, annotations: ann, name: rename(name), typeParams: tp, conformances: conf, variants: variants, associatedTypes: assoc, methods: methods, operators: ops)
+        case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
+            return .objectDecl(visibility: vis, annotations: ann, isSynchronized: isSync, isIsolated: isIso, isLocal: isLocal, name: rename(name), typeParams: tp, conformances: conf, associatedTypes: assoc, fields: fields, initializer: initDecl, deinitDecl: deinitDecl, methods: methods, operators: ops, whereDecls: whereDecls)
+        case .newtypeDecl(let vis, let name, let underlying, let conf):
+            return .newtypeDecl(visibility: vis, name: rename(name), underlyingType: underlying, conformances: conf)
+        case .aliasDecl(let vis, let name, let target):
+            return .aliasDecl(visibility: vis, name: rename(name), target: rename(target))
+        case .aliasTypeDecl(let vis, let name, let targetType):
+            return .aliasTypeDecl(visibility: vis, name: rename(name), targetType: targetType)
+        case .genericAliasDecl(let vis, let name, let tp, let targetType):
+            return .genericAliasDecl(visibility: vis, name: rename(name), typeParams: tp, targetType: targetType)
+        case .typespecDecl(let vis, let name, let isSealed, let tp, let perm, let body):
+            return .typespecDecl(visibility: vis, name: rename(name), isSealed: isSealed, typeParams: tp, permittedTypes: perm?.map(rename), body: body)
+        default:
+            return mapped
+        }
+    }
+
+    mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
+        let mapped = try expr.mapChildren(&self)
+        switch mapped {
+        case .call(let name, let args):
+            return .call(name: rename(name), args: args)
+        case .genericCall(let name, let typeArgs, let args):
+            return .genericCall(name: rename(name), typeArgs: typeArgs, args: args)
+        case .qualifiedVariant(let tn, let typeArgs, let variant, let args):
+            return .qualifiedVariant(typeName: rename(tn), typeArgs: typeArgs, variant: variant, args: args)
+        case .variantCandidates(let unionNames, let variant, let args):
+            return .variantCandidates(unionNames: unionNames.map(rename), variant: variant, args: args)
+        case .constructUnion(let tn, let variant, let args):
+            return .constructUnion(typeName: rename(tn), variant: variant, args: args)
+        case .constructObjectDirect(let tn, let fields):
+            return .constructObjectDirect(typeName: rename(tn), fields: fields)
+        case .tryExpr(let inner, let target):
+            return .tryExpr(inner, targetResultType: target.map(rename))
+        case .variable(let name) where map[name] != nil:
+            // Local type names are not variables; preserve variable bindings unchanged.
+            return .variable(name)
+        default:
+            return mapped
+        }
+    }
 }

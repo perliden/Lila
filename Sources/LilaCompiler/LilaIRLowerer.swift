@@ -129,12 +129,12 @@ public final class LilaIRLowerer {
             name: name,
             variants: variants.map { IRUnionVariantLayout(name: $0, fields: []) },
             needsDrop: false,
-            methods: [:]
+            methods: []
         ))
         module.unionIDByName[name] = id
     }
 
-    private func registerBuiltInReflectArrayLayouts(declaredNominalNames: Set<String>) {
+    private func registerBuiltInReflectArrayLayouts(declaredNominalNames: Set<String>) throws {
         let reflectArrayElementTypes: [LilaType] = [
             .string,
             .custom("ReflectSideEffect"),
@@ -147,8 +147,9 @@ public final class LilaIRLowerer {
             guard module.objectIDByName[typeName] == nil,
                   !declaredNominalNames.contains(typeName) else { continue }
             let id = module.objects.count
+            let elemIR = try module.lowerType(elemType)
             let fields = [
-                IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(module.lowerType(elemType)), isMutable: true, visibility: .private),
+                IRObjectFieldLayout(name: "storage", type: .buffer(IRTypeDescriptor(elemType)), irType: .buffer(elemIR), isMutable: true, visibility: .private),
                 IRObjectFieldLayout(name: "len", type: .int64, irType: .int64, isMutable: true, visibility: .private),
                 IRObjectFieldLayout(name: "cap", type: .int64, irType: .int64, isMutable: true, visibility: .private),
             ]
@@ -274,8 +275,16 @@ public final class LilaIRLowerer {
 
         if !newGlobalIDs.isEmpty || !execStmts.isEmpty {
             let entryName = "__repl_turn_\(module.functions.count)"
-            if case .expr = execStmts.last {
+            let entryReturnIRType: IRType
+            if case .expr(let lastExpr) = execStmts.last {
                 printsLastExpr = true
+                if let recorded = exprTypes[lastExpr.id] {
+                    entryReturnIRType = try module.lowerType(recorded)
+                } else {
+                    entryReturnIRType = .void
+                }
+            } else {
+                entryReturnIRType = .void
             }
 
             let funcID = allocateFunctionStub(
@@ -283,7 +292,7 @@ public final class LilaIRLowerer {
                 displayName: entryName,
                 params: [],
                 returnType: .void,
-                returnIRType: .any,
+                returnIRType: entryReturnIRType,
                 effects: .all
             )
             let builder = FunctionLowerer(
@@ -376,11 +385,12 @@ public final class LilaIRLowerer {
         // Pre-register only missing synthetic reflect-array layouts before skeleton
         // population/lowering so declaration signatures lower to real object types.
         let declaredNames = try declaredNominalNames(in: declarations)
-        registerBuiltInReflectArrayLayouts(declaredNominalNames: declaredNames)
+        try registerBuiltInReflectArrayLayouts(declaredNominalNames: declaredNames)
         try registerTopLevelAndNestedTypes(in: declarations, includeTopLevelFunctions: true)
         for g in externalGlobals where module.globalIDByName[g.name] == nil {
-            _ = appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
+            _ = try appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
         }
+        try module.layouts.finalizeABI()
         try lowerAllPending()
     }
 
@@ -456,19 +466,20 @@ public final class LilaIRLowerer {
         mergeExprTypes(exprTypes)
         mergeExprSpans(exprSpans)
         let name = "__comptime_expr_\(module.functions.count)"
+        let exprLilaType = exprTypes[expr.id] ?? .void
         let funcID = allocateFunctionStub(
             name: name,
             displayName: name,
             params: [],
-            returnType: .void,
-            returnIRType: .any,
+            returnType: exprLilaType,
+            returnIRType: try module.lowerType(exprLilaType),
             effects: .contained
         )
         let builder = FunctionLowerer(
             lowerer: self,
             funcID: funcID,
             params: [],
-            returnType: .void,
+            returnType: exprLilaType,
             selfContext: nil,
             captures: [],
             comptimeInvParams: invParams
@@ -489,12 +500,12 @@ public final class LilaIRLowerer {
 
     // MARK: - Registration Pass
 
-    func lowerParams(_ params: [LilaParam]) -> [IRParam] {
-        params.map {
+    func lowerParams(_ params: [LilaParam]) throws -> [IRParam] {
+        try params.map {
             IRParam(
                 name: $0.name,
-                lilaType: $0.type,
-                irType: module.lowerType($0.type),
+                type: IRTypeDescriptor($0.type),
+                irType: try module.lowerType($0.type),
                 isTake: $0.isTake,
                 passMode: module.paramPassMode(for: $0.type, isTake: $0.isTake, isMutable: $0.isMutable),
                 requiresReference: module.requiresReferencePass($0.type)
@@ -510,41 +521,45 @@ public final class LilaIRLowerer {
     private func registerTopLevelAndNestedTypes(in statements: [LoweredStmt], includeTopLevelFunctions: Bool) throws {
         registerTupleLayouts(in: statements)
         try scanAndRegisterTypeSkeletons(in: statements)
-        populateRegisteredTypes()
+        try populateRegisteredTypes()
         recomputeNeedsDrop()
-        guard includeTopLevelFunctions else { return }
-        for stmt in statements {
-            switch stmt {
-            case .funcDecl(_, let annotations, let isComptime, let name, let params, let returnType, let body):
-                registerTopLevelFunction(
-                    name: name,
-                    annotations: annotations,
-                    isComptime: isComptime,
-                    params: params,
-                    returnType: returnType,
-                    body: body
-                )
+        if includeTopLevelFunctions {
+            for stmt in statements {
+                switch stmt {
+                case .funcDecl(_, let annotations, let isComptime, let name, let params, let returnType, let body):
+                    try registerTopLevelFunction(
+                        name: name,
+                        annotations: annotations,
+                        isComptime: isComptime,
+                        params: params,
+                        returnType: returnType,
+                        body: body
+                    )
 
-            case .letDecl(_, let name, let type, let valueExpr):
-                registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: false)
+                case .letDecl(_, let name, let type, let valueExpr):
+                    try registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: false)
 
-            case .letDestructure(_, let pattern, let type, let valueExpr, let bindingTypes):
-                try registerTopLevelDestructure(
-                    pattern: pattern,
-                    sourceType: type,
-                    valueExpr: valueExpr,
-                    bindingTypes: bindingTypes
-                )
+                case .letDestructure(_, let pattern, let type, let valueExpr, let bindingTypes):
+                    try registerTopLevelDestructure(
+                        pattern: pattern,
+                        sourceType: type,
+                        valueExpr: valueExpr,
+                        bindingTypes: bindingTypes
+                    )
 
-            case .varDecl(let name, let type, let valueExpr):
-                registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: true)
+                case .varDecl(let name, let type, let valueExpr):
+                    try registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: true)
 
-            case .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
-                 .breakStmt, .continueStmt, .returnStmt, .block, .structDecl,
-                 .unionDecl, .matchStmt, .objectDecl, .comptimeBlock, .expr:
-                break
+                case .assignment, .memberAssignment, .ifElse, .whileLoop, .forRangeLoop,
+                     .breakStmt, .continueStmt, .returnStmt, .block, .structDecl,
+                     .unionDecl, .matchStmt, .objectDecl, .comptimeBlock, .expr:
+                    break
+                }
             }
         }
+        try synthesizeUnionDeinitFunctions()
+        try module.layouts.finalizeABI()
+        try populateSynthesizedUnionDeinitBodies()
     }
 
     private func registerTopLevelFunction(
@@ -554,15 +569,15 @@ public final class LilaIRLowerer {
         params: [LilaParam],
         returnType: LilaType,
         body: [LoweredStmt]
-    ) {
+    ) throws {
         guard module.funcIDByName[name] == nil else { return }
         let defaultEff: LilaEffectSet = (name == "main") ? .all : .unannotatedDefault
         let fid = allocateFunctionStub(
             name: name,
             displayName: name,
-            params: lowerParams(params),
+            params: try lowerParams(params),
             returnType: returnType,
-            returnIRType: module.lowerType(returnType),
+            returnIRType: try module.lowerType(returnType),
             effects: annotations.effectiveEffects(default: defaultEff),
             annotations: annotations,
             isComptimeOnly: isComptime
@@ -577,23 +592,27 @@ public final class LilaIRLowerer {
         ))
     }
 
-    private func appendGlobal(name: String, type: LilaType, isMutable: Bool) -> IRGlobalID {
+    private func appendGlobal(name: String, type: LilaType, isMutable: Bool) throws -> IRGlobalID {
         let gid = module.globals.count
+        let irType = try module.lowerType(type)
         module.globals.append(IRGlobal(
             id: gid,
             name: name,
-            type: type,
-            irType: module.lowerType(type),
+            type: IRTypeDescriptor(type),
+            irType: irType,
             isMutable: isMutable,
-            initFunc: nil
+            initFunc: nil,
+            needsDrop: module.typeNeedsDrop(irType),
+            destructor: module.typeNeedsDrop(irType) ? module.layouts.destructorRecord(for: irType) : .none,
+            hasMovedState: true
         ))
         module.globalIDByName[name] = gid
         return gid
     }
 
-    private func registerGlobal(name: String, type: LilaType, valueExpr: LoweredExpr, isMutable: Bool) {
+    private func registerGlobal(name: String, type: LilaType, valueExpr: LoweredExpr, isMutable: Bool) throws {
         guard module.globalIDByName[name] == nil else { return }
-        let gid = appendGlobal(name: name, type: type, isMutable: isMutable)
+        let gid = try appendGlobal(name: name, type: type, isMutable: isMutable)
         module.globalInitOrder.append(gid)
         pendingGlobalInits.append(.global(id: gid, name: name, type: type, expr: valueExpr))
     }
@@ -639,7 +658,7 @@ public final class LilaIRLowerer {
             // initializer so discarded elements drop at startup. Use a void
             // marker global as the init hook (no tuple temporary is created).
             let hookName = "__destructure_init_\(module.globals.count)"
-            let hookGID = appendGlobal(name: hookName, type: .void, isMutable: false)
+            let hookGID = try appendGlobal(name: hookName, type: .void, isMutable: false)
             module.globalInitOrder.append(hookGID)
             firstGID = hookGID
         }
@@ -654,7 +673,7 @@ public final class LilaIRLowerer {
                     "duplicate global '\(binding.name)' in file-scope destructuring"
                 )
             }
-            let gid = appendGlobal(name: binding.name, type: bindingType, isMutable: binding.isMutable)
+            let gid = try appendGlobal(name: binding.name, type: bindingType, isMutable: binding.isMutable)
             module.globalInitOrder.append(gid)
             gids[binding.name] = gid
             resolvedTypes[binding.name] = bindingType
@@ -737,8 +756,8 @@ public final class LilaIRLowerer {
             isSynchronized: isSynchronized,
             isIsolated: isIsolated,
             fields: [],
-            initVisibility: initializer?.visibility ?? .public,
-            initParams: initializer?.params ?? [],
+            initVisibility: IRVisibility(initializer?.visibility ?? .public),
+            initParams: [],
             needsDrop: isIsolated
         ))
         module.objectIDByName[name] = id
@@ -852,8 +871,6 @@ public final class LilaIRLowerer {
         mutating func visitExpr(_ expr: LoweredExpr) throws -> Bool {
             if case .constructTuple(let type, _) = expr.kind {
                 types.insert(type)
-            } else if case .reflectCall(_, let targetType, _) = expr.kind {
-                if let targetType { types.insert(targetType) }
             } else if case .loweredClosure(_, _, let captures, let params, let returnType, _) = expr.kind {
                 for capture in captures { types.insert(capture.type) }
                 for param in params { types.insert(param.type) }
@@ -870,17 +887,17 @@ public final class LilaIRLowerer {
         try scanner.walk(stmts)
     }
 
-    private func populateRegisteredTypes() {
-        populatePendingStructs()
-        populatePendingUnions()
-        populatePendingObjects()
+    private func populateRegisteredTypes() throws {
+        try populatePendingStructs()
+        try populatePendingUnions()
+        try populatePendingObjects()
     }
 
-    private func populatePendingStructs() {
+    private func populatePendingStructs() throws {
         for def in pendingStructDefs {
             let sid = def.id
-            let loweredFields = def.fields.map {
-                IRStructFieldLayout(name: $0.name, type: $0.type, irType: module.lowerType($0.type))
+            let loweredFields = try def.fields.map {
+                IRStructFieldLayout(name: $0.name, type: IRTypeDescriptor($0.type), irType: try module.lowerType($0.type))
             }
             // Populate fields before registering `deinit` so self-pass metadata can
             // inspect the complete field graph for cyclic `link` pointers.
@@ -902,7 +919,7 @@ public final class LilaIRLowerer {
         let sid = def.id
         let selfParam = IRParam(
             name: "self",
-            lilaType: .custom(def.name),
+            type: .custom(def.name),
             irType: .ref(.structType(sid)),
             passMode: .borrowMutable,
             requiresReference: module.requiresReferencePass(.custom(def.name))
@@ -925,68 +942,72 @@ public final class LilaIRLowerer {
         return fid
     }
 
-    private func populatePendingUnions() {
+    private func populatePendingUnions() throws {
         for def in pendingUnionDefs {
             let uid = def.id
-            let loweredVariants = def.variants.map { v in
+            let loweredVariants = try def.variants.map { v in
                 IRUnionVariantLayout(
                     name: v.name,
-                    fields: v.fields.map {
-                        IRStructFieldLayout(name: $0.name, type: $0.type, irType: module.lowerType($0.type))
+                    fields: try v.fields.map {
+                        IRStructFieldLayout(name: $0.name, type: IRTypeDescriptor($0.type), irType: try module.lowerType($0.type))
                     }
                 )
             }
             module.unions[uid].variants = loweredVariants
-            for method in def.methods where module.unions[uid].methods[method.name] == nil {
-                registerUnionMethod(method, on: def)
+            for method in def.methods where module.unions[uid].methodEntry(named: method.name) == nil {
+                try registerUnionMethod(method, on: def)
             }
         }
         pendingUnionDefs.removeAll()
     }
 
-    private func registerUnionMethod(_ method: LoweredObjectMethod, on def: PendingUnionDef) {
+    private func registerUnionMethod(_ method: LoweredObjectMethod, on def: PendingUnionDef) throws {
         let uid = def.id
         let selfParam = IRParam(
             name: "self",
-            lilaType: .custom(def.name),
-            irType: .unionType(uid),
-            passMode: .borrowReadOnly,
+            type: .custom(def.name),
+            irType: method.isMutating ? .ref(.unionType(uid)) : .unionType(uid),
+            passMode: method.isMutating ? .borrowMutable : .borrowReadOnly,
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
         let canonicalMethodName = "\(def.name).\(method.name)"
+        let loweredParams = try lowerParams(method.params)
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
             displayName: canonicalMethodName,
-            params: [selfParam] + lowerParams(method.params),
+            params: [selfParam] + loweredParams,
             returnType: method.returnType,
-            returnIRType: module.lowerType(method.returnType),
+            returnIRType: try module.lowerType(method.returnType),
             effects: method.annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: method.annotations
         )
-        module.unions[uid].methods[method.name] = IRMethodEntry(
+        module.unions[uid].addMethod(IRMethodEntry(
             name: method.name,
             funcID: fid,
-            isMutating: false,
-            visibility: method.visibility,
-            params: method.params,
-            returnType: method.returnType
-        )
+            isMutating: method.isMutating,
+            visibility: IRVisibility(method.visibility),
+            params: loweredParams,
+            returnType: IRTypeDescriptor(method.returnType),
+            returnIRType: try module.lowerType(method.returnType)
+        ))
         pendingFuncBodies.append(PendingFuncBody(
             funcID: fid,
             params: method.params,
             body: method.body,
-            selfContext: SelfContext(mode: .readOnly, target: .union(uid)),
+            selfContext: SelfContext(mode: method.isMutating ? .mutating : .readOnly, target: .union(uid)),
             comptimeInvParams: specializedInvocationParams[canonicalMethodName] ?? [:]
         ))
     }
 
-    private func populatePendingObjects() {
+    private func populatePendingObjects() throws {
         for def in pendingObjectDefs {
             let oid = def.id
             let selfIRType: IRType = def.isSynchronized ? .syncObjectType(oid) : .objectType(oid)
             let mutSelfIRType: IRType = def.isSynchronized ? .syncObjectType(oid) : .ref(.objectType(oid))
+            let deinitSelfIRType: IRType = .ref(def.isSynchronized ? .syncObjectType(oid) : .objectType(oid))
 
-            let fieldLayouts = makeObjectFieldLayouts(for: def)
+            let fieldLayouts = try makeObjectFieldLayouts(for: def)
+            let initParams = try def.initializer.map { try lowerParams($0.params) } ?? []
             module.objects[oid] = IRObjectLayout(
                 id: oid,
                 name: def.name,
@@ -994,8 +1015,8 @@ public final class LilaIRLowerer {
                 isIsolated: def.isIsolated,
                 fields: fieldLayouts,
                 initFunc: module.objects[oid].initFunc,
-                initVisibility: def.initializer?.visibility ?? .public,
-                initParams: def.initializer?.params ?? [],
+                initVisibility: IRVisibility(def.initializer?.visibility ?? .public),
+                initParams: initParams,
                 deinitFunc: module.objects[oid].deinitFunc,
                 methods: module.objects[oid].methods,
                 needsDrop: def.isIsolated || module.objects[oid].needsDrop
@@ -1004,7 +1025,7 @@ public final class LilaIRLowerer {
             let selfPassModeForMut: IRParamPassMode = def.isSynchronized ? .byValue : .borrowMutable
 
             if let initDef = def.initializer, module.objects[oid].initFunc == nil {
-                registerObjectInitializer(
+                try registerObjectInitializer(
                     initDef,
                     on: def,
                     mutSelfIRType: mutSelfIRType,
@@ -1013,16 +1034,16 @@ public final class LilaIRLowerer {
             }
 
             if let deinitBody = def.deinitBody, module.objects[oid].deinitFunc == nil {
-                registerObjectDeinit(
+                try registerObjectDeinit(
                     deinitBody,
                     on: def,
-                    mutSelfIRType: mutSelfIRType,
-                    selfPassMode: selfPassModeForMut
+                    mutSelfIRType: deinitSelfIRType,
+                    selfPassMode: .borrowMutable
                 )
             }
 
-            for method in def.methods where module.objects[oid].methods[method.name] == nil {
-                registerObjectMethod(
+            for method in def.methods where module.objects[oid].methodEntry(named: method.name) == nil {
+                try registerObjectMethod(
                     method,
                     on: def,
                     selfIRType: selfIRType,
@@ -1033,11 +1054,11 @@ public final class LilaIRLowerer {
         pendingObjectDefs.removeAll()
     }
 
-    private func makeObjectFieldLayouts(for def: PendingObjectDef) -> [IRObjectFieldLayout] {
+    private func makeObjectFieldLayouts(for def: PendingObjectDef) throws -> [IRObjectFieldLayout] {
         var fieldLayouts: [IRObjectFieldLayout] = []
         fieldLayouts.reserveCapacity(def.fields.count)
         for f in def.fields {
-            let fieldIRType = module.lowerType(f.type)
+            let fieldIRType = try module.lowerType(f.type)
             var defaultFnID: IRFuncID? = nil
             if let defExpr = f.defaultValue {
                 let fid = allocateFunctionStub(
@@ -1053,10 +1074,10 @@ public final class LilaIRLowerer {
             }
             fieldLayouts.append(IRObjectFieldLayout(
                 name: f.name,
-                type: f.type,
+                type: IRTypeDescriptor(f.type),
                 irType: fieldIRType,
                 isMutable: f.isMutable,
-                visibility: f.visibility,
+                visibility: IRVisibility(f.visibility),
                 defaultFunc: defaultFnID
             ))
         }
@@ -1068,19 +1089,20 @@ public final class LilaIRLowerer {
         on def: PendingObjectDef,
         mutSelfIRType: IRType,
         selfPassMode: IRParamPassMode
-    ) {
+    ) throws {
         let oid = def.id
         let selfParam = IRParam(
             name: "self",
-            lilaType: .custom(def.name),
+            type: .custom(def.name),
             irType: mutSelfIRType,
             passMode: selfPassMode,
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
+        let loweredParams = try lowerParams(initDef.params)
         let fid = allocateFunctionStub(
             name: "\(def.name).__init",
             displayName: "\(def.name).init",
-            params: [selfParam] + lowerParams(initDef.params),
+            params: [selfParam] + loweredParams,
             returnType: .void,
             returnIRType: .void,
             effects: initDef.annotations.effectiveEffects(default: def.isSynchronized ? .contained : .unannotatedDefault),
@@ -1103,11 +1125,11 @@ public final class LilaIRLowerer {
         on def: PendingObjectDef,
         mutSelfIRType: IRType,
         selfPassMode: IRParamPassMode
-    ) {
+    ) throws {
         let oid = def.id
         let selfParam = IRParam(
             name: "self",
-            lilaType: .custom(def.name),
+            type: .custom(def.name),
             irType: mutSelfIRType,
             passMode: selfPassMode,
             requiresReference: module.requiresReferencePass(.custom(def.name))
@@ -1137,37 +1159,39 @@ public final class LilaIRLowerer {
         on def: PendingObjectDef,
         selfIRType: IRType,
         mutSelfIRType: IRType
-    ) {
+    ) throws {
         let oid = def.id
         let methodSelfType = method.isMutating ? mutSelfIRType : selfIRType
         let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : (method.isMutating ? .borrowMutable : .borrowReadOnly)
         let selfParam = IRParam(
             name: "self",
-            lilaType: .custom(def.name),
+            type: .custom(def.name),
             irType: methodSelfType,
             passMode: selfPassMode,
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
         let canonicalMethodName = "\(def.name).\(method.name)"
+        let loweredParams = try lowerParams(method.params)
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
             displayName: canonicalMethodName,
-            params: [selfParam] + lowerParams(method.params),
+            params: [selfParam] + loweredParams,
             returnType: method.returnType,
-            returnIRType: module.lowerType(method.returnType),
+            returnIRType: try module.lowerType(method.returnType),
             effects: method.annotations.effectiveEffects(default: def.isSynchronized ? .contained : .unannotatedDefault),
             annotations: method.annotations,
             isSynchronizedMethod: def.isSynchronized,
             isIsolatedObjectMethod: def.isIsolated
         )
-        module.objects[oid].methods[method.name] = IRMethodEntry(
+        module.objects[oid].addMethod(IRMethodEntry(
             name: method.name,
             funcID: fid,
             isMutating: method.isMutating,
-            visibility: method.visibility,
-            params: method.params,
-            returnType: method.returnType
-        )
+            visibility: IRVisibility(method.visibility),
+            params: loweredParams,
+            returnType: IRTypeDescriptor(method.returnType),
+            returnIRType: try module.lowerType(method.returnType)
+        ))
         pendingFuncBodies.append(PendingFuncBody(
             funcID: fid,
             params: method.params,
@@ -1195,7 +1219,7 @@ public final class LilaIRLowerer {
             changed = false
             for i in 0..<module.structs.count {
                 let s = module.structs[i]
-                let needs = s.deinitFunc != nil || s.fields.contains { module.typeNeedsDrop($0.type) }
+                let needs = s.deinitFunc != nil || s.fields.contains { module.typeNeedsDrop($0.irType) }
                 if needs && !s.needsDrop {
                     module.structs[i].needsDrop = true
                     changed = true
@@ -1206,7 +1230,7 @@ public final class LilaIRLowerer {
                 // Synchronized objects are heap-allocated monitor boxes and are never value-dropped
                 // at scope exit (matching `IRLayoutTable.typeNeedsDrop` for `.syncObjectType`).
                 if o.isSynchronized { continue }
-                let needs = o.isIsolated || o.deinitFunc != nil || o.fields.contains { module.typeNeedsDrop($0.type) }
+                let needs = o.isIsolated || o.deinitFunc != nil || o.fields.contains { module.typeNeedsDrop($0.irType) }
                 if needs && !o.needsDrop {
                     module.objects[i].needsDrop = true
                     changed = true
@@ -1214,7 +1238,7 @@ public final class LilaIRLowerer {
             }
             for i in 0..<module.unions.count {
                 let u = module.unions[i]
-                let needs = u.variants.contains { v in v.fields.contains { module.typeNeedsDrop($0.type) } }
+                let needs = u.variants.contains { v in v.fields.contains { module.typeNeedsDrop($0.irType) } }
                 if needs && !u.needsDrop {
                     module.unions[i].needsDrop = true
                     changed = true
@@ -1281,7 +1305,7 @@ public final class LilaIRLowerer {
                 displayName: initName,
                 params: [],
                 returnType: type,
-                returnIRType: module.lowerType(type),
+                returnIRType: try module.lowerType(type),
                 effects: .all
             )
             module.globals[gid].initFunc = fid
@@ -1316,7 +1340,7 @@ public final class LilaIRLowerer {
             lowerer: self,
             funcID: item.funcID,
             params: item.params,
-            returnType: fnMeta.returnType,
+            returnType: fnMeta.returnType.toLilaType(),
             selfContext: item.selfContext,
             captures: [],
             comptimeInvParams: item.comptimeInvParams
@@ -1333,6 +1357,7 @@ public final class LilaIRLowerer {
         effects: LilaEffectSet,
         annotations: LilaAnnotations = .empty,
         captureCount: Int = 0,
+        captures: [IRCaptureSignature] = [],
         isSynchronizedMethod: Bool = false,
         isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool = false
@@ -1343,16 +1368,113 @@ public final class LilaIRLowerer {
             name: name,
             displayName: displayName,
             params: params,
-            returnType: returnType,
+            returnType: IRTypeDescriptor(returnType),
             returnIRType: returnIRType,
-            effects: effects,
-            annotations: annotations,
-            captureCount: captureCount,
+            effects: IREffectSet(effects),
+            annotations: IRAnnotations(annotations),
+            captureCount: max(captureCount, captures.count),
+            captures: captures,
             isSynchronizedMethod: isSynchronizedMethod,
             isIsolatedObjectMethod: isIsolatedObjectMethod,
             isComptimeOnly: isComptimeOnly
         ))
         return id
+    }
+
+    // MARK: - Union drop/deinit synthesis
+
+    private var pendingUnionDeinitBodies: [(funcID: IRFuncID, unionID: IRTypeID)] = []
+
+    private func synthesizeUnionDeinitFunctions() throws {
+        for uid in module.unions.indices where module.unions[uid].needsDrop && module.unions[uid].deinitFunc == nil {
+            let union = module.unions[uid]
+            let fid = allocateFunctionStub(
+                name: "\(union.name).__drop",
+                displayName: "\(union.name).drop",
+                params: [IRParam(
+                    name: "self",
+                    type: .custom(union.name),
+                    irType: .ref(.unionType(uid)),
+                    passMode: .borrowMutable,
+                    requiresReference: module.requiresReferencePass(.custom(union.name))
+                )],
+                returnType: .void,
+                returnIRType: .void,
+                effects: .all
+            )
+            module.unions[uid].deinitFunc = fid
+            pendingUnionDeinitBodies.append((fid, uid))
+        }
+    }
+
+    private func populateSynthesizedUnionDeinitBodies() throws {
+        guard !pendingUnionDeinitBodies.isEmpty else { return }
+        let items = pendingUnionDeinitBodies
+        pendingUnionDeinitBodies.removeAll()
+        for item in items {
+            let uid = item.unionID
+            guard module.unions.indices.contains(uid), module.functions.indices.contains(item.funcID) else { continue }
+            let union = module.unions[uid]
+            let selfReg = 0
+            let valueReg = 1
+            let tagReg = 2
+            var locals: [IRLocal] = [
+                IRLocal(reg: selfReg, name: "self", type: .ref(.unionType(uid))),
+                IRLocal(reg: valueReg, name: "value", type: .unionType(uid)),
+                IRLocal(reg: tagReg, name: "tag", type: .int64),
+                IRLocal(reg: 3, name: "__void", type: .void),
+            ]
+            var blocks: [IRBasicBlock] = []
+            let entryInsts: [IRInst] = [
+                .loadRef(dst: valueReg, ref: selfReg),
+                .getUnionTag(dst: tagReg, target: valueReg),
+            ]
+            var nextReg = 4
+            var cases: [IRSwitchCase] = []
+            var variantBlocks: [IRBasicBlock] = []
+            for (vIdx, variant) in union.variants.enumerated() {
+                let blockID = 1 + vIdx
+                cases.append(IRSwitchCase(variantIndex: vIdx, block: blockID))
+                var insts: [IRInst] = []
+                for (fIdx, field) in variant.fields.enumerated() where module.typeNeedsDrop(field.irType) {
+                    let fieldReg = nextReg
+                    nextReg += 1
+                    locals.append(IRLocal(reg: fieldReg, name: field.name, type: field.irType))
+                    insts.append(.getUnionField(dst: fieldReg, target: valueReg, fieldIndex: fIdx))
+                    insts.append(.dropValue(src: fieldReg, drop: module.dropRecord(for: field.irType)))
+                }
+                insts.append(.loadConst(dst: 3, value: .void))
+                variantBlocks.append(IRBasicBlock(
+                    id: blockID,
+                    label: "union_drop_\(vIdx)",
+                    instructions: insts,
+                    terminator: .returnValue(3)
+                ))
+            }
+            let defaultBlockID = 1 + union.variants.count
+            let defaultInsts: [IRInst] = [.loadConst(dst: 3, value: .void)]
+            blocks.append(IRBasicBlock(
+                id: 0,
+                label: "entry",
+                instructions: entryInsts,
+                terminator: .switchTag(tag: tagReg, cases: cases, defaultBlock: defaultBlockID)
+            ))
+            blocks.append(contentsOf: variantBlocks)
+            blocks.append(IRBasicBlock(
+                id: defaultBlockID,
+                label: "union_drop_default",
+                instructions: defaultInsts,
+                terminator: .returnValue(3)
+            ))
+            var fn = module.functions[item.funcID]
+            fn.paramRegs = [selfReg]
+            fn.locals = locals
+            fn.blocks = blocks
+            fn.refreshMonitorUnwind()
+            module.functions[item.funcID] = fn
+            _ = entryInsts
+        }
+        try module.layouts.finalizeABI()
     }
 }
 

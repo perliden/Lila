@@ -21,9 +21,9 @@ public enum BytecodeOp: Equatable, Sendable {
     case copy(dst: IRReg, src: IRReg)
 
     // Arithmetic, Logic, Comparisons & Conversions
-    case unary(dst: IRReg, op: LilaUnaryOp, src: IRReg)
-    case binary(dst: IRReg, op: LilaBinaryOp, lhs: IRReg, rhs: IRReg)
-    case numericConvert(dst: IRReg, target: LilaType, src: IRReg)
+    case unary(dst: IRReg, op: IRUnaryOp, src: IRReg)
+    case binary(dst: IRReg, op: IRBinaryOp, lhs: IRReg, rhs: IRReg)
+    case numericConvert(dst: IRReg, target: IRType, src: IRReg)
 
     // Globals
     case loadGlobal(dst: IRReg, globalID: IRGlobalID)
@@ -57,11 +57,11 @@ public enum BytecodeOp: Equatable, Sendable {
     case loadRef(dst: IRReg, ref: IRReg)
     case storeRef(ref: IRReg, src: IRReg, dropOld: Bool)
     case swapRef(dst: IRReg, ref: IRReg, src: IRReg)
-    case makeLocalPtrFromRef(dst: IRReg, kind: LilaPointerKind, ref: IRReg)
+    case makeLocalPtrFromRef(dst: IRReg, kind: IRPointerKind, ref: IRReg)
 
     // Pointers
-    case allocPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
-    case convertPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
+    case allocPointer(dst: IRReg, kind: IRPointerKind, src: IRReg)
+    case convertPointer(dst: IRReg, kind: IRPointerKind, src: IRReg)
     case derefPointer(dst: IRReg, ptr: IRReg)
 
     // Ownership & Deterministic Cleanup
@@ -69,8 +69,8 @@ public enum BytecodeOp: Equatable, Sendable {
     case markMoved(flag: IRReg)
     case markLive(flag: IRReg)
     case checkNotMoved(flag: IRReg, name: String)
-    case dropValue(src: IRReg)
-    case dropIfLive(src: IRReg, flag: IRReg)
+    case dropValue(src: IRReg, drop: IRDropRecord)
+    case dropIfLive(src: IRReg, flag: IRReg, drop: IRDropRecord)
     case pushDropGuard(reg: IRReg)
     case popDropGuard(count: Int)
     case pushRegion(obj: IRReg)
@@ -82,12 +82,12 @@ public enum BytecodeOp: Equatable, Sendable {
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
-    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [LilaType], args: [IRReg])
+    case intrinsic(dst: IRReg, op: IRIntrinsic, typeArgs: [IRTypeDescriptor], args: [IRReg])
 
     // Compile-Time Only
     case compileError(msg: IRReg)
-    case reflect(dst: IRReg, method: String, targetType: LilaType?, args: [IRReg])
-    case reflectMethod(dst: IRReg, target: IRReg, method: String, args: [IRReg])
+    case reflect(dst: IRReg, method: String, targetType: IRTypeDescriptor?, args: [IRReg])
+    case reflectMethod(dst: IRReg, target: IRReg, method: String, methodID: IRMethodID?, args: [IRReg])
 
     // Control Flow (absolute instruction PCs in BytecodeFunction.instructions)
     case jump(pc: Int)
@@ -103,16 +103,19 @@ public struct BytecodeFunction: Equatable, Sendable {
     public let displayName: String
     public let paramCount: Int
     public let params: [IRParam]
-    public let paramTypes: [LilaType]
+    public let paramTypes: [IRTypeDescriptor]
     public let captureCount: Int
+    public let captures: [IRCaptureSignature]
     public let registerCount: Int
     public let paramRegisters: [IRReg]
-    public let returnType: LilaType
-    public let effects: LilaEffectSet
-    public let annotations: LilaAnnotations
+    public let returnType: IRTypeDescriptor
+    public let returnIRType: IRType
+    public let effects: IREffectSet
+    public let annotations: IRAnnotations
     public let isSynchronizedMethod: Bool
     public let isIsolatedObjectMethod: Bool
     public let isComptimeOnly: Bool
+    public let monitorUnwind: IRMonitorUnwindContract
     public let instructions: [BytecodeOp]
 
     public var isPure: Bool { effects.isPure }
@@ -123,16 +126,19 @@ public struct BytecodeFunction: Equatable, Sendable {
         displayName: String,
         paramCount: Int,
         params: [IRParam],
-        paramTypes: [LilaType],
+        paramTypes: [IRTypeDescriptor],
         captureCount: Int,
+        captures: [IRCaptureSignature] = [],
         registerCount: Int,
         paramRegisters: [IRReg],
-        returnType: LilaType,
-        effects: LilaEffectSet,
-        annotations: LilaAnnotations,
+        returnType: IRTypeDescriptor,
+        returnIRType: IRType,
+        effects: IREffectSet,
+        annotations: IRAnnotations,
         isSynchronizedMethod: Bool,
         isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool,
+        monitorUnwind: IRMonitorUnwindContract = .none,
         instructions: [BytecodeOp]
     ) {
         self.id = id
@@ -142,14 +148,17 @@ public struct BytecodeFunction: Equatable, Sendable {
         self.params = params
         self.paramTypes = paramTypes
         self.captureCount = captureCount
+        self.captures = captures
         self.registerCount = registerCount
         self.paramRegisters = paramRegisters
         self.returnType = returnType
+        self.returnIRType = returnIRType
         self.effects = effects
         self.annotations = annotations
         self.isSynchronizedMethod = isSynchronizedMethod
         self.isIsolatedObjectMethod = isIsolatedObjectMethod
         self.isComptimeOnly = isComptimeOnly
+        self.monitorUnwind = monitorUnwind
         self.instructions = instructions
     }
 }
@@ -247,6 +256,10 @@ public struct BytecodeModule: Equatable, Sendable {
         layouts.typeNeedsDrop(lilaType)
     }
 
+    public func typeNeedsDrop(_ irType: IRType) -> Bool {
+        layouts.typeNeedsDrop(irType)
+    }
+
     mutating func internConstant(_ constant: IRConst) -> Int {
         let key = BytecodeConstantKey(constant)
         if let idx = constantIndexMap[key] {
@@ -271,7 +284,7 @@ public enum LilaBytecodeCompiler {
     public static func sync(from irModule: IRModule, into bc: inout BytecodeModule) {
         #if DEBUG
         do {
-            try IRVerifier.verify(irModule, startingAtFunction: bc.functions.count)
+            try IRVerifier.verify(irModule, startingAtFunction: bc.functions.count, checkValueRecursiveLayouts: false)
         } catch {
             preconditionFailure("IR verification failed: \(error)")
         }
@@ -346,16 +359,19 @@ public enum LilaBytecodeCompiler {
             displayName: irFunc.displayName,
             paramCount: irFunc.params.count,
             params: irFunc.params,
-            paramTypes: irFunc.params.map(\.lilaType),
+            paramTypes: irFunc.params.map(\.type),
             captureCount: irFunc.captureCount,
+            captures: irFunc.captures,
             registerCount: irFunc.locals.count,
             paramRegisters: paramRegisters,
             returnType: irFunc.returnType,
+            returnIRType: irFunc.returnIRType,
             effects: irFunc.effects,
             annotations: irFunc.annotations,
             isSynchronizedMethod: irFunc.isSynchronizedMethod,
             isIsolatedObjectMethod: irFunc.isIsolatedObjectMethod,
             isComptimeOnly: irFunc.isComptimeOnly,
+            monitorUnwind: irFunc.monitorUnwind,
             instructions: ops
         )
     }
@@ -478,10 +494,10 @@ public enum LilaBytecodeCompiler {
             return .markLive(flag: flag)
         case .checkNotMoved(let flag, let name):
             return .checkNotMoved(flag: flag, name: name)
-        case .dropValue(let src):
-            return .dropValue(src: src)
-        case .dropIfLive(let src, let flag):
-            return .dropIfLive(src: src, flag: flag)
+        case .dropValue(let src, let drop):
+            return .dropValue(src: src, drop: drop)
+        case .dropIfLive(let src, let flag, let drop):
+            return .dropIfLive(src: src, flag: flag, drop: drop)
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
         case .popDropGuard(let count):
@@ -506,8 +522,8 @@ public enum LilaBytecodeCompiler {
             return .compileError(msg: msg)
         case .reflect(let dst, let method, let targetType, let args):
             return .reflect(dst: dst, method: method, targetType: targetType, args: args)
-        case .reflectMethod(let dst, let target, let method, let args):
-            return .reflectMethod(dst: dst, target: target, method: method, args: args)
+        case .reflectMethod(let dst, let target, let method, let methodID, let args):
+            return .reflectMethod(dst: dst, target: target, method: method, methodID: methodID, args: args)
         }
     }
 }
@@ -559,7 +575,7 @@ extension BytecodeOp {
         case .binary(let dst, let op, let lhs, let rhs):
             return "BINARY '\(op.symbol)' r\(dst), r\(lhs), r\(rhs)"
         case .numericConvert(let dst, let target, let src):
-            return "CONVERT r\(dst), \(target.descriptionName), r\(src)"
+            return "CONVERT r\(dst), \(target.displayName), r\(src)"
         case .loadGlobal(let dst, let gid):
             return "LOAD_GLOBAL r\(dst), g#\(gid)"
         case .storeGlobal(let gid, let src):
@@ -626,10 +642,10 @@ extension BytecodeOp {
             return "MARK_LIVE r\(flag)"
         case .checkNotMoved(let flag, let name):
             return "CHECK_NOT_MOVED r\(flag), '\(name)'"
-        case .dropValue(let src):
-            return "DROP r\(src)"
-        case .dropIfLive(let src, let flag):
-            return "DROP_IF_LIVE r\(src), flag=r\(flag)"
+        case .dropValue(let src, let drop):
+            return "DROP r\(src) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
+        case .dropIfLive(let src, let flag, let drop):
+            return "DROP_IF_LIVE r\(src), flag=r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
         case .pushDropGuard(let reg):
             return "PUSH_DROP_GUARD r\(reg)"
         case .popDropGuard(let count):
@@ -656,8 +672,9 @@ extension BytecodeOp {
         case .reflect(let dst, let method, let targetType, let args):
             let tt = targetType.map { "<\($0.descriptionName)>" } ?? ""
             return "REFLECT r\(dst), \(method)\(tt)(\(regs(args)))"
-        case .reflectMethod(let dst, let target, let method, let args):
-            return "REFLECT_METHOD r\(dst), r\(target).\(method)(\(regs(args)))"
+        case .reflectMethod(let dst, let target, let method, let methodID, let args):
+            let idPart = methodID.map { "#\($0)" } ?? ""
+            return "REFLECT_METHOD r\(dst), r\(target).\(method)\(idPart)(\(regs(args)))"
         case .jump(let pc):
             return "JMP -> \(String(format: "%04d", pc))"
         case .jumpIfFalse(let cond, let pc):

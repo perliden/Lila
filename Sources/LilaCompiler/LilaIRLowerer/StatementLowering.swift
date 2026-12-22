@@ -160,7 +160,7 @@ extension FunctionLowerer {
         try guardTempBufferNotEscaping(valReg, context: "binding '\(name)'")
         flushCurrentTempFrame(excludingReg: valReg)
         let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
-        let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
+        let irType = (valIRType != .any) ? valIRType : try lowerer.module.lowerType(resolvedType)
         bindLocalSlot(
             name: name,
             lilaType: resolvedType,
@@ -215,7 +215,7 @@ extension FunctionLowerer {
             discarded: &discarded
         )
         for item in discarded.reversed() where lowerer.module.typeNeedsDrop(item.type) {
-            emit(.dropValue(src: item.reg))
+            emitDrop(item.reg)
         }
     }
 
@@ -242,7 +242,7 @@ extension FunctionLowerer {
             discarded: &discarded
         )
         for item in discarded.reversed() where lowerer.module.typeNeedsDrop(item.type) {
-            emit(.dropValue(src: item.reg))
+            emitDrop(item.reg)
         }
         terminate(.returnValue(emitConst(.void, type: .void)))
         finish()
@@ -267,7 +267,7 @@ extension FunctionLowerer {
                 )
             }
             guard let expectedType = bindingTypes[name],
-                  lowerer.module.lowerType(expectedType) == valueIRType else {
+                  try lowerer.module.lowerType(expectedType) == valueIRType else {
                 throw LilaIRLowererError.unsupportedConstruct(
                     "file-scope destructuring binding '\(name)' type mismatch at IR lowering"
                 )
@@ -301,9 +301,9 @@ extension FunctionLowerer {
         }
     }
 
-    private func emitDerefType(of pointerIRType: IRType) -> IRType {
+    private func emitDerefType(of pointerIRType: IRType) throws -> IRType {
         if case .pointer(_, let pointee) = pointerIRType { return pointee }
-        return .any
+        throw LilaIRLowererError.unsupportedConstruct("expected pointer type for dereference, found \(pointerIRType.displayName)")
     }
 
     private func tupleFieldLayout(
@@ -322,7 +322,7 @@ extension FunctionLowerer {
             throw LilaIRLowererError.unsupportedConstruct("missing tuple field .\(index) on '\(layout.name)'")
         }
         let field = layout.fields[fieldIndex]
-        return (fieldIndex, field.irType, field.type)
+        return (fieldIndex, field.irType, field.type.toLilaType())
     }
 
     private func bindValueDestructure(
@@ -372,7 +372,7 @@ extension FunctionLowerer {
             guard let bindingType = bindingTypes[name] else {
                 throw LilaIRLowererError.unsupportedConstruct("missing binding type for '\(name)' in let destructuring")
             }
-            let bindingIRType = lowerer.module.lowerType(bindingType)
+            let bindingIRType = try lowerer.module.lowerType(bindingType)
             if case .pointer(let pk, _) = bindingType, pk.isLocal, bindingIRType != irType {
                 let ptrReg = allocReg(type: bindingIRType)
                 let (madeReg, madeType) = emitMakeLocalPtrFromValue(reg: reg, irType: irType, kind: pk)
@@ -454,9 +454,9 @@ extension FunctionLowerer {
                     throw LilaIRLowererError.unsupportedConstruct("missing binding type for '\(name)' in borrowed let destructuring")
                 }
                 if case .pointer(let pk, _) = bindingType, pk.isLocal {
-                    let ptrIRType = lowerer.module.lowerType(bindingType)
+                    let ptrIRType = try lowerer.module.lowerType(bindingType)
                     let ptrReg = allocReg(type: ptrIRType)
-                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: pk, ref: fieldRef))
+                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: IRPointerKind(pk), ref: fieldRef))
                     bindLocalSlot(
                         name: name,
                         lilaType: bindingType,
@@ -527,9 +527,9 @@ extension FunctionLowerer {
                     )
                 }
                 if case .pointer(let pk, _) = bindingType, pk.isLocal {
-                    let ptrIRType = lowerer.module.lowerType(bindingType)
+                    let ptrIRType = try lowerer.module.lowerType(bindingType)
                     let ptrReg = allocReg(type: ptrIRType)
-                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: pk, ref: fieldRef))
+                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: IRPointerKind(pk), ref: fieldRef))
                     bindLocalSlot(
                         name: name,
                         lilaType: bindingType,
@@ -591,11 +591,11 @@ extension FunctionLowerer {
                 let oldReg = allocReg(type: v.irType)
                 emit(.copy(dst: oldReg, src: v.reg))
                 if let flag = v.moveFlagReg {
-                    emit(.dropIfLive(src: oldReg, flag: flag))
+                    emitDropIfLive(src: oldReg, flag: flag)
                     emit(.copy(dst: v.reg, src: valReg))
                     emit(.markLive(flag: flag))
                 } else {
-                    emit(.dropValue(src: oldReg))
+                    emitDrop(oldReg)
                     emit(.copy(dst: v.reg, src: valReg))
                 }
             } else {
@@ -606,10 +606,10 @@ extension FunctionLowerer {
         case nil:
             if let gid = lowerer.module.globalIDByName[name] {
                 let g = lowerer.module.globals[gid]
-                if lowerer.module.typeNeedsDrop(g.type) {
+                if g.needsDrop || lowerer.module.typeNeedsDrop(g.irType) {
                     let oldReg = allocReg(type: g.irType)
                     emit(.loadGlobal(dst: oldReg, globalID: gid))
-                    emit(.dropValue(src: oldReg))
+                    emitDrop(oldReg)
                 }
                 emit(.storeGlobal(globalID: gid, src: valReg))
             } else {
@@ -748,7 +748,7 @@ extension FunctionLowerer {
         }
         if let hiddenSlotIndex {
             if !allArmsTerminated, let owned = subject.ownedPointerSubject {
-                emit(.dropValue(src: owned.reg))
+                emitDrop(owned.reg)
             }
             guard removeHiddenDropSlot(at: hiddenSlotIndex) else {
                 throw LilaIRLowererError.unsupportedConstruct("internal match subject cleanup slot mismatch")
@@ -823,15 +823,24 @@ extension FunctionLowerer {
         let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
 
         let hoistedName = "\(lowerer.module.functions[funcID].name).__nested_\(name)_\(myNestedIdx)"
+        let captureSignatures = try capList.enumerated().map { idx, cap in
+            IRCaptureSignature(
+                index: idx,
+                name: cap.key.name,
+                type: try lowerer.module.lowerType(cap.lilaType),
+                isOwnedMove: false
+            )
+        }
         let hoistedID = lowerer.allocateFunctionStub(
             name: hoistedName,
             displayName: name,
-            params: lowerer.lowerParams(params),
+            params: try lowerer.lowerParams(params),
             returnType: returnType,
-            returnIRType: lowerer.module.lowerType(returnType),
+            returnIRType: try lowerer.module.lowerType(returnType),
             effects: annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: annotations,
             captureCount: capList.count,
+            captures: captureSignatures,
             isComptimeOnly: isComptime
         )
 
@@ -848,7 +857,8 @@ extension FunctionLowerer {
             capCellRegs.append(cReg)
         }
 
-        let closureReg = allocReg(name: name, type: .function)
+        let closureType = functionIRType(for: hoistedID)
+        let closureReg = allocReg(name: name, type: closureType)
         emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
         let fnDepth = scopeStack.count
         let currentFrame = scopeStack[scopeStack.count - 1]
@@ -859,12 +869,12 @@ extension FunctionLowerer {
             name: name
         )
         if capturedKeys.contains(fnKey) {
-            let cellReg = allocReg(name: "\(name)_cell", type: .captureCell(.function))
+            let cellReg = allocReg(name: "\(name)_cell", type: .captureCell(closureType))
             emit(.allocCell(dst: cellReg, initial: closureReg))
             scopeStack[scopeStack.count - 1].vars.append(VarSlot(
                 name: name,
                 lilaType: .function(params: params.map(\.type), returnType: returnType),
-                irType: .function,
+                irType: closureType,
                 reg: cellReg,
                 moveFlagReg: nil,
                 isCaptured: true,
@@ -1025,7 +1035,7 @@ extension FunctionLowerer {
                     pattern: subpattern,
                     valueReg: fieldReg,
                     valueIRType: field.irType,
-                    valueLilaType: field.type,
+                    valueLilaType: field.type.toLilaType(),
                     onMatch: nextBlock,
                     onFail: onFail
                 )
@@ -1099,7 +1109,7 @@ extension FunctionLowerer {
                 pattern: subPat,
                 valueReg: fReg,
                 valueIRType: fLayout.irType,
-                valueLilaType: fLayout.type,
+                valueLilaType: fLayout.type.toLilaType(),
                 onMatch: nextSubBlock,
                 onFail: onFail
             )
@@ -1167,7 +1177,7 @@ extension FunctionLowerer {
                     pattern: subpattern,
                     valueReg: fieldReg,
                     valueIRType: field.irType,
-                    valueLilaType: field.type,
+                    valueLilaType: field.type.toLilaType(),
                     storageRef: childRef,
                     borrowedBindings: borrowedBindings,
                     bindings: &bindings
@@ -1210,7 +1220,7 @@ extension FunctionLowerer {
                     pattern: subpattern,
                     valueReg: fieldReg,
                     valueIRType: field.irType,
-                    valueLilaType: field.type,
+                    valueLilaType: field.type.toLilaType(),
                     storageRef: childRef,
                     borrowedBindings: borrowedBindings,
                     bindings: &bindings
@@ -1273,7 +1283,7 @@ extension FunctionLowerer {
                 kind: borrowKind
             )
             boundReg = converted
-            boundIRType = lowerer.module.lowerType(borrowedType)
+            boundIRType = try lowerer.module.lowerType(borrowedType)
         } else {
             let (ptrReg, ptrIR) = emitMakeLocalPtrFromRef(
                 refReg: storageRef,
@@ -1419,7 +1429,7 @@ extension FunctionLowerer {
 
         let cmpOp: LilaBinaryOp = isInclusive ? .lessThanOrEqual : .lessThan
         let condInitReg = allocReg(type: .bool)
-        emit(.binary(dst: condInitReg, op: cmpOp, lhs: curReg, rhs: boundReg))
+        emit(.binary(dst: condInitReg, op: IRBinaryOp(cmpOp), lhs: curReg, rhs: boundReg))
         terminate(.branch(cond: condInitReg, thenBlock: checkBlock, elseBlock: exitBlock))
 
         switchToBlock(checkBlock)
@@ -1448,7 +1458,7 @@ extension FunctionLowerer {
         if isInclusive {
             // Check `cur == bound` before incrementing so inclusive loops up to `T.max` do not overflow.
             let eqReg = allocReg(type: .bool)
-            emit(.binary(dst: eqReg, op: .equal, lhs: curReg, rhs: boundReg))
+            emit(.binary(dst: eqReg, op: IRBinaryOp.equal, lhs: curReg, rhs: boundReg))
             let incBlock = newBlock(label: "for_inc")
             terminate(.branch(cond: eqReg, thenBlock: exitBlock, elseBlock: incBlock))
             switchToBlock(incBlock)
@@ -1457,7 +1467,7 @@ extension FunctionLowerer {
         } else {
             try emitForRangeStepIncrement(curReg: curReg, startIRType: startIRType)
             let condStepReg = allocReg(type: .bool)
-            emit(.binary(dst: condStepReg, op: .lessThan, lhs: curReg, rhs: boundReg))
+            emit(.binary(dst: condStepReg, op: IRBinaryOp.lessThan, lhs: curReg, rhs: boundReg))
             terminate(.branch(cond: condStepReg, thenBlock: checkBlock, elseBlock: exitBlock))
         }
 
@@ -1467,7 +1477,7 @@ extension FunctionLowerer {
     private func emitForRangeStepIncrement(curReg: IRReg, startIRType: IRType) throws {
         let oneReg = emitConst(try typedOneConstant(for: startIRType), type: startIRType)
         let nextVal = allocReg(type: startIRType)
-        emit(.binary(dst: nextVal, op: .add, lhs: curReg, rhs: oneReg))
+        emit(.binary(dst: nextVal, op: IRBinaryOp.add, lhs: curReg, rhs: oneReg))
         emit(.copy(dst: curReg, src: nextVal))
     }
 
@@ -1531,13 +1541,13 @@ extension FunctionLowerer {
         switch pattern {
         case .wildcard:
             if needsDropForIRType(valueIRType) {
-                emit(.dropValue(src: valueReg))
+                emitDrop(valueReg)
             }
         case .binding, .mutableBinding, .identifier:
             break
         case .intLiteral, .boolLiteral, .stringLiteral:
             if needsDropForIRType(valueIRType) {
-                emit(.dropValue(src: valueReg))
+                emitDrop(valueReg)
             }
         case .variant(let expectedTypeName, let variantName, let subpatterns):
             let uid = try resolvePatternUnionID(expectedTypeName: expectedTypeName, valueIRType: valueIRType)
@@ -1599,7 +1609,7 @@ extension FunctionLowerer {
     ) {
         let constReg = emitConst(const, type: type)
         let eqReg = allocReg(type: .bool)
-        emit(.binary(dst: eqReg, op: .equal, lhs: valueReg, rhs: constReg))
+        emit(.binary(dst: eqReg, op: IRBinaryOp.equal, lhs: valueReg, rhs: constReg))
         terminate(.branch(cond: eqReg, thenBlock: onMatch, elseBlock: onFail))
     }
 

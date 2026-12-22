@@ -699,7 +699,7 @@ final class DiagnosticSourceIndex: Sendable {
         }
         if case .numericConvert(_, let target, _) = op {
             return [
-                DiagnosticAnchor(.word(Self.lastPathComponent(target.descriptionName))),
+                DiagnosticAnchor(.word(Self.lastPathComponent(target.lilaDiagnosticName))),
                 DiagnosticAnchor(.symbol("(")),
             ]
         }

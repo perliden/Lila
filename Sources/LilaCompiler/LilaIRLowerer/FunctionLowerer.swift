@@ -215,9 +215,12 @@ final class FunctionLowerer {
     }
 
     func finish() {
-        lowerer.module.functions[funcID].paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
-        lowerer.module.functions[funcID].locals = locals
-        lowerer.module.functions[funcID].blocks = blocks
+        var fn = lowerer.module.functions[funcID]
+        fn.paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
+        fn.locals = locals
+        fn.blocks = blocks
+        fn.refreshMonitorUnwind()
+        lowerer.module.functions[funcID] = fn
         lowerer.module.functionSourceSpans[funcID] = IRFunctionSourceSpans(
             instructionSpans: blockInstructionSpans,
             terminatorSpans: blockTerminatorSpans
@@ -231,8 +234,8 @@ final class FunctionLowerer {
 
         var paramScope = ScopeFrame(id: allocateScopeID())
         setupSelfRegister()
-        setupCapturePrologue(into: &paramScope)
-        setupParamPrologue(into: &paramScope)
+        try setupCapturePrologue(into: &paramScope)
+        try setupParamPrologue(into: &paramScope)
         setupComptimeInvParams(into: &paramScope)
         scopeStack.append(paramScope)
     }
@@ -244,7 +247,9 @@ final class FunctionLowerer {
             let objLayout = lowerer.module.objects[selfObjID]
             let sType: IRType
             if objLayout.isSynchronized {
-                sType = .syncObjectType(selfObjID)
+                sType = selfContext.mode == .deinitializing
+                    ? .ref(.syncObjectType(selfObjID))
+                    : .syncObjectType(selfObjID)
             } else if selfContext.mode != .readOnly {
                 sType = .ref(.objectType(selfObjID))
             } else {
@@ -254,15 +259,18 @@ final class FunctionLowerer {
         case .struct(let selfStructID):
             selfReg = allocReg(name: "self", type: .ref(.structType(selfStructID)))
         case .union(let selfUnionID):
-            selfReg = allocReg(name: "self", type: .unionType(selfUnionID))
+            let selfType: IRType = selfContext.mode == .mutating
+                ? .ref(.unionType(selfUnionID))
+                : .unionType(selfUnionID)
+            selfReg = allocReg(name: "self", type: selfType)
         }
     }
 
-    private func setupCapturePrologue(into paramScope: inout ScopeFrame) {
+    private func setupCapturePrologue(into paramScope: inout ScopeFrame) throws {
         var loadedCapRegs: [IRReg] = []
         loadedCapRegs.reserveCapacity(captures.count)
         for (idx, cap) in captures.enumerated() {
-            let capIR = lowerer.module.lowerType(cap.lilaType)
+            let capIR = try lowerer.module.lowerType(cap.lilaType)
             let cReg = allocReg(name: "cap_\(cap.key.name)", type: .captureCell(capIR))
             emit(.loadCapture(dst: cReg, index: idx))
             loadedCapRegs.append(cReg)
@@ -278,7 +286,8 @@ final class FunctionLowerer {
             ))
         }
         if let selfClosureName {
-            let selfFnReg = allocReg(name: selfClosureName, type: .function)
+            let signature = lowerer.module.functions[funcID].signature
+            let selfFnReg = allocReg(name: selfClosureName, type: .function(signature))
             emit(.makeClosure(dst: selfFnReg, funcID: funcID, captures: loadedCapRegs))
             paramScope.nestedFuncs[selfClosureName] = NestedFuncBinding(
                 reg: selfFnReg,
@@ -288,9 +297,9 @@ final class FunctionLowerer {
         }
     }
 
-    private func setupParamPrologue(into paramScope: inout ScopeFrame) {
+    private func setupParamPrologue(into paramScope: inout ScopeFrame) throws {
         for p in params {
-            let irT = lowerer.module.lowerType(p.type)
+            let irT = try lowerer.module.lowerType(p.type)
             let pReg = allocReg(name: p.name, type: irT)
             paramRegs.append(pReg)
 
@@ -335,7 +344,7 @@ final class FunctionLowerer {
         // deterministic regardless of Dictionary hashing order.
         for (pName, desc) in comptimeInvParams.sorted(by: { $0.key < $1.key }) {
             let infoReg = allocReg(name: pName, type: .invocationInfo)
-            emit(.loadConst(dst: infoReg, value: .invocationInfo(desc)))
+            emit(.loadConst(dst: infoReg, value: .invocationInfo(IRInvocationDescriptor(desc))))
             let existingIdx = paramScope.vars.firstIndex(where: { $0.name == pName })
             let existingType = existingIdx.map { paramScope.vars[$0].lilaType } ?? .void
             let slot = VarSlot(
@@ -379,9 +388,9 @@ final class FunctionLowerer {
             if v.isCaptured || !v.needsDrop { continue }
             if let excl = excludingReg, v.reg == excl { continue }
             if let flag = v.moveFlagReg {
-                emit(.dropIfLive(src: v.reg, flag: flag))
+                emitDropIfLive(src: v.reg, flag: flag)
             } else {
-                emit(.dropValue(src: v.reg))
+                emitDrop(v.reg)
             }
         }
     }
@@ -405,7 +414,7 @@ final class FunctionLowerer {
         guard let temps = stmtTempStack.popLast() else { return }
         for reg in temps.reversed() {
             if let excl = excludingReg, reg == excl { continue }
-            emit(.dropValue(src: reg))
+            emitDrop(reg)
         }
     }
 
@@ -438,12 +447,12 @@ final class FunctionLowerer {
         }
         for reg in activePartialTemps.reversed() {
             if let excl = excludingReg, reg == excl { continue }
-            emit(.dropValue(src: reg))
+            emitDrop(reg)
         }
         for frame in stmtTempStack.reversed() {
             for reg in frame.reversed() {
                 if let excl = excludingReg, reg == excl { continue }
-                emit(.dropValue(src: reg))
+                emitDrop(reg)
             }
         }
         emitCleanupAllScopes(excludingReg: excludingReg)
@@ -458,6 +467,21 @@ final class FunctionLowerer {
 
     func emitVoidReturn() {
         terminate(.returnValue(emitConst(.void, type: .void)))
+    }
+
+    func localType(_ reg: IRReg) -> IRType {
+        guard reg >= 0 && reg < locals.count else { return .void }
+        return locals[reg].type
+    }
+
+    func emitDrop(_ reg: IRReg) {
+        let ty = localType(reg)
+        emit(.dropValue(src: reg, drop: lowerer.module.dropRecord(for: ty)))
+    }
+
+    func emitDropIfLive(src: IRReg, flag: IRReg) {
+        let ty = localType(src)
+        emit(.dropIfLive(src: src, flag: flag, drop: lowerer.module.dropRecord(for: ty)))
     }
 
     @discardableResult

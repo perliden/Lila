@@ -244,23 +244,25 @@ final class LilaIRBoundaryAuditTests: XCTestCase {
         XCTAssertTrue(layouts.requiresReferencePass(.pointer(.local(isMutable: true), .custom("Node"))))
         XCTAssertFalse(layouts.requiresReferencePass(.pointer(.local(isMutable: true), .custom("Pair"))))
 
-        layouts.objects[0].methods["b"] = IRMethodEntry(
+        layouts.objects[0].addMethod(IRMethodEntry(
             name: "b",
             funcID: 5,
             isMutating: false,
             visibility: .public,
             params: [],
             returnType: .void
-        )
-        layouts.objects[0].methods["a"] = IRMethodEntry(
+        ))
+        layouts.objects[0].addMethod(IRMethodEntry(
             name: "a",
             funcID: 3,
             isMutating: false,
             visibility: .public,
             params: [],
             returnType: .void
-        )
+        ))
         XCTAssertEqual(layouts.objects[0].orderedMethods.map(\.name), ["a", "b"])
+        XCTAssertEqual(layouts.objects[0].methodIndex(named: "a"), 0)
+        XCTAssertEqual(layouts.objects[0].methodEntry(named: "b")?.methodID, 1)
     }
 
     func testLoweredIRFlagsCyclicMutableBorrowsForByReferencePassing() throws {
@@ -311,7 +313,7 @@ final class LilaIRBoundaryAuditTests: XCTestCase {
         XCTAssertEqual(ir.functions[bumpPairID].params.first?.requiresReference, false)
 
         guard let graphOID = ir.objectIDByName["Graph"],
-              let bumpEntry = ir.objects[graphOID].methods["bump"] else {
+              let bumpEntry = ir.objects[graphOID].methodEntry(named: "bump") else {
             return XCTFail("Expected Graph.bump method")
         }
         XCTAssertEqual(ir.functions[bumpEntry.funcID].params.first?.requiresReference, true)

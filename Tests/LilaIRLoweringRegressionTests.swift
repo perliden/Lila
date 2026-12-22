@@ -795,7 +795,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let arrayID = try XCTUnwrap(lowerer.module.objectIDByName[arrayName])
         let layout = lowerer.module.objects[arrayID]
         XCTAssertEqual(layout.fields.map(\.name), ["custom"])
-        XCTAssertNotNil(layout.methods["ping"])
+        XCTAssertNotNil(layout.methodEntry(named: "ping"))
         let holderID = try XCTUnwrap(lowerer.module.structIDByName["Holder"])
         XCTAssertEqual(lowerer.module.structs[holderID].fields.first?.irType, .objectType(arrayID))
     }
@@ -1421,7 +1421,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         module.globals.append(IRGlobal(
             id: 0,
             name: "g",
-            type: ptrPtrLilaType,
+            type: IRTypeDescriptor(ptrPtrLilaType),
             irType: ptrPtrIRType,
             isMutable: true
         ))

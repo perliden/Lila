@@ -63,10 +63,10 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         for ty in probeTypes {
             XCTAssertEqual(bc.typeNeedsDrop(ty), ir.typeNeedsDrop(ty), "typeNeedsDrop parity mismatch for \(ty)")
         }
-        XCTAssertTrue(bc.typeNeedsDrop(.buffer(.custom("OwnedStruct"))))
-        XCTAssertFalse(bc.typeNeedsDrop(.buffer(.int64)))
-        XCTAssertTrue(bc.typeNeedsDrop(.custom("OwnedUnion")))
-        XCTAssertFalse(bc.typeNeedsDrop(.custom("PlainObj")))
+        XCTAssertTrue(bc.typeNeedsDrop(LilaType.buffer(.custom("OwnedStruct"))))
+        XCTAssertFalse(bc.typeNeedsDrop(LilaType.buffer(.int64)))
+        XCTAssertTrue(bc.typeNeedsDrop(LilaType.custom("OwnedUnion")))
+        XCTAssertFalse(bc.typeNeedsDrop(LilaType.custom("PlainObj")))
     }
 
     // MARK: - Bytecode Constant Interning
@@ -115,17 +115,25 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         locals: [IRLocal],
         paramRegs: [IRReg] = [],
         captureCount: Int = 0,
+        captures: [IRCaptureSignature] = [],
+        objects: [IRObjectLayout] = [],
         instructions: [IRInst],
         terminator: IRTerminator = .returnValue(nil)
     ) -> IRModule {
         var mod = IRModule()
+        mod.objects = objects
+        let params = paramRegs.map { reg -> IRParam in
+            let ty = locals[reg].type
+            return IRParam(name: locals[reg].name, type: IRTypeDescriptor(.int64), irType: ty)
+        }
         mod.functions.append(IRFunction(
             id: 0,
             name: "testFn",
-            params: [],
+            params: params,
             returnType: .void,
             returnIRType: .void,
-            captureCount: captureCount,
+            captureCount: max(captureCount, captures.count),
+            captures: captures,
             paramRegs: paramRegs,
             locals: locals,
             blocks: [
@@ -133,6 +141,10 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
             ]
         ))
         return mod
+    }
+
+    private func makeSyncObject(id: IRTypeID, name: String) -> IRObjectLayout {
+        IRObjectLayout(id: id, name: name, isSynchronized: true, fields: [])
     }
 
     func testIRVerifierAcceptsValidLoweredProgramWithTryAndSyncAndIsolated() throws {
@@ -206,7 +218,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         mergeMod.functions.append(IRFunction(
             id: 0,
             name: "mergeFn",
-            params: [],
+            params: [IRParam(name: "cond", type: .bool, irType: .bool)],
             returnType: .int64,
             returnIRType: .int64,
             paramRegs: [0],
@@ -273,8 +285,9 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         }
 
         let badCapture = makeSingleBlockModule(
-            locals: [IRLocal(reg: 0, name: "r", type: .int64)],
+            locals: [IRLocal(reg: 0, name: "r", type: .captureCell(.int64))],
             captureCount: 1,
+            captures: [IRCaptureSignature(index: 0, name: "c", type: .int64)],
             instructions: [.loadCapture(dst: 0, index: 1)],
             terminator: .returnValue(0)
         )
@@ -312,9 +325,10 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         let monitorMismatch = makeSingleBlockModule(
             locals: [
                 IRLocal(reg: 0, name: "m0", type: .syncObjectType(0)),
-                IRLocal(reg: 1, name: "m1", type: .syncObjectType(0)),
+                IRLocal(reg: 1, name: "m1", type: .syncObjectType(1)),
             ],
             paramRegs: [0, 1],
+            objects: [makeSyncObject(id: 0, name: "Sync0"), makeSyncObject(id: 1, name: "Sync1")],
             instructions: [
                 .lockMonitor(syncObj: 0),
                 .unlockMonitor(syncObj: 1),
@@ -330,6 +344,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         let monitorLeak = makeSingleBlockModule(
             locals: [IRLocal(reg: 0, name: "m0", type: .syncObjectType(0))],
             paramRegs: [0],
+            objects: [makeSyncObject(id: 0, name: "Sync0")],
             instructions: [.lockMonitor(syncObj: 0)],
             terminator: .returnValue(nil)
         )
@@ -380,7 +395,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         regionMergeMod.functions.append(IRFunction(
             id: 0,
             name: "mergeRegionFn",
-            params: [],
+            params: [IRParam(name: "cond", type: .bool, irType: .bool)],
             returnType: .void,
             returnIRType: .void,
             paramRegs: [0],

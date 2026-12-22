@@ -463,8 +463,8 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
 
         // Verify object method `self` aligns onto the same borrow pass modes
         if let boxOID = ir.objectIDByName["Box"],
-           let readID = ir.objects[boxOID].methods["read"]?.funcID,
-           let bumpID = ir.objects[boxOID].methods["bump"]?.funcID {
+           let readID = ir.objects[boxOID].methodEntry(named: "read")?.funcID,
+           let bumpID = ir.objects[boxOID].methodEntry(named: "bump")?.funcID {
             XCTAssertEqual(ir.functions[readID].params.first?.passMode, .borrowReadOnly)
             XCTAssertEqual(ir.functions[bumpID].params.first?.passMode, .borrowMutable)
         } else {
@@ -474,7 +474,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         // Verify `inspect` emits a drop ONLY for `take sp` (ownedTransfer) and NOT for borrowed parameters.
         let dropRegs: [IRReg] = fn.blocks.flatMap(\.instructions).compactMap { inst in
             switch inst {
-            case .dropValue(let reg), .dropIfLive(let reg, _): return reg
+            case .dropValue(let reg, _), .dropIfLive(let reg, _, _): return reg
             default: return nil
             }
         }

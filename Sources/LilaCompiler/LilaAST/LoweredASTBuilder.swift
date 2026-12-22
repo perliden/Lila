@@ -125,38 +125,38 @@ public enum LoweredASTBuilder {
 
             if let mod = existingModule {
                 for s in mod.structs {
-                    structFields[s.name] = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.name, $0.type) })
+                    structFields[s.name] = Dictionary(uniqueKeysWithValues: s.fields.map { ($0.name, $0.type.toLilaType()) })
                 }
                 for o in mod.objects {
-                    objectFields[o.name] = Dictionary(uniqueKeysWithValues: o.fields.map { ($0.name, $0.type) })
+                    objectFields[o.name] = Dictionary(uniqueKeysWithValues: o.fields.map { ($0.name, $0.type.toLilaType()) })
                     objectIsSynchronized[o.name] = o.isSynchronized
                     var mMap: [String: LilaType] = [:]
-                    for (mName, mEntry) in o.methods {
-                        mMap[mName] = mEntry.returnType
+                    for mEntry in o.methods {
+                        mMap[mEntry.name] = mEntry.returnType.toLilaType()
                     }
                     objectMethods[o.name] = mMap
                 }
                 for u in mod.unions {
                     var vMap: [String: [LilaStructField]] = [:]
                     for v in u.variants {
-                        vMap[v.name] = v.fields.map { LilaStructField(name: $0.name, type: $0.type) }
+                        vMap[v.name] = v.fields.map { LilaStructField(name: $0.name, type: $0.type.toLilaType()) }
                     }
                     unionVariants[u.name] = vMap
                     var mMap: [String: LilaType] = [:]
-                    for (mName, mEntry) in u.methods {
-                        mMap[mName] = mEntry.returnType
+                    for mEntry in u.methods {
+                        mMap[mEntry.name] = mEntry.returnType.toLilaType()
                     }
                     unionMethods[u.name] = mMap
                 }
                 for fn in mod.functions {
                     functions[fn.name] = .function(
-                        params: fn.params.map(\.lilaType),
-                        returnType: fn.returnType,
-                        effects: fn.effects
+                        params: fn.params.map { $0.type.toLilaType() },
+                        returnType: fn.returnType.toLilaType(),
+                        effects: fn.effects.lilaEffectSet
                     )
                 }
                 for g in mod.globals {
-                    scopes[0][g.name] = g.type
+                    scopes[0][g.name] = g.type.toLilaType()
                 }
             }
 

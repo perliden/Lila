@@ -958,7 +958,7 @@ extension LilaVM {
         case .bool(let b): return .bool(b)
         case .void: return .void
         case .uninitialized: return .uninitialized
-        case .invocationInfo(let d): return .invocationInfo(d)
+        case .invocationInfo(let d): return .invocationInfo(d.lilaInvocationDescriptor)
         }
     }
 
@@ -970,7 +970,7 @@ extension LilaVM {
         return res
     }
 
-    func evalUnary(_ op: LilaUnaryOp, _ val: VMValue) throws -> VMValue {
+    func evalUnary(_ op: IRUnaryOp, _ val: VMValue) throws -> VMValue {
         switch op {
         case .not:
             guard case .bool(let b) = val else {
@@ -1004,7 +1004,7 @@ extension LilaVM {
         }
     }
 
-    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
+    private func checkedIntBinary<T: FixedWidthInteger>(_ op: IRBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
         func shiftErr() -> Error {
             comptimeOrRuntime(
                 "shift amount '\(r)' is out of range for '\(typeName)' (valid range: 0..<\(T.bitWidth))",
@@ -1053,7 +1053,7 @@ extension LilaVM {
         }
     }
 
-    private func floatBinary<T: FloatingPoint>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+    private func floatBinary<T: FloatingPoint>(_ op: IRBinaryOp, _ l: T, _ r: T) throws -> T {
         switch op {
         case .add: return l + r
         case .subtract: return l - r
@@ -1071,7 +1071,7 @@ extension LilaVM {
         }
     }
 
-    private func compareValues<T: Comparable>(_ op: LilaBinaryOp, _ l: T, _ r: T) -> Bool {
+    private func compareValues<T: Comparable>(_ op: IRBinaryOp, _ l: T, _ r: T) -> Bool {
         switch op {
         case .lessThan: return l < r
         case .lessThanOrEqual: return l <= r
@@ -1090,7 +1090,7 @@ extension LilaVM {
         }
     }
 
-    private func applyIntegerBinary(_ op: LilaBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue? {
+    private func applyIntegerBinary(_ op: IRBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue? {
         switch (lhs, rhs) {
         case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
         case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
@@ -1104,7 +1104,7 @@ extension LilaVM {
         }
     }
 
-    func evalBinary(_ op: LilaBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue {
+    func evalBinary(_ op: IRBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue {
         switch op {
         case .add, .subtract, .multiply:
             if let res = try applyIntegerBinary(op, lhs, rhs) { return res }
@@ -1165,11 +1165,16 @@ extension LilaVM {
         return converted
     }
 
-    private func convertFloatToInt(_ d: Double, from: String, to target: LilaType) throws -> VMValue {
+    private func numericDiagnosticName(_ target: IRType) -> String {
+        target.lilaDiagnosticName
+    }
+
+    private func convertFloatToInt(_ d: Double, from: String, to target: IRType) throws -> VMValue {
         func ovErr() -> Error {
-            comptimeOrRuntime(
-                "conversion overflow to '\(target.descriptionName)'",
-                runtime: LilaRuntimeError.conversionOverflow(from: from, to: target.descriptionName)
+            let targetName = numericDiagnosticName(target)
+            return comptimeOrRuntime(
+                "conversion overflow to '\(targetName)'",
+                runtime: LilaRuntimeError.conversionOverflow(from: from, to: targetName)
             )
         }
         guard d.isFinite else { throw ovErr() }
@@ -1200,11 +1205,11 @@ extension LilaVM {
             guard d >= 0.0 && truncated < 18446744073709551616.0 else { throw ovErr() }
             return .uint64(UInt64(truncated))
         default:
-            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: from)
+            throw LilaRuntimeError.typeMismatch(expected: numericDiagnosticName(target), actual: from)
         }
     }
 
-    private func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: LilaType) throws -> VMValue {
+    private func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: IRType) throws -> VMValue {
         switch target {
         case .int8: return .int8(try convertInt(src, from: fromName, to: Int8.self, toName: "Int8"))
         case .int16: return .int16(try convertInt(src, from: fromName, to: Int16.self, toName: "Int16"))
@@ -1217,11 +1222,11 @@ extension LilaVM {
         case .float32: return .float32(Float(src))
         case .float64: return .float64(Double(src))
         default:
-            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: fromName)
+            throw LilaRuntimeError.typeMismatch(expected: numericDiagnosticName(target), actual: fromName)
         }
     }
 
-    func convertNumeric(_ value: VMValue, to target: LilaType) throws -> VMValue {
+    func convertNumeric(_ value: VMValue, to target: IRType) throws -> VMValue {
         switch value {
         case .int8(let v):
             if target == .int8 { return value }

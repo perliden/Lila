@@ -4,7 +4,7 @@ import XCTest
 final class LilaVMRuntimeMetadataTests: XCTestCase {
     private func objectField(
         _ name: String,
-        type: LilaType = .int64,
+        type: IRTypeDescriptor = .int64,
         irType: IRType = .int64
     ) -> IRObjectFieldLayout {
         IRObjectFieldLayout(
@@ -224,6 +224,7 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             registerCount: 1,
             paramRegisters: [],
             returnType: .void,
+            returnIRType: .void,
             effects: .contained,
             annotations: .empty,
             isSynchronizedMethod: false,

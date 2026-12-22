@@ -141,7 +141,7 @@ final class LilaSemanticsFixesTests: XCTestCase {
                      .makeClosure(let dst, _, _), .loadCapture(let dst, _),
                      .callDirect(let dst, _, _), .callIndirect(let dst, _, _),
                      .intrinsic(let dst, _, _, _), .reflect(let dst, _, _, _),
-                     .reflectMethod(let dst, _, _, _), .createInvocation(let dst, _, _, _):
+                     .reflectMethod(let dst, _, _, _, _), .createInvocation(let dst, _, _, _):
                     definingInst[dst] = inst
                 default:
                     break

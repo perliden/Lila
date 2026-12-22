@@ -217,9 +217,10 @@ struct VMTypeMetadata: Equatable, Sendable {
                 guard let storageField,
                       module.objects.indices.contains(objectID),
                       module.objects[objectID].fields.indices.contains(storageField),
-                      case .buffer(let elementType) = module.objects[objectID].fields[storageField].type else {
+                      case .buffer(let elementDescriptor) = module.objects[objectID].fields[storageField].type else {
                     continue
                 }
+                let elementType = elementDescriptor.toLilaType()
                 arrayElementTypes[objectInfo.name] = elementType
                 arrayObjectsByElement[elementType] = VMObjectFieldMetadata(
                     objectID: objectID,
@@ -231,9 +232,10 @@ struct VMTypeMetadata: Equatable, Sendable {
                 guard let storageField,
                       module.objects.indices.contains(objectID),
                       module.objects[objectID].fields.indices.contains(storageField),
-                      case .buffer(let elementType) = module.objects[objectID].fields[storageField].type else {
+                      case .buffer(let elementDescriptor) = module.objects[objectID].fields[storageField].type else {
                     continue
                 }
+                let elementType = elementDescriptor.toLilaType()
                 arrayElementTypes[objectInfo.name] = elementType
             case .regular, .slice, .mutSlice, .stringSlice:
                 continue
@@ -248,8 +250,8 @@ struct VMTypeMetadata: Equatable, Sendable {
             for op in fn.instructions {
                 guard case .intrinsic(_, let intrinsic, let typeArgs, _) = op,
                       intrinsic.channelKind != nil,
-                      let elementType = typeArgs.first else { continue }
-                channelTypes.insert(elementType)
+                      let elementDescriptor = typeArgs.first else { continue }
+                channelTypes.insert(elementDescriptor.toLilaType())
             }
         }
         // Also recover element types from monomorphized channel result-union

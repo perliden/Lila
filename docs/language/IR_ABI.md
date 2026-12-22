@@ -1,0 +1,87 @@
+# IR Types, ABI Metadata & Backend Contracts
+
+This document specifies the IR-owned metadata that `IRModule`, `BytecodeModule`, `IRLayoutTable`, instructions, and constants expose to non-VM backends (C/LLVM) and the checks enforced by `IRVerifier`.
+
+---
+
+## 1. IR-Owned Value Metadata
+
+IR metadata contains only IR-owned value records; AST/checker types are converted during lowering and are not stored in IR structures:
+
+- **Types:** `IRType` is the structural lowered type; `IRTypeDescriptor` preserves source-level descriptive/name metadata (including generic arguments, pointers, function/effect annotations, and reflection descriptors) for layouts, params, globals, intrinsic type arguments, and `reflect` targets. `IRPointerKind`, `IRReflectType`, `IRVisibility`, `IRConstValue`, and `IRUnaryOp`/`IRBinaryOp` are IR-owned mirrors.
+- **Effects/annotations:** `IREffectSet` mirrors the 15-bit canonical effect bitmask; `IREffect`, `IRLifetimeSource`, and `IRAnnotations` are IR-owned.
+- **Invocation metadata:** `IRConst.invocationInfo` carries `IRInvocationDescriptor` (target names, typed args, return descriptor, IR annotations/effects, local-access flag).
+- **Callable signatures:** `IRType.function`, `.invocation`, and `.threadHandle` carry `IRFunctionSignature` (`params`, `returnType`, `effects`, and ordered `IRCaptureSignature` records). A closure's hoisted `IRFunction.captures` uses the same ordered capture descriptors; `IRFunction.captureCount == captures.count`. `makeClosure`/`createInvocation`/`loadCapture` are verified against the callee/capture metadata.
+- **Parameters and methods:** `IRFunction.params`, `IRMethodEntry.params`, and `IRObjectLayout.initParams` are lowered `[IRParam]` values (descriptor + exact `IRType` + pass mode + by-reference flag). Union method `isMutating` is preserved from source lowering.
+- **Ordered method tables:** `IRObjectLayout.methods` and `IRUnionLayout.methods` are deterministic arrays sorted by `(funcID, name)`. `methodID` is the numeric array index; `methodEntry(named:)`/`methodEntry(id:)`/`methodIndex(named:)` are compile-time/lookup helpers. VM reflect-method dispatch and bytecode `reflectMethod` carry a numeric `methodID` (no runtime `String` dictionary lookup for object/union methods).
+
+`IRLayoutTable.lowerType(_:)` throws `IRTypeLoweringError` for unknown nominal or unsupported runtime types; lowering does not silently erase unresolved types to `.any`. Empty buffer literals lower to their exact `buffer<element>` type using the checked expression/binding/field type.
+
+---
+
+## 2. Deterministic ABI Layouts
+
+`IRLayoutTable.finalizeABI()` computes deterministic layout metadata (also revalidated by `IRVerifier`):
+
+### Primitive and pointer sizes
+
+| Type | Size (bytes) | Alignment |
+| --- | ---: | ---: |
+| `Int8`/`UInt8`/`Bool` | 1 | 1 |
+| `Int16`/`UInt16` | 2 | 2 |
+| `Int32`/`UInt32`/`Float32` | 4 | 4 |
+| `Int64`/`UInt64`/`Float64` | 8 | 8 |
+| `String`, buffers, pointers, refs, capture cells, channel handles, closures, invocations, thread handles, synchronized object handles | 8 | 8 |
+| `Void` | 0 | 1 |
+
+- **Structs (`representation: .value`):** fields are laid out in declaration order with natural alignment; each `IRStructFieldLayout` has `offset`, `size`, and `alignment`. Struct `size` is padded to max field alignment.
+- **Objects:** `representation` is `.value` for ordinary objects, `.regionHeap` for `isolated object` (per-instance region owner), and `.sharedHandle` for synchronized objects (boxed monitor handle). Fields carry offsets/sizes/alignments.
+- **Unions (`representation: .value`):** `tagEncoding` is `.uint32VariantIndex` (4-byte unsigned variant index), `tagWidth == 4`. The payload starts at `payloadOffset = alignUp(4, max(tagAlignment, maxVariantAlignment))`; each `IRUnionVariantLayout` records `payloadOffset`, `payloadSize`, and `payloadAlignment`, and each variant field has an offset relative to the variant payload start. Union `size` is the aligned tag+payload extent.
+- **Builtin layouts:** `IRLayoutTable.builtinLayouts` records sizes/alignments/representations/destructor ABIs for `string`, `buffer`, `channelHandle`, `closure`, `captureCell`, `invocation`, `threadHandle`, `ref`, `invocationInfo`, and `any`.
+- **Globals:** `IRGlobal` carries `needsDrop`, `destructor` (`IRDestructorRecord`), and `hasMovedState` (runtime storage tracks a moved bit for `take`).
+- **Value recursion:** inline nominal value cycles (e.g. `struct A { b: B }` / `struct B { a: A }`) are invalid and rejected by `IRVerifier` (`recursiveLayout`). Recursion through an indirection (`pointer`, `ref`, capture cell, buffer, channel, callable) is pointer-mediated and legal.
+
+---
+
+## 3. Drop / Deinit ABI
+
+There is one indirect cleanup ABI for nominal values and all destructor entries:
+
+- **`T_deinit(T*)` / `T_drop(T*)`:** the sole `self` parameter is passed indirectly as `IRType.ref(T)` with `IRParamPassMode.borrowMutable`. The VM invokes deinit frames with a ref-box argument. Struct/object deinit functions, synthesized union drop functions, and synchronized-object deinit functions all follow this ABI (`synchronized object` deinit self is `.ref(.syncObjectType(id))`, not by-value).
+- **Struct/object destructor records:** `IRDestructorRecord` carries `abi` (`.userDeinitThenFields` when a source `deinit` exists, else `.valueRecord`/`.none`), `deinitFunc`, and `dropsFieldsAfterDeinit`. Fields are dropped in reverse declaration order after `deinit` returns.
+- **Unions:** when `needsDrop` is true, lowering synthesizes a tag-switched drop function `T_drop(T*)` stored in `IRUnionLayout.deinitFunc`; its body loads the union through `self`, reads the tag, switches on variants, and drops active variant fields that need drop. `IRUnionLayout.destructor.abi == .synthesizedUnionDrop`.
+- **Drop instructions:** `IRInst.dropValue` and `dropIfLive` carry an `IRDropRecord` with the exact `type`, `needsDrop`, `destructor` record, and storage representation. `IRLayoutTable.dropRecord(for:)` is the single source of these records.
+- **Drop table:** `typeNeedsDrop` returns true for single-owner pointers, invocations, thread handles, nominal layouts marked `needsDrop`, **closures/functions** (captures must be released; `destructorABI == .closureCaptures`), and **channel handles** (`destructorABI == .channelHandle`). Synchronized objects are shared handles and are not value-dropped; synchronized deinit follows the `T_deinit(T*)` ABI if emitted.
+
+---
+
+## 4. Monitor Trap/Unwind Contract
+
+Monitor enter/exit (`lockMonitor`/`unlockMonitor`) is still explicitly balanced on all normal CFG paths and `return`. For trap/unreachable edges (runtime errors, `panic`, non-exhaustive match traps, etc.), IR carries an explicit unwinding contract:
+
+- `IRFunction.monitorUnwind: IRMonitorUnwindContract` has `policy == .unlockActiveLIFO` when the function uses monitors, and deterministic per-site records `(blockID, instructionIndex or nil for terminator, monitors)` listing the active monitor stack at every trapping instruction/terminator where monitors are held.
+- `IRBasicBlock.trapUnwindMonitors` lists the ordered active monitors that may need release on a trap edge from that block.
+- **Backend contract:** if a trap/unreachable edge exits a frame, the backend must unlock every monitor held by that frame in reverse acquisition order (LIFO), equivalent to the VM's `frame.heldMonitors` cleanup. A non-VM backend can implement this by consulting the contract sites.
+- `IRVerifier` recomputes the expected contract from CFG dataflow and rejects missing/stale metadata (`invalidMonitorUnwindContract`).
+
+---
+
+## 5. Verifier Checks
+
+`IRVerifier.verify` validates:
+
+- module/function/block/local/register/operand ID bounds and def-before-use;
+- drop-guard, monitor, and region balance across CFG merges and returns;
+- nominal IDs inside every `IRType` (locals, params, returns, captures, layout fields, globals, instruction inline types) and synchronized-object type IDs;
+- function params/paramRegs agreement, method/init/deinit signature metadata agreement (including `T_deinit(T*)` self ABI and method `isMutating` self mode), and capture signature indices;
+- layout ABI metadata consistency when finalized (sizes/alignments/offsets, union tag/payload, builtin layouts, destructors, global drop/moved state);
+- value-recursive layouts (unless explicitly disabled for the bytecode compiler's early comptime pass; direct verification defaults to rejecting them);
+- callee arity and argument/result type compatibility (`callDirect`, `callIndirect`, `createInvocation`, `makeClosure`, intrinsics, `reflectMethod` numeric method IDs);
+- union variant indices in `constructUnion`, `switchTag` (tracked from `getUnionTag` provenance), and union variant field indices;
+- move/drop metadata (`IRDropRecord` type and `needsDrop` agreement).
+
+---
+
+## 6. Lowered `.any` Elimination
+
+Lowering no longer produces `.any` for empty buffer literals, buffer-intrinsic pointer/ref wrappers, reflect descriptor method results, or indirect calls (all callables carry function signatures). Synthetic/placeholder `.any` remains representable in hand-built IR and verifier compatibility, but is not emitted by source lowering.

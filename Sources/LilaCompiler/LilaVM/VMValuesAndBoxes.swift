@@ -1252,7 +1252,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .closure(let fid, _):
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
-                return LilaType.function(params: fn.paramTypes, returnType: fn.returnType, effects: fn.effects).descriptionName
+                return LilaType.function(
+                    params: fn.paramTypes.map { $0.toLilaType() },
+                    returnType: fn.returnType.toLilaType(),
+                    effects: fn.effects.lilaEffectSet
+                ).descriptionName
             }
             return "Function"
         case .pointer(let kind, let target):

@@ -102,13 +102,14 @@ extension LilaTypeChecker {
             return
         case .generic:
             break
+        case .localComposite(let inner):
+            try ensureTypeReady(inner, ctx: &ctx)
+            return
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .constant, .reflectDescriptor,
-             .localComposite, .inferred:
-            // `.localComposite` intentionally mirrors the previous `default: return`
-            // behavior and does not recurse into its inner type here.
+             .inferred:
             return
         }
         try ensureGenericTypeReady(type, ctx: &ctx)
@@ -1245,16 +1246,10 @@ extension LilaTypeChecker {
         var methodsOut: [LilaObjectMethod] = []
         for m in methods {
             if skipCopyMethodsForNonCopyable.contains(m.name) {
-                let erasedParams = eraseParamTypes(m.params, env: ctx.program.env)
-                methodsOut.append(LilaObjectMethod(
-                    annotations: m.annotations,
-                    visibility: m.visibility,
-                    isMutating: m.isMutating,
-                    name: m.name,
-                    params: erasedParams,
-                    returnType: ctx.program.env.eraseToRuntimeType(m.returnType),
-                    body: []
-                ))
+                // The typechecker still exposes this signature for diagnostics via
+                // `instantiatedObjects`, but it is not callable for this element type;
+                // do not emit a runtime stub whose metadata may reference containers that
+                // were intentionally never monomorphized (e.g. Slice<sync ptr>).
                 continue
             }
             let methodKey = "method:\(mangled).\(m.name)"
@@ -2413,3 +2408,5 @@ extension LilaTypeChecker {
     }
 
 }
+
+
