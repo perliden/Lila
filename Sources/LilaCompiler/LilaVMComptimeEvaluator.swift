@@ -1215,6 +1215,7 @@ public enum LilaVMComptimeEvaluator {
             if let name = syntaxDeclarationName(in: stmt) {
                 rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
                 rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]
+                    ?? typeEnv.monomorphizedTypeSpans[name]
             } else {
                 rewriter.currentSyntaxNodes = syntaxNodes(forStatement: stmt, in: typeEnv.moduleTree)
                 rewriter.currentFallbackSpan = nil

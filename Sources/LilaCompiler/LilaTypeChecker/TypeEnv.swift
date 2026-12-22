@@ -615,6 +615,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     /// monomorphized generic instantiation (used to localize diagnostics raised
     /// inside instantiated generic/stdlib helper bodies).
     public var monomorphizedCallSpans: [String: SourceSpan] = [:]
+    public var monomorphizedTypeSpans: [String: SourceSpan] = [:]
     public var persistedNewtypes: [String: CheckedNewtypeDef] = [:]
     public var instantiatedFunctions: [String: CheckedFunctionSig] = [:]
     /// Functions referenced by compile-time function arguments, keyed by canonical name, so that

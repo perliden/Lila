@@ -434,8 +434,12 @@ extension LilaModuleSystem {
         let effectiveFileID = fileID ?? tree.openScopes[openScopeID].fileID
         for (idx, rawStmt) in statements.enumerated() {
             let stmtSpan = spans?.span(forTopLevelStatementAt: idx + stmtIndexOffset)
+            let stmtSyntaxContext = stmtSpan.flatMap {
+                syntaxDiagnosticContext(forStatementSpan: $0, in: tree)
+            } ?? syntaxDiagnosticContext(forRawStatement: rawStmt, in: tree)
             let (doc, stmt) = rawStmt.unwrappingDoc
             let hasDoc = isNonEmptyLilaDocComment(doc)
+            do {
             switch stmt {
             case .strictnessDirective:
                 throw LilaCompileError.strictnessNotAllowed(
@@ -596,6 +600,9 @@ extension LilaModuleSystem {
                 try recordInteractiveStatement(stmt, label: "subscript assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .expr:
                 try recordInteractiveStatement(stmt, label: "expression statement", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+            }
+            } catch let error as LilaCompileError {
+                throw attachParserDiagnosticSpanIfNeeded(error, context: stmtSyntaxContext)
             }
         }
     }

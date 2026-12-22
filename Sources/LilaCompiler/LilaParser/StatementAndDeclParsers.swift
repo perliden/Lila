@@ -9,15 +9,35 @@ import Parsing
 
 /// `name [: Type] := expr`, shared by `let` and `var`.
 private struct BindingClause: Parser {
+    var declarationKind: String = "let"
+
     func parse(_ input: inout Substring) throws -> (String, LilaType?, LilaExpr) {
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "variable name").parse(&input)
+        let recorder = ParserSyntaxRecording.current
+        recorder?.recordDeclarationName(
+            kind: declarationKind,
+            name: name,
+            from: nameStart,
+            to: input.startIndex
+        )
         try Spaces().parse(&input)
         var type: LilaType? = nil
         if input.first == ":" && !input.hasPrefix(":=") {
             input = input.dropFirst()
             try Spaces().parse(&input)
-            type = try TypeAnnotation().parse(&input)
+            let typeStart = input.startIndex
+            let typeMark = recorder?.mark() ?? 0
+            let parsedType = try TypeAnnotation().parse(&input)
+            recorder?.recordTypeUse(
+                parsedType,
+                label: declarationKind,
+                from: typeStart,
+                to: input.startIndex,
+                childrenFrom: typeMark
+            )
+            type = parsedType
             try Spaces().parse(&input)
         }
         try Symbol(":=").parse(&input)
@@ -42,14 +62,24 @@ private struct LetDeclaration: Parser {
             if input.first == ":" && !input.hasPrefix(":=") {
                 input = input.dropFirst()
                 try Spaces().parse(&input)
-                type = try TypeAnnotation().parse(&input)
+                let typeStart = input.startIndex
+                let typeMark = ParserSyntaxRecording.current?.mark() ?? 0
+                let parsedType = try TypeAnnotation().parse(&input)
+                ParserSyntaxRecording.current?.recordTypeUse(
+                    parsedType,
+                    label: "let",
+                    from: typeStart,
+                    to: input.startIndex,
+                    childrenFrom: typeMark
+                )
+                type = parsedType
                 try Spaces().parse(&input)
             }
             try Symbol(":=").parse(&input)
             let value = try ExpressionParser().parse(&input)
             return .letDestructure(visibility: visibility, pattern: pattern, type: type, value: value)
         }
-        let (name, type, value) = try BindingClause().parse(&input)
+        let (name, type, value) = try BindingClause(declarationKind: "let").parse(&input)
         return .letDecl(visibility: visibility, name: name, type: type, value: value)
     }
 }
@@ -68,7 +98,7 @@ private struct VarDeclaration: Parser {
             )
         }
         input = probe
-        let (name, type, value) = try BindingClause().parse(&input)
+        let (name, type, value) = try BindingClause(declarationKind: "var").parse(&input)
         return .varDecl(name: name, type: type, value: value)
     }
 }
@@ -243,14 +273,30 @@ private struct ForStatementParser: Parser {
 /// Parses a dotted module path `Seg1[.Seg2...]`.
 private func parseDottedModulePath(_ input: inout Substring, role: String = "module name") throws -> [String] {
     var segments: [String] = []
-    segments.append(try Name(role: role).parse(&input))
+    let firstStart = input.startIndex
+    let firstName = try Name(role: role).parse(&input)
+    ParserSyntaxRecording.current?.recordDeclarationName(
+        kind: "module",
+        name: firstName,
+        from: firstStart,
+        to: input.startIndex
+    )
+    segments.append(firstName)
     while true {
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
         if probe.first == "." && !probe.hasPrefix("..") {
             probe = probe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&probe)
-            segments.append(try Name(role: "submodule name").parse(&probe))
+            let segmentStart = probe.startIndex
+            let segmentName = try Name(role: "submodule name").parse(&probe)
+            ParserSyntaxRecording.current?.recordDeclarationName(
+                kind: "module",
+                name: segmentName,
+                from: segmentStart,
+                to: probe.startIndex
+            )
+            segments.append(segmentName)
             input = probe
         } else {
             break
@@ -279,10 +325,26 @@ private struct OpenDeclarationParser: Parser {
     var isPublic: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("open").parse(&input)
         try Spaces(includesLineBreaks: false).parse(&input)
+        let pathStart = input.startIndex
         let segments = try parseDottedModulePath(&input)
+        recorder?.recordModulePath(
+            segments,
+            from: pathStart,
+            to: input.startIndex
+        )
+        recorder?.recordDeclarationName(
+            kind: "open",
+            name: segments.joined(separator: "."),
+            from: pathStart,
+            to: input.startIndex
+        )
+        let headerEnd = input.startIndex
 
         var sameLineProbe = input
         try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
@@ -296,6 +358,13 @@ private struct OpenDeclarationParser: Parser {
                 at: sameLineProbe
             )
             input = afterAs
+            recorder?.recordDeclarationHeader(
+                kind: "open",
+                name: segments.joined(separator: "."),
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .openDecl(isPublic: isPublic, path: segments, kind: .moduleAlias(aliasName))
         }
 
@@ -326,6 +395,13 @@ private struct OpenDeclarationParser: Parser {
                 }
                 return LilaOpenItem(name: itemName, alias: itemAlias)
             }
+            recorder?.recordDeclarationHeader(
+                kind: "open",
+                name: segments.joined(separator: "."),
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .openDecl(isPublic: isPublic, path: segments, kind: .selective(items))
         }
 
@@ -339,6 +415,13 @@ private struct OpenDeclarationParser: Parser {
         }
 
         input = sameLineProbe
+        recorder?.recordDeclarationHeader(
+            kind: "open",
+            name: segments.joined(separator: "."),
+            from: declStart,
+            to: headerEnd,
+            childrenFrom: declMark
+        )
         return .openDecl(isPublic: isPublic, path: segments, kind: .all)
     }
 }
@@ -349,14 +432,39 @@ private struct ModuleDeclarationParser: Parser {
     var strictness: LilaStrictnessLevel? = nil
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let declMark = ParserSyntaxRecording.current?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("module").parse(&input)
         try Spaces(includesLineBreaks: false).parse(&input)
+        let pathStart = input.startIndex
         let segments = try parseDottedModulePath(&input)
+        let recorder = ParserSyntaxRecording.current
+        recorder?.recordModulePath(
+            segments,
+            from: pathStart,
+            to: input.startIndex
+        )
+        if !segments.isEmpty {
+            recorder?.recordDeclarationName(
+                kind: "module",
+                name: segments.joined(separator: "."),
+                from: pathStart,
+                to: input.startIndex
+            )
+        }
+        let headerEnd = input.startIndex
 
         var sameLineProbe = input
         try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
         if sameLineProbe.first == LilaLexicon.blockOpen {
+            recorder?.recordDeclarationHeader(
+                kind: "module",
+                name: segments.joined(separator: "."),
+                from: declStart,
+                to: headerEnd,
+                childrenFrom: declMark
+            )
             input = sameLineProbe
             let body = try BlockParser(captureDocComments: true).parse(&input)
             return .moduleDecl(visibility: visibility ?? .private, path: segments, body: body, strictness: strictness)
@@ -371,6 +479,13 @@ private struct ModuleDeclarationParser: Parser {
             )
         }
 
+        recorder?.recordDeclarationHeader(
+            kind: "module",
+            name: segments.joined(separator: "."),
+            from: declStart,
+            to: headerEnd,
+            childrenFrom: declMark
+        )
         input = sameLineProbe
         return .moduleHeader(visibility: visibility, path: segments)
     }
@@ -401,6 +516,8 @@ struct ParamListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaParam] {
         try Spaces(includesLineBreaks: true).parse(&input)
         var seenParams = Set<String>()
+        let recorder = ParserSyntaxRecording.current
+        var paramIndex = 0
         return try parseDelimitedList(
             &input,
             open: "(",
@@ -409,6 +526,10 @@ struct ParamListParser: Parser {
             allowTrailingComma: true,
             missingSeparatorError: "expected ',' or ')' in parameter list"
         ) { cursor in
+            let paramStart = cursor.startIndex
+            let paramMark = recorder?.mark() ?? 0
+            let currentIndex = paramIndex
+            paramIndex += 1
             let isTake = LilaLexicon.matchContextualKeyword("take", in: &cursor, includesLineBreaks: true)
             var isComptime = false
             var comptimeProbe = cursor
@@ -435,9 +556,11 @@ struct ParamListParser: Parser {
                 cursor = varProbe
             }
             let pPos = cursor
+            let pNameStart = cursor.startIndex
             let pName = try Name(role: "parameter name").parse(&cursor)
+            recorder?.recordParameterName(pName, from: pNameStart, to: cursor.startIndex)
             guard !seenParams.contains(pName) else {
-                throw LilaSyntaxError("duplicate parameter name '\(pName)'", at: pPos)
+                throw LilaSyntaxError("duplicate parameter name '\(pName)'", at: pPos, end: cursor.startIndex)
             }
             seenParams.insert(pName)
             try Spaces(includesLineBreaks: true).parse(&cursor)
@@ -463,6 +586,13 @@ struct ParamListParser: Parser {
             } else {
                 throw LilaSyntaxError("expected ':'", at: cursor)
             }
+            recorder?.recordParameter(
+                index: currentIndex,
+                name: pName,
+                from: paramStart,
+                to: cursor.startIndex,
+                childrenFrom: paramMark
+            )
             return LilaParam(name: pName, type: pType, isTake: isTake, isComptime: isComptime, isMutable: isVar)
         }
     }
@@ -671,6 +801,9 @@ private struct FuncDeclarationParser: Parser {
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         let declPos = input
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         if isComptime {
             try Keyword("comptime").parse(&input)
@@ -678,7 +811,14 @@ private struct FuncDeclarationParser: Parser {
         }
         try Keyword("fn").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "function name").parse(&input)
+        recorder?.recordDeclarationName(
+            kind: "func",
+            name: name,
+            from: nameStart,
+            to: input.startIndex
+        )
         let typeParams = try parseOptionalGenericParams(&input)
 
         var capProbe = input
@@ -713,6 +853,13 @@ private struct FuncDeclarationParser: Parser {
             }
             let params = try ParamListParser(allowInferredTypes: true).parse(&input)
             let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: true)
+            recorder?.recordDeclarationHeader(
+                kind: "func",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(
                 &input,
                 hasExplicitReturnType: hasExplicitReturnType,
@@ -737,6 +884,13 @@ private struct FuncDeclarationParser: Parser {
         let allowInference = inWhereModule && typeParams.isEmpty
         let params = try ParamListParser(allowInferredTypes: allowInference).parse(&input)
         let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: allowInference)
+        recorder?.recordDeclarationHeader(
+            kind: "func",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
         let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType, allowInferredReturnType: allowInference)
         let whereDecls = try parseOptionalWhereClause(&input)
         return .funcDecl(
@@ -780,16 +934,29 @@ private struct StructDeclarationParser: Parser {
     }
 
     private func parseStruct(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("struct").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "struct name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "struct", name: name, from: nameStart, to: input.startIndex)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "struct",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
 
         try BlockOpen().parse(&input)
         var fields: [LilaStructField] = []
         var seenFields = Set<String>()
+        var fieldIndex = 0
         var deinitBody: [LilaStmt]? = nil
         _ = try StatementSeparators().parse(&input)
         while !isAtBlockClose(input) {
@@ -846,15 +1013,26 @@ private struct StructDeclarationParser: Parser {
                     }
                 }
             }
+            let fieldMark = recorder?.mark() ?? 0
+            let fNameStart = input.startIndex
             let fName = try Name(role: "field name").parse(&input)
+            recorder?.recordFieldName(fName, from: fNameStart, to: input.startIndex)
             guard !seenFields.contains(fName) else {
-                throw LilaSyntaxError("duplicate field name '\(fName)'", at: fieldPos)
+                throw LilaSyntaxError("duplicate field name '\(fName)'", at: fieldPos, end: input.startIndex)
             }
             seenFields.insert(fName)
             try Spaces().parse(&input)
             try Symbol(":").parse(&input)
             try Spaces().parse(&input)
             let fType = try TypeAnnotation().parse(&input)
+            recorder?.recordField(
+                index: fieldIndex,
+                name: fName,
+                from: fieldPos.startIndex,
+                to: input.startIndex,
+                childrenFrom: fieldMark
+            )
+            fieldIndex += 1
             fields.append(LilaStructField(name: fName, type: fType))
 
             var commaProbe = input
@@ -923,7 +1101,14 @@ private func parseOperatorDeclarationMember(
     }
     input = kwProbe
     let opPos = input
+    let opStart = input.startIndex
     let op = try OperatorSymbolParser().parse(&input)
+    ParserSyntaxRecording.current?.recordDeclarationName(
+        kind: "operator",
+        name: "operator \(op.rawValue)",
+        from: opStart,
+        to: input.startIndex
+    )
     let params = try ParamListParser().parse(&input)
     try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
     let key = ParserOperatorKey(op: op, arity: params.count)
@@ -957,6 +1142,7 @@ private func parseObjectFieldMember(
     ownerName: String,
     annotations: LilaAnnotations,
     explicitVisibility: LilaVisibility?,
+    fieldIndex: Int,
     seenMembers: inout Set<String>,
     docComment: String?,
     input: inout Substring
@@ -967,9 +1153,13 @@ private func parseObjectFieldMember(
     input = kwProbe
     try Spaces().parse(&input)
     let fieldPos = input
+    let recorder = ParserSyntaxRecording.current
+    let fieldMark = recorder?.mark() ?? 0
+    let fieldNameStart = input.startIndex
     let fieldName = try Name(role: "field name").parse(&input)
+    recorder?.recordFieldName(fieldName, from: fieldNameStart, to: input.startIndex)
     guard !seenMembers.contains(fieldName) else {
-        throw LilaSyntaxError("duplicate member name '\(fieldName)' in object '\(ownerName)'", at: fieldPos)
+        throw LilaSyntaxError("duplicate member name '\(fieldName)' in object '\(ownerName)'", at: fieldPos, end: input.startIndex)
     }
     seenMembers.insert(fieldName)
     try Spaces().parse(&input)
@@ -985,6 +1175,13 @@ private func parseObjectFieldMember(
         input = defaultProbe
         defaultValue = try ExpressionParser().parse(&input)
     }
+    recorder?.recordField(
+        index: fieldIndex,
+        name: fieldName,
+        from: fieldPos.startIndex,
+        to: input.startIndex,
+        childrenFrom: fieldMark
+    )
 
     return LilaObjectField(
         visibility: explicitVisibility ?? .isolated,
@@ -1018,6 +1215,9 @@ private func parseObjectCallableMember(
     if annotations.isForbidSideEffects {
         throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
     }
+    let recorder = ParserSyntaxRecording.current
+    let headerStart = input.startIndex
+    let headerMark = recorder?.mark() ?? 0
     var isMutating = false
     if keyword == "mutating" {
         isMutating = true
@@ -1046,10 +1246,23 @@ private func parseObjectCallableMember(
             throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
         }
         guard !hasExistingInitializer else {
-            throw LilaSyntaxError("duplicate 'init' in object '\(ownerName)'", at: memberPos)
+            throw LilaSyntaxError("duplicate 'init' in object '\(ownerName)'", at: memberPos, end: restAfterInit.startIndex)
         }
+        recorder?.recordDeclarationName(
+            kind: "init",
+            name: "init",
+            from: memberPos.startIndex,
+            to: restAfterInit.startIndex
+        )
         input = restAfterInit
         let params = try ParamListParser().parse(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "init",
+            name: "init",
+            from: headerStart,
+            to: input.startIndex,
+            childrenFrom: headerMark
+        )
         var retProbe = input
         try Spaces().parse(&retProbe)
         if retProbe.hasPrefix("->") {
@@ -1066,14 +1279,28 @@ private func parseObjectCallableMember(
             docComment: docComment
         ))
     }
+    let methodNameStart = input.startIndex
     let methodName = try Name(role: "method name").parse(&input)
+    recorder?.recordDeclarationName(
+        kind: "method",
+        name: methodName,
+        from: methodNameStart,
+        to: input.startIndex
+    )
     guard !seenMembers.contains(methodName) else {
-        throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(ownerName)'", at: memberPos)
+        throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(ownerName)'", at: memberPos, end: input.startIndex)
     }
     seenMembers.insert(methodName)
     let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
     let params = try ParamListParser().parse(&input)
     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+    recorder?.recordDeclarationHeader(
+        kind: "method",
+        name: methodName,
+        from: headerStart,
+        to: input.startIndex,
+        childrenFrom: headerMark
+    )
     let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
     let whereDecls = try parseOptionalWhereClause(&input)
     return .method(LilaObjectMethod(
@@ -1137,12 +1364,24 @@ private struct ObjectDeclarationParser: Parser {
     }
 
     private func parseObject(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("object").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "object name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "object", name: name, from: nameStart, to: input.startIndex)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "object",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
 
         try BlockOpen().parse(&input)
 
@@ -1220,6 +1459,7 @@ private struct ObjectDeclarationParser: Parser {
                     ownerName: name,
                     annotations: memberAnnotations,
                     explicitVisibility: explicitVisibility,
+                    fieldIndex: fields.count,
                     seenMembers: &seenMembers,
                     docComment: pendingDoc,
                     input: &input
@@ -1317,18 +1557,39 @@ private struct NewtypeDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("newtype").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "newtype name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "newtype", name: name, from: nameStart, to: input.startIndex)
         try Spaces().parse(&input)
         guard input.first == "=" && !input.hasPrefix("==") else {
             throw LilaSyntaxError("expected '=' in newtype declaration", at: input)
         }
         input = input.dropFirst()
         try Spaces().parse(&input)
+        let typeStart = input.startIndex
+        let typeMark = recorder?.mark() ?? 0
         let underlying = try TypeAnnotation().parse(&input)
+        recorder?.recordTypeUse(
+            underlying,
+            label: "newtype",
+            from: typeStart,
+            to: input.startIndex,
+            childrenFrom: typeMark
+        )
         let conformances = try parseOptionalConformances(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "newtype",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
 
         return .newtypeDecl(visibility: visibility, name: name, underlyingType: underlying, conformances: conformances)
     }
@@ -1339,10 +1600,15 @@ private struct AliasDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("alias").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "alias name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "alias", name: name, from: nameStart, to: input.startIndex)
         let aliasParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: false)
         try Spaces().parse(&input)
         guard input.first == "=" && !input.hasPrefix("==") else {
@@ -1351,12 +1617,44 @@ private struct AliasDeclarationParser: Parser {
         input = input.dropFirst()
         try Spaces().parse(&input)
         if !aliasParams.isEmpty {
+            let typeStart = input.startIndex
+            let typeMark = recorder?.mark() ?? 0
             let target = try TypeAnnotation().parse(&input)
+            recorder?.recordTypeUse(
+                target,
+                label: "alias",
+                from: typeStart,
+                to: input.startIndex,
+                childrenFrom: typeMark
+            )
+            recorder?.recordDeclarationHeader(
+                kind: "alias",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .genericAliasDecl(visibility: visibility, name: name, typeParams: aliasParams, targetType: target)
         }
         var typeProbe = input
         if input.first == "(" || input.first == "@" {
+            let typeStart = input.startIndex
+            let typeMark = recorder?.mark() ?? 0
             let fnType = try TypeAnnotation().parse(&input)
+            recorder?.recordTypeUse(
+                fnType,
+                label: "alias",
+                from: typeStart,
+                to: input.startIndex,
+                childrenFrom: typeMark
+            )
+            recorder?.recordDeclarationHeader(
+                kind: "alias",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .aliasTypeDecl(visibility: visibility, name: name, targetType: fnType)
         }
         if let (firstWord, _) = LilaLexicon.peekWord(input),
@@ -1367,15 +1665,48 @@ private struct AliasDeclarationParser: Parser {
                advance: false,
                followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" || $0 == "@" }
            ) {
+            let typeStart = input.startIndex
+            let typeMark = recorder?.mark() ?? 0
             let ptrType = try TypeAnnotation().parse(&input)
+            recorder?.recordTypeUse(
+                ptrType,
+                label: "alias",
+                from: typeStart,
+                to: input.startIndex,
+                childrenFrom: typeMark
+            )
+            recorder?.recordDeclarationHeader(
+                kind: "alias",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .aliasTypeDecl(visibility: visibility, name: name, targetType: ptrType)
         }
+        let targetStart = input.startIndex
         let target = try Name(role: "alias target").parse(&input)
         var afterTarget = input
         try Spaces(includesLineBreaks: false).parse(&afterTarget)
         if afterTarget.first == "<" {
+            let typeStart = input.startIndex
+            let typeMark = recorder?.mark() ?? 0
             let fullType = try TypeAnnotation().parse(&typeProbe)
             input = typeProbe
+            recorder?.recordTypeUse(
+                fullType,
+                label: "alias",
+                from: typeStart,
+                to: input.startIndex,
+                childrenFrom: typeMark
+            )
+            recorder?.recordDeclarationHeader(
+                kind: "alias",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
             return .aliasTypeDecl(visibility: visibility, name: name, targetType: fullType)
         }
         if afterTarget.first == "." && !afterTarget.hasPrefix("..") {
@@ -1388,13 +1719,46 @@ private struct AliasDeclarationParser: Parser {
                 try Spaces(includesLineBreaks: false).parse(&pathProbe)
             }
             if pathProbe.first == "<" {
+                let typeStart = input.startIndex
+                let typeMark = recorder?.mark() ?? 0
                 let fullType = try TypeAnnotation().parse(&typeProbe)
                 input = typeProbe
+                recorder?.recordTypeUse(
+                    fullType,
+                    label: "alias",
+                    from: typeStart,
+                    to: input.startIndex,
+                    childrenFrom: typeMark
+                )
+                recorder?.recordDeclarationHeader(
+                    kind: "alias",
+                    name: name,
+                    from: declStart,
+                    to: input.startIndex,
+                    childrenFrom: declMark
+                )
                 return .aliasTypeDecl(visibility: visibility, name: name, targetType: fullType)
             }
             input = pathProbe
-            return .aliasDecl(visibility: visibility, name: name, target: segments.joined(separator: "."))
+            let joined = segments.joined(separator: ".")
+            recorder?.recordAliasTarget(joined, from: targetStart, to: input.startIndex)
+            recorder?.recordDeclarationHeader(
+                kind: "alias",
+                name: name,
+                from: declStart,
+                to: input.startIndex,
+                childrenFrom: declMark
+            )
+            return .aliasDecl(visibility: visibility, name: name, target: joined)
         }
+        recorder?.recordAliasTarget(target, from: targetStart, to: input.startIndex)
+        recorder?.recordDeclarationHeader(
+            kind: "alias",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
         return .aliasDecl(visibility: visibility, name: name, target: target)
     }
 }
@@ -1405,10 +1769,15 @@ private struct TypespecDeclarationParser: Parser {
     var isSealed = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("typespec").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "typespec name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "typespec", name: name, from: nameStart, to: input.startIndex)
 
         let typeParams = try parseOptionalGenericParams(&input, allowComptime: false)
 
@@ -1457,6 +1826,13 @@ private struct TypespecDeclarationParser: Parser {
             input = eqProbe
         }
 
+        recorder?.recordDeclarationHeader(
+            kind: "typespec",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
         return .typespecDecl(
             visibility: visibility,
             name: name,
@@ -1496,12 +1872,19 @@ private func parseUnionMethodMember(
     if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
         throw LilaSyntaxError("'deinit' is not supported on unions", at: memberPos)
     }
+    let methodNameStart = input.startIndex
     let methodName = try Name(role: "method name").parse(&input)
+    ParserSyntaxRecording.current?.recordDeclarationName(
+        kind: "method",
+        name: methodName,
+        from: methodNameStart,
+        to: input.startIndex
+    )
     guard !variantNames.contains(methodName) else {
         throw LilaSyntaxError("method '\(methodName)' in union '\(unionName)' conflicts with variant '\(methodName)'", at: memberPos)
     }
     guard !seenMembers.contains(methodName) else {
-        throw LilaSyntaxError("duplicate member name '\(methodName)' in union '\(unionName)'", at: memberPos)
+        throw LilaSyntaxError("duplicate member name '\(methodName)' in union '\(unionName)'", at: memberPos, end: input.startIndex)
     }
     seenMembers.insert(methodName)
     let params = try ParamListParser().parse(&input)
@@ -1531,10 +1914,15 @@ private struct UnionDeclarationParser: Parser {
     }
 
     private func parseUnion(_ input: inout Substring) throws -> LilaStmt {
+        let declStart = input.startIndex
+        let recorder = ParserSyntaxRecording.current
+        let declMark = recorder?.mark() ?? 0
         try Spaces().parse(&input)
         try Keyword("union").parse(&input)
         try Spaces().parse(&input)
+        let nameStart = input.startIndex
         let name = try Name(role: "union name", disallowContextualTypeKeywords: true).parse(&input)
+        recorder?.recordDeclarationName(kind: "union", name: name, from: nameStart, to: input.startIndex)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
 
@@ -1551,14 +1939,28 @@ private struct UnionDeclarationParser: Parser {
             input = input.dropFirst()
             try Spaces(includesLineBreaks: true).parse(&input)
         }
+        recorder?.recordDeclarationHeader(
+            kind: "union",
+            name: name,
+            from: declStart,
+            to: input.startIndex,
+            childrenFrom: declMark
+        )
 
         var variants: [LilaUnionVariant] = []
         var seenVariants = Set<String>()
         while true {
             let variantPos = input
+            let variantStart = input.startIndex
             let variantName = try Name(role: "variant name").parse(&input)
+            recorder?.recordDeclarationName(
+                kind: "variant",
+                name: variantName,
+                from: variantStart,
+                to: input.startIndex
+            )
             guard !seenVariants.contains(variantName) else {
-                throw LilaSyntaxError("duplicate variant '\(variantName)' in union '\(name)'", at: variantPos)
+                throw LilaSyntaxError("duplicate variant '\(variantName)' in union '\(name)'", at: variantPos, end: input.startIndex)
             }
             seenVariants.insert(variantName)
 
@@ -1743,6 +2145,8 @@ private struct UnionDeclarationParser: Parser {
 
     private func parseVariantFields(_ input: inout Substring) throws -> [LilaStructField] {
         var seenFields = Set<String>()
+        let recorder = ParserSyntaxRecording.current
+        var fieldIndex = 0
         return try parseDelimitedList(
             &input,
             open: "(",
@@ -1752,15 +2156,27 @@ private struct UnionDeclarationParser: Parser {
             missingSeparatorError: "expected ',' or ')' in variant field list"
         ) { cursor in
             let fieldPos = cursor
+            let fieldStart = cursor.startIndex
+            let fieldMark = recorder?.mark() ?? 0
+            let fieldNameStart = cursor.startIndex
             let fieldName = try Name(role: "field name").parse(&cursor)
+            recorder?.recordFieldName(fieldName, from: fieldNameStart, to: cursor.startIndex)
             guard !seenFields.contains(fieldName) else {
-                throw LilaSyntaxError("duplicate field name '\(fieldName)'", at: fieldPos)
+                throw LilaSyntaxError("duplicate field name '\(fieldName)'", at: fieldPos, end: cursor.startIndex)
             }
             seenFields.insert(fieldName)
             try Spaces(includesLineBreaks: true).parse(&cursor)
             try Symbol(":").parse(&cursor)
             try Spaces(includesLineBreaks: true).parse(&cursor)
             let fieldType = try TypeAnnotation().parse(&cursor)
+            recorder?.recordField(
+                index: fieldIndex,
+                name: fieldName,
+                from: fieldStart,
+                to: cursor.startIndex,
+                childrenFrom: fieldMark
+            )
+            fieldIndex += 1
             return LilaStructField(name: fieldName, type: fieldType)
         }
     }

@@ -11,14 +11,20 @@ import Parsing
 private struct TypespecRefParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaTypespecRef {
         try Spaces().parse(&input)
-        var segments = [try Name(role: "typespec name").parse(&input)]
+        let firstStart = input.startIndex
+        let firstName = try Name(role: "typespec name").parse(&input)
+        ParserSyntaxRecording.current?.recordTypeName(firstName, from: firstStart, to: input.startIndex)
+        var segments = [firstName]
         while true {
             var dotProbe = input
             try Spaces(includesLineBreaks: false).parse(&dotProbe)
             if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
                 dotProbe = dotProbe.dropFirst()
                 try Spaces(includesLineBreaks: false).parse(&dotProbe)
-                segments.append(try Name(role: "typespec name").parse(&dotProbe))
+                let memberStart = dotProbe.startIndex
+                let memberName = try Name(role: "typespec name").parse(&dotProbe)
+                ParserSyntaxRecording.current?.recordTypeName(memberName, from: memberStart, to: dotProbe.startIndex)
+                segments.append(memberName)
                 input = dotProbe
             } else {
                 break
@@ -109,10 +115,17 @@ struct GenericParamListParser: Parser {
             }
 
             let namePos = cursor
+            let nameStart = cursor.startIndex
             let name = try Name(
                 role: isComptime ? "compile-time parameter name" : "type parameter name",
                 disallowContextualTypeKeywords: !isComptime
             ).parse(&cursor)
+            ParserSyntaxRecording.current?.recordOccurrence(
+                kind: .typeParameterName,
+                signature: LilaSyntaxSignature.typeNameSignature(name),
+                from: nameStart,
+                to: cursor.startIndex
+            )
             guard seen.insert(name).inserted else {
                 throw LilaSyntaxError("duplicate type parameter '\(name)'", at: namePos)
             }
@@ -184,7 +197,12 @@ private struct TypespecBodyParser: Parser {
                 )
             case "let", "var":
                 member = try parseFieldRequirement(
-                    &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                    &input,
+                    keyword: kw,
+                    kwProbe: kwProbe,
+                    annotations: memberAnnotations,
+                    memberIndex: members.count,
+                    seenNames: &seenNames
                 )
             case "mutating", "fn":
                 member = try parseMethodRequirement(
@@ -237,12 +255,19 @@ private struct TypespecBodyParser: Parser {
         seenNames: inout Set<String>
     ) throws -> String {
         let pos = input
+        let nameStart = input.startIndex
         let name = try Name(
             role: role,
             disallowContextualTypeKeywords: disallowContextualTypeKeywords
         ).parse(&input)
+        ParserSyntaxRecording.current?.recordDeclarationName(
+            kind: "member",
+            name: name,
+            from: nameStart,
+            to: input.startIndex
+        )
         guard seenNames.insert(name).inserted else {
-            throw LilaSyntaxError("duplicate requirement '\(name)' in typespec", at: pos)
+            throw LilaSyntaxError("duplicate requirement '\(name)' in typespec", at: pos, end: input.startIndex)
         }
         return name
     }
@@ -282,21 +307,34 @@ private struct TypespecBodyParser: Parser {
         keyword: String,
         kwProbe: Substring,
         annotations: LilaAnnotations,
+        memberIndex: Int,
         seenNames: inout Set<String>
     ) throws -> LilaTypespecMember {
         if !annotations.isEmpty {
             throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
         }
         let isMutable = (keyword == "var")
+        let recorder = ParserSyntaxRecording.current
+        let fieldStart = kwProbe.startIndex
+        let fieldMark = recorder?.mark() ?? 0
         input = kwProbe
         try Spaces().parse(&input)
+        let fieldNameStart = input.startIndex
         let fieldName = try parseUniqueRequirementName(
             &input, role: "field name", seenNames: &seenNames
         )
+        recorder?.recordFieldName(fieldName, from: fieldNameStart, to: input.startIndex)
         try Spaces().parse(&input)
         try Symbol(":").parse(&input)
         try Spaces().parse(&input)
         let fieldType = try TypeAnnotation().parse(&input)
+        recorder?.recordField(
+            index: memberIndex,
+            name: fieldName,
+            from: fieldStart,
+            to: input.startIndex,
+            childrenFrom: fieldMark
+        )
 
         var defaultProbe = input
         try Spaces(includesLineBreaks: false).parse(&defaultProbe)
@@ -330,11 +368,28 @@ private struct TypespecBodyParser: Parser {
         if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
             throw LilaSyntaxError("'init' cannot be declared in a typespec", at: pos)
         }
+        let methodNameStart = input.startIndex
         let methodName = try parseUniqueRequirementName(
             &input, role: "method name", seenNames: &seenNames
         )
+        let recorder = ParserSyntaxRecording.current
+        recorder?.recordDeclarationName(
+            kind: "method",
+            name: methodName,
+            from: methodNameStart,
+            to: input.startIndex
+        )
+        let headerStart = kwProbe.startIndex
+        let headerMark = recorder?.mark() ?? 0
         let params = try ParamListParser().parse(&input)
         let returnType = try parseOptionalReturnType(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "method",
+            name: methodName,
+            from: headerStart,
+            to: input.startIndex,
+            childrenFrom: headerMark
+        )
         var bodyProbe = input
         try Spaces(includesLineBreaks: false).parse(&bodyProbe)
         if bodyProbe.first == LilaLexicon.blockOpen {
@@ -357,7 +412,14 @@ private struct TypespecBodyParser: Parser {
     ) throws -> LilaTypespecMember {
         input = kwProbe
         let opPos = input
+        let opStart = input.startIndex
         let op = try OperatorSymbolParser().parse(&input)
+        ParserSyntaxRecording.current?.recordDeclarationName(
+            kind: "operator",
+            name: "operator \(op.rawValue)",
+            from: opStart,
+            to: input.startIndex
+        )
         let params = try ParamListParser().parse(&input)
         try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
         let key = ParserOperatorKey(op: op, arity: params.count)

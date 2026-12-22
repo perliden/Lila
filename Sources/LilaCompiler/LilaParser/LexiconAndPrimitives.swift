@@ -478,7 +478,16 @@ func parseOptionalReturnTypeWithFlag(
     guard retProbe.hasPrefix("->") else { return (defaultInferred ? .inferred : .void, false) }
     retProbe = retProbe.dropFirst(2)
     try Spaces(includesLineBreaks: false).parse(&retProbe)
+    let typeStart = retProbe.startIndex
+    let typeMark = ParserSyntaxRecording.current?.mark() ?? 0
     let returnType = try TypeAnnotation().parse(&retProbe)
+    ParserSyntaxRecording.current?.recordTypeUse(
+        returnType,
+        label: "return",
+        from: typeStart,
+        to: retProbe.startIndex,
+        childrenFrom: typeMark
+    )
     input = retProbe
     return (returnType, true)
 }
@@ -896,17 +905,38 @@ func parseDelimitedList<T>(
 /// `<Type1, Type2, ...>` non-empty generic type argument list.
 struct TypeArgListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaType] {
-        try parseDelimitedList(
-            &input,
-            open: "<",
-            close: ">",
-            allowEmpty: false,
-            emptyError: "generic type argument list cannot be empty",
-            allowTrailingComma: false,
-            trailingCommaError: "unexpected trailing ',' in type argument list",
-            missingSeparatorError: "expected ',' or '>' in type argument list",
-            skipLeadingHorizontalSpaces: true
-        ) { try TypeArgParser().parse(&$0) }
+        let recorder = ParserSyntaxRecording.current
+        let outerMark = recorder?.mark() ?? 0
+        var argIndex = 0
+        do {
+            return try parseDelimitedList(
+                &input,
+                open: "<",
+                close: ">",
+                allowEmpty: false,
+                emptyError: "generic type argument list cannot be empty",
+                allowTrailingComma: false,
+                trailingCommaError: "unexpected trailing ',' in type argument list",
+                missingSeparatorError: "expected ',' or '>' in type argument list",
+                skipLeadingHorizontalSpaces: true
+            ) { cursor in
+                let argStart = cursor.startIndex
+                let argMark = recorder?.mark() ?? 0
+                let parsed = try TypeArgParser().parse(&cursor)
+                recorder?.recordTypeArgument(
+                    parsed,
+                    index: argIndex,
+                    from: argStart,
+                    to: cursor.startIndex,
+                    childrenFrom: argMark
+                )
+                argIndex += 1
+                return parsed
+            }
+        } catch {
+            recorder?.rollback(to: outerMark)
+            throw error
+        }
     }
 }
 
@@ -1365,6 +1395,20 @@ struct TypeAnnotation: Parser {
     }
 
     func parse(_ input: inout Substring) throws -> LilaType {
+        let recorder = ParserSyntaxRecording.current
+        let start = input.startIndex
+        let mark = recorder?.mark() ?? 0
+        do {
+            let parsed = try parseImpl(&input)
+            recorder?.recordType(parsed, from: start, to: input.startIndex, childrenFrom: mark)
+            return parsed
+        } catch {
+            recorder?.rollback(to: mark)
+            throw error
+        }
+    }
+
+    private func parseImpl(_ input: inout Substring) throws -> LilaType {
         if input.first == "@" {
             return try parseAnnotatedType(&input)
         }
@@ -1548,7 +1592,9 @@ struct TypeAnnotation: Parser {
 
     private func parseNamedType(_ input: inout Substring) throws -> LilaType {
         let basePos = input
+        let nameStart = input.startIndex
         let baseName = try Name(role: "type name").parse(&input)
+        ParserSyntaxRecording.current?.recordTypeName(baseName, from: nameStart, to: input.startIndex)
         var current = LilaType(name: baseName)
 
         var hasSeenGenericArgs = false
@@ -1585,7 +1631,9 @@ struct TypeAnnotation: Parser {
             }
             dotProbe = dotProbe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&dotProbe)
+            let memberStart = dotProbe.startIndex
             let member = try Name(role: "associated type name").parse(&dotProbe)
+            ParserSyntaxRecording.current?.recordTypeName(member, from: memberStart, to: dotProbe.startIndex)
             if !hasSeenGenericArgs, let chain = Self.dottedCustomChain(current) {
                 var angleProbe = dotProbe
                 try Spaces(includesLineBreaks: false).parse(&angleProbe)

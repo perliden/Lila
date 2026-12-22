@@ -58,6 +58,20 @@ extension LilaTypeChecker {
     }
 
     static func ensureTypeReady(_ type: LilaType, ctx: inout CheckContext) throws {
+        let savedAnchor = ctx.headerAnchorType
+        ctx.headerAnchorType = type
+        defer { ctx.headerAnchorType = savedAnchor }
+        if case .generic = type {
+            recordMonomorphizedTypeSpan(mangled: mangleType(type), type: type, ctx: ctx)
+        }
+        do {
+            try ensureTypeReadyImpl(type, ctx: &ctx)
+        } catch let error as LilaCompileError {
+            throw attachHeaderDiagnosticSpanIfNeeded(error, ctx: ctx, anchorType: type)
+        }
+    }
+
+    private static func ensureTypeReadyImpl(_ type: LilaType, ctx: inout CheckContext) throws {
         if case .generic = type {
             let quickMangled = mangleType(type)
             if ctx.program.env.instantiatedStructs[quickMangled] != nil ||
@@ -205,6 +219,18 @@ extension LilaTypeChecker {
         return try body(&ctx)
     }
 
+    private static func recordMonomorphizedTypeSpan(
+        mangled: String,
+        type: LilaType,
+        ctx: CheckContext
+    ) {
+        guard ctx.program.env.monomorphizedTypeSpans[mangled] == nil,
+              let span = currentTypeInstantiationSpan(for: type, ctx: ctx) else {
+            return
+        }
+        ctx.program.env.monomorphizedTypeSpans[mangled] = span
+    }
+
     private static func monomorphizeStruct(
         _ stDef: CheckedStructDef,
         baseName: String,
@@ -225,6 +251,7 @@ extension LilaTypeChecker {
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
+        recordMonomorphizedTypeSpan(mangled: mangled, type: type, ctx: ctx)
 
         let map = typeSubstitutionMap(typeParams: stDef.typeParams, args: args)
         let monoFields = try substituteStructFields(stDef.fields, map: map, selfType: type, ctx: ctx)
@@ -392,6 +419,7 @@ extension LilaTypeChecker {
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
+        recordMonomorphizedTypeSpan(mangled: mangled, type: type, ctx: ctx)
 
         var map = typeSubstitutionMap(typeParams: uDef.typeParams, args: args)
         map = withComptimeValueTypes(map, typeParams: uDef.typeParams)
@@ -768,6 +796,7 @@ extension LilaTypeChecker {
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
+        recordMonomorphizedTypeSpan(mangled: mangled, type: type, ctx: ctx)
 
         var map = typeSubstitutionMap(typeParams: objDef.typeParams, args: args)
         map = withComptimeValueTypes(map, typeParams: objDef.typeParams)

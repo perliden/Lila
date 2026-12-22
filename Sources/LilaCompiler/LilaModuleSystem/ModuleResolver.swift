@@ -43,6 +43,7 @@ final class ModuleResolutionContext {
     var declStrictness: [String: LilaStrictnessLevel] = [:]
     let entryStrictness: LilaStrictnessLevel
     let openTracker = OpenUsageTracker()
+    var currentSyntaxContext: DiagnosticSyntaxContext? = nil
 
     init(
         tree: LilaModuleTree,
@@ -76,15 +77,28 @@ final class ModuleResolutionContext {
         span: SourceSpan? = nil
     ) throws {
         guard !hasDoc else { return }
+        let treeSpan: SourceSpan? = {
+            guard kind == "module", currentSyntaxContext == nil else { return nil }
+            let allNodes = allSyntaxNodes(in: tree)
+            guard !allNodes.isEmpty else { return nil }
+            let context = DiagnosticSyntaxContext(rootSpan: nil, nodes: allNodes)
+            return context.declarationNameSpan(kind: "module", name: name)
+                ?? context.declarationHeaderSpan(kind: "module", name: name)
+        }()
+        let exactSpan = currentSyntaxContext?.declarationNameSpan(name: name)
+            ?? currentSyntaxContext?.fieldNameSpan(name: name)
+            ?? currentSyntaxContext?.declarationHeaderSpan(name: name)
+            ?? treeSpan
+            ?? span
         switch strictness {
         case .easy:
             break
         case .moderate:
-            warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation", span: span))
+            warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation", span: exactSpan))
         case .laborious:
             let error = LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
-            if let span {
-                throw error.withSpan(span)
+            if let exactSpan {
+                throw error.withSpan(exactSpan)
             }
             throw error
         }
@@ -171,7 +185,16 @@ final class ModuleResolutionContext {
                     isStdlib: node.isStdlib,
                     isEntry: node.isEntry
                 )
-                try resolveModuleStatement(stmt, in: context)
+                let savedSyntax = currentSyntaxContext
+                currentSyntaxContext = syntaxDiagnosticContext(forRawStatement: stmt, in: tree)
+                do {
+                    try resolveModuleStatement(stmt, in: context)
+                    currentSyntaxContext = savedSyntax
+                } catch let error as LilaCompileError {
+                    let located = attachParserDiagnosticSpanIfNeeded(error, context: currentSyntaxContext)
+                    currentSyntaxContext = savedSyntax
+                    throw located
+                }
             }
         }
     }
@@ -801,8 +824,16 @@ extension LilaModuleSystem {
             onlyNewEntryItemsFrom: entryStartIndex,
             newSubmoduleStartID: newSubmoduleStartID
         )
-        return try context.finalize(
-            onlyNewEntryItemsFrom: entryStartIndex
-        )
+        do {
+            return try context.finalize(
+                onlyNewEntryItemsFrom: entryStartIndex
+            )
+        } catch let error as LilaCompileError {
+            if error.span == nil,
+               let span = resolveParserDiagnosticSpan(for: error, in: tree) {
+                throw error.withSpan(span)
+            }
+            throw error
+        }
     }
 }

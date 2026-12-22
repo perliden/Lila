@@ -2106,23 +2106,40 @@ extension LilaTypeChecker {
         if name != "_", ctx.program.env.scopes[scopeIdx].variables[name] != nil {
             throw LilaCompileError.duplicateVariable(name)
         }
+        let statementSpan = ctx.currentStatement.flatMap { ctx.syntaxContext?.resolve(stmt: $0) }
+        let annotationLabel = isMutable ? "var" : "let"
+        let annotationContainer = rawType.flatMap {
+            ctx.syntaxContext?.typeUseSpan(label: annotationLabel, type: $0, within: statementSpan)
+        } ?? statementSpan
         let resolvedAnnotation: LilaType? = try rawType.map { rawT in
-            let r = try resolveLocalAnnotationType(rawT, ctx: ctx)
-            let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
-            let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
-            return try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
+            try withHeaderSpanContext(
+                containerSpan: annotationContainer,
+                anchorType: rawT,
+                ctx: &ctx
+            ) { ctx in
+                let r = try resolveLocalAnnotationType(rawT, ctx: ctx)
+                let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
+                let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
+                return try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
+            }
         }
         if let t = resolvedAnnotation {
-            if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                throw LilaCompileError.voidVariable(name)
-            }
-            try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "variable '\(name)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
-            try validatePointerType(t, position: .variable(name: name), isTake: false, ctx: ctx)
-            try ensureTypeReady(t, ctx: &ctx)
-            if let pk = t.pointerKind, pk.isLocal && isMutable {
-                throw LilaCompileError.pointerError(
-                    "local '\(pk.isMutable ? "mut" : "view")' borrow alias '\(name)' must be bound with 'let', not 'var'"
-                )
+            try withHeaderSpanContext(
+                containerSpan: annotationContainer,
+                anchorType: rawType,
+                ctx: &ctx
+            ) { ctx in
+                if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                    throw LilaCompileError.voidVariable(name)
+                }
+                try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "variable '\(name)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
+                try validatePointerType(t, position: .variable(name: name), isTake: false, ctx: ctx)
+                try ensureTypeReady(t, ctx: &ctx)
+                if let pk = t.pointerKind, pk.isLocal && isMutable {
+                    throw LilaCompileError.pointerError(
+                        "local '\(pk.isMutable ? "mut" : "view")' borrow alias '\(name)' must be bound with 'let', not 'var'"
+                    )
+                }
             }
         }
 

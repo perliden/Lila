@@ -11,10 +11,12 @@ import Parsing
 struct LilaSyntaxError: Error {
     let message: String
     let position: Substring.Index
+    let end: Substring.Index?
 
-    init(_ message: String, at input: Substring) {
+    init(_ message: String, at input: Substring, end: Substring.Index? = nil) {
         self.message = message
         self.position = input.startIndex
+        self.end = end
     }
 }
 
@@ -41,19 +43,23 @@ public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertibl
         self.span = span
     }
 
-    init(message: String, source: String, at index: String.Index, file: String? = nil) {
+    init(message: String, source: String, at index: String.Index, end: String.Index? = nil, file: String? = nil) {
         let lineIndex = SourceLineIndex(source: source)
         let pos = lineIndex.position(at: index, in: source)
         self.message = message
         self.line = pos.line
         self.column = pos.column
         self.file = file
-        self.span = SourceSpan(
-            file: file,
-            line: pos.line,
-            column: pos.column,
-            utf8Offset: pos.utf8Offset
-        )
+        if let end {
+            self.span = lineIndex.span(from: index, to: end, in: source, file: file)
+        } else {
+            self.span = SourceSpan(
+                file: file,
+                line: pos.line,
+                column: pos.column,
+                utf8Offset: pos.utf8Offset
+            )
+        }
     }
 }
 
@@ -154,7 +160,13 @@ private func translateParserError(
         return error
     }
     if let syntaxError = error as? LilaSyntaxError {
-        return LilaParseError(message: syntaxError.message, source: source, at: syntaxError.position, file: fileName)
+        return LilaParseError(
+            message: syntaxError.message,
+            source: source,
+            at: syntaxError.position,
+            end: syntaxError.end,
+            file: fileName
+        )
     }
     return LilaParseError(message: String(describing: error), source: source, at: fallbackIndex, file: fileName)
 }

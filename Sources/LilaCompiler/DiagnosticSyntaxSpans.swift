@@ -8,6 +8,25 @@
 
 import Foundation
 
+/// Parser syntax occurrence role recorded in the side table.
+public enum SyntaxSpanKind: String, Equatable, Sendable {
+    case expression
+    case statement
+    case type
+    case typeName
+    case typeArgument
+    case typeUse
+    case parameter
+    case parameterName
+    case field
+    case fieldName
+    case declarationHeader
+    case declarationName
+    case aliasTarget
+    case modulePath
+    case typeParameterName
+}
+
 /// A parser-recorded syntax occurrence with its exact source span.
 public struct SyntaxSpanNode: Equatable, Sendable {
     public let span: SourceSpan
@@ -15,17 +34,20 @@ public struct SyntaxSpanNode: Equatable, Sendable {
     /// internal monomorphization/freshness suffixes are stripped).
     public let signature: String
     public let isStatement: Bool
+    public let kind: SyntaxSpanKind
     public let children: [SyntaxSpanNode]
 
     public init(
         span: SourceSpan,
         signature: String,
         isStatement: Bool,
+        kind: SyntaxSpanKind? = nil,
         children: [SyntaxSpanNode] = []
     ) {
         self.span = span
         self.signature = signature
         self.isStatement = isStatement
+        self.kind = kind ?? (isStatement ? .statement : .expression)
         self.children = children
     }
 
@@ -38,6 +60,7 @@ public struct SyntaxSpanNode: Equatable, Sendable {
                 span: node.span,
                 signature: node.signature,
                 isStatement: node.isStatement,
+                kind: node.kind,
                 children: []
             ))
             for child in node.children { visit(child) }
@@ -52,6 +75,9 @@ public struct SyntaxSpanNode: Equatable, Sendable {
             }
             if lhs.isStatement != rhs.isStatement {
                 return lhs.isStatement && !rhs.isStatement
+            }
+            if lhs.kind != rhs.kind {
+                return lhs.kind.rawValue < rhs.kind.rawValue
             }
             return lhs.signature < rhs.signature
         }
@@ -83,6 +109,123 @@ enum LilaSyntaxSignature {
             name = String(last)
         }
         return name
+    }
+
+    static func typeSignature(_ type: LilaType) -> String {
+        switch type {
+        case .int8: return "int8"
+        case .int16: return "int16"
+        case .int32: return "int32"
+        case .int64: return "int64"
+        case .uint8: return "uint8"
+        case .uint16: return "uint16"
+        case .uint32: return "uint32"
+        case .uint64: return "uint64"
+        case .float32: return "float32"
+        case .float64: return "float64"
+        case .string: return "string"
+        case .bool: return "bool"
+        case .void: return "void"
+        case .selfType: return "self"
+        case .custom(let name):
+            return "custom(\(shortName(name)))"
+        case .generic(let name, let args):
+            return "generic(\(shortName(name)),[\(args.map(typeSignature).joined(separator: ","))])"
+        case .buffer(let elem):
+            return "buffer(\(typeSignature(elem)))"
+        case .channelHandle(let elem):
+            return "channelHandle(\(typeSignature(elem)))"
+        case .pointer(let kind, let pointee):
+            let kindTag: String
+            switch kind {
+            case .single(false): kindTag = "singleConst"
+            case .single(true): kindTag = "singleMut"
+            case .multiple(false): kindTag = "multipleConst"
+            case .multiple(true): kindTag = "multipleMut"
+            case .sync(false): kindTag = "syncConst"
+            case .sync(true): kindTag = "syncMut"
+            case .local(false): kindTag = "view"
+            case .local(true): kindTag = "mut"
+            }
+            return "pointer(\(kindTag),\(typeSignature(pointee)))"
+        case .associated(let base, let member):
+            return "associated(\(typeSignature(base)).\(member))"
+        case .tuple(let elements):
+            return "tuple([\(elements.map(typeSignature).joined(separator: ","))])"
+        case .function(let params, let returnType, let effects):
+            let effectTag = effects == .unannotatedDefault ? "_" : effects.canonicalString
+            return "function([\(params.map(typeSignature).joined(separator: ","))],\(typeSignature(returnType)),\(effectTag))"
+        case .invocation(let returnType, let effects):
+            let effectTag = effects == .unannotatedDefault ? "_" : effects.canonicalString
+            return "invocation(\(typeSignature(returnType)),\(effectTag))"
+        case .threadHandle(let returnType):
+            return "threadHandle(\(typeSignature(returnType)))"
+        case .constant(let value):
+            return "constant(\(constantSignature(value)))"
+        case .reflectDescriptor(let descriptor):
+            return "reflect(\(descriptor.descriptionName))"
+        case .localComposite(let inner):
+            return "localComposite(\(typeSignature(inner)))"
+        case .inferred:
+            return "inferred"
+        }
+    }
+
+    private static func constantSignature(_ value: LilaConstValue) -> String {
+        switch value {
+        case .int(let v): return String(v)
+        case .bool(let b): return b ? "true" : "false"
+        case .string(let s): return s
+        case .function(let name): return shortName(name)
+        }
+    }
+
+    static func typeNodeSignature(_ type: LilaType) -> String {
+        "type:\(typeSignature(type))"
+    }
+
+    static func typeNameSignature(_ name: String) -> String {
+        "name:\(shortName(name))"
+    }
+
+    static func typeArgumentSignature(index: Int, type: LilaType) -> String {
+        "arg:\(index):\(typeSignature(type))"
+    }
+
+    static func typeUseSignature(label: String, type: LilaType) -> String {
+        "use:\(label):\(typeSignature(type))"
+    }
+
+    static func parameterSignature(index: Int, name: String) -> String {
+        "param:\(index):\(shortName(name))"
+    }
+
+    static func parameterNameSignature(_ name: String) -> String {
+        "paramName:\(shortName(name))"
+    }
+
+    static func fieldSignature(index: Int, name: String) -> String {
+        "field:\(index):\(shortName(name))"
+    }
+
+    static func fieldNameSignature(_ name: String) -> String {
+        "fieldName:\(shortName(name))"
+    }
+
+    static func declarationNameSignature(kind: String, name: String) -> String {
+        "declName:\(kind):\(shortName(name))"
+    }
+
+    static func declarationHeaderSignature(kind: String, name: String) -> String {
+        "declHeader:\(kind):\(shortName(name))"
+    }
+
+    static func aliasTargetSignature(_ target: String) -> String {
+        "aliasTarget:\(shortName(target))"
+    }
+
+    static func modulePathSignature(_ path: [String]) -> String {
+        "modulePath:\(path.map(shortName).joined(separator: "."))"
     }
 
     private static func normalizedIntegerLiteral(_ raw: String) -> String {
@@ -277,6 +420,190 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
         frames.count
     }
 
+    /// Discards transient frames recorded since `mark` (used when a speculative parse fails).
+    func rollback(to mark: Int) {
+        let target = min(max(0, mark), frames.count)
+        frames.removeSubrange(target...)
+    }
+
+    func recordOccurrence(
+        kind: SyntaxSpanKind,
+        signature: String,
+        from start: String.Index,
+        to end: String.Index
+    ) {
+        frames.append(SyntaxSpanNode(
+            span: makeSpan(from: start, to: end),
+            signature: signature,
+            isStatement: false,
+            kind: kind
+        ))
+    }
+
+    func recordGroup(
+        kind: SyntaxSpanKind,
+        signature: String,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        appendNode(SyntaxSpanNode(
+            span: makeSpan(from: start, to: end),
+            signature: signature,
+            isStatement: false,
+            kind: kind
+        ), childrenFrom: mark)
+    }
+
+    func recordType(
+        _ type: LilaType,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .type,
+            signature: LilaSyntaxSignature.typeNodeSignature(type),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordTypeName(_ name: String, from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .typeName,
+            signature: LilaSyntaxSignature.typeNameSignature(name),
+            from: start,
+            to: end
+        )
+    }
+
+    func recordTypeArgument(
+        _ type: LilaType,
+        index: Int,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .typeArgument,
+            signature: LilaSyntaxSignature.typeArgumentSignature(index: index, type: type),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordTypeUse(
+        _ type: LilaType,
+        label: String,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .typeUse,
+            signature: LilaSyntaxSignature.typeUseSignature(label: label, type: type),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordParameter(
+        index: Int,
+        name: String,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .parameter,
+            signature: LilaSyntaxSignature.parameterSignature(index: index, name: name),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordParameterName(_ name: String, from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .parameterName,
+            signature: LilaSyntaxSignature.parameterNameSignature(name),
+            from: start,
+            to: end
+        )
+    }
+
+    func recordField(
+        index: Int,
+        name: String,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .field,
+            signature: LilaSyntaxSignature.fieldSignature(index: index, name: name),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordFieldName(_ name: String, from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .fieldName,
+            signature: LilaSyntaxSignature.fieldNameSignature(name),
+            from: start,
+            to: end
+        )
+    }
+
+    func recordDeclarationName(kind: String, name: String, from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .declarationName,
+            signature: LilaSyntaxSignature.declarationNameSignature(kind: kind, name: name),
+            from: start,
+            to: end
+        )
+    }
+
+    func recordDeclarationHeader(
+        kind: String,
+        name: String,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .declarationHeader,
+            signature: LilaSyntaxSignature.declarationHeaderSignature(kind: kind, name: name),
+            from: start,
+            to: end,
+            childrenFrom: mark
+        )
+    }
+
+    func recordAliasTarget(_ target: String, from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .aliasTarget,
+            signature: LilaSyntaxSignature.aliasTargetSignature(target),
+            from: start,
+            to: end
+        )
+    }
+
+    func recordModulePath(_ path: [String], from start: String.Index, to end: String.Index) {
+        recordOccurrence(
+            kind: .modulePath,
+            signature: LilaSyntaxSignature.modulePathSignature(path),
+            from: start,
+            to: end
+        )
+    }
+
     /// Records a single statement node around an already-parsed statement.
     func recordStatement(
         _ stmt: LilaStmt,
@@ -379,6 +706,7 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
             span: node.span,
             signature: node.signature,
             isStatement: node.isStatement,
+            kind: node.kind,
             children: children
         ))
     }
@@ -399,6 +727,7 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
                     span: span,
                     signature: sig,
                     isStatement: false,
+                    kind: .expression,
                     children: child.children
                 )
                 return
@@ -419,7 +748,7 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
         if frames.count == startMark + 1 {
             let child = frames[startMark]
             if child.isStatement && child.signature == sig {
-                let updated = SyntaxSpanNode(span: span, signature: sig, isStatement: true, children: child.children)
+                let updated = SyntaxSpanNode(span: span, signature: sig, isStatement: true, kind: .statement, children: child.children)
                 frames[startMark] = updated
                 statementNodes.append(updated)
                 return
@@ -427,7 +756,7 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
         }
         let children = Array(frames[startMark...])
         frames.removeSubrange(startMark...)
-        let node = SyntaxSpanNode(span: span, signature: sig, isStatement: true, children: children)
+        let node = SyntaxSpanNode(span: span, signature: sig, isStatement: true, kind: .statement, children: children)
         frames.append(node)
         statementNodes.append(node)
     }
@@ -540,6 +869,501 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         if let span = resolve(stmt: stmt, consume: false) { return span }
         return rootSpan
     }
+
+    // MARK: - Declaration Header / Type-Syntax Lookup
+
+    private func nodeIsWithin(_ node: SyntaxSpanNode, container: SourceSpan?) -> Bool {
+        guard let container else { return true }
+        let outerStart = container.utf8Offset
+        let outerEnd = outerStart + container.length
+        let innerStart = node.span.utf8Offset
+        let innerEnd = innerStart + node.span.length
+        return innerStart >= outerStart && innerEnd <= outerEnd
+    }
+
+    private func sortedNodes(kind: SyntaxSpanKind, within container: SourceSpan?) -> [SyntaxSpanNode] {
+        nodes.filter { $0.kind == kind && nodeIsWithin($0, container: container) }
+            .sorted { lhs, rhs in
+                if lhs.span.utf8Offset != rhs.span.utf8Offset {
+                    return lhs.span.utf8Offset < rhs.span.utf8Offset
+                }
+                if lhs.span.length != rhs.span.length {
+                    return lhs.span.length < rhs.span.length
+                }
+                return lhs.signature < rhs.signature
+            }
+    }
+
+    private func declarationNameMatches(_ node: SyntaxSpanNode, kind: String?, shortName: String) -> Bool {
+        guard node.kind == .declarationName else { return false }
+        let parts = node.signature.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "declName", String(parts[2]) == shortName else { return false }
+        if let kind { return String(parts[1]) == kind }
+        return true
+    }
+
+    func declarationNameSpan(
+        kind: String? = nil,
+        name: String,
+        within container: SourceSpan? = nil,
+        occurrence: Int = 0
+    ) -> SourceSpan? {
+        let short = LilaSyntaxSignature.shortName(name)
+        let matches = sortedNodes(kind: .declarationName, within: container).filter {
+            declarationNameMatches($0, kind: kind, shortName: short)
+        }
+        guard !matches.isEmpty else { return nil }
+        let idx = min(max(0, occurrence), matches.count - 1)
+        return matches[idx].span
+    }
+
+    func declarationHeaderSpan(
+        kind: String? = nil,
+        name: String,
+        within container: SourceSpan? = nil
+    ) -> SourceSpan? {
+        let short = LilaSyntaxSignature.shortName(name)
+        let matches = sortedNodes(kind: .declarationHeader, within: container).filter { node in
+            let parts = node.signature.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[0] == "declHeader", String(parts[2]) == short else { return false }
+            if let kind { return String(parts[1]) == kind }
+            return true
+        }
+        return matches.first?.span
+    }
+
+    func parameterNameSpan(name: String, within container: SourceSpan? = nil, occurrence: Int = 0) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.parameterNameSignature(name)
+        let matches = sortedNodes(kind: .parameterName, within: container).filter { $0.signature == sig }
+        guard !matches.isEmpty else { return nil }
+        let idx = min(max(0, occurrence), matches.count - 1)
+        return matches[idx].span
+    }
+
+    func fieldNameSpan(name: String, within container: SourceSpan? = nil, occurrence: Int = 0) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.fieldNameSignature(name)
+        let matches = sortedNodes(kind: .fieldName, within: container).filter { $0.signature == sig }
+        guard !matches.isEmpty else { return nil }
+        let idx = min(max(0, occurrence), matches.count - 1)
+        return matches[idx].span
+    }
+
+    func parameterSpan(index: Int, name: String, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.parameterSignature(index: index, name: name)
+        return sortedNodes(kind: .parameter, within: container).first { $0.signature == sig }?.span
+    }
+
+    func fieldSpan(index: Int, name: String, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.fieldSignature(index: index, name: name)
+        return sortedNodes(kind: .field, within: container).first { $0.signature == sig }?.span
+    }
+
+    func typeUseSpan(label: String, type: LilaType? = nil, within container: SourceSpan? = nil) -> SourceSpan? {
+        let uses = sortedNodes(kind: .typeUse, within: container)
+        if let type {
+            let exact = LilaSyntaxSignature.typeUseSignature(label: label, type: type)
+            if let hit = uses.first(where: { $0.signature == exact }) { return hit.span }
+        }
+        let prefix = "use:\(label):"
+        return uses.first(where: { $0.signature.hasPrefix(prefix) })?.span
+    }
+
+    func typeNameSpan(for name: String, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.typeNameSignature(name)
+        return sortedNodes(kind: .typeName, within: container).first { $0.signature == sig }?.span
+    }
+
+    func typeNodeSpan(for type: LilaType, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.typeNodeSignature(type)
+        return sortedNodes(kind: .type, within: container).first { $0.signature == sig }?.span
+    }
+
+    func aliasTargetSpan(target: String, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.aliasTargetSignature(target)
+        if let exact = sortedNodes(kind: .aliasTarget, within: container).first(where: { $0.signature == sig }) {
+            return exact.span
+        }
+        // Dotted alias targets are recorded under their final path component.
+        return typeNameSpan(for: target, within: container)
+    }
+
+    private func outermostTypeNodeSpan(within container: SourceSpan?) -> SourceSpan? {
+        let candidates = sortedNodes(kind: .type, within: container)
+        guard let outer = candidates.min(by: { lhs, rhs in
+            if lhs.span.utf8Offset != rhs.span.utf8Offset {
+                return lhs.span.utf8Offset < rhs.span.utf8Offset
+            }
+            return lhs.span.length > rhs.span.length
+        }) else { return nil }
+        // Prefer the outermost recorded type node (nested arguments have smaller spans).
+        let containing = candidates.filter { node in
+            let outerStart = node.span.utf8Offset
+            let outerEnd = outerStart + node.span.length
+            let s = outer.span.utf8Offset
+            let e = s + outer.span.length
+            return outerStart <= s && e <= outerEnd
+        }
+        return (containing.max(by: { $0.span.length < $1.span.length }) ?? outer).span
+    }
+
+    private func typeBaseShortName(_ type: LilaType) -> String? {
+        switch type {
+        case .custom(let name), .generic(let name, _):
+            return LilaSyntaxSignature.shortName(name)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .buffer, .channelHandle, .pointer,
+             .associated, .tuple, .function, .invocation,
+             .threadHandle, .constant, .reflectDescriptor,
+             .localComposite, .inferred:
+            return nil
+        }
+    }
+
+    private func typeChildren(_ type: LilaType) -> [LilaType] {
+        switch type {
+        case .generic(_, let args):
+            return args
+        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+            return [elem]
+        case .pointer(_, let pointee):
+            return [pointee]
+        case .associated(let base, _):
+            return [base]
+        case .tuple(let elements):
+            return elements
+        case .function(let params, let returnType, _):
+            return params + [returnType]
+        case .invocation(let returnType, _), .threadHandle(let returnType):
+            return [returnType]
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+            return []
+        }
+    }
+
+    private func findTypeOccurrenceSpan(
+        in type: LilaType,
+        matchingShortName short: String,
+        within container: SourceSpan?
+    ) -> SourceSpan? {
+        let matchedNodeSpan = typeNodeSpan(for: type, within: container)
+        if let base = typeBaseShortName(type), base == short {
+            if let matchedNodeSpan { return matchedNodeSpan }
+            if let nameSpan = typeNameSpan(for: short, within: container) { return nameSpan }
+        }
+        let childContainer = matchedNodeSpan ?? container
+        for child in typeChildren(type) {
+            if let span = findTypeOccurrenceSpan(
+                in: child,
+                matchingShortName: short,
+                within: childContainer
+            ) {
+                return span
+            }
+        }
+        return nil
+    }
+
+    private func typeOccurrenceSpan(for name: String, within container: SourceSpan?) -> SourceSpan? {
+        let short = LilaSyntaxSignature.shortName(name)
+        let nameNodes = sortedNodes(kind: .typeName, within: container)
+            .filter { $0.signature == LilaSyntaxSignature.typeNameSignature(short) }
+        for nameNode in nameNodes {
+            let containingTypes = sortedNodes(kind: .type, within: container).filter { typeNode in
+                let outerStart = typeNode.span.utf8Offset
+                let outerEnd = outerStart + typeNode.span.length
+                let innerStart = nameNode.span.utf8Offset
+                let innerEnd = innerStart + nameNode.span.length
+                return outerStart <= innerStart && innerEnd <= outerEnd
+            }
+            if let innermost = containingTypes.min(by: { $0.span.length < $1.span.length }) {
+                return innermost.span
+            }
+            return nameNode.span
+        }
+        return nil
+    }
+
+    private func directTypeArguments(within container: SourceSpan, for type: LilaType) -> [SyntaxSpanNode] {
+        let all = sortedNodes(kind: .typeArgument, within: container)
+        let direct = all.filter { candidate in
+            !all.contains(where: { other in
+                if other.span == candidate.span {
+                    return other.signature != candidate.signature && other.signature < candidate.signature
+                }
+                let oStart = other.span.utf8Offset
+                let oEnd = oStart + other.span.length
+                let cStart = candidate.span.utf8Offset
+                let cEnd = cStart + candidate.span.length
+                return oStart <= cStart && cEnd <= oEnd
+            })
+        }
+        if !direct.isEmpty { return direct }
+        if case .generic(_, let args) = type {
+            let count = min(args.count, all.count)
+            return Array(all.prefix(count))
+        }
+        return all
+    }
+
+    private func matchingArgumentSpan(
+        for type: LilaType,
+        actual: String,
+        within container: SourceSpan?
+    ) -> SourceSpan? {
+        guard case .generic(_, let args) = type else { return nil }
+        guard let typeSpan = typeNodeSpan(for: type, within: container) else { return nil }
+        let argNodes = directTypeArguments(within: typeSpan, for: type)
+        let normalizedActual = actual.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        if let idx = args.firstIndex(where: { arg in
+            let desc = arg.descriptionName
+            return desc == normalizedActual || desc == actual || "'\(desc)'" == actual
+        }), argNodes.indices.contains(idx) {
+            return argNodes[idx].span
+        }
+        return preferredArgumentSpan(for: type, within: container)
+    }
+
+    private func preferredArgumentSpan(for type: LilaType, within container: SourceSpan?) -> SourceSpan? {
+        guard case .generic(_, let args) = type,
+              let typeSpan = typeNodeSpan(for: type, within: container) else {
+            return nil
+        }
+        let argNodes = directTypeArguments(within: typeSpan, for: type)
+        guard !argNodes.isEmpty else { return nil }
+        if let idx = args.lastIndex(where: { arg in
+            if case .constant = arg { return true }
+            return false
+        }), argNodes.indices.contains(idx) {
+            return argNodes[idx].span
+        }
+        return argNodes.last?.span
+    }
+
+    /// Resolves declaration-header, type-only, and token-level diagnostics to an exact
+    /// parser-recorded occurrence span.
+    func resolveHeaderSpan(
+        for error: LilaCompileError,
+        anchorType: LilaType? = nil,
+        containerSpan: SourceSpan? = nil
+    ) -> SourceSpan? {
+        let container = containerSpan
+
+        if case .undefinedType(let name) = error.kind {
+            if let anchorType,
+               let span = findTypeOccurrenceSpan(
+                   in: anchorType,
+                   matchingShortName: LilaSyntaxSignature.shortName(name),
+                   within: container
+               ) {
+                return span
+            }
+            if let span = typeOccurrenceSpan(for: name, within: container) { return span }
+            return typeNameSpan(for: name, within: container)
+        }
+        if case .undefinedTypespec(let name) = error.kind {
+            if let span = typeOccurrenceSpan(for: name, within: container) { return span }
+            return typeNameSpan(for: name, within: container)
+                ?? declarationNameSpan(name: name, within: container)
+        }
+        if case .expectedTypespec(let name) = error.kind {
+            return typeOccurrenceSpan(for: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .typespecUsedAsConcreteType(let name) = error.kind {
+            if let anchorType,
+               let span = findTypeOccurrenceSpan(
+                   in: anchorType,
+                   matchingShortName: LilaSyntaxSignature.shortName(name),
+                   within: container
+               ) {
+                return span
+            }
+            return typeOccurrenceSpan(for: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .moduleUsedAsType(let name) = error.kind {
+            return typeOccurrenceSpan(for: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .genericArgumentCountMismatch(let name, _, _) = error.kind {
+            if let anchorType {
+                if let span = findTypeOccurrenceSpan(
+                    in: anchorType,
+                    matchingShortName: LilaSyntaxSignature.shortName(name),
+                    within: container
+                ) {
+                    return span
+                }
+                if let span = typeNodeSpan(for: anchorType, within: container) {
+                    return span
+                }
+                if let span = outermostTypeNodeSpan(within: container) {
+                    return span
+                }
+            }
+            if let span = typeOccurrenceSpan(for: name, within: container) { return span }
+            if let span = typeNameSpan(for: name, within: container) { return span }
+            return outermostTypeNodeSpan(within: container)
+        }
+        if case .invalidComptimeArgument(_, _, let actual) = error.kind {
+            if let anchorType,
+               let span = matchingArgumentSpan(for: anchorType, actual: actual, within: container) {
+                return span
+            }
+            if let anchorType, let span = typeNodeSpan(for: anchorType, within: container) {
+                return span
+            }
+            return outermostTypeNodeSpan(within: container)
+        }
+        if case .constraintNotSatisfied(let typeName, _, _) = error.kind {
+            if let anchorType,
+               let span = matchingArgumentSpan(for: anchorType, actual: typeName, within: container) {
+                return span
+            }
+            if let span = typeNameSpan(for: typeName, within: container) { return span }
+            if let anchorType, let span = typeNodeSpan(for: anchorType, within: container) { return span }
+            return outermostTypeNodeSpan(within: container)
+        }
+        if case .comptimeError = error.kind {
+            if let anchorType,
+               let span = preferredArgumentSpan(for: anchorType, within: container) {
+                return span
+            }
+            if let anchorType, let span = typeNodeSpan(for: anchorType, within: container) {
+                return span
+            }
+            return nil
+        }
+        if case .duplicateParameter(let name) = error.kind {
+            let matches = sortedNodes(kind: .parameterName, within: container).filter {
+                $0.signature == LilaSyntaxSignature.parameterNameSignature(name)
+            }
+            if let last = matches.last { return last.span }
+            return parameterNameSpan(name: name, within: container)
+                ?? declarationNameSpan(name: name, within: container)
+        }
+        if case .duplicateTypeParameter(let name) = error.kind {
+            if let span = sortedNodes(kind: .typeParameterName, within: container).last(where: {
+                $0.signature == LilaSyntaxSignature.typeNameSignature(name) || $0.signature.hasSuffix(":\(name)")
+            })?.span {
+                return span
+            }
+            return declarationNameSpan(name: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .duplicateDeclaration(let name) = error.kind {
+            if let span = declarationNameSpan(name: name, within: container) { return span }
+            if let span = fieldNameSpan(name: name, within: container) { return span }
+            if let span = parameterNameSpan(name: name, within: container) { return span }
+            return typeNameSpan(for: name, within: container)
+        }
+        if case .duplicateVariable(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+                ?? parameterNameSpan(name: name, within: container)
+                ?? fieldNameSpan(name: name, within: container)
+        }
+        if case .duplicateMember(_, let member) = error.kind {
+            let rawMember = member.hasPrefix("operator ")
+                ? String(member.dropFirst("operator ".count))
+                : member
+            if let span = fieldNameSpan(name: rawMember, within: container) { return span }
+            if let span = declarationNameSpan(name: rawMember, within: container) { return span }
+            if let span = typeNameSpan(for: rawMember, within: container) { return span }
+            return nil
+        }
+        if case .duplicateVariant(_, let variant) = error.kind {
+            return declarationNameSpan(name: variant, within: container)
+        }
+        if case .cannotRedefineBuiltInType(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .cannotRedefineBuiltInTypespec(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .circularAlias(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+        }
+        if case .circularNewtype(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+        }
+        if case .circularTypespec(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+        }
+        if case .unresolvedAliasTarget(_, let target) = error.kind {
+            if let span = aliasTargetSpan(target: target, within: container) { return span }
+            return typeOccurrenceSpan(for: target, within: container)
+                ?? typeNameSpan(for: target, within: container)
+        }
+        if case .invalidAliasTarget(_, let target, _) = error.kind {
+            if let span = aliasTargetSpan(target: target, within: container) { return span }
+            return typeOccurrenceSpan(for: target, within: container)
+                ?? typeNameSpan(for: target, within: container)
+        }
+        if case .invalidOpenPath = error.kind {
+            return sortedNodes(kind: .modulePath, within: container).first?.span
+        }
+        if case .invalidOpenItem = error.kind {
+            return sortedNodes(kind: .modulePath, within: container).first?.span
+        }
+        if case .inaccessibleModule = error.kind {
+            return sortedNodes(kind: .modulePath, within: container).first?.span
+        }
+        if case .strictnessUnusedOpen = error.kind {
+            if let header = sortedNodes(kind: .declarationHeader, within: container).first(where: {
+                $0.signature.hasPrefix("declHeader:open:")
+            }) {
+                return header.span
+            }
+            return sortedNodes(kind: .modulePath, within: container).first?.span
+        }
+        if case .moduleLevelVarNotSupported(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        if case .strictnessMissingDocumentation(_, let name) = error.kind {
+            if let span = declarationNameSpan(name: name, within: container) { return span }
+            if let span = declarationHeaderSpan(name: name, within: container) { return span }
+            if let pathNode = sortedNodes(kind: .modulePath, within: container).first {
+                return pathNode.span
+            }
+            return nil
+        }
+        if case .strictnessMissingSideEffects(let target, _) = error.kind {
+            return declarationNameSpan(name: target, within: container)
+                ?? declarationHeaderSpan(name: target, within: container)
+        }
+        if case .strictnessUnusedParameter(let name, _) = error.kind {
+            let matches = sortedNodes(kind: .parameterName, within: container).filter {
+                $0.signature == LilaSyntaxSignature.parameterNameSignature(name)
+            }
+            return matches.last?.span ?? parameterNameSpan(name: name, within: container)
+        }
+        if case .strictnessUnusedLocal(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+        }
+        if case .strictnessUnnecessaryMutability(let target, _) = error.kind {
+            return declarationNameSpan(name: target, within: container)
+                ?? fieldNameSpan(name: target, within: container)
+        }
+        if case .publicSignatureExposesLessVisibleType(_, let typeName) = error.kind {
+            return typeOccurrenceSpan(for: typeName, within: container)
+                ?? typeNameSpan(for: typeName, within: container)
+        }
+        if case .voidVariable(let name) = error.kind {
+            return declarationNameSpan(name: name, within: container)
+                ?? fieldNameSpan(name: name, within: container)
+                ?? parameterNameSpan(name: name, within: container)
+                ?? typeNameSpan(for: name, within: container)
+        }
+        return nil
+    }
 }
 
 /// Resolves a canonical declaration name (including monomorphized/where/fresh suffixes)
@@ -637,4 +1461,106 @@ func syntaxNodes(forStatement stmt: LilaStmt, in tree: LilaModuleTree?) -> [Synt
         }
     }
     return nil
+}
+
+/// Builds a diagnostic syntax context for a named declaration using the module tree.
+func syntaxDiagnosticContext(forDeclarationName name: String, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
+    guard let tree,
+          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans),
+          let nodes = tree.syntaxNodesByStatementSpan[span] else {
+        return nil
+    }
+    return DiagnosticSyntaxContext(rootSpan: span, nodes: nodes)
+}
+
+func syntaxDiagnosticContext(forStatementSpan span: SourceSpan, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
+    guard let nodes = tree?.syntaxNodesByStatementSpan[span] else { return nil }
+    return DiagnosticSyntaxContext(rootSpan: span, nodes: nodes)
+}
+
+func syntaxDiagnosticContext(forStatement stmt: LilaStmt, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
+    guard let nodes = syntaxNodes(forStatement: stmt, in: tree) else { return nil }
+    return DiagnosticSyntaxContext(rootSpan: nil, nodes: nodes)
+}
+
+func syntaxDiagnosticContext(forRawStatement stmt: LilaStmt, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
+    let bare = stmt.unwrappingDoc.stmt
+    if let name = syntaxDeclarationName(in: bare),
+       let context = syntaxDiagnosticContext(forDeclarationName: name, in: tree) {
+        return context
+    }
+    return syntaxDiagnosticContext(forStatement: bare, in: tree)
+}
+
+/// All unique parser-recorded syntax nodes in a module tree, in deterministic source order.
+func allSyntaxNodes(in tree: LilaModuleTree) -> [SyntaxSpanNode] {
+    var seen = Set<String>()
+    var result: [SyntaxSpanNode] = []
+    for rootSpan in tree.syntaxNodesByStatementSpan.keys.sorted(by: { lhs, rhs in
+        if lhs.utf8Offset != rhs.utf8Offset { return lhs.utf8Offset < rhs.utf8Offset }
+        if lhs.length != rhs.length { return lhs.length > rhs.length }
+        return (lhs.file ?? "") < (rhs.file ?? "")
+    }) {
+        guard let nodes = tree.syntaxNodesByStatementSpan[rootSpan] else { continue }
+        for node in nodes {
+            let key = "\(node.span.file ?? ""):\(node.span.utf8Offset):\(node.span.length):\(node.kind.rawValue):\(node.signature)"
+            if seen.insert(key).inserted {
+                result.append(node)
+            }
+        }
+    }
+    return result
+}
+
+/// Error-aware parser-node fallback used when a diagnostic escapes per-declaration contexts
+/// (e.g. post-check audits or module-tree construction).
+func resolveParserDiagnosticSpan(for error: LilaCompileError, in tree: LilaModuleTree?) -> SourceSpan? {
+    guard let tree else { return nil }
+    if case .publicSignatureExposesLessVisibleType(let decl, _) = error.kind,
+       let context = syntaxDiagnosticContext(forDeclarationName: decl, in: tree),
+       let span = context.resolveHeaderSpan(for: error) {
+        return span
+    }
+    if case .strictnessMissingDocumentation(_, let name) = error.kind,
+       let context = syntaxDiagnosticContext(forDeclarationName: name, in: tree),
+       let span = context.resolveHeaderSpan(for: error) {
+        return span
+    }
+    if case .strictnessMissingSideEffects(let target, _) = error.kind,
+       let context = syntaxDiagnosticContext(forDeclarationName: target, in: tree),
+       let span = context.resolveHeaderSpan(for: error) {
+        return span
+    }
+    if case .duplicateDeclaration(let name) = error.kind,
+       let context = syntaxDiagnosticContext(forDeclarationName: name, in: tree),
+       let span = context.resolveHeaderSpan(for: error) {
+        return span
+    }
+    if case .strictnessUnusedParameter(_, let callable) = error.kind,
+       let context = syntaxDiagnosticContext(forDeclarationName: callable, in: tree),
+       let span = context.resolveHeaderSpan(for: error) {
+        return span
+    }
+    let allNodes = allSyntaxNodes(in: tree)
+    guard !allNodes.isEmpty else { return nil }
+    let context = DiagnosticSyntaxContext(rootSpan: nil, nodes: allNodes)
+    return context.resolveHeaderSpan(for: error)
+}
+
+func attachParserDiagnosticSpanIfNeeded(
+    _ error: LilaCompileError,
+    context: DiagnosticSyntaxContext?,
+    anchorType: LilaType? = nil,
+    containerSpan: SourceSpan? = nil
+) -> LilaCompileError {
+    guard error.span == nil,
+          let context,
+          let span = context.resolveHeaderSpan(
+              for: error,
+              anchorType: anchorType,
+              containerSpan: containerSpan
+          ) else {
+        return error
+    }
+    return error.withSpan(span)
 }

@@ -207,25 +207,50 @@ extension LilaTypeChecker {
         // Pass 1: Collect raw declarations in the current scope.
         let scopeIdx = ctx.program.env.scopes.count - 1
         let currentScope = ctx.program.env.scopes[scopeIdx]
-        let raw = try collectRawScopeDeclarations(statements, currentScope: currentScope)
+        let raw = try collectRawScopeDeclarations(statements, currentScope: currentScope, ctx: ctx)
 
         // Pass 2: Resolve newtypes, aliases, aliasTypes, and typespecs with cycle detection.
         let rawLookup = RawDeclLookup(raw: raw)
 
         for tsName in raw.typespecOrder {
-            _ = try rawLookup.resolveSymbolName(tsName, originatingAlias: nil, ctx: ctx)
+            try withDeclarationSyntaxContext(name: tsName, kind: "typespec", ctx: &ctx) { ctx in
+                _ = try rawLookup.resolveSymbolName(tsName, originatingAlias: nil, ctx: ctx)
+            }
         }
         for ntName in raw.newtypeOrder {
-            _ = try rawLookup.resolveSymbolName(ntName, originatingAlias: nil, ctx: ctx)
+            try withDeclarationSyntaxContext(
+                name: ntName,
+                kind: "newtype",
+                anchorType: raw.newtypes[ntName]?.underlyingType,
+                ctx: &ctx
+            ) { ctx in
+                _ = try rawLookup.resolveSymbolName(ntName, originatingAlias: nil, ctx: ctx)
+            }
         }
         for aliasName in raw.aliasOrder {
-            _ = try rawLookup.resolveSymbolName(aliasName, originatingAlias: aliasName, ctx: ctx)
+            try withDeclarationSyntaxContext(name: aliasName, kind: "alias", ctx: &ctx) { ctx in
+                _ = try rawLookup.resolveSymbolName(aliasName, originatingAlias: aliasName, ctx: ctx)
+            }
         }
         for aliasTypeName in raw.aliasTypeOrder {
-            _ = try rawLookup.resolveSymbolName(aliasTypeName, originatingAlias: aliasTypeName, ctx: ctx)
+            try withDeclarationSyntaxContext(
+                name: aliasTypeName,
+                kind: "alias",
+                anchorType: raw.aliasTypes[aliasTypeName],
+                ctx: &ctx
+            ) { ctx in
+                _ = try rawLookup.resolveSymbolName(aliasTypeName, originatingAlias: aliasTypeName, ctx: ctx)
+            }
         }
         for gaName in raw.genericAliasOrder {
-            _ = try rawLookup.resolveRawGenericAlias(gaName, ctx: ctx)
+            try withDeclarationSyntaxContext(
+                name: gaName,
+                kind: "alias",
+                anchorType: raw.genericAliases[gaName]?.target,
+                ctx: &ctx
+            ) { ctx in
+                _ = try rawLookup.resolveRawGenericAlias(gaName, ctx: ctx)
+            }
         }
 
         // Commit resolved typespecs, newtypes, and aliases into current scope before Pass 3.
@@ -299,44 +324,63 @@ extension LilaTypeChecker {
             guard let rawStruct = raw.structs[structName] else {
                 throw LilaCompileError.invalidControlFlow("missing raw struct declaration '\(structName)'")
             }
-            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawStruct.typeParams, ctx: ctx)
-            let (resolvedFields, resolvedConformances) = try ctx.withSavedState { ctx -> ([LilaStructField], [LilaTypespecRef]) in
-                if ctx.program.env.stdlibCanonicalNames.contains(structName) {
-                    ctx.callable.isInsideStdlib = true
-                }
-                ctx.bindTypeParams(resolvedTypeParams)
-                let selfType: LilaType = resolvedTypeParams.isEmpty
-                    ? .custom(structName)
-                    : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
-                ctx.callable.selfType = selfType
+            try withDeclarationSyntaxContext(name: structName, kind: "struct", ctx: &ctx) { ctx in
+                let resolvedTypeParams = try rawLookup.resolveTypeParams(rawStruct.typeParams, ctx: ctx)
+                let (resolvedFields, resolvedConformances) = try ctx.withSavedState { ctx -> ([LilaStructField], [LilaTypespecRef]) in
+                    if ctx.program.env.stdlibCanonicalNames.contains(structName) {
+                        ctx.callable.isInsideStdlib = true
+                    }
+                    ctx.bindTypeParams(resolvedTypeParams)
+                    let selfType: LilaType = resolvedTypeParams.isEmpty
+                        ? .custom(structName)
+                        : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
+                    ctx.callable.selfType = selfType
 
-                var seenFields = Set<String>()
-                let fields = try rawStruct.fields.map { field in
-                    if seenFields.contains(field.name) {
-                        throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                    var seenFields = Set<String>()
+                    var fields: [LilaStructField] = []
+                    fields.reserveCapacity(rawStruct.fields.count)
+                    for (fieldIndex, field) in rawStruct.fields.enumerated() {
+                        let fieldContainer = ctx.syntaxContext?.fieldSpan(index: fieldIndex, name: field.name)
+                        if seenFields.contains(field.name) {
+                            try withHeaderSpanContext(
+                                containerSpan: fieldContainer,
+                                anchorType: nil,
+                                ctx: &ctx
+                            ) { ctx in
+                                _ = ctx
+                                throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                            }
+                        }
+                        seenFields.insert(field.name)
+                        let resolvedField = try withHeaderSpanContext(
+                            containerSpan: fieldContainer,
+                            anchorType: field.type,
+                            ctx: &ctx
+                        ) { ctx -> LilaStructField in
+                            let t = try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: false, ctx: ctx)
+                            if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                                throw LilaCompileError.voidVariable(field.name)
+                            }
+                            try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "struct field '\(structName).\(field.name)'")
+                            return LilaStructField(name: field.name, type: t)
+                        }
+                        fields.append(resolvedField)
                     }
-                    seenFields.insert(field.name)
-                    let t = try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: false, ctx: ctx)
-                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                        throw LilaCompileError.voidVariable(field.name)
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "struct field '\(structName).\(field.name)'")
-                    return LilaStructField(name: field.name, type: t)
+                    let conformances = try rawLookup.resolveConformances(rawStruct.conformances, allowSelf: true, ctx: ctx)
+                    return (fields, conformances)
                 }
-                let conformances = try rawLookup.resolveConformances(rawStruct.conformances, allowSelf: true, ctx: ctx)
-                return (fields, conformances)
+
+                ctx.program.env.scopes[scopeIdx].structs[structName] = CheckedStructDef(
+                    isLocal: rawStruct.isLocal,
+                    name: structName,
+                    typeParams: resolvedTypeParams,
+                    conformances: resolvedConformances,
+                    fields: resolvedFields,
+                    deinitBody: rawStruct.deinitBody,
+                    definingScopeDepth: scopeIdx,
+                    isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+                )
             }
-
-            ctx.program.env.scopes[scopeIdx].structs[structName] = CheckedStructDef(
-                isLocal: rawStruct.isLocal,
-                name: structName,
-                typeParams: resolvedTypeParams,
-                conformances: resolvedConformances,
-                fields: resolvedFields,
-                deinitBody: rawStruct.deinitBody,
-                definingScopeDepth: scopeIdx,
-                isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
-            )
         }
 
         // Pass 3.1b: Resolve union headers (associated types -> variants -> methods -> operators -> conformances).
@@ -344,13 +388,15 @@ extension LilaTypeChecker {
             guard let rawUnion = raw.unions[unionName] else {
                 throw LilaCompileError.invalidControlFlow("missing raw union declaration '\(unionName)'")
             }
-            try resolveUnionHeader(
-                unionName: unionName,
-                rawUnion: rawUnion,
-                rawLookup: rawLookup,
-                scopeIdx: scopeIdx,
-                ctx: &ctx
-            )
+            try withDeclarationSyntaxContext(name: unionName, kind: "union", ctx: &ctx) { ctx in
+                try resolveUnionHeader(
+                    unionName: unionName,
+                    rawUnion: rawUnion,
+                    rawLookup: rawLookup,
+                    scopeIdx: scopeIdx,
+                    ctx: &ctx
+                )
+            }
         }
 
         // Pass 3.2: Resolve object headers (associated types -> fields -> init -> methods -> operators -> conformances).
@@ -358,13 +404,15 @@ extension LilaTypeChecker {
             guard let rawObj = raw.objects[objectName] else {
                 throw LilaCompileError.invalidControlFlow("missing raw object declaration '\(objectName)'")
             }
-            try resolveObjectHeader(
-                objectName: objectName,
-                rawObj: rawObj,
-                rawLookup: rawLookup,
-                scopeIdx: scopeIdx,
-                ctx: &ctx
-            )
+            try withDeclarationSyntaxContext(name: objectName, kind: "object", ctx: &ctx) { ctx in
+                try resolveObjectHeader(
+                    objectName: objectName,
+                    rawObj: rawObj,
+                    rawLookup: rawLookup,
+                    scopeIdx: scopeIdx,
+                    ctx: &ctx
+                )
+            }
         }
 
         // Pass 3.2b: Reject directly or mutually recursive non-union value types (structs/objects/newtypes).
@@ -394,15 +442,17 @@ extension LilaTypeChecker {
         // Pass 3.3: Resolve newtype conformances.
         for ntName in raw.newtypeOrder {
             guard let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] else { continue }
-            try ctx.withSavedState { ctx in
-                ctx.callable.selfType = .custom(ntName)
-                let resolvedConformances = try rawLookup.resolveConformances(nt.conformances, allowSelf: true, ctx: ctx)
-                ctx.program.env.scopes[scopeIdx].newtypes[ntName] = CheckedNewtypeDef(
-                    name: nt.name,
-                    immediateUnderlying: nt.immediateUnderlying,
-                    baseRuntimeType: nt.baseRuntimeType,
-                    conformances: resolvedConformances
-                )
+            try withDeclarationSyntaxContext(name: ntName, kind: "newtype", ctx: &ctx) { ctx in
+                try ctx.withSavedState { ctx in
+                    ctx.callable.selfType = .custom(ntName)
+                    let resolvedConformances = try rawLookup.resolveConformances(nt.conformances, allowSelf: true, ctx: ctx)
+                    ctx.program.env.scopes[scopeIdx].newtypes[ntName] = CheckedNewtypeDef(
+                        name: nt.name,
+                        immediateUnderlying: nt.immediateUnderlying,
+                        baseRuntimeType: nt.baseRuntimeType,
+                        conformances: resolvedConformances
+                    )
+                }
             }
         }
 
@@ -494,7 +544,8 @@ extension LilaTypeChecker {
 
     private static func collectRawScopeDeclarations(
         _ statements: [LilaStmt],
-        currentScope: LilaTypeScope
+        currentScope: LilaTypeScope,
+        ctx: CheckContext
     ) throws -> RawScopeDecls {
         var raw = RawScopeDecls()
         var declaredSymbols = Set<String>()
@@ -514,6 +565,11 @@ extension LilaTypeChecker {
         }
 
         for stmt in statements {
+            let syntaxContext = syntaxDiagnosticContext(
+                forRawStatement: stmt,
+                in: ctx.program.env.moduleTree
+            ) ?? ctx.syntaxContext
+            do {
             switch stmt {
             case .typespecDecl(_, let name, let isSealed, let typeParams, let permittedTypes, let body):
                 try registerSymbol(name)
@@ -627,6 +683,9 @@ extension LilaTypeChecker {
                  .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
                  .closureDecl, .stmtWithWhere, .expr:
                 break
+            }
+            } catch let error as LilaCompileError {
+                throw attachParserDiagnosticSpanIfNeeded(error, context: syntaxContext)
             }
         }
         return raw
@@ -780,22 +839,35 @@ extension LilaTypeChecker {
             }
             seenVariants.insert(variant.name)
             var seenFields = Set<String>()
-            let resolvedFields = try variant.fields.map { field in
+            var resolvedFields: [LilaStructField] = []
+            resolvedFields.reserveCapacity(variant.fields.count)
+            for (fieldIndex, field) in variant.fields.enumerated() {
+                let fieldContainer = ctx.syntaxContext?.fieldSpan(index: fieldIndex, name: field.name)
                 if seenFields.contains(field.name) {
-                    throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
+                    try withHeaderSpanContext(containerSpan: fieldContainer, anchorType: nil, ctx: &ctx) { ctx in
+                        _ = ctx
+                        throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
+                    }
                 }
                 seenFields.insert(field.name)
-                let t = try substituteType(
-                    try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
-                    map: [:],
-                    selfType: selfType,
-                    ctx: ctx
-                )
-                if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                    throw LilaCompileError.voidVariable(field.name)
+                let resolvedField = try withHeaderSpanContext(
+                    containerSpan: fieldContainer,
+                    anchorType: field.type,
+                    ctx: &ctx
+                ) { ctx -> LilaStructField in
+                    let t = try substituteType(
+                        try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
+                        map: [:],
+                        selfType: selfType,
+                        ctx: ctx
+                    )
+                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                        throw LilaCompileError.voidVariable(field.name)
+                    }
+                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "union variant field '\(unionName).\(variant.name).\(field.name)'")
+                    return LilaStructField(name: field.name, type: t)
                 }
-                try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "union variant field '\(unionName).\(variant.name).\(field.name)'")
-                return LilaStructField(name: field.name, type: t)
+                resolvedFields.append(resolvedField)
             }
             return LilaUnionVariant(name: variant.name, fields: resolvedFields)
         }
@@ -1133,39 +1205,50 @@ extension LilaTypeChecker {
     ) throws -> [LilaObjectField] {
         var resolvedFields: [LilaObjectField] = []
         resolvedFields.reserveCapacity(rawObj.fields.count)
-        for field in rawObj.fields {
+        for (fieldIndex, field) in rawObj.fields.enumerated() {
+            let fieldContainer = ctx.syntaxContext?.fieldSpan(index: fieldIndex, name: field.name)
             if seenMembers.contains(field.name) {
-                throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
+                try withHeaderSpanContext(containerSpan: fieldContainer, anchorType: nil, ctx: &ctx) { ctx in
+                    _ = ctx
+                    throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
+                }
             }
             seenMembers.insert(field.name)
-            try validateRestrictedObjectMemberVisibility(
-                objectName: objectName,
-                isIsolated: rawObj.isIsolated,
-                isSynchronized: rawObj.isSynchronized,
-                memberDesc: "field '\(field.name)'",
-                visibility: field.visibility,
-                allowedVisibilities: field.isMutable ? [.isolated] : [.isolated, .public],
-                reason: field.isMutable
-                    ? "mutable fields must be 'isolated'"
-                    : "fields must be 'isolated' or 'public let'"
-            )
-            let t = try substituteType(
-                try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
-                map: [:],
-                selfType: selfType,
-                ctx: ctx
-            )
-            if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                throw LilaCompileError.voidVariable(field.name)
+            let resolvedField = try withHeaderSpanContext(
+                containerSpan: fieldContainer,
+                anchorType: field.type,
+                ctx: &ctx
+            ) { ctx -> LilaObjectField in
+                try validateRestrictedObjectMemberVisibility(
+                    objectName: objectName,
+                    isIsolated: rawObj.isIsolated,
+                    isSynchronized: rawObj.isSynchronized,
+                    memberDesc: "field '\(field.name)'",
+                    visibility: field.visibility,
+                    allowedVisibilities: field.isMutable ? [.isolated] : [.isolated, .public],
+                    reason: field.isMutable
+                        ? "mutable fields must be 'isolated'"
+                        : "fields must be 'isolated' or 'public let'"
+                )
+                let t = try substituteType(
+                    try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
+                    map: [:],
+                    selfType: selfType,
+                    ctx: ctx
+                )
+                if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                    throw LilaCompileError.voidVariable(field.name)
+                }
+                try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "object field '\(objectName).\(field.name)'")
+                return LilaObjectField(
+                    visibility: field.visibility,
+                    isMutable: field.isMutable,
+                    name: field.name,
+                    type: t,
+                    defaultValue: field.defaultValue
+                )
             }
-            try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "object field '\(objectName).\(field.name)'")
-            resolvedFields.append(LilaObjectField(
-                visibility: field.visibility,
-                isMutable: field.isMutable,
-                name: field.name,
-                type: t,
-                defaultValue: field.defaultValue
-            ))
+            resolvedFields.append(resolvedField)
         }
         return resolvedFields
     }
@@ -1207,16 +1290,23 @@ extension LilaTypeChecker {
             objectIsPure: rawObj.annotations.isPure
         )
         var seenParams = Set<String>()
-        let resolvedParams = try initDef.params.map { param in
-            try resolveMemberParam(
-                param,
-                seenParams: &seenParams,
-                rawLookup: rawLookup,
-                selfType: selfType,
-                contextDesc: "initializer of '\(objectName)'",
-                includeMutable: false,
-                ctx: ctx
-            )
+        let resolvedParams = try initDef.params.enumerated().map { paramIndex, param in
+            let paramContainer = ctx.syntaxContext?.parameterSpan(index: paramIndex, name: param.name)
+            return try withHeaderSpanContext(
+                containerSpan: paramContainer,
+                anchorType: param.type,
+                ctx: &ctx
+            ) { ctx in
+                try resolveMemberParam(
+                    param,
+                    seenParams: &seenParams,
+                    rawLookup: rawLookup,
+                    selfType: selfType,
+                    contextDesc: "initializer of '\(objectName)'",
+                    includeMutable: false,
+                    ctx: ctx
+                )
+            }
         }
         return LilaObjectInit(
             annotations: initDef.annotations,
@@ -1570,89 +1660,118 @@ extension LilaTypeChecker {
     ) throws {
         for tsName in raw.typespecOrder {
             guard let tsDef = rawLookup.resolvedTypespecs[tsName] else { continue }
-            try validateLocalTypeParamConstraints(tsDef.typeParams, env: ctx.program.env)
-            let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.activeEntry) })
-            for tp in tsDef.typeParams {
-                if let c = tp.constraint {
-                    try validateTypespecExprGenerics(c, activeTypeParams: paramMap, ctx: &ctx)
+            try withDeclarationSyntaxContext(name: tsName, kind: "typespec", ctx: &ctx) { ctx in
+                try validateLocalTypeParamConstraints(tsDef.typeParams, env: ctx.program.env)
+                let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.activeEntry) })
+                for tp in tsDef.typeParams {
+                    if let c = tp.constraint {
+                        try validateTypespecExprGenerics(c, activeTypeParams: paramMap, ctx: &ctx)
+                    }
                 }
-            }
-            if let body = tsDef.body {
-                try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
-                let level = ctx.program.declStrictness[tsName] ?? ctx.callable.strictness
-                checkTypespecRedundantSideEffects(in: body, level: level, ctx: &ctx)
+                if let body = tsDef.body {
+                    try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
+                    let level = ctx.program.declStrictness[tsName] ?? ctx.callable.strictness
+                    checkTypespecRedundantSideEffects(in: body, level: level, ctx: &ctx)
+                }
             }
         }
         for aliasTypeName in raw.aliasTypeOrder {
             guard let aliasType = rawLookup.resolvedAliasTypes[aliasTypeName] else { continue }
-            try ctx.withSavedState { ctx in
-                ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
-                try ensureTypeReady(aliasType, ctx: &ctx)
+            try withDeclarationSyntaxContext(
+                name: aliasTypeName,
+                kind: "alias",
+                anchorType: aliasType,
+                ctx: &ctx
+            ) { ctx in
+                try ctx.withSavedState { ctx in
+                    ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+                    try ensureTypeReady(aliasType, ctx: &ctx)
+                }
             }
         }
         for gaName in raw.genericAliasOrder {
             if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
-                try ctx.withSavedState { ctx in
-                    ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
-                    ctx.bindTypeParams(ga.typeParams)
-                    try validateLocalTypeParamConstraints(ga.typeParams, env: ctx.program.env)
-                    try validatePointerType(ga.target, position: .localGenericArg(container: gaName, param: gaName), isTake: false, ctx: ctx)
-                    try ensureTypeReady(ga.target, ctx: &ctx)
+                try withDeclarationSyntaxContext(
+                    name: gaName,
+                    kind: "alias",
+                    anchorType: ga.target,
+                    ctx: &ctx
+                ) { ctx in
+                    try ctx.withSavedState { ctx in
+                        ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+                        ctx.bindTypeParams(ga.typeParams)
+                        try validateLocalTypeParamConstraints(ga.typeParams, env: ctx.program.env)
+                        try validatePointerType(ga.target, position: .localGenericArg(container: gaName, param: gaName), isTake: false, ctx: ctx)
+                        try ensureTypeReady(ga.target, ctx: &ctx)
+                    }
                 }
             }
         }
         for ntName in raw.newtypeOrder {
             if let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] {
-                if containsLocalType(nt.immediateUnderlying, env: ctx.program.env) {
-                    throw DiagnosticBuilder.newtypeCannotWrapLocal(
-                        newtypeName: ntName,
-                        underlying: nt.immediateUnderlying
-                    )
+                try withDeclarationSyntaxContext(
+                    name: ntName,
+                    kind: "newtype",
+                    anchorType: nt.immediateUnderlying,
+                    ctx: &ctx
+                ) { ctx in
+                    if containsLocalType(nt.immediateUnderlying, env: ctx.program.env) {
+                        throw DiagnosticBuilder.newtypeCannotWrapLocal(
+                            newtypeName: ntName,
+                            underlying: nt.immediateUnderlying
+                        )
+                    }
+                    if let linkHit = containsLinkPtr(nt.immediateUnderlying, env: ctx.program.env) {
+                        throw LilaCompileError.pointerError(
+                            "newtype '\(ntName)' cannot wrap link-bearing type '\(nt.immediateUnderlying.descriptionName)' (contains '\(linkHit)')"
+                        )
+                    }
+                    try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
                 }
-                if let linkHit = containsLinkPtr(nt.immediateUnderlying, env: ctx.program.env) {
-                    throw LilaCompileError.pointerError(
-                        "newtype '\(ntName)' cannot wrap link-bearing type '\(nt.immediateUnderlying.descriptionName)' (contains '\(linkHit)')"
-                    )
-                }
-                try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
             }
         }
         for structName in raw.structOrder {
             if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
-                try ctx.withSavedState { ctx in
-                    ctx.callable.allowLinkInCurrentTypeDecl = st.isIsolatedWhereType
-                    ctx.bindTypeParams(st.typeParams)
-                    try validateLocalTypeParamConstraints(st.typeParams, env: ctx.program.env)
-                    for f in st.fields {
-                        let pos: PointerTypePosition = st.isLocal
-                            ? .localField(owner: structName, name: f.name)
-                            : .field(owner: structName, name: f.name)
-                        try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                        if let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw DiagnosticBuilder.cannotStoreSyncPtr(
-                                kind: "struct",
-                                typeName: structName,
-                                memberKind: "field",
-                                memberName: f.name,
-                                syncHit: syncHit
-                            )
+                try withDeclarationSyntaxContext(name: structName, kind: "struct", ctx: &ctx) { ctx in
+                    try ctx.withSavedState { ctx in
+                        ctx.callable.allowLinkInCurrentTypeDecl = st.isIsolatedWhereType
+                        ctx.bindTypeParams(st.typeParams)
+                        try validateLocalTypeParamConstraints(st.typeParams, env: ctx.program.env)
+                        for f in st.fields {
+                            let pos: PointerTypePosition = st.isLocal
+                                ? .localField(owner: structName, name: f.name)
+                                : .field(owner: structName, name: f.name)
+                            try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
+                            if let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                                throw DiagnosticBuilder.cannotStoreSyncPtr(
+                                    kind: "struct",
+                                    typeName: structName,
+                                    memberKind: "field",
+                                    memberName: f.name,
+                                    syncHit: syncHit
+                                )
+                            }
+                            try ensureTypeReady(f.type, ctx: &ctx)
                         }
-                        try ensureTypeReady(f.type, ctx: &ctx)
                     }
                 }
             }
         }
         for unionName in raw.unionOrder {
             if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
-                try ctx.withSavedState { ctx in
-                    try validateResolvedUnionDecl(unionName: unionName, u: u, ctx: &ctx)
+                try withDeclarationSyntaxContext(name: unionName, kind: "union", ctx: &ctx) { ctx in
+                    try ctx.withSavedState { ctx in
+                        try validateResolvedUnionDecl(unionName: unionName, u: u, ctx: &ctx)
+                    }
                 }
             }
         }
         for objectName in raw.objectOrder {
             if let obj = ctx.program.env.scopes[scopeIdx].objects[objectName] {
-                try ctx.withSavedState { ctx in
-                    try validateResolvedObjectDecl(objectName: objectName, obj: obj, ctx: &ctx)
+                try withDeclarationSyntaxContext(name: objectName, kind: "object", ctx: &ctx) { ctx in
+                    try ctx.withSavedState { ctx in
+                        try validateResolvedObjectDecl(objectName: objectName, obj: obj, ctx: &ctx)
+                    }
                 }
             }
         }
@@ -1895,130 +2014,151 @@ extension LilaTypeChecker {
             guard let rawFn = raw.funcs[funcName] else {
                 throw LilaCompileError.invalidControlFlow("missing raw function declaration '\(funcName)'")
             }
-            let isTopLevelEntryMain = (funcName == "main" && scopeIdx == 0 && !rawFn.isComptime && ctx.whereCheckContext == nil)
-            try validateAnnotations(
-                rawFn.annotations,
-                context: "fn '\(funcName)'",
-                isComptime: rawFn.isComptime,
-                allowLifetime: true,
-                allowForbidSideEffects: isTopLevelEntryMain
-            )
-            var effectiveAnnotations = rawFn.annotations
-            var isUnannotatedWhereHelper = false
-            // comptime functions remain effect-free; @sideEffects(Pure) restricts any enclosing bound.
-            if let wCtx = ctx.whereCheckContext, !rawFn.isComptime, !rawFn.annotations.isPure {
-                if let declared = rawFn.annotations.sideEffects {
-                    if !declared.isSubset(of: wCtx.enclosingAllowedEffects) {
-                        throw LilaCompileError.whereExceedsEnclosingEffects(
-                            funcName: funcName,
-                            enclosing: wCtx.enclosingDisplayName,
-                            declared: declared.description,
-                            allowed: wCtx.enclosingAllowedEffects.description
+            try withDeclarationSyntaxContext(name: funcName, kind: "func", ctx: &ctx) { ctx in
+                let isTopLevelEntryMain = (funcName == "main" && scopeIdx == 0 && !rawFn.isComptime && ctx.whereCheckContext == nil)
+                try validateAnnotations(
+                    rawFn.annotations,
+                    context: "fn '\(funcName)'",
+                    isComptime: rawFn.isComptime,
+                    allowLifetime: true,
+                    allowForbidSideEffects: isTopLevelEntryMain
+                )
+                var effectiveAnnotations = rawFn.annotations
+                var isUnannotatedWhereHelper = false
+                // comptime functions remain effect-free; @sideEffects(Pure) restricts any enclosing bound.
+                if let wCtx = ctx.whereCheckContext, !rawFn.isComptime, !rawFn.annotations.isPure {
+                    if let declared = rawFn.annotations.sideEffects {
+                        if !declared.isSubset(of: wCtx.enclosingAllowedEffects) {
+                            throw LilaCompileError.whereExceedsEnclosingEffects(
+                                funcName: funcName,
+                                enclosing: wCtx.enclosingDisplayName,
+                                declared: declared.description,
+                                allowed: wCtx.enclosingAllowedEffects.description
+                            )
+                        }
+                    } else {
+                        isUnannotatedWhereHelper = true
+                        effectiveAnnotations = LilaAnnotations(
+                            sideEffects: wCtx.enclosingAllowedEffects,
+                            lifetime: rawFn.annotations.lifetime,
+                            rawNames: rawFn.annotations.rawNames
                         )
                     }
-                } else {
-                    isUnannotatedWhereHelper = true
-                    effectiveAnnotations = LilaAnnotations(
-                        sideEffects: wCtx.enclosingAllowedEffects,
-                        lifetime: rawFn.annotations.lifetime,
-                        rawNames: rawFn.annotations.rawNames
-                    )
                 }
-            }
-            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawFn.typeParams, ctx: ctx)
-            try validateLocalTypeParamConstraints(resolvedTypeParams, env: ctx.program.env)
-            let allowInferredHere = (ctx.whereCheckContext != nil && resolvedTypeParams.isEmpty)
-            let allowWhereSelf = (ctx.whereCheckContext != nil && ctx.callable.selfType != nil)
-            let (resolvedParams, resolvedRet) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType) in
-                if ctx.program.env.stdlibCanonicalNames.contains(funcName) {
-                    ctx.callable.isInsideStdlib = true
-                }
-                ctx.bindTypeParams(resolvedTypeParams)
+                let resolvedTypeParams = try rawLookup.resolveTypeParams(rawFn.typeParams, ctx: ctx)
+                try validateLocalTypeParamConstraints(resolvedTypeParams, env: ctx.program.env)
+                let allowInferredHere = (ctx.whereCheckContext != nil && resolvedTypeParams.isEmpty)
+                let allowWhereSelf = (ctx.whereCheckContext != nil && ctx.callable.selfType != nil)
+                let (resolvedParams, resolvedRet) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType) in
+                    if ctx.program.env.stdlibCanonicalNames.contains(funcName) {
+                        ctx.callable.isInsideStdlib = true
+                    }
+                    ctx.bindTypeParams(resolvedTypeParams)
 
-                var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
-                let params = try rawFn.params.map { param in
-                    if seenParams.contains(param.name) {
-                        throw LilaCompileError.duplicateParameter(param.name)
+                    var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
+                    let paramSyntaxContext = ctx.syntaxContext
+                    let params = try rawFn.params.enumerated().map { paramIndex, param in
+                        let paramContainer = paramSyntaxContext?.parameterSpan(index: paramIndex, name: param.name)
+                        return try withHeaderSpanContext(
+                            containerSpan: paramContainer,
+                            anchorType: param.type,
+                            ctx: &ctx
+                        ) { ctx in
+                            if seenParams.contains(param.name) {
+                                throw LilaCompileError.duplicateParameter(param.name)
+                            }
+                            seenParams.insert(param.name)
+                            if param.type == .inferred && allowInferredHere {
+                                return LilaParam(name: param.name, type: .inferred, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                            }
+                            let t = try resolveSelfTypeIfValid(
+                                try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: allowWhereSelf, ctx: ctx),
+                                ctx: ctx
+                            )
+                            if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                                throw LilaCompileError.voidVariable(param.name)
+                            }
+                            try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
+                            try validatePointerType(t, position: .param(callable: funcName, name: param.name), isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable, ctx: ctx)
+                            try ensureTypeReady(t, ctx: &ctx)
+                            return LilaParam(name: param.name, type: t, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                        }
                     }
-                    seenParams.insert(param.name)
-                    if param.type == .inferred && allowInferredHere {
-                        return LilaParam(name: param.name, type: .inferred, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                    let ret: LilaType
+                    if rawFn.returnType == .inferred && allowInferredHere {
+                        ret = .inferred
+                    } else {
+                        let returnContainer = paramSyntaxContext?.typeUseSpan(
+                            label: "return",
+                            type: rawFn.returnType,
+                            within: paramSyntaxContext?.rootSpan
+                        )
+                        ret = try withHeaderSpanContext(
+                            containerSpan: returnContainer,
+                            anchorType: rawFn.returnType,
+                            ctx: &ctx
+                        ) { ctx in
+                            let resolvedR = try resolveSelfTypeIfValid(
+                                try rawLookup.resolveTypeWithActiveContext(rawFn.returnType, allowSelf: allowWhereSelf, ctx: ctx),
+                                ctx: ctx
+                            )
+                            try forbidComptimeOnlyTypeAtRuntime(resolvedR, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
+                            try validateLifetimeAnnotation(
+                                effectiveAnnotations,
+                                params: params,
+                                isMethod: false,
+                                isMutating: false,
+                                returnType: resolvedR,
+                                callableName: funcName,
+                                ctx: ctx
+                            )
+                            let hasLifetime = effectiveLifetimeSources(
+                                explicit: effectiveAnnotations.lifetime,
+                                isMethod: false,
+                                isMutatingMethod: false,
+                                returnType: resolvedR,
+                                env: ctx.program.env,
+                                activeTypeParams: ctx.callable.activeTypeParams,
+                                localTypeParams: ctx.callable.localTypeParams
+                            ) != nil
+                            try validatePointerType(
+                                resolvedR,
+                                position: hasLifetime ? .returnTypeWithLifetime(callable: funcName) : .returnType(callable: funcName),
+                                isTake: false,
+                                ctx: ctx
+                            )
+                            try ensureTypeReady(resolvedR, ctx: &ctx)
+                            return resolvedR
+                        }
                     }
-                    let t = try resolveSelfTypeIfValid(
-                        try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: allowWhereSelf, ctx: ctx),
-                        ctx: ctx
-                    )
-                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                        throw LilaCompileError.voidVariable(param.name)
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
-                    try validatePointerType(t, position: .param(callable: funcName, name: param.name), isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable, ctx: ctx)
-                    try ensureTypeReady(t, ctx: &ctx)
-                    return LilaParam(name: param.name, type: t, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                    return (params, ret)
                 }
-                let ret: LilaType
-                if rawFn.returnType == .inferred && allowInferredHere {
-                    ret = .inferred
-                } else {
-                    let resolvedR = try resolveSelfTypeIfValid(
-                        try rawLookup.resolveTypeWithActiveContext(rawFn.returnType, allowSelf: allowWhereSelf, ctx: ctx),
-                        ctx: ctx
-                    )
-                    try forbidComptimeOnlyTypeAtRuntime(resolvedR, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
-                    try validateLifetimeAnnotation(
-                        effectiveAnnotations,
-                        params: params,
-                        isMethod: false,
-                        isMutating: false,
-                        returnType: resolvedR,
-                        callableName: funcName,
-                        ctx: ctx
-                    )
-                    let hasLifetime = effectiveLifetimeSources(
-                        explicit: effectiveAnnotations.lifetime,
-                        isMethod: false,
-                        isMutatingMethod: false,
-                        returnType: resolvedR,
-                        env: ctx.program.env,
-                        activeTypeParams: ctx.callable.activeTypeParams,
-                        localTypeParams: ctx.callable.localTypeParams
-                    ) != nil
-                    try validatePointerType(
-                        resolvedR,
-                        position: hasLifetime ? .returnTypeWithLifetime(callable: funcName) : .returnType(callable: funcName),
-                        isTake: false,
-                        ctx: ctx
-                    )
-                    try ensureTypeReady(resolvedR, ctx: &ctx)
-                    ret = resolvedR
-                }
-                return (params, ret)
-            }
 
-            let canonicalName: String
-            if ctx.program.env.currentDepth > 0 && ctx.program.env.hasFunctionInAnyOuterScope(funcName) && ctx.whereCheckContext == nil {
-                canonicalName = ctx.program.env.freshCanonicalName(for: funcName)
-            } else {
-                canonicalName = funcName
+                let canonicalName: String
+                if ctx.program.env.currentDepth > 0 && ctx.program.env.hasFunctionInAnyOuterScope(funcName) && ctx.whereCheckContext == nil {
+                    canonicalName = ctx.program.env.freshCanonicalName(for: funcName)
+                } else {
+                    canonicalName = funcName
+                }
+                let fnCallGraphID = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
+                    ? ctx.program.env.freshCanonicalName(for: funcName)
+                    : canonicalName
+                let needsSpecialization = !resolvedTypeParams.isEmpty || resolvedParams.contains(where: \.isComptime)
+                ctx.program.env.scopes[scopeIdx].functions[funcName] = CheckedFunctionSig(
+                    annotations: effectiveAnnotations,
+                    isComptime: rawFn.isComptime,
+                    canonicalName: canonicalName,
+                    callGraphID: fnCallGraphID,
+                    typeParams: resolvedTypeParams,
+                    params: resolvedParams,
+                    returnType: resolvedRet,
+                    isSingleExprBody: rawFn.isSingleExprBody,
+                    isUnannotatedWhereHelper: isUnannotatedWhereHelper,
+                    rawBody: needsSpecialization ? rawFn.body : nil,
+                    rawWhereDecls: needsSpecialization ? rawFn.whereDecls : nil,
+                    definingScopeDepth: scopeIdx
+                )
             }
-            let fnCallGraphID = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
-                ? ctx.program.env.freshCanonicalName(for: funcName)
-                : canonicalName
-            let needsSpecialization = !resolvedTypeParams.isEmpty || resolvedParams.contains(where: \.isComptime)
-            ctx.program.env.scopes[scopeIdx].functions[funcName] = CheckedFunctionSig(
-                annotations: effectiveAnnotations,
-                isComptime: rawFn.isComptime,
-                canonicalName: canonicalName,
-                callGraphID: fnCallGraphID,
-                typeParams: resolvedTypeParams,
-                params: resolvedParams,
-                returnType: resolvedRet,
-                isSingleExprBody: rawFn.isSingleExprBody,
-                isUnannotatedWhereHelper: isUnannotatedWhereHelper,
-                rawBody: needsSpecialization ? rawFn.body : nil,
-                rawWhereDecls: needsSpecialization ? rawFn.whereDecls : nil,
-                definingScopeDepth: scopeIdx
-            )
         }
     }
 
