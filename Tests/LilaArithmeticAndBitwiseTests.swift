@@ -440,9 +440,26 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         """
         try await assertOutput(source, expectedOutput: expected)
 
-        for badLit in ["0b102", "0b", "0b_1", "0o8", "0xG", "0x", "100_", "100u8"] {
-            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := \(badLit) }")) { err in
-                XCTAssertTrue(err is LilaParseError, "Expected parse error for \(badLit), got \(err)")
+        let badLiterals: [(literal: String, message: String)] = [
+            ("0b102", "invalid binary integer literal"),
+            ("0b", "invalid binary integer literal"),
+            ("0b_1", "invalid binary integer literal"),
+            ("0o8", "invalid octal integer literal"),
+            ("0xG", "invalid hexadecimal integer literal"),
+            ("0x", "invalid hexadecimal integer literal"),
+            ("100_", "invalid integer literal"),
+            ("100u8", "invalid integer literal"),
+        ]
+        for item in badLiterals {
+            let source = "fn main() { let x := \(item.literal) }"
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    return XCTFail("Expected LilaParseError for \(item.literal), got \(err)")
+                }
+                XCTAssertEqual(parseErr.message, item.message)
+                XCTAssertEqual(parseErr.line, 1)
+                XCTAssertEqual(parseErr.column, 22)
+                XCTAssertNotNil(parseErr.span)
             }
         }
     }

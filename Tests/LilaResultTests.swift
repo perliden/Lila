@@ -410,7 +410,7 @@ final class LilaResultTests: XCTestCase {
 
     func testTryCompileErrors() async throws {
         // `try` is a reserved keyword
-        XCTAssertThrowsError(try parseLila(source: "fn main() { let try := 1 }"))
+        assertParseError("fn main() { let try := 1 }", messageContaining: "'try' is a reserved keyword and cannot be used as variable name", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
 
         // `main` cannot return Result<...>
         await assertCompileError("""

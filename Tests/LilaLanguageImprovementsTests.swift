@@ -85,8 +85,8 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(source), "negative\nzero\nsmall\nlarge\nA\nB\nC\n")
 
-        XCTAssertThrowsError(try parseLila(source: "fn f(x: Bool) {\nif x {\n}\nelse if x {\n}\n}"))
-        XCTAssertThrowsError(try parseLila(source: "fn f(x: Bool) {\nif x {\n} else\nif x {\n}\n}"))
+        assertParseError("fn f(x: Bool) {\nif x {\n}\nelse if x {\n}\n}", messageContaining: "'else' must follow the closing '}' of an 'if' block on the same line", expectedLine: 4, expectedColumn: 1, file: #filePath, line: #line)
+        assertParseError("fn f(x: Bool) {\nif x {\n} else\nif x {\n}\n}", messageContaining: "expected '{'", expectedLine: 3, expectedColumn: 7, file: #filePath, line: #line)
     }
 
     // MARK: - 2. Compile-Time Definite-Return Analysis
@@ -552,12 +552,12 @@ final class LilaLanguageImprovementsTests: XCTestCase {
     }
 
     func testUnionInvalidMemberDeclarationsRejected() async throws {
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { public mutating fn m() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { private let x: Int := 1 }"))
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { public fn init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { deinit {} }"))
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { public fn A() -> Int = 1 }"))
-        XCTAssertThrowsError(try parseLila(source: "union U = | A { isolated fn f() {} }"))
+        assertParseError("union U = | A { public mutating fn m() {} }", messageContaining: "mutating methods are not supported on unions; union methods are read-only", expectedLine: 1, expectedColumn: 24, file: #filePath, line: #line)
+        assertParseError("union U = | A { private let x: Int := 1 }", messageContaining: "stored fields are not supported on unions; attach fields to variants instead", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
+        assertParseError("union U = | A { public fn init() {} }", messageContaining: "'init' is not supported on unions; construct variants directly", expectedLine: 1, expectedColumn: 27, file: #filePath, line: #line)
+        assertParseError("union U = | A { deinit {} }", messageContaining: "'deinit' is not supported on unions", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
+        assertParseError("union U = | A { public fn A() -> Int = 1 }", messageContaining: "method 'A' in union 'U' conflicts with variant 'A'", expectedLine: 1, expectedColumn: 27, file: #filePath, line: #line)
+        assertParseError("union U = | A { isolated fn f() {} }", messageContaining: "'isolated' is not supported on union members", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
     }
 
     // MARK: - 5. Generic Function Aliases
@@ -865,17 +865,24 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             """),
         ]
 
-        for (name, source) in cases {
-            XCTAssertThrowsError(try parseLila(source: source), "expected parse error for \(name)") { err in
-                guard let parseErr = err as? LilaParseError else {
-                    XCTFail("expected LilaParseError for \(name), got \(err)")
-                    return
-                }
-                XCTAssertTrue(parseErr.message.contains("statement"), "missing statement explanation for \(name): \(parseErr.message)")
-                XCTAssertTrue(parseErr.message.contains("return"), "missing return suggestion for \(name): \(parseErr.message)")
-                XCTAssertTrue(parseErr.message.contains("var"), "missing var suggestion for \(name): \(parseErr.message)")
-                XCTAssertTrue(parseErr.message.contains("where"), "missing where suggestion for \(name): \(parseErr.message)")
-            }
+        let expectedPositions: [(line: Int, column: Int)] = [
+            (line: 2, column: 14),
+            (line: 2, column: 14),
+            (line: 2, column: 12),
+            (line: 1, column: 33),
+            (line: 3, column: 10),
+            (line: 3, column: 9),
+        ]
+        for ((name, source), position) in zip(cases, expectedPositions) {
+            assertParseError(
+                source,
+                messageContaining: "'match' is a statement in LILA and cannot be used as an expression",
+                expectedLine: position.line,
+                expectedColumn: position.column,
+                file: #filePath,
+                line: #line
+            )
+            _ = name
         }
     }
 

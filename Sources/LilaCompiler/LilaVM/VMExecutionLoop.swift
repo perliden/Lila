@@ -616,6 +616,12 @@ extension LilaVM {
                 var attached = false
                 for candidateFrame in callStack.reversed() {
                     let isFailingFrame = candidateFrame === frame
+                    let opIndex = candidateFrame.pc - 1
+                    if let exact = exactSourceSpan(for: candidateFrame, opIndex: opIndex) {
+                        LilaDiagnosticSpanStore.shared.attach(exact, to: error)
+                        attached = true
+                        break
+                    }
                     let candidateOp: BytecodeOp
                     let candidateOccurrence: Int
                     if isFailingFrame {
@@ -659,9 +665,27 @@ extension LilaVM {
                     LilaDiagnosticSpanStore.shared.attach(span, to: error)
                 }
                 throw error
+            } catch let error as LilaCompileError {
+                for candidateFrame in callStack.reversed() {
+                    let opIndex = candidateFrame.pc - 1
+                    if let exact = exactSourceSpan(for: candidateFrame, opIndex: opIndex) {
+                        LilaDiagnosticSpanStore.shared.attach(exact, to: error)
+                        break
+                    }
+                }
+                throw error
             }
         }
         return .completed(.void)
+    }
+
+    private func exactSourceSpan(for frame: VMCallFrame, opIndex: Int) -> SourceSpan? {
+        guard opIndex >= 0,
+              let spans = module.sourceSpansByFunction[frame.function.id],
+              opIndex < spans.count else {
+            return nil
+        }
+        return spans[opIndex]
     }
 
     // MARK: - Execution Case Helpers

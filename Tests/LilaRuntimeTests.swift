@@ -736,7 +736,7 @@ final class LilaRuntimeTests: XCTestCase {
     }
 
     func testStructDoesNotAllowMethods() async throws {
-        XCTAssertThrowsError(try parseLila(source: "struct Point { x: Int32\n fn foo() {} }"))
+        assertParseError("struct Point { x: Int32\n fn foo() {} }", messageContaining: "'fn' is a reserved keyword and cannot be used as field name", expectedLine: 2, expectedColumn: 2, file: #filePath, line: #line)
     }
 
     // MARK: - Objects

@@ -150,9 +150,9 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testChainedComparisonIsRejected() {
-        XCTAssertThrowsError(try parseLila(source: "let b: Bool := 1 < 2 < 3")) { error in
-            XCTAssertTrue(error is LilaParseError)
-        }
+        assertParseError("let b: Bool := 1 < 2 < 3", messageContaining: "comparison operators cannot be chained; use parentheses", expectedLine: 1, expectedColumn: 22, file: #filePath, line: #line)
+
+
     }
 
     func testBooleanLiterals() throws {
@@ -216,9 +216,9 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testUnsupportedNumericSuffixesRejected() {
-        XCTAssertThrowsError(try parseLila(source: "let a := 100u32"))
-        XCTAssertThrowsError(try parseLila(source: "let b := 100u64"))
-        XCTAssertThrowsError(try parseLila(source: "let c := 1.5f"))
+        assertParseError("let a := 100u32", messageContaining: "invalid integer literal", expectedLine: 1, expectedColumn: 10, file: #filePath, line: #line)
+        assertParseError("let b := 100u64", messageContaining: "invalid integer literal", expectedLine: 1, expectedColumn: 10, file: #filePath, line: #line)
+        assertParseError("let c := 1.5f", messageContaining: "invalid floating-point literal", expectedLine: 1, expectedColumn: 10, file: #filePath, line: #line)
     }
 
     func testNumericTypeAnnotationsAndAliases() throws {
@@ -253,8 +253,8 @@ final class LilaParserTests: XCTestCase {
             .letDecl(name: "a", type: nil, value: .intLiteral("100")),
             .varDecl(name: "b", type: nil, value: .floatLiteral("3.14")),
         ])
-        XCTAssertThrowsError(try parseLila(source: "let a = 100"))
-        XCTAssertThrowsError(try parseLila(source: "var a: Int = 100"))
+        assertParseError("let a = 100", messageContaining: "expected ':='", expectedLine: 1, expectedColumn: 7, file: #filePath, line: #line)
+        assertParseError("var a: Int = 100", messageContaining: "expected ':='", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
     }
 
     func testNewtypeAndAliasParsing() throws {
@@ -270,10 +270,10 @@ final class LilaParserTests: XCTestCase {
             .aliasDecl(name: "Text", target: "String"),
             .aliasDecl(name: "calc", target: "calculateSomething"),
         ])
-        XCTAssertThrowsError(try parseLila(source: "newtype A := Int"))
-        XCTAssertThrowsError(try parseLila(source: "alias A := Int"))
-        XCTAssertThrowsError(try parseLila(source: "newtype if = Int"))
-        XCTAssertThrowsError(try parseLila(source: "alias A = 123"))
+        assertParseError("newtype A := Int", messageContaining: "expected '=' in newtype declaration", expectedLine: 1, expectedColumn: 11, file: #filePath, line: #line)
+        assertParseError("alias A := Int", messageContaining: "expected '=' in alias declaration", expectedLine: 1, expectedColumn: 9, file: #filePath, line: #line)
+        assertParseError("newtype if = Int", messageContaining: "'if' is a reserved keyword and cannot be used as newtype name", expectedLine: 1, expectedColumn: 9, file: #filePath, line: #line)
+        assertParseError("alias A = 123", messageContaining: "expected alias target", expectedLine: 1, expectedColumn: 11, file: #filePath, line: #line)
     }
 
     func testUnaryMinusOnNonLiteralIsSupported() throws {
@@ -325,7 +325,7 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testUnterminatedBlockComment() {
-        XCTAssertThrowsError(try parseLila(source: "/* not closed"))
+        assertParseError("/* not closed", messageContaining: "unterminated block comment", expectedLine: 1, expectedColumn: 1, file: #filePath, line: #line)
     }
 
     // MARK: Reassignment
@@ -648,20 +648,20 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testObjectSyntaxErrors() {
-        XCTAssertThrowsError(try parseLila(source: "object P { private age: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { public getAge() -> Int32 { return 1 } }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { public init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { mutating fn init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { fn init() -> Int32 {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { fn init() {}\n fn init(x: Int32) {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { var age: Int32\n fn age() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { mutating var age: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { var a: Int32 var b: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { mutating fn f() { self := p } }"))
-        XCTAssertThrowsError(try parseLila(source: "public var x: Int32 := 1"))
-        XCTAssertThrowsError(try parseLila(source: "isolated fn foo() {}"))
-        XCTAssertThrowsError(try parseLila(source: "mutating fn foo() {}"))
-        XCTAssertThrowsError(try parseLila(source: "p.init()"))
+        assertParseError("object P { private age: Int32 }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'age'", expectedLine: 1, expectedColumn: 20, file: #filePath, line: #line)
+        assertParseError("object P { public getAge() -> Int32 { return 1 } }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'getAge'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
+        assertParseError("object P { public init() {} }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'init'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
+        assertParseError("object P { mutating fn init() {} }", messageContaining: "'init' cannot be marked 'mutating'", expectedLine: 1, expectedColumn: 24, file: #filePath, line: #line)
+        assertParseError("object P { fn init() -> Int32 {} }", messageContaining: "'init' cannot specify a return type", expectedLine: 1, expectedColumn: 22, file: #filePath, line: #line)
+        assertParseError("object P { fn init() {}\n fn init(x: Int32) {} }", messageContaining: "duplicate 'init' in object 'P'", expectedLine: 2, expectedColumn: 5, file: #filePath, line: #line)
+        assertParseError("object P { var age: Int32\n fn age() {} }", messageContaining: "duplicate member name 'age' in object 'P'", expectedLine: 2, expectedColumn: 5, file: #filePath, line: #line)
+        assertParseError("object P { mutating var age: Int32 }", messageContaining: "expected 'fn'", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
+        assertParseError("object P { var a: Int32 var b: Int32 }", messageContaining: "expected end of object member (newline or ';')", expectedLine: 1, expectedColumn: 25, file: #filePath, line: #line)
+        assertParseError("object P { mutating fn f() { self := p } }", messageContaining: "cannot assign directly to 'self'", expectedLine: 1, expectedColumn: 30, file: #filePath, line: #line)
+        assertParseError("public var x: Int32 := 1", messageContaining: "'public' cannot modify 'var'", expectedLine: 1, expectedColumn: 8, file: #filePath, line: #line)
+        assertParseError("isolated fn foo() {}", messageContaining: "'isolated' can only be used on object fields/methods or on 'isolated object'", expectedLine: 1, expectedColumn: 1, file: #filePath, line: #line)
+        assertParseError("mutating fn foo() {}", messageContaining: "'mutating' can only be used inside a type or 'typespec' declaration", expectedLine: 1, expectedColumn: 1, file: #filePath, line: #line)
+        assertParseError("p.init()", messageContaining: "'init' is a reserved keyword and cannot be used as member name", expectedLine: 1, expectedColumn: 3, file: #filePath, line: #line)
     }
 
     // MARK: Strings
@@ -674,9 +674,9 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testInvalidStrings() {
-        XCTAssertThrowsError(try parseLila(source: #"print("\q")"#))
-        XCTAssertThrowsError(try parseLila(source: "print(\"a\nb\")"))
-        XCTAssertThrowsError(try parseLila(source: #"print("abc)"#))
+        assertParseError(#"print("\q")"#, messageContaining: "unknown escape sequence '\\q'", expectedLine: 1, expectedColumn: 9, file: #filePath, line: #line)
+        assertParseError("print(\"a\nb\")", messageContaining: "unterminated string literal (strings cannot contain raw line breaks)", expectedLine: 1, expectedColumn: 7, file: #filePath, line: #line)
+        assertParseError(#"print("abc)"#, messageContaining: "unterminated string literal", expectedLine: 1, expectedColumn: 7, file: #filePath, line: #line)
     }
 
     // MARK: Terminators
@@ -697,11 +697,11 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testTwoStatementsOnOneLineNeedATerminator() {
-        XCTAssertThrowsError(try parseLila(source: "let a: Int32 := 1 let b: Int32 := 2"))
+        assertParseError("let a: Int32 := 1 let b: Int32 := 2", messageContaining: "expected end of statement (newline or ';')", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
     }
 
     func testStatementAfterClosingBraceNeedsATerminator() {
-        XCTAssertThrowsError(try parseLila(source: "if a { print(1) } print(2)"))
+        assertParseError("if a { print(1) } print(2)", messageContaining: "expected end of statement (newline or ';')", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
     }
 
     // MARK: Control flow
@@ -739,7 +739,7 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testElseMustBeOnTheSameLineAsClosingBrace() {
-        XCTAssertThrowsError(try parseLila(source: "if x {\n}\nelse {\n}"))
+        assertParseError("if x {\n}\nelse {\n}", messageContaining: "'else' must follow the closing '}' of an 'if' block on the same line", expectedLine: 3, expectedColumn: 1, file: #filePath, line: #line)
     }
 
     func testElseIfDesugarsToNestedIfElse() throws {
@@ -777,26 +777,26 @@ final class LilaParserTests: XCTestCase {
                 ),
             ]
         )
-        XCTAssertThrowsError(try parseLila(source: "if a {\n} else\nif b {\n}"))
+        assertParseError("if a {\n} else\nif b {\n}", messageContaining: "expected '{'", expectedLine: 2, expectedColumn: 7, file: #filePath, line: #line)
     }
 
     func testMissingClosingBrace() {
-        XCTAssertThrowsError(try parseLila(source: "if a {\n print(1)\n"))
+        assertParseError("if a {\n print(1)\n", messageContaining: "expected statement, found end of input", expectedLine: 3, expectedColumn: 1, file: #filePath, line: #line)
     }
 
     // MARK: Names and types
 
     func testKeywordsCannotBeUsedAsNames() throws {
-        XCTAssertThrowsError(try parseLila(source: "let if: Int32 := 1"))
-        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := while"))
-        XCTAssertThrowsError(try parseLila(source: "let fn: Int32 := 1"))
+        assertParseError("let if: Int32 := 1", messageContaining: "'if' is a reserved keyword and cannot be used as variable name", expectedLine: 1, expectedColumn: 5, file: #filePath, line: #line)
+        assertParseError("let x: Int32 := while", messageContaining: "keyword 'while' cannot be used as an expression", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
+        assertParseError("let fn: Int32 := 1", messageContaining: "'fn' is a reserved keyword and cannot be used as variable name", expectedLine: 1, expectedColumn: 5, file: #filePath, line: #line)
         XCTAssertEqual(try parseLila(source: "let println := 1"), [
             .letDecl(name: "println", type: nil, value: .intLiteral("1")),
         ])
         XCTAssertEqual(try parseLila(source: "let x := print"), [
             .letDecl(name: "x", type: nil, value: .variable("print")),
         ])
-        XCTAssertThrowsError(try parseLila(source: "func foo() {}"))
+        assertParseError("func foo() {}", messageContaining: "expected end of statement (newline or ';')", expectedLine: 1, expectedColumn: 6, file: #filePath, line: #line)
         XCTAssertEqual(try parseLila(source: "let func: Int32 := 1"), [
             .letDecl(name: "func", type: .int32, value: .intLiteral("1")),
         ])
@@ -927,38 +927,42 @@ final class LilaParserTests: XCTestCase {
     }
 
     func testStep5SyntaxErrors() {
-        let invalidSources = [
-            "typespec Bad = A || B",
-            "typespec Bad = A && B",
-            "typespec Bad = object { private fn f() }",
-            "typespec Bad = object { fn f() {} }",
-            "typespec Bad = object { operator +(a: Self, b: Self) -> Self {} }",
-            "typespec Bad = object { var x: Int := 1 }",
-            "typespec Bad = object { fn init() }",
-            "typespec Bad for Foo = object {}",
-            "sealed fn foo() {}",
-            "sealed object X {}",
-            "sealed struct X { a: Int }",
-            "sealed union X = | A | B",
-            "sealed newtype X = Int",
-            "@sideEffects(Pure) sealed object X {}",
-            "fn foo<>() {}",
-            "let x: Box<> := 1",
-            "extend Int implements Foo {}",
-            "extend Int implements Foo",
-            "object X { mutating operator +(a: Self, b: Self) -> Self { return a } }",
-            "object X { operator +(a: Self) -> Self { return a } }",
-            "object X { operator +(a: Self, b: Self) { } }",
-            "implements Foo",
-            "operator +(a: Int, b: Int) -> Int { return a }",
+        let invalidSources: [(source: String, message: String, line: Int, column: Int)] = [
+            ("typespec Bad = A || B", "use '|' for typespec union, not '||'", 1, 18),
+            ("typespec Bad = A && B", "use '&' for typespec intersection, not '&&'", 1, 18),
+            ("typespec Bad = object { private fn f() }", "typespec requirements cannot be marked 'private'", 1, 25),
+            ("typespec Bad = object { fn f() {} }", "typespec method requirement cannot have a body", 1, 32),
+            ("typespec Bad = object { operator +(a: Self, b: Self) -> Self {} }", "typespec operator requirement cannot have a body", 1, 62),
+            ("typespec Bad = object { var x: Int := 1 }", "typespec field requirement cannot have a default value", 1, 36),
+            ("typespec Bad = object { fn init() }", "'init' cannot be declared in a typespec", 1, 28),
+            ("typespec Bad for Foo = object {}", "'for' permitted-type list can only be used on a 'sealed typespec'", 1, 14),
+            ("sealed fn foo() {}", "'sealed' can only modify 'typespec'", 1, 8),
+            ("sealed object X {}", "'sealed' can only modify 'typespec'", 1, 8),
+            ("sealed struct X { a: Int }", "'sealed' can only modify 'typespec'", 1, 8),
+            ("sealed union X = | A | B", "'sealed' can only modify 'typespec'", 1, 8),
+            ("sealed newtype X = Int", "'sealed' can only modify 'typespec'", 1, 8),
+            ("@sideEffects(Pure) sealed object X {}", "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", 1, 20),
+            ("fn foo<>() {}", "generic parameter list cannot be empty", 1, 8),
+            ("let x: Box<> := 1", "generic type argument list cannot be empty", 1, 12),
+            ("extend Int implements Foo {}", "expected end of statement (newline or ';')", 1, 8),
+            ("extend Int implements Foo", "expected end of statement (newline or ';')", 1, 8),
+            ("object X { mutating operator +(a: Self, b: Self) -> Self { return a } }", "'operator' cannot be marked 'mutating'", 1, 21),
+            ("object X { operator +(a: Self) -> Self { return a } }", "operator '+' cannot be declared as unary (expected 2 parameters)", 1, 20),
+            ("object X { operator +(a: Self, b: Self) { } }", "expected '->' and return type in operator declaration", 1, 41),
+            ("implements Foo", "'implements' can only be used in type declarations", 1, 1),
+            ("operator +(a: Int, b: Int) -> Int { return a }", "'operator' can only be used inside 'typespec' or 'object'", 1, 1),
         ]
-        for bad in invalidSources {
-            XCTAssertThrowsError(try parseLila(source: bad), "Expected parse error for: \(bad)") { err in
-                XCTAssertTrue(err is LilaParseError)
-            }
+        for item in invalidSources {
+            assertParseError(
+                item.source,
+                messageContaining: item.message,
+                expectedLine: item.line,
+                expectedColumn: item.column,
+                file: #filePath,
+                line: #line
+            )
         }
     }
-
     // MARK: Diagnostics
 
     func testErrorsCarryLineAndColumn() {
@@ -977,9 +981,9 @@ final class LilaParserTests: XCTestCase {
 
     func testAuditParserFixesAndCoverage() throws {
         // 1. Parameterized alias constraints are rejected
-        XCTAssertThrowsError(try parseLila(source: "alias Bad<T: Number> = Box<T>")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("alias Bad<T: Number> = Box<T>", messageContaining: "constraints are not supported on alias parameters; constrain the aliased type instead", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
+
+
 
         // 2. Chained call on a generic function call (`getOp<Int>()(1, 2)`)
         let chained = try parseLila(source: "let r := getOp<Int>()(1, 2)")
@@ -1007,9 +1011,9 @@ final class LilaParserTests: XCTestCase {
         }
 
         // 4. Struct field separator enforcement
-        XCTAssertThrowsError(try parseLila(source: "struct S { x: Int32 y: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "struct S { , x: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "struct S { x: Int32,, y: Int32 }"))
+        assertParseError("struct S { x: Int32 y: Int32 }", messageContaining: "expected ',', ';', or newline between struct fields", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
+        assertParseError("struct S { , x: Int32 }", messageContaining: "expected field declaration or '}'", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
+        assertParseError("struct S { x: Int32,, y: Int32 }", messageContaining: "expected field declaration or '}'", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
         XCTAssertEqual(
             try parseLila(source: "struct S { x: Int32, y: Int32, }"),
             [.structDecl(name: "S", fields: [
@@ -1019,10 +1023,10 @@ final class LilaParserTests: XCTestCase {
         )
 
         // 5. Reserved keywords rejected as call argument labels
-        XCTAssertThrowsError(try parseLila(source: "let x := foo(if: 1)"))
+        assertParseError("let x := foo(if: 1)", messageContaining: "keyword 'if' cannot be used as an expression", expectedLine: 1, expectedColumn: 14, file: #filePath, line: #line)
 
         // 6. `public type` rejected in `object`
-        XCTAssertThrowsError(try parseLila(source: "object X { public type Elem = Int }"))
+        assertParseError("object X { public type Elem = Int }", messageContaining: "visibility modifier cannot be used on associated type binding", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
 
         // 7. `\r` and `\0` string escapes
         XCTAssertEqual(
@@ -1085,9 +1089,9 @@ final class LilaParserTests: XCTestCase {
                 .letDecl(name: "b", type: nil, value: .intLiteral("2")),
             ]
         )
-        XCTAssertThrowsError(try parseLila(source: "if true {} /* multi\nline */ else {}")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("if true {} /* multi\nline */ else {}", messageContaining: "'else' must follow the closing '}' of an 'if' block on the same line", expectedLine: 2, expectedColumn: 9, file: #filePath, line: #line)
+
+
     }
 
     func testSingleExpressionFunctionsMethodsAndOperators() throws {
@@ -1162,23 +1166,23 @@ final class LilaParserTests: XCTestCase {
         XCTAssertEqual(stripSingleExprFlag(try parseLila(source: objSingle)), try parseLila(source: objBlock))
 
         // Explicit return type is required (even for Void).
-        XCTAssertThrowsError(try parseLila(source: "fn square(n: Int32) = n * n")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: #"fn printHello() = println("Hello!")"#)) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: "object A { public fn f() = 1 }")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("fn square(n: Int32) = n * n", messageContaining: "single-expression function must declare an explicit return type (e.g. '-> Void')", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
+
+
+        assertParseError(#"fn printHello() = println("Hello!")"#, messageContaining: "single-expression function must declare an explicit return type (e.g. '-> Void')", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
+
+
+        assertParseError("object A { public fn f() = 1 }", messageContaining: "single-expression function must declare an explicit return type (e.g. '-> Void')", expectedLine: 1, expectedColumn: 26, file: #filePath, line: #line)
+
+
 
         // Missing expression or `==` typo is a syntax error.
-        XCTAssertThrowsError(try parseLila(source: "fn f() -> Int32 =")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: "fn f() -> Int32 == 1")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("fn f() -> Int32 =", messageContaining: "expected expression, found end of input", expectedLine: 1, expectedColumn: 18, file: #filePath, line: #line)
+
+
+        assertParseError("fn f() -> Int32 == 1", messageContaining: "expected '{'", expectedLine: 1, expectedColumn: 17, file: #filePath, line: #line)
+
+
         // `println` is a regular identifier expression, while keywords remain rejected.
         XCTAssertEqual(try parseLila(source: "fn f() -> (Int) -> Void = println"), [
             .funcDecl(
@@ -1190,9 +1194,9 @@ final class LilaParserTests: XCTestCase {
                 body: [.returnStmt(.variable("println"))]
             ),
         ])
-        XCTAssertThrowsError(try parseLila(source: "fn f() -> Void = else")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("fn f() -> Void = else", messageContaining: "keyword 'else' cannot be used as an expression", expectedLine: 1, expectedColumn: 18, file: #filePath, line: #line)
+
+
     }
 
     func testForbidSideEffectsParsingAndPlacementRejections() throws {
@@ -1236,32 +1240,36 @@ final class LilaParserTests: XCTestCase {
         ])
 
         // Invalid arguments & mutual exclusion.
-        let invalidForms = [
-            "@forbidSideEffects() fn main() {}",
-            "@forbidSideEffects(none) fn main() {}",
-            "@forbidSideEffects(none, Time) fn main() {}",
-            "@sideEffects(Pure) @forbidSideEffects(Globals) fn main() {}",
-            "@forbidSideEffects(Globals) @sideEffects(Pure) fn main() {}",
-            "@sideEffects(Outside) @forbidSideEffects(Globals) fn main() {}",
-            "@forbidSideEffects(Globals) @sideEffects(Outside) fn main() {}",
-            "@forbidSideEffects(Time) @forbidSideEffects(Random) fn main() {}",
-            // Forbidden positions.
-            "@forbidSideEffects(Globals) fn helper() {}",
-            "@forbidSideEffects(Globals) comptime fn main() -> Int { return 1 }",
-            "fn f() -> Void where {\n    @forbidSideEffects(Globals) fn main() {}\n}",
-            "object O { @forbidSideEffects(Globals) public fn init() {} }",
-            "object O { @forbidSideEffects(Globals) deinit {} }",
-            "object O { @forbidSideEffects(Globals) public fn m() {} }",
-            "object O { @forbidSideEffects(Globals) public operator ==(a: O, b: O) -> Bool { return true } }",
-            "union U = A | B { @forbidSideEffects(Globals) public fn m() {} }",
-            "union U = A | B { @forbidSideEffects(Globals) public operator ==(a: U, b: U) -> Bool { return true } }",
-            "fn main() { let f := @forbidSideEffects(Globals) fn(x: Int) -> Int = x }",
-            "fn main() { let x := 1 } where { @forbidSideEffects(Globals) fn g(n: Int) -> Int = n }",
+        let invalidForms: [(source: String, message: String, line: Int, column: Int)] = [
+            ("@forbidSideEffects() fn main() {}", "'@forbidSideEffects' requires at least one ambient side-effect category", 1, 20),
+            ("@forbidSideEffects(none) fn main() {}", "'@forbidSideEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 20),
+            ("@forbidSideEffects(none, Time) fn main() {}", "'@forbidSideEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 20),
+            ("@sideEffects(Pure) @forbidSideEffects(Globals) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 20),
+            ("@forbidSideEffects(Globals) @sideEffects(Pure) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
+            ("@sideEffects(Outside) @forbidSideEffects(Globals) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 23),
+            ("@forbidSideEffects(Globals) @sideEffects(Outside) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
+            ("@forbidSideEffects(Time) @forbidSideEffects(Random) fn main() {}", "duplicate '@forbidSideEffects' annotation", 1, 26),
+            ("@forbidSideEffects(Globals) fn helper() {}", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 29),
+            ("@forbidSideEffects(Globals) comptime fn main() -> Int { return 1 }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 29),
+            ("fn f() -> Void where {\n    @forbidSideEffects(Globals) fn main() {}\n}", "expected '{'", 1, 16),
+            ("object O { @forbidSideEffects(Globals) public fn init() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
+            ("object O { @forbidSideEffects(Globals) deinit {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 40),
+            ("object O { @forbidSideEffects(Globals) public fn m() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
+            ("object O { @forbidSideEffects(Globals) public operator ==(a: O, b: O) -> Bool { return true } }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
+            ("union U = A | B { @forbidSideEffects(Globals) public fn m() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 54),
+            ("union U = A | B { @forbidSideEffects(Globals) public operator ==(a: U, b: U) -> Bool { return true } }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 54),
+            ("fn main() { let f := @forbidSideEffects(Globals) fn(x: Int) -> Int = x }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 22),
+            ("fn main() { let x := 1 } where { @forbidSideEffects(Globals) fn g(n: Int) -> Int = n }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 62),
         ]
-        for bad in invalidForms {
-            XCTAssertThrowsError(try parseLila(source: bad), "expected parse error for: \(bad)") { err in
-                XCTAssertTrue(err is LilaParseError, "expected LilaParseError for '\(bad)', got \(err)")
-            }
+        for item in invalidForms {
+            assertParseError(
+                item.source,
+                messageContaining: item.message,
+                expectedLine: item.line,
+                expectedColumn: item.column,
+                file: #filePath,
+                line: #line
+            )
         }
     }
 }

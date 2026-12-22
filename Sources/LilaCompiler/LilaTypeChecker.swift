@@ -125,6 +125,7 @@ public enum LilaTypeChecker {
         /// callable exit so moved/returned locals are not falsely rejected.
         var pendingLocalDeinitChecks: [(key: VarKey, type: LilaType, context: String)] = []
         var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
+        var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
         var topLevelStatementSpans: [SourceSpan?] = []
         var attachedDiagnosticErrorKeys: Set<String> = []
 
@@ -237,9 +238,11 @@ public enum LilaTypeChecker {
         var readOnlyConditionContext: ConditionRestrictionContext? = nil
         var currentExpression: LilaExpr? = nil
         var lastCheckedExpression: LilaExpr? = nil
+        var lastCheckedExpressionSpan: SourceSpan? = nil
         var currentStatement: LilaStmt? = nil
         var currentRegionSpan: SourceSpan? = nil
         var diagnosticSearchStartOffset: Int? = nil
+        var syntaxContext: DiagnosticSyntaxContext? = nil
 
         init(env: LilaTypeEnv) {
             self.program = ProgramCheckState(env: env)
@@ -388,6 +391,37 @@ public enum LilaTypeChecker {
         let canAssignLetField: Bool
     }
 
+    static func makeSyntaxContext(for span: SourceSpan?, ctx: CheckContext) -> DiagnosticSyntaxContext? {
+        guard let span else { return nil }
+        guard let nodes = ctx.program.syntaxNodesByStatementSpan[span] else {
+            return nil
+        }
+        return DiagnosticSyntaxContext(rootSpan: span, nodes: nodes)
+    }
+
+    static func withSyntaxContext<T>(
+        forDeclaration canonicalName: String,
+        ctx: inout CheckContext,
+        _ body: (inout CheckContext) throws -> T
+    ) throws -> T {
+        let span = sourceDeclarationSpan(for: canonicalName, ctx: ctx)
+        guard let span, let nodes = ctx.program.syntaxNodesByStatementSpan[span] else {
+            return try body(&ctx)
+        }
+        if let current = ctx.syntaxContext, current.rootSpan == span {
+            return try body(&ctx)
+        }
+        let saved = ctx.syntaxContext
+        ctx.syntaxContext = DiagnosticSyntaxContext(rootSpan: span, nodes: nodes)
+        defer { ctx.syntaxContext = saved }
+        return try body(&ctx)
+    }
+
+    static func sourceDeclarationSpan(for canonicalName: String, ctx: CheckContext) -> SourceSpan? {
+        guard let tree = ctx.program.env.moduleTree else { return nil }
+        return resolveSyntaxDeclarationSpan(name: canonicalName, declSpans: tree.declSpans)
+    }
+
     static func attachDiagnosticSpan(
         _ error: LilaCompileError,
         expr: LilaExpr? = nil,
@@ -400,13 +434,34 @@ public enum LilaTypeChecker {
         ctx.program.attachedDiagnosticErrorKeys.insert(key)
         let sourceIndex = ctx.program.diagnosticSourceIndex
         let startOffset = ctx.diagnosticSearchStartOffset
-        if let rawExpr = expr ?? ctx.currentExpression,
+        let rawExpr = expr ?? ctx.currentExpression
+        let rawStatement = stmt ?? ctx.currentStatement
+        if let rawExpr {
+            let located: SourceSpan?
+            if rawExpr == ctx.lastCheckedExpression, let lastSpan = ctx.lastCheckedExpressionSpan {
+                located = lastSpan
+            } else {
+                located = ctx.syntaxContext?.resolve(expr: rawExpr)
+            }
+            if let located {
+                LilaDiagnosticSpanStore.shared.attach(located, to: error)
+                ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+                return
+            }
+        }
+        if rawExpr == nil, let located = ctx.syntaxContext?.resolve(stmt: rawStatement) {
+            LilaDiagnosticSpanStore.shared.attach(located, to: error)
+            ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
+            return
+        }
+        // Exact parser spans exist for parsed source. Token projections below remain a
+        // fallback for synthesized AST nodes and manually constructed files.
+        if let rawExpr,
            let located = sourceIndex.locate(expr: rawExpr, in: region, searchStartOffset: startOffset) {
             LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
             return
         }
-        let rawStatement = stmt ?? ctx.currentStatement
         let preferMessage: Bool = {
             guard expr == nil, ctx.currentExpression == nil, let rawStatement else { return false }
             switch rawStatement {
@@ -426,8 +481,8 @@ public enum LilaTypeChecker {
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
             return
         }
-        if let rawStmt = rawStatement,
-           let located = sourceIndex.locate(stmt: rawStmt, in: region, searchStartOffset: startOffset) {
+        if let rawStatement,
+           let located = sourceIndex.locate(stmt: rawStatement, in: region, searchStartOffset: startOffset) {
             LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
             return
@@ -659,6 +714,7 @@ public enum LilaTypeChecker {
         buildMode: LilaBuildMode = .debug,
         runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
+        LilaDiagnosticSpanStore.resetCurrentTask()
         let resolved = try LilaModuleSystem.compileFiles(
             files,
             requireEntryFile: requireEntryFile,
@@ -679,6 +735,7 @@ public enum LilaTypeChecker {
             sources: resolved.moduleTree.fileSources,
             tokens: resolved.moduleTree.fileTokens
         )
+        ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
         ctx.callable.strictness = resolved.entryStrictness
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
@@ -887,6 +944,7 @@ public enum LilaTypeChecker {
         nextTypeEnv: LilaTypeEnv,
         warnings: [LilaCompileWarning]
     ) {
+        LilaDiagnosticSpanStore.resetCurrentTask()
         let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
             statements,
             into: typeEnv.moduleTree,

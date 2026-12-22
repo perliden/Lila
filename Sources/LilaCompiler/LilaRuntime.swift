@@ -537,7 +537,8 @@ public final class LilaRunner: Sendable {
         strictness: LilaStrictnessLevel? = nil,
         buildMode: LilaBuildMode? = nil
     ) async throws -> VMValue? {
-        try await session.runTurn(
+        LilaDiagnosticSpanStore.resetCurrentTask()
+        return try await session.runTurn(
             source: source,
             strictness: strictness ?? self.strictness,
             buildMode: buildMode ?? self.buildMode,

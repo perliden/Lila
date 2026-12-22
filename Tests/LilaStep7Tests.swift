@@ -506,7 +506,13 @@ final class LilaStep7Tests: XCTestCase {
 
         // `pub` keyword is not part of LILA syntax
         await assertThrowsAsync(try await run("pub union Err = | E\nfn main() {}")) { err in
-            XCTAssertTrue(err is LilaParseError)
+            guard let parseErr = err as? LilaParseError else {
+                return XCTFail("Expected LilaParseError, got \(err)")
+            }
+            XCTAssertEqual(parseErr.message, "expected end of statement (newline or ';')")
+            XCTAssertEqual(parseErr.line, 1)
+            XCTAssertEqual(parseErr.column, 5)
+            XCTAssertNotNil(parseErr.span)
         }
     }
 
@@ -533,19 +539,19 @@ final class LilaStep7Tests: XCTestCase {
         try await assertEqualAsync(try await run(valid), "true\nfalse\n")
 
         // External `extend` and `sealed union` are rejected at parse time
-        XCTAssertThrowsError(try parseLila(source: """
+        assertParseError("""
         typespec Marker
         union Status = | One | Two
         extend Status implements Marker {}
-        """)) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        """, messageContaining: "expected end of statement (newline or ';')", expectedLine: 3, expectedColumn: 8, file: #filePath, line: #line)
 
-        XCTAssertThrowsError(try parseLila(source: """
+
+
+        assertParseError("""
         sealed union Locked = | One | Two
-        """)) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        """, messageContaining: "'sealed' can only modify 'typespec'", expectedLine: 1, expectedColumn: 8, file: #filePath, line: #line)
+
+
     }
 
     func testInteractiveREPLWithUnions() async throws {

@@ -178,6 +178,8 @@ public struct LilaModuleTree: Equatable, Sendable {
     public var declSpans: [String: SourceSpan] = [:]
     public var fileSources: [String: String] = [:]
     public var fileTokens: [String: [LilaToken]] = [:]
+    /// Parser-recorded syntax occurrence lists keyed by exact source statement span.
+    public var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
     public var buildWarnings: [LilaCompileWarning] = []
 
     public init() {

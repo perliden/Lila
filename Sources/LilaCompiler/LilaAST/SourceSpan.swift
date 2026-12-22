@@ -220,15 +220,20 @@ public struct SourceSpanTable: Equatable, Sendable {
     public let file: String?
     public var topLevelSpans: [Int: SourceSpan]
     public var declSpans: [String: SourceSpan]
+    /// Parser-recorded per-statement flattened syntax occurrence lists keyed by
+    /// the statement's exact source span.
+    public var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]]
 
     public init(
         file: String? = nil,
         topLevelSpans: [Int: SourceSpan] = [:],
-        declSpans: [String: SourceSpan] = [:]
+        declSpans: [String: SourceSpan] = [:],
+        syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
     ) {
         self.file = file
         self.topLevelSpans = topLevelSpans
         self.declSpans = declSpans
+        self.syntaxNodesByStatementSpan = syntaxNodesByStatementSpan
     }
 
     public func span(forTopLevelStatementAt index: Int) -> SourceSpan? {
@@ -238,15 +243,49 @@ public struct SourceSpanTable: Equatable, Sendable {
     public func span(forDeclaration name: String) -> SourceSpan? {
         declSpans[name]
     }
+
+    public func syntaxNodes(forStatementSpan span: SourceSpan) -> [SyntaxSpanNode]? {
+        syntaxNodesByStatementSpan[span]
+    }
 }
 
 
-/// Process-wide side table mapping diagnostic values to the source span at
-/// which they were produced. Enum diagnostics remain value types with unchanged
-/// equality/case shape; reporters query the attached span via `.span`.
-/// Safe as `@unchecked Sendable`: `lock` guards all dictionary access.
+/// Per-task/per-compilation side table mapping diagnostic values to the source
+/// span at which they were produced. Enum diagnostics remain value types with
+/// unchanged equality/case shape; reporters query the attached span via `.span`.
+///
+/// Each Swift task gets an isolated store keyed by its task identity, so two
+/// concurrent compilations producing equal diagnostic values at different source
+/// locations cannot overwrite each other. Stores are explicitly reset at the
+/// start of each top-level compilation/execution turn to evict stale entries.
+/// Safe as `@unchecked Sendable`: all registry and per-store mutable state is
+/// guarded by locks.
 final class LilaDiagnosticSpanStore: @unchecked Sendable {
-    static let shared = LilaDiagnosticSpanStore()
+    private final class Registry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storesByTask: [UInt: LilaDiagnosticSpanStore] = [:]
+
+        func store(for taskKey: UInt) -> LilaDiagnosticSpanStore {
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = storesByTask[taskKey] { return existing }
+            let store = LilaDiagnosticSpanStore()
+            storesByTask[taskKey] = store
+            return store
+        }
+    }
+
+    private static let registry = Registry()
+
+    /// Current task's isolated diagnostic span store.
+    static var shared: LilaDiagnosticSpanStore {
+        let key = withUnsafeCurrentTask { task -> UInt in
+            guard let task else { return 0 }
+            return UInt(bitPattern: task.hashValue)
+        }
+        return registry.store(for: key)
+    }
+
     private let lock = NSLock()
     private var compileSpans: [String: SourceSpan] = [:]
     private var runtimeSpans: [String: SourceSpan] = [:]
@@ -255,6 +294,16 @@ final class LilaDiagnosticSpanStore: @unchecked Sendable {
     private let maxEntries = 2048
 
     private init() {}
+
+    /// Evicts all entries in the current task's store at a compilation/run boundary.
+    func reset() {
+        lock.lock()
+        compileSpans.removeAll(keepingCapacity: false)
+        runtimeSpans.removeAll(keepingCapacity: false)
+        compileOrder.removeAll(keepingCapacity: false)
+        runtimeOrder.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
 
     func attach(_ span: SourceSpan, to error: LilaCompileError) {
         let key = String(reflecting: error)
@@ -292,5 +341,10 @@ final class LilaDiagnosticSpanStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return runtimeSpans[key]
+    }
+
+    /// Clears the current task's diagnostic span table.
+    static func resetCurrentTask() {
+        shared.reset()
     }
 }

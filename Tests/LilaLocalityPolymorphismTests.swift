@@ -40,7 +40,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
 
     private func assertParseError(
         _ source: String,
-        containing substring: String? = nil,
+        containing substring: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -48,25 +48,15 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             _ = try await run(source)
             XCTFail("Expected parse error, but succeeded", file: file, line: line)
         } catch let err as LilaParseError {
-            if let substring {
-                XCTAssertTrue(
-                    err.message.localizedCaseInsensitiveContains(substring),
-                    "Expected '\(err.message)' to contain '\(substring)'",
-                    file: file,
-                    line: line
-                )
-            }
-        } catch let err as LilaSyntaxError {
-            if let substring {
-                XCTAssertTrue(
-                    err.message.localizedCaseInsensitiveContains(substring),
-                    "Expected '\(err.message)' to contain '\(substring)'",
-                    file: file,
-                    line: line
-                )
-            }
+            XCTAssertTrue(
+                err.message.localizedCaseInsensitiveContains(substring),
+                "Expected '\(err.message)' to contain '\(substring)'",
+                file: file,
+                line: line
+            )
+            XCTAssertNotNil(err.span, file: file, line: line)
         } catch {
-            XCTFail("Expected parse/syntax error, got \(error)", file: file, line: line)
+            XCTFail("Expected LilaParseError, got \(error)", file: file, line: line)
         }
     }
 

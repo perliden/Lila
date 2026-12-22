@@ -30,11 +30,20 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
     private func assertParseError(
         _ source: String,
+        message: String,
+        expectedLine: Int,
+        expectedColumn: Int,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            XCTAssertTrue(error is LilaParseError, "Expected LilaParseError, got \(error)", file: file, line: line)
+            guard let parseError = error as? LilaParseError else {
+                return XCTFail("Expected LilaParseError, got \(error)", file: file, line: line)
+            }
+            XCTAssertEqual(parseError.message, message, file: file, line: line)
+            XCTAssertEqual(parseError.line, expectedLine, file: file, line: line)
+            XCTAssertEqual(parseError.column, expectedColumn, file: file, line: line)
+            XCTAssertNotNil(parseError.span, file: file, line: line)
         }
     }
 
@@ -107,16 +116,22 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(validScopes), "1\n17\n")
 
-        for badSyntax in [
-            "@sideEffects(Contained) synchronized struct S { x: Int } fn main() {}",
-            "@sideEffects(Contained) synchronized union U = | A fn main() {}",
-            "@sideEffects(Contained) synchronized fn f() {} fn main() {}",
-            "@sideEffects(Contained) synchronized public object BadOrder { isolated var x: Int := 0 } fn main() {}",
-            "synchronized @sideEffects(Contained) object BadAnnOrder { isolated var x: Int := 0 } fn main() {}",
-            "public @sideEffects(Contained) synchronized object BadVisOrder { isolated var x: Int := 0 } fn main() {}",
-            "fn main() { let synchronized := 1 }",
-        ] {
-            await assertParseError(badSyntax)
+        let badSyntaxCases: [(source: String, message: String, line: Int, column: Int)] = [
+            ("@sideEffects(Contained) synchronized struct S { x: Int } fn main() {}", "'synchronized' can only modify 'object'", 1, 38),
+            ("@sideEffects(Contained) synchronized union U = | A fn main() {}", "'synchronized' can only modify 'object'", 1, 38),
+            ("@sideEffects(Contained) synchronized fn f() {} fn main() {}", "'synchronized' can only modify 'object'", 1, 38),
+            ("@sideEffects(Contained) synchronized public object BadOrder { isolated var x: Int := 0 } fn main() {}", "'public' must appear before 'synchronized' (e.g. 'public synchronized object ...')", 1, 38),
+            ("synchronized @sideEffects(Contained) object BadAnnOrder { isolated var x: Int := 0 } fn main() {}", "annotations must appear before 'synchronized' (e.g. '@sideEffects(Contained) synchronized object ...')", 1, 14),
+            ("public @sideEffects(Contained) synchronized object BadVisOrder { isolated var x: Int := 0 } fn main() {}", "annotations must appear before 'public' (e.g. '@sideEffects(Pure) public fn ...')", 1, 8),
+            ("fn main() { let synchronized := 1 }", "'synchronized' is a reserved keyword and cannot be used as variable name", 1, 17),
+        ]
+        for item in badSyntaxCases {
+            await assertParseError(
+                item.source,
+                message: item.message,
+                expectedLine: item.line,
+                expectedColumn: item.column
+            )
         }
     }
 

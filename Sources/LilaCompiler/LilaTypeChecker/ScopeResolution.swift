@@ -2284,8 +2284,12 @@ extension LilaTypeChecker {
         }
         for (stmtIdx, stmt) in statements.enumerated() {
             if statementSpans.indices.contains(stmtIdx) {
-                ctx.currentRegionSpan = statementSpans[stmtIdx]
-                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+                let span = statementSpans[stmtIdx]
+                ctx.currentRegionSpan = span
+                ctx.diagnosticSearchStartOffset = span?.utf8Offset
+                if let span {
+                    ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
+                }
             }
             switch stmt {
             case .letDecl(_, let name, _, _):
@@ -2341,8 +2345,12 @@ extension LilaTypeChecker {
         var loweredComptimeBlocks: [LilaStmt] = []
         for (stmtIdx, stmt) in statements.enumerated() {
             if statementSpans.indices.contains(stmtIdx) {
-                ctx.currentRegionSpan = statementSpans[stmtIdx]
-                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+                let span = statementSpans[stmtIdx]
+                ctx.currentRegionSpan = span
+                ctx.diagnosticSearchStartOffset = span?.utf8Offset
+                if let span {
+                    ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
+                }
             }
             switch stmt {
             case .letDecl, .letDestructure, .varDecl:
@@ -2389,8 +2397,12 @@ extension LilaTypeChecker {
         for (stmtIdx, stmt) in statements.enumerated() {
             let prevStrictness = ctx.callable.strictness
             if statementSpans.indices.contains(stmtIdx) {
-                ctx.currentRegionSpan = statementSpans[stmtIdx]
-                ctx.diagnosticSearchStartOffset = statementSpans[stmtIdx]?.utf8Offset
+                let span = statementSpans[stmtIdx]
+                ctx.currentRegionSpan = span
+                ctx.diagnosticSearchStartOffset = span?.utf8Offset
+                if let span {
+                    ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
+                }
             }
             if isInteractiveRoot, case .comptimeBlock = stmt {
                 ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness

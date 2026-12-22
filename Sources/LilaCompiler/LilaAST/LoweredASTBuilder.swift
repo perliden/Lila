@@ -26,6 +26,7 @@ public enum LoweredASTBuilder {
         return LoweredProgram(
             statements: result.statements,
             exprTypes: result.exprTypes,
+            exprSpans: result.exprSpans,
             mainName: mainName,
             mainReturnType: mainReturnType
         )
@@ -36,17 +37,19 @@ public enum LoweredASTBuilder {
         typeEnv: LilaTypeEnv? = nil,
         existingModule: IRModule? = nil,
         allowComptimeNodes: Bool = false,
-        startingExprID: Int = 0
-    ) throws -> (statements: [LoweredStmt], exprTypes: CheckedExprTypeTable, nextExprID: Int) {
+        startingExprID: Int = 0,
+        explicitSyntaxNodes: [SyntaxSpanNode]? = nil
+    ) throws -> (statements: [LoweredStmt], exprTypes: CheckedExprTypeTable, exprSpans: CheckedExprSpanTable, nextExprID: Int) {
         var builder = Builder(
             typeEnv: typeEnv,
             existingModule: existingModule,
             allowComptimeNodes: allowComptimeNodes,
-            nextExprID: startingExprID
+            nextExprID: startingExprID,
+            explicitSyntaxNodes: explicitSyntaxNodes
         )
         builder.seedDecls(from: statements)
-        let lowered = try builder.convertStmts(statements)
-        return (lowered, builder.exprTypes, builder.nextExprID)
+        let lowered = try builder.convertStmts(statements, isTopLevel: true)
+        return (lowered, builder.exprTypes, builder.exprSpans, builder.nextExprID)
     }
 
     public static func lowerExpr(
@@ -54,22 +57,29 @@ public enum LoweredASTBuilder {
         typeEnv: LilaTypeEnv? = nil,
         existingModule: IRModule? = nil,
         allowComptimeNodes: Bool = true,
-        startingExprID: Int = 0
-    ) throws -> (expr: LoweredExpr, exprTypes: CheckedExprTypeTable, nextExprID: Int) {
+        startingExprID: Int = 0,
+        explicitSyntaxNodes: [SyntaxSpanNode]? = nil
+    ) throws -> (expr: LoweredExpr, exprTypes: CheckedExprTypeTable, exprSpans: CheckedExprSpanTable, nextExprID: Int) {
         var builder = Builder(
             typeEnv: typeEnv,
             existingModule: existingModule,
             allowComptimeNodes: allowComptimeNodes,
-            nextExprID: startingExprID
+            nextExprID: startingExprID,
+            explicitSyntaxNodes: explicitSyntaxNodes
         )
         let lowered = try builder.convertExpr(expr)
-        return (lowered, builder.exprTypes, builder.nextExprID)
+        return (lowered, builder.exprTypes, builder.exprSpans, builder.nextExprID)
     }
 
     private struct Builder {
         let typeEnv: LilaTypeEnv?
         let allowComptimeNodes: Bool
         var exprTypes = CheckedExprTypeTable()
+        var exprSpans = CheckedExprSpanTable()
+        var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
+        var declSpans: [String: SourceSpan] = [:]
+        var syntaxContext: DiagnosticSyntaxContext? = nil
+        let explicitSyntaxNodes: [SyntaxSpanNode]?
         var nextExprID: Int
 
         var structFields: [String: [String: LilaType]] = [:]
@@ -98,11 +108,20 @@ public enum LoweredASTBuilder {
             typeEnv: LilaTypeEnv?,
             existingModule: IRModule?,
             allowComptimeNodes: Bool,
-            nextExprID: Int
+            nextExprID: Int,
+            explicitSyntaxNodes: [SyntaxSpanNode]? = nil
         ) {
             self.typeEnv = typeEnv
             self.allowComptimeNodes = allowComptimeNodes
             self.nextExprID = nextExprID
+            self.explicitSyntaxNodes = explicitSyntaxNodes
+            if let tree = typeEnv?.moduleTree {
+                self.syntaxNodesByStatementSpan = tree.syntaxNodesByStatementSpan
+                self.declSpans = tree.declSpans
+            }
+            if let explicitSyntaxNodes, !explicitSyntaxNodes.isEmpty {
+                self.syntaxContext = DiagnosticSyntaxContext(rootSpan: nil, nodes: explicitSyntaxNodes)
+            }
 
             if let mod = existingModule {
                 for s in mod.structs {
@@ -428,10 +447,24 @@ public enum LoweredASTBuilder {
             }
         }
 
-        mutating func convertStmts(_ stmts: [LilaStmt]) throws -> [LoweredStmt] {
+        private mutating func activateSyntaxContext(for stmt: LilaStmt) {
+            guard explicitSyntaxNodes == nil else { return }
+            guard let name = syntaxDeclarationName(in: stmt),
+                  let span = resolveSyntaxDeclarationSpan(name: name, declSpans: declSpans),
+                  let nodes = syntaxNodesByStatementSpan[span] else {
+                syntaxContext = nil
+                return
+            }
+            syntaxContext = DiagnosticSyntaxContext(rootSpan: span, nodes: nodes)
+        }
+
+        mutating func convertStmts(_ stmts: [LilaStmt], isTopLevel: Bool = false) throws -> [LoweredStmt] {
             var result: [LoweredStmt] = []
             result.reserveCapacity(stmts.count)
             for stmt in stmts {
+                if isTopLevel {
+                    activateSyntaxContext(for: stmt)
+                }
                 result.append(try convertStmt(stmt))
             }
             return result
@@ -872,7 +905,35 @@ public enum LoweredASTBuilder {
             return type
         }
 
+        private struct DirectChildSpanCollector: LoweredASTVisitor {
+            let spans: CheckedExprSpanTable
+            var result: [SourceSpan] = []
+
+            mutating func visitExpr(_ expr: LoweredExpr) throws -> Bool {
+                if let span = spans[expr.id] { result.append(span) }
+                return false
+            }
+        }
+
         mutating func convertExpr(_ expr: LilaExpr) throws -> LoweredExpr {
+            let syntaxSpan = syntaxContext?.resolve(expr: expr, consume: false)
+            let lowered = try convertExprInner(expr)
+            var resolvedSpan = syntaxSpan
+            if resolvedSpan == nil {
+                var collector = DirectChildSpanCollector(spans: exprSpans)
+                try lowered.walkChildren(&collector)
+                if let enclosing = syntaxContext?.resolveEnclosing(childSpans: collector.result, consume: true) {
+                    resolvedSpan = enclosing
+                }
+            }
+            if let resolvedSpan {
+                exprSpans.record(resolvedSpan, for: lowered.id)
+            }
+            _ = syntaxContext?.resolve(expr: expr, consume: true)
+            return lowered
+        }
+
+        private mutating func convertExprInner(_ expr: LilaExpr) throws -> LoweredExpr {
             switch expr {
             case .intLiteral(let s):
                 return allocExpr(.intLiteral(s), type: .int64)

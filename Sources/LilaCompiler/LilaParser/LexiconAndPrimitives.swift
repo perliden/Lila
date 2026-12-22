@@ -730,8 +730,11 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
         }
         while !closer.matchesAtStart(input) {
             let stmtStart = input.startIndex
+            let recorder = ParserSyntaxRecording.current
+            let recorderMark = recorder?.mark() ?? 0
             let parsed = try statement.parse(&input)
             let stmtEnd = input.startIndex
+            recorder?.recordStmt(parsed, from: stmtStart, to: stmtEnd, childrenFrom: recorderMark)
             let stmtIndex = statements.count
             onStatementSpan?(stmtIndex, stmtStart, stmtEnd)
             if let doc = pendingDoc, isDocumentableStatement(parsed) {

@@ -55,6 +55,37 @@ public struct CheckedExprTypeTable: Equatable, Sendable {
     public var isEmpty: Bool { types.isEmpty }
 }
 
+/// Exact parser-produced source spans keyed by `LoweredExprID`.
+public struct CheckedExprSpanTable: Equatable, Sendable {
+    public private(set) var spans: [LoweredExprID: SourceSpan] = [:]
+    public private(set) var maxID: Int = -1
+
+    public init() {}
+
+    public subscript(id: LoweredExprID) -> SourceSpan? {
+        spans[id]
+    }
+
+    public mutating func record(_ span: SourceSpan, for id: LoweredExprID) {
+        spans[id] = span
+        if id.rawValue > maxID {
+            maxID = id.rawValue
+        }
+    }
+
+    public mutating func merge(_ other: CheckedExprSpanTable) {
+        for (id, span) in other.spans {
+            spans[id] = span
+        }
+        if other.maxID > maxID {
+            maxID = other.maxID
+        }
+    }
+
+    public var count: Int { spans.count }
+    public var isEmpty: Bool { spans.isEmpty }
+}
+
 public struct LoweredCallArg: Equatable, Sendable {
     public let label: String?
     public let marker: LilaArgMarker
@@ -323,17 +354,20 @@ public indirect enum LoweredStmt: Equatable, Sendable {
 public struct LoweredProgram: Equatable, Sendable {
     public let statements: [LoweredStmt]
     public let exprTypes: CheckedExprTypeTable
+    public let exprSpans: CheckedExprSpanTable
     public let mainName: String?
     public let mainReturnType: LilaType
 
     public init(
         statements: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
+        exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         mainName: String?,
         mainReturnType: LilaType
     ) {
         self.statements = statements
         self.exprTypes = exprTypes
+        self.exprSpans = exprSpans
         self.mainName = mainName
         self.mainReturnType = mainReturnType
     }

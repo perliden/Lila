@@ -143,18 +143,18 @@ final class LilaModuleTests: XCTestCase {
     // MARK: - 2. Parse Rules, Nested Modules & Dotted Paths
 
     func testBracelessHeaderPlacementAndSameLineBraceParseErrors() throws {
-        XCTAssertThrowsError(try parseLila(source: "module A\n{\n fn f() {} \n}")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: "fn f() {}\nmodule A")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: "module Outer {\n module Inner\n fn f() {} \n}")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
-        XCTAssertThrowsError(try parseLila(source: "fn f() {\n module Inner\n}")) { err in
-            XCTAssertTrue(err is LilaParseError)
-        }
+        assertParseError("module A\n{\n fn f() {} \n}", messageContaining: "opening '{' of module 'A' must be on the same line as 'module'", expectedLine: 2, expectedColumn: 1, file: #filePath, line: #line)
+
+
+        assertParseError("fn f() {}\nmodule A", messageContaining: "braceless module 'A' is only allowed as the first declaration in a file", expectedLine: 2, expectedColumn: 1, file: #filePath, line: #line)
+
+
+        assertParseError("module Outer {\n module Inner\n fn f() {} \n}", messageContaining: "braceless module 'Inner' is only allowed as the first declaration in a file", expectedLine: 2, expectedColumn: 2, file: #filePath, line: #line)
+
+
+        assertParseError("fn f() {\n module Inner\n}", messageContaining: "braceless module 'Inner' is only allowed as the first declaration in a file", expectedLine: 2, expectedColumn: 2, file: #filePath, line: #line)
+
+
     }
 
     func testNestedModulesDottedPathsAndStructuralErrors() async throws {

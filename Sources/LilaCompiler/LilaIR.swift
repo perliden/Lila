@@ -1107,11 +1107,33 @@ public struct IRLayoutTable: Equatable, Sendable {
     }
 }
 
+/// Source-span metadata parallel to each basic block's instructions and terminator.
+/// Kept outside `IRInst`/`BytecodeOp` case shapes so IR value equality stays structural.
+public struct IRFunctionSourceSpans: Equatable, Sendable {
+    public let instructionSpans: [[SourceSpan?]]
+    public let terminatorSpans: [SourceSpan?]
+
+    public init(instructionSpans: [[SourceSpan?]] = [], terminatorSpans: [SourceSpan?] = []) {
+        self.instructionSpans = instructionSpans
+        self.terminatorSpans = terminatorSpans
+    }
+}
+
 public struct IRModule: Equatable, Sendable {
     public var layouts = IRLayoutTable()
     public var functions: [IRFunction] = []
     public var mainFuncID: IRFuncID? = nil
     public var funcIDByName: [String: IRFuncID] = [:]
+    /// Parser-derived source spans parallel to lowered instructions.
+    public var functionSourceSpans: [IRFuncID: IRFunctionSourceSpans] = [:]
+
+    /// Compiler-side source spans do not participate in structural IR equality.
+    public static func == (lhs: IRModule, rhs: IRModule) -> Bool {
+        lhs.layouts == rhs.layouts
+            && lhs.functions == rhs.functions
+            && lhs.mainFuncID == rhs.mainFuncID
+            && lhs.funcIDByName == rhs.funcIDByName
+    }
 
     public var structs: [IRStructLayout] {
         get { layouts.structs }

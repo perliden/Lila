@@ -181,6 +181,8 @@ public struct BytecodeModule: Equatable, Sendable {
     public var functions: [BytecodeFunction] = []
     public private(set) var constants: [IRConst] = []
     public var mainFuncID: IRFuncID? = nil
+    /// Parser-derived source spans parallel to `functions[].instructions`.
+    public var sourceSpansByFunction: [IRFuncID: [SourceSpan?]] = [:]
 
     // Intern cache derived from `constants`; must be updated only through `internConstant`
     // so it stays authoritative for subsequent incremental compilations.
@@ -280,13 +282,21 @@ public enum LilaBytecodeCompiler {
 
         if bc.functions.count < irModule.functions.count {
             for fid in bc.functions.count..<irModule.functions.count {
-                let compiled = compileFunction(irModule.functions[fid], into: &bc)
+                let compiled = compileFunction(
+                    irModule.functions[fid],
+                    sourceSpans: irModule.functionSourceSpans[fid],
+                    into: &bc
+                )
                 bc.functions.append(compiled)
             }
         }
     }
 
-    public static func compileFunction(_ irFunc: IRFunction, into bc: inout BytecodeModule) -> BytecodeFunction {
+    public static func compileFunction(
+        _ irFunc: IRFunction,
+        sourceSpans: IRFunctionSourceSpans? = nil,
+        into bc: inout BytecodeModule
+    ) -> BytecodeFunction {
         // 1. Compute block start PCs (first pass sizing)
         // `terminatorOpCount` must stay in lockstep with `emitTerminator` below.
         var blockStartPC = Array(repeating: 0, count: irFunc.blocks.count)
@@ -300,18 +310,33 @@ public enum LilaBytecodeCompiler {
         // 2. Emit flat instructions with patched PCs
         var ops: [BytecodeOp] = []
         ops.reserveCapacity(totalOps)
+        var flatSpans: [SourceSpan?] = []
+        flatSpans.reserveCapacity(totalOps)
 
         for (bIdx, block) in irFunc.blocks.enumerated() {
-            for inst in block.instructions {
+            let blockSpans = sourceSpans?.instructionSpans.indices.contains(bIdx) == true
+                ? sourceSpans?.instructionSpans[bIdx] ?? []
+                : []
+            for (instIdx, inst) in block.instructions.enumerated() {
                 ops.append(lowerInst(inst, into: &bc))
+                flatSpans.append(instIdx < blockSpans.count ? blockSpans[instIdx] : nil)
             }
+            let beforeTerminator = ops.count
             emitTerminator(
                 block.terminator,
                 nextBlockID: bIdx + 1,
                 blockStartPC: blockStartPC,
                 into: &ops
             )
+            let termSpan = sourceSpans?.terminatorSpans.indices.contains(bIdx) == true
+                ? sourceSpans?.terminatorSpans[bIdx]
+                : nil
+            while flatSpans.count < ops.count {
+                flatSpans.append(termSpan)
+            }
+            _ = beforeTerminator
         }
+        bc.sourceSpansByFunction[irFunc.id] = flatSpans
 
         let paramRegisters = irFunc.paramRegs
 

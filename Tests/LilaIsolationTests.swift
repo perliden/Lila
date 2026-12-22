@@ -57,19 +57,19 @@ final class LilaIsolationTests: XCTestCase {
         try await assertEqualAsync(try await run(validSource), "6\n")
 
         // Mutually exclusive modifiers rejected
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated private var x: Int := 0 }"))
-        XCTAssertThrowsError(try parseLila(source: "object A { public isolated var x: Int := 0 }"))
+        assertParseError("object A { isolated private var x: Int := 0 }", messageContaining: "'isolated', 'private', and 'public' are mutually exclusive visibility modifiers", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
+        assertParseError("object A { public isolated var x: Int := 0 }", messageContaining: "'isolated', 'private', and 'public' are mutually exclusive visibility modifiers", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
         // Valid placements of `isolated` on methods; invalid placements rejected
         _ = try parseLila(source: "object A { isolated fn f() {} }")
         _ = try parseLila(source: "object A { isolated mutating fn f() {} }")
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated fn init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated operator +(a: Self, b: Self) -> Self { return a } }"))
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated type Item = Int }"))
-        XCTAssertThrowsError(try parseLila(source: "struct S { isolated x: Int }"))
-        XCTAssertThrowsError(try parseLila(source: "isolated let g: Int := 1"))
-        XCTAssertThrowsError(try parseLila(source: "fn main() { isolated var x: Int := 1 }"))
-        XCTAssertThrowsError(try parseLila(source: "typespec T = object { isolated var x: Int }"))
-        XCTAssertThrowsError(try parseLila(source: "typespec T = object { isolated fn f() }"))
+        assertParseError("object A { isolated fn init() {} }", messageContaining: "'isolated' cannot be used on 'init'", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
+        assertParseError("object A { isolated operator +(a: Self, b: Self) -> Self { return a } }", messageContaining: "'isolated' cannot be used on 'operator' declarations", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
+        assertParseError("object A { isolated type Item = Int }", messageContaining: "visibility modifier cannot be used on associated type binding", expectedLine: 1, expectedColumn: 21, file: #filePath, line: #line)
+        assertParseError("struct S { isolated x: Int }", messageContaining: "'isolated' can only be used on object fields, not struct fields", expectedLine: 1, expectedColumn: 12, file: #filePath, line: #line)
+        assertParseError("isolated let g: Int := 1", messageContaining: "'isolated' can only be used on object fields/methods or on 'isolated object'", expectedLine: 1, expectedColumn: 1, file: #filePath, line: #line)
+        assertParseError("fn main() { isolated var x: Int := 1 }", messageContaining: "'isolated' can only be used on object fields/methods or on 'isolated object'", expectedLine: 1, expectedColumn: 13, file: #filePath, line: #line)
+        assertParseError("typespec T = object { isolated var x: Int }", messageContaining: "typespec requirements cannot be marked 'isolated'", expectedLine: 1, expectedColumn: 23, file: #filePath, line: #line)
+        assertParseError("typespec T = object { isolated fn f() }", messageContaining: "typespec requirements cannot be marked 'isolated'", expectedLine: 1, expectedColumn: 23, file: #filePath, line: #line)
     }
 
     func testMultipleConstPtrAllowedInIsolatedFieldsAndSyncForbidden() async throws {

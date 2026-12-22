@@ -296,16 +296,21 @@ extension LilaTypeChecker {
         let prevStatement = ctx.currentStatement
         let prevExpression = ctx.currentExpression
         let prevLastExpression = ctx.lastCheckedExpression
+        let prevLastExpressionSpan = ctx.lastCheckedExpressionSpan
         ctx.currentStatement = stmt
         ctx.currentExpression = nil
         ctx.lastCheckedExpression = nil
+        ctx.lastCheckedExpressionSpan = nil
         defer {
             ctx.currentStatement = prevStatement
             ctx.currentExpression = prevExpression
             ctx.lastCheckedExpression = prevLastExpression
+            ctx.lastCheckedExpressionSpan = prevLastExpressionSpan
         }
         do {
-            return try checkStatementInner(stmt, ctx: &ctx)
+            let lowered = try checkStatementInner(stmt, ctx: &ctx)
+            _ = ctx.syntaxContext?.resolve(stmt: stmt, consume: true)
+            return lowered
         } catch let error as LilaCompileError {
             attachDiagnosticSpan(
                 error,

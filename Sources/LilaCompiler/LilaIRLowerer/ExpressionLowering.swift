@@ -9,6 +9,15 @@ extension FunctionLowerer {
     // MARK: - Expressions
 
     func lowerExpr(_ expr: LoweredExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
+        let savedSpan = currentSourceSpan
+        if let span = lowerer.exprSpans[expr.id] {
+            currentSourceSpan = span
+        }
+        defer { currentSourceSpan = savedSpan }
+        return try lowerExprInner(expr, recordIfTemp: recordIfTemp)
+    }
+
+    private func lowerExprInner(_ expr: LoweredExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
         switch expr.kind {
         case .intLiteral(let raw):
             guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {

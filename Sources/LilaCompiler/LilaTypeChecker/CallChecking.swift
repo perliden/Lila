@@ -1651,6 +1651,10 @@ extension LilaTypeChecker {
         guard ctx.program.env.instantiatedFunctions[monoName] == nil else { return }
         // Recursive call to currently monomorphizing function (e.g. from type readiness).
         guard !ctx.program.activeMonoKeys.contains(monoName) else { return }
+        if let currentExpr = ctx.currentExpression,
+           let callSpan = ctx.syntaxContext?.resolve(expr: currentExpr, consume: false) {
+            ctx.program.env.monomorphizedCallSpans[monoName] = callSpan
+        }
         guard ctx.program.activeMonoKeys.count < 32 else {
             let baseDisplay = LilaDiagnosticFormatting.callableDisplayName(sig.canonicalName)
             let display = typeArgs.isEmpty
@@ -1766,17 +1770,19 @@ extension LilaTypeChecker {
             let callableDisplay = typeArgs.isEmpty
                 ? baseCallableDisplay
                 : "\(baseCallableDisplay)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
-            let (checkedMonoBody, _) = try checkCallableBody(
-                body: subBody,
-                whereDecls: subWhere,
-                displayName: callableDisplay,
-                params: subParams,
-                returnType: subRet,
-                comptimeParamDescriptors: comptimeParamDescriptors,
-                registerStrictnessParams: false,
-                enforceReturn: false,
-                ctx: &ctx
-            )
+            let (checkedMonoBody, _) = try withSyntaxContext(forDeclaration: sig.canonicalName, ctx: &ctx) { ctx in
+                try checkCallableBody(
+                    body: subBody,
+                    whereDecls: subWhere,
+                    displayName: callableDisplay,
+                    params: subParams,
+                    returnType: subRet,
+                    comptimeParamDescriptors: comptimeParamDescriptors,
+                    registerStrictnessParams: false,
+                    enforceReturn: false,
+                    ctx: &ctx
+                )
+            }
             return checkedMonoBody
         }
         let definiteName = typeArgs.isEmpty

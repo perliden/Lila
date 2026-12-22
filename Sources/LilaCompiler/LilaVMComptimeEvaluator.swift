@@ -849,6 +849,8 @@ public enum LilaVMComptimeEvaluator {
         var bcModule = BytecodeModule()
         var vmBox: LilaVM? = nil
         var currentInvParams: [String: InvocationDescriptor] = [:]
+        var currentSyntaxNodes: [SyntaxSpanNode]? = nil
+        var currentFallbackSpan: SourceSpan? = nil
 
         mutating func ensureVM() throws -> (LilaIRLowerer, LilaVM) {
             if let l = lowererBox, let v = vmBox {
@@ -877,6 +879,7 @@ public enum LilaVMComptimeEvaluator {
             try lowerer.registerComptimeEnvironment(
                 declarations: loweredEnv.statements,
                 exprTypes: loweredEnv.exprTypes,
+                exprSpans: loweredEnv.exprSpans,
                 externalGlobals: externalGlobals
             )
             bcModule = LilaBytecodeCompiler.compile(lowerer.module)
@@ -897,16 +900,25 @@ public enum LilaVMComptimeEvaluator {
                 typeEnv: typeEnv,
                 existingModule: lowerer.module,
                 allowComptimeNodes: true,
-                startingExprID: lowerer.nextExprID
+                startingExprID: lowerer.nextExprID,
+                explicitSyntaxNodes: currentSyntaxNodes
             )
             let thunkID = try lowerer.compileComptimeBlock(
                 converted.statements,
                 exprTypes: converted.exprTypes,
+                exprSpans: converted.exprSpans,
                 invParams: currentInvParams
             )
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
-            _ = try vm.runSync(funcID: thunkID)
+            do {
+                _ = try vm.runSync(funcID: thunkID)
+            } catch let error as LilaCompileError {
+                if error.span == nil, let fallback = currentFallbackSpan {
+                    LilaDiagnosticSpanStore.shared.attach(fallback, to: error)
+                }
+                throw error
+            }
         }
 
         mutating func runExprValue(_ expr: LilaExpr) throws -> VMValue {
@@ -916,16 +928,25 @@ public enum LilaVMComptimeEvaluator {
                 typeEnv: typeEnv,
                 existingModule: lowerer.module,
                 allowComptimeNodes: true,
-                startingExprID: lowerer.nextExprID
+                startingExprID: lowerer.nextExprID,
+                explicitSyntaxNodes: currentSyntaxNodes
             )
             let thunkID = try lowerer.compileComptimeExpr(
                 converted.expr,
                 exprTypes: converted.exprTypes,
+                exprSpans: converted.exprSpans,
                 invParams: currentInvParams
             )
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
-            return try vm.runSync(funcID: thunkID)
+            do {
+                return try vm.runSync(funcID: thunkID)
+            } catch let error as LilaCompileError {
+                if error.span == nil, let fallback = currentFallbackSpan {
+                    LilaDiagnosticSpanStore.shared.attach(fallback, to: error)
+                }
+                throw error
+            }
         }
 
         mutating func runExpr(_ expr: LilaExpr) throws -> LilaExpr {
@@ -1129,7 +1150,21 @@ public enum LilaVMComptimeEvaluator {
     ) throws -> [LilaStmt] {
         let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
         var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
-        return try rewriter.rewriteStmts(statements)
+        var result: [LilaStmt] = []
+        result.reserveCapacity(statements.count)
+        for stmt in statements {
+            if let name = syntaxDeclarationName(in: stmt) {
+                rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
+                rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]
+            } else {
+                rewriter.currentSyntaxNodes = syntaxNodes(forStatement: stmt, in: typeEnv.moduleTree)
+                rewriter.currentFallbackSpan = nil
+            }
+            if let rewritten = try rewriter.rewriteStmt(stmt) {
+                result.append(rewritten)
+            }
+        }
+        return result
     }
 
     private static func vmValueToExpr(

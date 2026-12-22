@@ -13,10 +13,23 @@ final class LilaExternalIteratorsTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
+        if check == nil && substring == nil {
+            return XCTFail(
+                "assertCompileError requires a concrete error expectation",
+                file: file,
+                line: line
+            )
+        }
         do {
             _ = try await run(source)
             XCTFail("Expected compile error, but succeeded", file: file, line: line)
         } catch let err as LilaCompileError {
+            XCTAssertNotNil(
+                err.span,
+                "Expected diagnostic span for '\(err.description)'",
+                file: file,
+                line: line
+            )
             if let check {
                 XCTAssertTrue(
                     check(err),
@@ -40,7 +53,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
 
     private func assertParseError(
         _ source: String,
-        containing substring: String? = nil,
+        containing substring: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -48,25 +61,15 @@ final class LilaExternalIteratorsTests: XCTestCase {
             _ = try await run(source)
             XCTFail("Expected parse error, but succeeded", file: file, line: line)
         } catch let err as LilaParseError {
-            if let substring {
-                XCTAssertTrue(
-                    err.message.localizedCaseInsensitiveContains(substring),
-                    "Expected '\(err.message)' to contain '\(substring)'",
-                    file: file,
-                    line: line
-                )
-            }
-        } catch let err as LilaSyntaxError {
-            if let substring {
-                XCTAssertTrue(
-                    err.message.localizedCaseInsensitiveContains(substring),
-                    "Expected '\(err.message)' to contain '\(substring)'",
-                    file: file,
-                    line: line
-                )
-            }
+            XCTAssertTrue(
+                err.message.localizedCaseInsensitiveContains(substring),
+                "Expected '\(err.message)' to contain '\(substring)'",
+                file: file,
+                line: line
+            )
+            XCTAssertNotNil(err.span, file: file, line: line)
         } catch {
-            XCTFail("Expected parse/syntax error, got \(error)", file: file, line: line)
+            XCTFail("Expected LilaParseError, got \(error)", file: file, line: line)
         }
     }
 
@@ -137,7 +140,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return badReadOnlyAnnotation(mut it)
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
 
         // Actually verify explicit missing lifetime when returning from `for item in it`
         await assertCompileError("""
@@ -468,7 +471,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 best := Some(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive local borrow depending on 'iterator'")
 
         // Updating outer var best: Optional<view Int> from temporary container
         await assertCompileError("""
@@ -516,7 +519,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return None
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -563,7 +566,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0 { return true }; return false })
+        """, matching: { if case .pureViolation = $0 { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
 
         await assertCompileError("""
         @sideEffects(Pure)
@@ -575,7 +578,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return sum
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0 { return true }; return false })
+        """, matching: { if case .pureViolation = $0 { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
 
         // std.threads.launch with SliceIter / MutSliceIter
         await assertCompileError("""
@@ -590,7 +593,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var it := nums.iter()
             let h := launch(invocation worker(it))
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "cannot cross threads")
     }
 
     func testRejectGlobalStateAndLevel1PureReadConditions() async {
@@ -714,7 +717,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("bad")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false })
+        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "cannot call mutating method 'iterMut'")
 
         await assertCompileError("""
         fn main() {
@@ -724,7 +727,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("bad")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false })
+        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "cannot pass 'mut' argument")
 
         // Pure-Read Condition: passing MutSliceIter<Int> by value under Exclusive reborrow in condition
         await assertCompileError("""

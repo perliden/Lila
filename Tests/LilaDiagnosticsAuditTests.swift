@@ -77,7 +77,8 @@ final class LilaDiagnosticsAuditTests: XCTestCase {
             }
             XCTAssertEqual(runtimeErr, .divisionByZero)
             XCTAssertEqual(runtimeErr.span?.line, 2)
-            XCTAssertEqual(runtimeErr.span?.column, 16)
+            XCTAssertEqual(runtimeErr.span?.column, 14)
+            XCTAssertEqual(runtimeErr.span?.length, 7)
         }
 
         let overflowSource = """
@@ -94,7 +95,8 @@ final class LilaDiagnosticsAuditTests: XCTestCase {
             }
             XCTAssertEqual(runtimeErr, .integerOverflow)
             XCTAssertEqual(runtimeErr.span?.line, 4)
-            XCTAssertEqual(runtimeErr.span?.column, 16)
+            XCTAssertEqual(runtimeErr.span?.column, 14)
+            XCTAssertEqual(runtimeErr.span?.length, 5)
         }
 
         let conversionSource = """
@@ -124,7 +126,8 @@ final class LilaDiagnosticsAuditTests: XCTestCase {
             }
             XCTAssertEqual(runtimeErr, .trap("Array index out of bounds"))
             XCTAssertEqual(runtimeErr.span?.line, 3)
-            XCTAssertEqual(runtimeErr.span?.column, 14)
+            XCTAssertEqual(runtimeErr.span?.column, 13)
+            XCTAssertEqual(runtimeErr.span?.length, 4)
         }
     }
 

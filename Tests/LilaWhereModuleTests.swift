@@ -18,7 +18,7 @@ final class LilaWhereModuleTests: XCTestCase {
         _ source: String,
         file: StaticString = #filePath,
         line: UInt = #line,
-        check: (LilaCompileError) -> Void = { _ in }
+        check: (LilaCompileError) -> Void
     ) async {
         await assertThrowsAsync(try await runOutput(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
@@ -70,32 +70,39 @@ final class LilaWhereModuleTests: XCTestCase {
     }
 
     func testWhereParseErrors() {
-        let invalidSources = [
+        let invalidSources: [(source: String, message: String, line: Int, column: Int)] = [
             // Second where clause on same callable
-            """
+            ("""
             fn f() -> Int = 1
             where { fn a() = 1 }
             where { fn b() = 2 }
-            """,
+            """, "a declaration may have at most one 'where' clause", 3, 1),
             // Opening '{' on subsequent line
-            """
+            ("""
             fn f() -> Int = a()
             where
             {
                 fn a() = 1
             }
-            """,
+            """, "opening '{' of 'where' block must appear on the same line as 'where'", 3, 1),
             // Stray where without preceding callable
-            """
+            ("""
             let x := 1
             where { fn a() = 1 }
-            """,
+            """, "'where' must immediately follow a callable or object declaration", 2, 1),
             // `where` reserved keyword cannot be used as identifier
-            "fn where() -> Int = 1",
-            "let where := 5",
+            ("fn where() -> Int = 1", "'where' is a reserved keyword and cannot be used as function name", 1, 4),
+            ("let where := 5", "'where' is a reserved keyword and cannot be used as variable name", 1, 5),
         ]
-        for bad in invalidSources {
-            XCTAssertThrowsError(try parseLila(source: bad), "Expected parse error for:\n\(bad)")
+        for item in invalidSources {
+            assertParseError(
+                item.source,
+                messageContaining: item.message,
+                expectedLine: item.line,
+                expectedColumn: item.column,
+                file: #filePath,
+                line: #line
+            )
         }
     }
 
@@ -182,48 +189,56 @@ final class LilaWhereModuleTests: XCTestCase {
         fn main() { println(test()) }
         """
         await assertCompileError(source) { err in
-            if case .circularConstant = err { return }
-            XCTFail("Expected circularConstant, got \(err)")
+            guard case .circularConstant(let cycle) = err else {
+                return XCTFail("Expected circularConstant, got \(err)")
+            }
+            XCTAssertTrue(cycle.contains("test.where.A"), "cycle: \(cycle)")
+            XCTAssertTrue(cycle.contains("test.where.B"), "cycle: \(cycle)")
         }
     }
 
     func testForbiddenConstructsInsideWhere() async {
-        let cases = [
+        let cases: [(source: String, expectedKind: String)] = [
             // var not allowed
-            """
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { var count := 0 }
-            """,
+            """, "mutable 'var' declaration"),
             // visibility modifiers directly inside where not allowed
-            """
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { public fn g() = 1 }
-            """,
-            """
+            """, "visibility modifier 'public'"),
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { private let c := 1 }
-            """,
-            """
+            """, "visibility modifier 'private'"),
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { isolated struct S { x: Int } }
-            """,
+            """, "visibility modifier 'isolated'"),
             // module declaration inside where not allowed
-            """
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { module M { public fn g() -> Int = 1 } }
-            """,
+            """, "'module' declaration"),
             // executable statement directly inside where not allowed
-            """
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { println("hi") }
-            """,
-            """
+            """, "executable statement"),
+            ("""
             fn main() { println(f()) }
             fn f() -> Int = 1 where { if true { return 1 } }
-            """,
+            """, "executable statement"),
         ]
-        for bad in cases {
-            await assertCompileError(bad)
+        for item in cases {
+            await assertCompileError(item.source) { err in
+                guard case .whereDeclNotAllowed(let kind) = err else {
+                    return XCTFail("Expected whereDeclNotAllowed, got \(err)")
+                }
+                XCTAssertEqual(kind, item.expectedKind)
+            }
         }
     }
 
@@ -263,7 +278,15 @@ final class LilaWhereModuleTests: XCTestCase {
             println(run())
         }
         """
-        await assertCompileError(leakSource)
+        await assertCompileError(leakSource) { err in
+            guard case .undefinedFunction(let name) = err else {
+                return XCTFail("Expected undefinedFunction, got \(err)")
+            }
+            XCTAssertEqual(name, "magic")
+            XCTAssertNotNil(err.span)
+            XCTAssertEqual(err.span?.line, 7)
+            XCTAssertEqual(err.span?.column, 12)
+        }
     }
 
     // MARK: - 3. Type Inference Rules
@@ -362,7 +385,14 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f() -> Int = 1
         where { fn unused(x) = x }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .cannotInferWhereParamType(let funcName, let paramName) = err else {
+                return XCTFail("Expected cannotInferWhereParamType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("unused"), "funcName: \(funcName)")
+            XCTAssertEqual(paramName, "x")
+            XCTAssertNotNil(err.span)
+        }
 
         // 2. Conflicting call sites (Int vs String)
         await assertCompileError("""
@@ -372,7 +402,16 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         where { fn id(x) = x }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+                return XCTFail("Expected conflictingInferredType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("id"), "funcName: \(funcName)")
+            XCTAssertTrue(subject.contains("parameter 'x'"), "subject: \(subject)")
+            XCTAssertEqual(first, "String")
+            XCTAssertEqual(second, "Int literal")
+            XCTAssertNotNil(err.span)
+        }
 
         // 3. Conflicting integer widths (Int32 vs Int64)
         await assertCompileError("""
@@ -382,7 +421,16 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         where { fn id(x) = x }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+                return XCTFail("Expected conflictingInferredType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("id"), "funcName: \(funcName)")
+            XCTAssertTrue(subject.contains("parameter 'x'"), "subject: \(subject)")
+            XCTAssertEqual(first, "Int32")
+            XCTAssertEqual(second, "Int64")
+            XCTAssertNotNil(err.span)
+        }
 
         // 4. Ungrounded recursion cycle (caller does NOT constrain return type)
         await assertCompileError("""
@@ -394,7 +442,13 @@ final class LilaWhereModuleTests: XCTestCase {
             fn b(x) = a(x)
         }
         fn main() { test() }
-        """)
+        """) { err in
+            guard case .cannotInferWhereReturnType(let funcName) = err else {
+                return XCTFail("Expected cannotInferWhereReturnType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("a"), "funcName: \(funcName)")
+            XCTAssertNotNil(err.span)
+        }
 
         // 5. Mixed bare `return` and `return expr`
         await assertCompileError("""
@@ -409,7 +463,16 @@ final class LilaWhereModuleTests: XCTestCase {
             }
         }
         fn main() { println(f(true)) }
-        """)
+        """) { err in
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+                return XCTFail("Expected conflictingInferredType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("helper"), "funcName: \(funcName)")
+            XCTAssertTrue(subject.contains("return type"), "subject: \(subject)")
+            XCTAssertEqual(first, "Void")
+            XCTAssertEqual(second, "non-Void")
+            XCTAssertNotNil(err.span)
+        }
 
         // 6. Generic where function cannot omit param or return types
         let genericOmitted = """
@@ -417,7 +480,7 @@ final class LilaWhereModuleTests: XCTestCase {
         where { fn id<T>(x) = x }
         fn main() { println(f()) }
         """
-        XCTAssertThrowsError(try parseLila(source: genericOmitted))
+        assertParseError(genericOmitted, messageContaining: "expected ':'", expectedLine: 2, expectedColumn: 19, file: #filePath, line: #line)
     }
 
     // MARK: - 4. Privacy, Signature Isolation, Capture Rules, Collisions & Shadowing
@@ -431,7 +494,14 @@ final class LilaWhereModuleTests: XCTestCase {
         fn main() {
             println(bar())
         }
-        """)
+        """) { err in
+            guard case .undefinedFunction(let name) = err else {
+                return XCTFail("Expected undefinedFunction, got \(err)")
+            }
+            XCTAssertTrue(name.hasSuffix("bar"), "name: \(name)")
+            XCTAssertNotNil(err.span)
+            XCTAssertEqual(err.span?.line, 5)
+        }
 
         // Enclosing signature cannot reference private `where` type
         await assertCompileError("""
@@ -441,7 +511,13 @@ final class LilaWhereModuleTests: XCTestCase {
         fn main() {
             let _ := make()
         }
-        """)
+        """) { err in
+            guard case .undefinedType(let name) = err else {
+                return XCTFail("Expected undefinedType, got \(err)")
+            }
+            XCTAssertEqual(name, "Secret")
+            XCTAssertNotNil(err.span)
+        }
     }
 
     func testNoCaptureOfEnclosingParametersOrLocals() async {
@@ -450,7 +526,13 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f(param: Int) -> Int = helper()
         where fn helper() = param + 1
         fn main() { println(f(5)) }
-        """)
+        """) { err in
+            guard case .undefinedVariable(let name) = err else {
+                return XCTFail("Expected undefinedVariable, got \(err)")
+            }
+            XCTAssertEqual(name, "param")
+            XCTAssertNotNil(err.span)
+        }
 
         // Capturing outer local variable
         await assertCompileError("""
@@ -460,7 +542,14 @@ final class LilaWhereModuleTests: XCTestCase {
             where fn helper() = local + 1
             println(inner())
         }
-        """)
+        """) { err in
+            guard case .cannotCaptureLocalVariable(let name, let whereContext) = err else {
+                return XCTFail("Expected cannotCaptureLocalVariable, got \(err)")
+            }
+            XCTAssertEqual(name, "local")
+            XCTAssertTrue(whereContext.hasSuffix("inner"), "whereContext: \(whereContext)")
+            XCTAssertNotNil(err.span)
+        }
     }
 
     func testNameCollisionErrors() async {
@@ -468,7 +557,12 @@ final class LilaWhereModuleTests: XCTestCase {
         await assertCompileError("""
         fn f() -> Int = 1 where { struct Int { x: Int } }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .cannotRedefineBuiltInType(let name) = err else {
+                return XCTFail("Expected cannotRedefineBuiltInType, got \(err)")
+            }
+            XCTAssertEqual(name, "Int")
+        }
 
         // Duplicate name inside same where
         await assertCompileError("""
@@ -477,26 +571,50 @@ final class LilaWhereModuleTests: XCTestCase {
             fn h() = 2
         }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .duplicateDeclaration(let name) = err else {
+                return XCTFail("Expected duplicateDeclaration, got \(err)")
+            }
+            XCTAssertTrue(name.hasSuffix("h"), "name: \(name)")
+        }
 
         // Collision with enclosing function name
         await assertCompileError("""
         fn f() -> Int = 1 where { fn f() = 2 }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .whereDeclConflictsWithEnclosing(let name, let enclosing) = err else {
+                return XCTFail("Expected whereDeclConflictsWithEnclosing, got \(err)")
+            }
+            XCTAssertEqual(name, "f")
+            XCTAssertTrue(enclosing.hasSuffix("f"), "enclosing: \(enclosing)")
+        }
 
         // Collision with enclosing parameter name
         await assertCompileError("""
         fn f(x: Int) -> Int = x where { fn x() = 2 }
         fn main() { println(f(1)) }
-        """)
+        """) { err in
+            guard case .whereDeclConflictsWithParameter(let name, let param, let enclosing) = err else {
+                return XCTFail("Expected whereDeclConflictsWithParameter, got \(err)")
+            }
+            XCTAssertEqual(name, "x")
+            XCTAssertEqual(param, "x")
+            XCTAssertTrue(enclosing.hasSuffix("f"), "enclosing: \(enclosing)")
+        }
 
         // Collision with visible module name
         await assertCompileError("""
         module MyMod { public fn v() -> Int = 1 }
         fn f() -> Int = 1 where { fn MyMod() = 2 }
         fn main() { println(f()) }
-        """)
+        """) { err in
+            guard case .nameShadowsModule(let name, let module) = err else {
+                return XCTFail("Expected nameShadowsModule, got \(err)")
+            }
+            XCTAssertEqual(name, "MyMod")
+            XCTAssertEqual(module, "MyMod")
+        }
     }
 
     func testShadowingEmitsWarningAndResolvesToWhereDeclaration() async throws {
@@ -668,7 +786,14 @@ final class LilaWhereModuleTests: XCTestCase {
             where fn readX() = self.x
         }
         fn main() { let b := Bad(); println(b.get()) }
-        """)
+        """) { err in
+            guard case .closureError(let message) = err else {
+                return XCTFail("Expected closureError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("'self'"), "message: \(message)")
+            XCTAssertTrue(message.contains("capture list"), "message: \(message)")
+            XCTAssertNotNil(err.span)
+        }
     }
 
     func testNestedWhereScopingAndPrivacy() async throws {
@@ -726,7 +851,14 @@ final class LilaWhereModuleTests: XCTestCase {
                 fn leaf(z) = z * 10
         }
         fn main() { println(outer(3)) }
-        """)
+        """) { err in
+            guard case .cannotInferWhereParamType(let funcName, let paramName) = err else {
+                return XCTFail("Expected cannotInferWhereParamType, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("mid"), "funcName: \(funcName)")
+            XCTAssertEqual(paramName, "y")
+            XCTAssertNotNil(err.span)
+        }
     }
 
     // MARK: - 7. Side Effects, Purity, Comptime, Reflection & REPL
@@ -771,8 +903,14 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(badPure(1)) }
         """) { err in
-            if case .whereExceedsEnclosingEffects = err { return }
-            XCTFail("Expected whereExceedsEnclosingEffects, got \(err)")
+            guard case .whereExceedsEnclosingEffects(let funcName, let enclosing, let declared, let allowed) = err else {
+                return XCTFail("Expected whereExceedsEnclosingEffects, got \(err)")
+            }
+            XCTAssertTrue(funcName.hasSuffix("noisy"), "funcName: \(funcName)")
+            XCTAssertTrue(enclosing.hasSuffix("badPure"), "enclosing: \(enclosing)")
+            XCTAssertEqual(declared, "IO.Console, Blocking")
+            XCTAssertEqual(allowed, "Pure")
+            XCTAssertNotNil(err.span)
         }
 
         // Unannotated helper calling println inside @sideEffects(Pure) function fails pure check
@@ -785,7 +923,14 @@ final class LilaWhereModuleTests: XCTestCase {
             }
         }
         fn main() { println(badInherited(1)) }
-        """)
+        """) { err in
+            guard case .pureViolation(let reason) = err else {
+                return XCTFail("Expected pureViolation, got \(err)")
+            }
+            XCTAssertTrue(reason.contains("IO.Console"), "reason: \(reason)")
+            XCTAssertTrue(reason.contains("std.io.println"), "reason: \(reason)")
+            XCTAssertNotNil(err.span)
+        }
     }
 
     func testComptimeReflectAndREPL() async throws {

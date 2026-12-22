@@ -55,15 +55,6 @@ private struct LetDeclaration: Parser {
 }
 
 private struct VarDeclaration: Parser {
-    var body: some Parser<Substring, LilaStmt> {
-        Parse(input: Substring.self) {
-            Spaces()
-            Keyword("var")
-            BindingClause()
-        }
-        .map { LilaStmt.varDecl(name: $0.0, type: $0.1, value: $0.2) }
-    }
-
     func parse(_ input: inout Substring) throws -> LilaStmt {
         var probe = input
         try Spaces().parse(&probe)
@@ -76,7 +67,9 @@ private struct VarDeclaration: Parser {
                 at: afterVar
             )
         }
-        return try body.parse(&input)
+        input = probe
+        let (name, type, value) = try BindingClause().parse(&input)
+        return .varDecl(name: name, type: type, value: value)
     }
 }
 

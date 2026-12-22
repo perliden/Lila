@@ -43,7 +43,7 @@ final class LilaStrictnessTests: XCTestCase {
         strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line,
-        check: (LilaCompileError) -> Void = { _ in }
+        check: (LilaCompileError) -> Void
     ) async {
         do {
             _ = try await run(source, strictness: strictness)
@@ -60,7 +60,7 @@ final class LilaStrictnessTests: XCTestCase {
         strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line,
-        check: (LilaCompileError) -> Void = { _ in }
+        check: (LilaCompileError) -> Void
     ) {
         do {
             _ = try checkFiles(files, strictness: strictness)
@@ -924,19 +924,36 @@ final class LilaStrictnessTests: XCTestCase {
     }
 
     func testStrictnessParseAndPlacementErrorsAndIdentifierUsage() async throws {
-        // Parse errors on invalid/removed strictness levels or bad placement
-        for badSource in [
-            "@strictness(rigorous)\nfn main() {}",
-            "@strictness(beginner)\nfn main() {}",
-            "@strictness(strict)\nfn main() {}",
-            "@strictness()\nfn main() {}",
-            "module foo\n@strictness(laborious)\nfn main() {}",
-            "let x := 1\n@strictness(laborious)\nfn main() {}",
-            "@strictness(moderate)\n@strictness(laborious)\nmodule m",
-            "@strictness(moderate) fn f() {}\nfn main() {}",
-            "fn f() {\n    @strictness(moderate)\n    let x := 1\n}\nfn main() {}",
-        ] {
-            XCTAssertThrowsError(try parseLila(source: badSource), "expected parse error for:\n\(badSource)")
+        let parseRejected: [(source: String, message: String, line: Int, column: Int)] = [
+            ("@strictness(rigorous)\nfn main() {}", "unknown strictness level 'rigorous'", 1, 13),
+            ("@strictness(beginner)\nfn main() {}", "unknown strictness level 'beginner'", 1, 13),
+            ("@strictness(strict)\nfn main() {}", "unknown strictness level 'strict'", 1, 13),
+            ("@strictness()\nfn main() {}", "expected strictness level ('easy', 'moderate', or 'laborious')", 1, 13),
+            ("@strictness(moderate)\n@strictness(laborious)\nmodule m", "duplicate '@strictness' annotation", 2, 1),
+        ]
+        for item in parseRejected {
+            assertParseError(
+                item.source,
+                messageContaining: item.message,
+                expectedLine: item.line,
+                expectedColumn: item.column,
+                file: #filePath,
+                line: #line
+            )
+        }
+        let placementRejected: [(source: String, message: String)] = [
+            ("module foo\n@strictness(laborious)\nfn main() {}", "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"),
+            ("let x := 1\n@strictness(laborious)\nfn main() {}", "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"),
+            ("@strictness(moderate) fn f() {}\nfn main() {}", "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"),
+            ("fn f() {\n    @strictness(moderate)\n    let x := 1\n}\nfn main() {}", "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"),
+        ]
+        for item in placementRejected {
+            XCTAssertThrowsError(try parseLila(source: item.source)) { error in
+                guard case .strictnessNotAllowed(let message) = error as? LilaCompileError else {
+                    return XCTFail("Expected strictnessNotAllowed, got \(error)")
+                }
+                XCTAssertEqual(message, item.message)
+            }
         }
 
         // `strictness` remains valid as an ordinary variable, function, and module name

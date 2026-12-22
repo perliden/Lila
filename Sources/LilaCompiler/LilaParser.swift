@@ -165,20 +165,26 @@ public func parseLilaWithSpans(
     source: String,
     fileName: String? = nil
 ) throws -> (statements: [LilaStmt], spans: SourceSpanTable, tokens: [LilaToken]) {
-    let lineIndex = SourceLineIndex(source: source)
     var topLevelSpans: [Int: SourceSpan] = [:]
     var input = source[...]
     do {
-        let statements = try parseStatements(
-            source: source,
-            fileName: fileName,
-            input: &input,
-            onStatementSpan: { idx, start, end in
-                topLevelSpans[idx] = lineIndex.span(from: start, to: end, in: source, file: fileName)
-            }
-        )
+        let recorder = ParserSyntaxRecorder(source: source, file: fileName)
+        let statements = try ParserSyntaxRecording.$current.withValue(recorder) {
+            try parseStatements(
+                source: source,
+                fileName: fileName,
+                input: &input,
+                onStatementSpan: { idx, start, end in
+                    topLevelSpans[idx] = recorder.spanForIndices(from: start, to: end)
+                }
+            )
+        }
         let tokens = try LilaLexer.tokenize(source: source, fileName: fileName)
-        let spanTable = SourceSpanTable(file: fileName, topLevelSpans: topLevelSpans)
+        let spanTable = SourceSpanTable(
+            file: fileName,
+            topLevelSpans: topLevelSpans,
+            syntaxNodesByStatementSpan: recorder.buildStatementSpanMap()
+        )
         return (statements, spanTable, tokens)
     } catch {
         throw translateParserError(error, source: source, fallbackIndex: input.startIndex, fileName: fileName)

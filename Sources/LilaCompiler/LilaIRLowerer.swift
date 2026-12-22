@@ -28,6 +28,7 @@ public enum LilaIRLowererError: Error, Equatable, Sendable, CustomStringConverti
 public final class LilaIRLowerer {
     public internal(set) var module: IRModule
     var exprTypes = CheckedExprTypeTable()
+    var exprSpans = CheckedExprSpanTable()
     var nextExprID: Int = 0
 
     // Pending type definitions collected during skeleton scan and populated before lowering bodies
@@ -163,6 +164,7 @@ public final class LilaIRLowerer {
     struct Snapshot {
         let module: IRModule
         let exprTypes: CheckedExprTypeTable
+        let exprSpans: CheckedExprSpanTable
         let nextExprID: Int
     }
 
@@ -170,6 +172,7 @@ public final class LilaIRLowerer {
         Snapshot(
             module: module,
             exprTypes: exprTypes,
+            exprSpans: exprSpans,
             nextExprID: nextExprID
         )
     }
@@ -177,6 +180,7 @@ public final class LilaIRLowerer {
     func restore(_ snap: Snapshot) {
         self.module = snap.module
         self.exprTypes = snap.exprTypes
+        self.exprSpans = snap.exprSpans
         self.nextExprID = snap.nextExprID
         self.pendingStructDefs.removeAll()
         self.pendingUnionDefs.removeAll()
@@ -188,6 +192,14 @@ public final class LilaIRLowerer {
     private func mergeExprTypes(_ table: CheckedExprTypeTable) {
         self.exprTypes.merge(table)
         self.nextExprID = max(self.nextExprID, table.maxID + 1)
+    }
+
+    func mergeExprSpans(_ table: CheckedExprSpanTable) {
+        self.exprSpans.merge(table)
+    }
+
+    func sourceSpan(for id: LoweredExprID) -> SourceSpan? {
+        exprSpans[id]
     }
 
     // MARK: - Top-Level Entry Points
@@ -203,6 +215,7 @@ public final class LilaIRLowerer {
             comptimeInvocationLiterals: comptimeInvocationLiterals
         )
         lowerer.mergeExprTypes(program.exprTypes)
+        lowerer.mergeExprSpans(program.exprSpans)
         try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
         try lowerer.lowerAllPending()
         if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
@@ -355,9 +368,11 @@ public final class LilaIRLowerer {
     func registerComptimeEnvironment(
         declarations: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
+        exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
     ) throws {
         mergeExprTypes(exprTypes)
+        mergeExprSpans(exprSpans)
         // Pre-register only missing synthetic reflect-array layouts before skeleton
         // population/lowering so declaration signatures lower to real object types.
         let declaredNames = try declaredNominalNames(in: declarations)
@@ -394,9 +409,11 @@ public final class LilaIRLowerer {
     func compileComptimeBlock(
         _ body: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
+        exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         invParams: [String: InvocationDescriptor] = [:]
     ) throws -> IRFuncID {
         mergeExprTypes(exprTypes)
+        mergeExprSpans(exprSpans)
         let name = "__comptime_block_\(module.functions.count)"
         let funcID = allocateFunctionStub(
             name: name,
@@ -426,16 +443,18 @@ public final class LilaIRLowerer {
             allowComptimeNodes: true,
             startingExprID: nextExprID
         )
-        return try compileComptimeBlock(converted.statements, exprTypes: converted.exprTypes, invParams: invParams)
+        return try compileComptimeBlock(converted.statements, exprTypes: converted.exprTypes, exprSpans: converted.exprSpans, invParams: invParams)
     }
 
     /// Compiles a single lowered `comptime <expr>` expression as an entry thunk returning the evaluated value.
     func compileComptimeExpr(
         _ expr: LoweredExpr,
         exprTypes: CheckedExprTypeTable,
+        exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         invParams: [String: InvocationDescriptor] = [:]
     ) throws -> IRFuncID {
         mergeExprTypes(exprTypes)
+        mergeExprSpans(exprSpans)
         let name = "__comptime_expr_\(module.functions.count)"
         let funcID = allocateFunctionStub(
             name: name,
@@ -465,7 +484,7 @@ public final class LilaIRLowerer {
             allowComptimeNodes: true,
             startingExprID: nextExprID
         )
-        return try compileComptimeExpr(converted.expr, exprTypes: converted.exprTypes, invParams: invParams)
+        return try compileComptimeExpr(converted.expr, exprTypes: converted.exprTypes, exprSpans: converted.exprSpans, invParams: invParams)
     }
 
     // MARK: - Registration Pass

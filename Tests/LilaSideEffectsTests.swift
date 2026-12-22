@@ -769,10 +769,22 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         await assertThrowsAsync(try await run("@sideEffects(none, IO)\nfn f() {}\nfn main() {}")) { err in
-            XCTAssertTrue(err is LilaParseError, "expected parse error for @sideEffects(none, IO), got \(err)")
+            guard let parseErr = err as? LilaParseError else {
+                return XCTFail("Expected LilaParseError, got \(err)")
+            }
+            XCTAssertEqual(parseErr.message, "'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'")
+            XCTAssertEqual(parseErr.line, 1)
+            XCTAssertEqual(parseErr.column, 14)
+            XCTAssertNotNil(parseErr.span)
         }
         await assertThrowsAsync(try await run("@sideEffects(Pure) @sideEffects(Time)\nfn f() {}\nfn main() {}")) { err in
-            XCTAssertTrue(err is LilaParseError, "expected parse error for @sideEffects(Pure) @sideEffects(Time), got \(err)")
+            guard let parseErr = err as? LilaParseError else {
+                return XCTFail("Expected LilaParseError, got \(err)")
+            }
+            XCTAssertEqual(parseErr.message, "duplicate '@sideEffects' annotation")
+            XCTAssertEqual(parseErr.line, 1)
+            XCTAssertEqual(parseErr.column, 20)
+            XCTAssertNotNil(parseErr.span)
         }
 
         // 5. Canonical formatting in function type mismatch diagnostics
@@ -1451,23 +1463,30 @@ final class LilaSideEffectsTests: XCTestCase {
         XCTAssertFalse(LilaEffectSet.syncRead.isSubset(of: .outside))
 
         // 2. Hard-removed `@pure` and `none`
-        for removed in [
-            "@pure fn f() -> Int = 1\nfn main() {}",
-            "@sideEffects(none) fn f() -> Int = 1\nfn main() {}",
-            "@forbidSideEffects(Pure) fn main() {}",
-            "@forbidSideEffects(Contained) fn main() {}",
-            "@sideEffects(Pure, IO.Console) fn f() {}\nfn main() {}",
-            "@sideEffects(Contained, Threads) fn f() {}\nfn main() {}",
-            "@sideEffects(Pure, Contained) fn f() {}\nfn main() {}",
-            "@sideEffects(Concurrency.Sync) fn f() {}\nfn main() {}",
-            "@sideEffects(Concurrency.Channels.Send) fn f() {}\nfn main() {}",
-            "@sideEffects(Concurrency.Threads) fn f() {}\nfn main() {}",
-            "@sideEffects(Outside.IO) fn f() {}\nfn main() {}",
-            "@sideEffects(Globals) @forbidSideEffects(Time) fn main() {}",
-            "@forbidSideEffects(Globals) @sideEffects(Time) fn main() {}",
-        ] {
-            await assertThrowsAsync(try await run(removed)) { err in
-                XCTAssertTrue(err is LilaParseError, "expected LilaParseError for '\(removed)', got \(err)")
+        let removedCases: [(source: String, message: String, line: Int, column: Int)] = [
+            ("@pure fn f() -> Int = 1\nfn main() {}", "'@pure' was removed; use '@sideEffects(Pure)'", 1, 1),
+            ("@sideEffects(none) fn f() -> Int = 1\nfn main() {}", "'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'", 1, 14),
+            ("@forbidSideEffects(Pure) fn main() {}", "'@forbidSideEffects(Pure)' is not allowed; list specific ambient side effects to forbid", 1, 20),
+            ("@forbidSideEffects(Contained) fn main() {}", "'@forbidSideEffects(Contained)' is not allowed; list specific ambient side effects to forbid", 1, 20),
+            ("@sideEffects(Pure, IO.Console) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
+            ("@sideEffects(Contained, Threads) fn f() {}\nfn main() {}", "'Contained' cannot be combined with other side-effect categories", 1, 1),
+            ("@sideEffects(Pure, Contained) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
+            ("@sideEffects(Concurrency.Sync) fn f() {}\nfn main() {}", "write 'Sync' directly without the 'Concurrency.' prefix", 1, 14),
+            ("@sideEffects(Concurrency.Channels.Send) fn f() {}\nfn main() {}", "write 'Channels.Send' directly without the 'Concurrency.' prefix", 1, 14),
+            ("@sideEffects(Concurrency.Threads) fn f() {}\nfn main() {}", "write 'Threads' directly without the 'Concurrency.' prefix", 1, 14),
+            ("@sideEffects(Outside.IO) fn f() {}\nfn main() {}", "write 'IO' directly without the 'Outside.' prefix", 1, 14),
+            ("@sideEffects(Globals) @forbidSideEffects(Time) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 23),
+            ("@forbidSideEffects(Globals) @sideEffects(Time) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
+        ]
+        for item in removedCases {
+            await assertThrowsAsync(try await run(item.source)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    return XCTFail("Expected LilaParseError for '\(item.source)', got \(err)")
+                }
+                XCTAssertEqual(parseErr.message, item.message)
+                XCTAssertEqual(parseErr.line, item.line)
+                XCTAssertEqual(parseErr.column, item.column)
+                XCTAssertNotNil(parseErr.span)
             }
         }
 
@@ -1477,7 +1496,16 @@ final class LilaSideEffectsTests: XCTestCase {
         fn helper() -> Int = 1
         fn main() {}
         """)) { err in
-            XCTAssertTrue(err is LilaParseError, "expected LilaParseError for @forbidSideEffects on function, got \(err)")
+            guard let parseErr = err as? LilaParseError else {
+                return XCTFail("Expected LilaParseError for @forbidSideEffects on function, got \(err)")
+            }
+            XCTAssertEqual(
+                parseErr.message,
+                "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
+            )
+            XCTAssertEqual(parseErr.line, 2)
+            XCTAssertEqual(parseErr.column, 1)
+            XCTAssertNotNil(parseErr.span)
         }
     }
 

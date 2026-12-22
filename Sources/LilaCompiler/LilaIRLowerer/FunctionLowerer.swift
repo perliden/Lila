@@ -30,6 +30,9 @@ final class FunctionLowerer {
 
     private var blocks: [IRBasicBlock] = []
     private var blockTerminated: [Bool] = []
+    private var blockInstructionSpans: [[SourceSpan?]] = []
+    private var blockTerminatorSpans: [SourceSpan?] = []
+    var currentSourceSpan: SourceSpan? = nil
     private var currentBlockID: IRBlockID = 0
     private var locals: [IRLocal] = []
     private var paramRegs: [IRReg] = []
@@ -95,8 +98,10 @@ final class FunctionLowerer {
     @discardableResult
     func newBlock(label: String) -> IRBlockID {
         let id = blocks.count
-        blocks.append(IRBasicBlock(id: id, label: label))
+        blocks.append(IRBasicBlock(id: id, label: label, terminator: .unreachable))
         blockTerminated.append(false)
+        blockInstructionSpans.append([])
+        blockTerminatorSpans.append(nil)
         return id
     }
 
@@ -106,11 +111,13 @@ final class FunctionLowerer {
 
     func emit(_ inst: IRInst) {
         blocks[currentBlockID].instructions.append(inst)
+        blockInstructionSpans[currentBlockID].append(currentSourceSpan)
     }
 
     func terminate(_ term: IRTerminator) {
         blocks[currentBlockID].terminator = term
         blockTerminated[currentBlockID] = true
+        blockTerminatorSpans[currentBlockID] = currentSourceSpan
     }
 
     /// Tracks explicit termination separately from the IR `.unreachable` terminator because
@@ -211,6 +218,10 @@ final class FunctionLowerer {
         lowerer.module.functions[funcID].paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
         lowerer.module.functions[funcID].locals = locals
         lowerer.module.functions[funcID].blocks = blocks
+        lowerer.module.functionSourceSpans[funcID] = IRFunctionSourceSpans(
+            instructionSpans: blockInstructionSpans,
+            terminatorSpans: blockTerminatorSpans
+        )
     }
 
     func setupPrologue(body: [LoweredStmt]) throws {

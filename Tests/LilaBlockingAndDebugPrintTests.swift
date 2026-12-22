@@ -50,6 +50,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                 XCTFail("expected LilaParseError, got \(error)", file: file, line: line)
                 return
             }
+            XCTAssertNotNil(parseError.span, file: file, line: line)
             check(parseError)
         }
     }

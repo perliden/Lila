@@ -5,6 +5,29 @@
 
 import Parsing
 
+// MARK: - Parser Span Recording Helpers
+
+@inline(__always)
+private func parserRecorder() -> ParserSyntaxRecorder? {
+    ParserSyntaxRecording.current
+}
+
+@inline(__always)
+private func parserChildMark() -> Int {
+    ParserSyntaxRecording.current?.currentChildrenStart() ?? 0
+}
+
+@inline(__always)
+private func recordParsedExpr(
+    _ value: LilaExpr,
+    start: Substring.Index,
+    end: Substring.Index,
+    mark: Int
+) -> LilaExpr {
+    ParserSyntaxRecording.current?.recordExpr(value, from: start, to: end, childrenFrom: mark)
+    return value
+}
+
 // MARK: - Expressions
 
 private func parseCapturePath(_ input: inout Substring) throws -> [String] {
@@ -115,6 +138,8 @@ private struct AtomicParser: Parser {
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
         try Spaces(includesLineBreaks: multiline).parse(&input)
+        let nodeStart = input.startIndex
+        let nodeMark = parserRecorder()?.mark() ?? 0
         guard let first = input.first else {
             throw LilaSyntaxError("expected expression, found end of input", at: input)
         }
@@ -160,11 +185,11 @@ private struct AtomicParser: Parser {
                     }
                     throw LilaSyntaxError("expected ',' or ')' in tuple literal", at: input)
                 }
-                return .tupleLiteral(elements)
+                return recordParsedExpr(.tupleLiteral(elements), start: nodeStart, end: input.startIndex, mark: nodeMark)
             }
             if input.first == ")" {
                 input = input.dropFirst()
-                return elements[0]
+                return recordParsedExpr(elements[0], start: nodeStart, end: input.startIndex, mark: nodeMark)
             }
             throw LilaSyntaxError("expected ',' or ')' in parenthesized expression", at: input)
         }
@@ -177,7 +202,7 @@ private struct AtomicParser: Parser {
                 allowTrailingComma: true,
                 missingSeparatorError: "expected ',' or ']' in array literal"
             ) { try ExpressionParser(multiline: true).parse(&$0) }
-            return .arrayLiteral(elements)
+            return recordParsedExpr(.arrayLiteral(elements), start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if first == "@" {
             if LilaLexicon.peekWord(input.dropFirst())?.word == "strictness" {
@@ -193,28 +218,35 @@ private struct AtomicParser: Parser {
             }
             try Spaces(includesLineBreaks: multiline).parse(&input)
             try Keyword("fn").parse(&input)
-            return try parseClosureExpr(annotations: annotations, multiline: multiline, input: &input)
+            let closure = try parseClosureExpr(annotations: annotations, multiline: multiline, input: &input)
+            return recordParsedExpr(closure, start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if first == "\"" {
-            return .string(try StringLiteral().parse(&input))
+            let lit = try StringLiteral().parse(&input)
+            return recordParsedExpr(.string(lit), start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if first == "-" {
             let rest = input.dropFirst()
             if let next = rest.first, LilaLexicon.isDigit(next) {
-                return try NumericLiteral().parse(&input)
+                let lit = try NumericLiteral().parse(&input)
+                return recordParsedExpr(lit, start: nodeStart, end: input.startIndex, mark: nodeMark)
             }
             throw LilaSyntaxError("expected expression, found '-'", at: input)
         }
         if LilaLexicon.isDigit(first) {
-            return try NumericLiteral().parse(&input)
+            let lit = try NumericLiteral().parse(&input)
+            return recordParsedExpr(lit, start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if LilaLexicon.isIdentifierStart(first) {
             let start = input
             let word = try Word().parse(&input)
             switch word {
-            case "true": return .boolean(true)
-            case "false": return .boolean(false)
-            case "self": return .selfRef
+            case "true":
+                return recordParsedExpr(.boolean(true), start: nodeStart, end: input.startIndex, mark: nodeMark)
+            case "false":
+                return recordParsedExpr(.boolean(false), start: nodeStart, end: input.startIndex, mark: nodeMark)
+            case "self":
+                return recordParsedExpr(.selfRef, start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "compileError":
                 try Spaces().parse(&input)
                 try Symbol("(").parse(&input)
@@ -222,9 +254,10 @@ private struct AtomicParser: Parser {
                 let msgExpr = try ExpressionParser(multiline: true).parse(&input)
                 try Spaces(includesLineBreaks: true).parse(&input)
                 try Symbol(")").parse(&input)
-                return .compileError(msgExpr)
+                return recordParsedExpr(.compileError(msgExpr), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "fn":
-                return try parseClosureExpr(annotations: .empty, multiline: multiline, input: &input)
+                let closure = try parseClosureExpr(annotations: .empty, multiline: multiline, input: &input)
+                return recordParsedExpr(closure, start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "match":
                 throw LilaSyntaxError(
                     "'match' is a statement in LILA and cannot be used as an expression; place 'return' or an assignment to an outer 'var' inside each arm, or extract a 'where' helper",
@@ -234,7 +267,7 @@ private struct AtomicParser: Parser {
                 guard !LilaLexicon.keywords.contains(word) else {
                     throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
                 }
-                return .variable(word)
+                return recordParsedExpr(.variable(word), start: nodeStart, end: input.startIndex, mark: nodeMark)
             }
         }
         throw LilaSyntaxError("expected expression, found '\(first)'", at: input)
@@ -506,6 +539,7 @@ private struct PostfixParser: Parser {
     }
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
+        let exprStart = input.startIndex
         var expr = try AtomicParser(multiline: multiline).parse(&input)
         while true {
             var lookahead = input
@@ -514,38 +548,44 @@ private struct PostfixParser: Parser {
                 switch expr {
                 case .variable(let name):
                     input = lookahead
+                    let childMark = parserChildMark()
                     let args = try CallArgsParser().parse(&input)
-                    expr = .call(name: name, args: args)
+                    expr = recordParsedExpr(.call(name: name, args: args), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
                 case .memberAccess(.variable("reflect"), let member):
                     input = lookahead
+                    let childMark = parserChildMark()
                     let (targetType, reflectArgs) = try Self.parseReflectCallArgs(&input, method: member)
-                    expr = .reflectCall(method: member, targetType: targetType, args: reflectArgs)
+                    expr = recordParsedExpr(.reflectCall(method: member, targetType: targetType, args: reflectArgs), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
                 case .memberAccess(let target, let member):
                     input = lookahead
+                    let childMark = parserChildMark()
                     let args = try CallArgsParser().parse(&input)
-                    expr = .methodCall(target: target, method: member, args: args)
+                    expr = recordParsedExpr(.methodCall(target: target, method: member, args: args), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
                 case .call, .callValue, .methodCall, .genericCall, .subscriptAccess, .closureExpr:
                     input = lookahead
+                    let childMark = parserChildMark()
                     let args = try CallArgsParser().parse(&input)
-                    expr = .callValue(callee: expr, args: args)
+                    expr = recordParsedExpr(.callValue(callee: expr, args: args), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
                 default:
                     break
                 }
             } else if lookahead.first == "[" {
+                let childMark = parserChildMark()
                 let newExpr = try Self.parseBracketPostfix(target: expr, input: &lookahead)
                 input = lookahead
-                expr = newExpr
+                expr = recordParsedExpr(newExpr, start: exprStart, end: input.startIndex, mark: childMark)
                 continue
             } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
+                let childMark = parserChildMark()
                 guard let genericExpr = try Self.parseGenericPostfix(target: expr, input: &lookahead) else {
                     break
                 }
                 input = lookahead
-                expr = genericExpr
+                expr = recordParsedExpr(genericExpr, start: exprStart, end: input.startIndex, mark: childMark)
                 continue
             } else if lookahead.first == "." && !lookahead.hasPrefix("..") {
                 lookahead = lookahead.dropFirst()
@@ -565,12 +605,14 @@ private struct PostfixParser: Parser {
                         )
                     }
                     input = lookahead
-                    expr = .memberAccess(target: expr, member: digits)
+                    let childMark = parserChildMark()
+                    expr = recordParsedExpr(.memberAccess(target: expr, member: digits), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
                 }
                 let member = try Name(role: "member name").parse(&lookahead)
                 input = lookahead
-                expr = .memberAccess(target: expr, member: member)
+                let childMark = parserChildMark()
+                expr = recordParsedExpr(.memberAccess(target: expr, member: member), start: exprStart, end: input.startIndex, mark: childMark)
                 continue
             } else {
                 break
@@ -600,6 +642,8 @@ private struct UnaryParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaExpr {
         var probe = input
         try Spaces(includesLineBreaks: multiline).parse(&probe)
+        let nodeStart = probe.startIndex
+        let nodeMark = parserRecorder()?.mark() ?? 0
         if probe.first == "!" {
             throw LilaSyntaxError(
                 "the '!' operator is not supported in LILA; use 'not' for Boolean negation or 'bitNot' for bitwise NOT",
@@ -612,29 +656,22 @@ private struct UnaryParser: Parser {
                 return try PostfixParser(multiline: multiline).parse(&input)
             }
             let operand = try Self.parseOperand(multiline: multiline, from: afterMinus, input: &input)
-            return .unary(op: .negate, expr: operand)
+            return recordParsedExpr(.unary(op: .negate, expr: operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if let (word, afterWord) = LilaLexicon.peekWord(probe) {
             switch word {
             case "not":
-                return .unary(
-                    op: .not,
-                    expr: try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
-                )
+                let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                return recordParsedExpr(.unary(op: .not, expr: operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "bitNot":
-                return .unary(
-                    op: .bitNot,
-                    expr: try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
-                )
+                let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                return recordParsedExpr(.unary(op: .bitNot, expr: operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "comptime":
-                return .comptimeExpr(
-                    try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
-                )
+                let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                return recordParsedExpr(.comptimeExpr(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "try":
-                return .tryExpr(
-                    try Self.parseOperand(multiline: multiline, from: afterWord, input: &input),
-                    targetResultType: nil
-                )
+                let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                return recordParsedExpr(.tryExpr(operand, targetResultType: nil), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "invocation":
                 var invCursor = afterWord
                 let beforeSpace = invCursor.startIndex
@@ -643,11 +680,11 @@ private struct UnaryParser: Parser {
                     throw LilaSyntaxError("expected function call after 'invocation'", at: probe)
                 }
                 let operand = try Self.parseOperand(multiline: multiline, from: invCursor, input: &input)
-                return .invocation(operand)
+                return recordParsedExpr(.invocation(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "take":
                 if LilaLexicon.matchContextualKeyword("take", in: &probe) {
                     let operand = try Self.parseOperand(multiline: multiline, from: probe, input: &input)
-                    return .take(operand)
+                    return recordParsedExpr(.take(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
                 }
             case "mut":
                 if LilaLexicon.matchContextualKeyword(
@@ -656,7 +693,7 @@ private struct UnaryParser: Parser {
                     followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }
                 ) {
                     let operand = try Self.parseOperand(multiline: multiline, from: probe, input: &input)
-                    return .mutBorrow(operand)
+                    return recordParsedExpr(.mutBorrow(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
                 }
             default:
                 break
@@ -674,6 +711,7 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
     let multiline: Bool
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
+        let nodeStart = input.startIndex
         var lhs = try operand.parse(&input)
         while true {
             var lookahead = input
@@ -693,10 +731,16 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
             }) else {
                 return lhs
             }
+            let childMark = parserChildMark()
             lookahead = lookahead.dropFirst(match.symbol.count)
             let rhs = try operand.parse(&lookahead)
             input = lookahead
-            lhs = .binary(op: match.op, lhs: lhs, rhs: rhs)
+            lhs = recordParsedExpr(
+                .binary(op: match.op, lhs: lhs, rhs: rhs),
+                start: nodeStart,
+                end: input.startIndex,
+                mark: childMark
+            )
         }
     }
 }
@@ -739,6 +783,7 @@ private struct RangeParser: Parser {
             multiline: multiline
         )
 
+        let nodeStart = input.startIndex
         let lhs = try bitOr.parse(&input)
 
         var lookahead = input
@@ -760,10 +805,17 @@ private struct RangeParser: Parser {
             if closeProbe.first == "]" {
                 input = closeProbe
                 onOpenEndedRange?(lhs)
-                return .rangeSlice(target: .int64(0), start: lhs, end: nil, isInclusive: true)
+                let childMark = parserChildMark()
+                return recordParsedExpr(
+                    .rangeSlice(target: .int64(0), start: lhs, end: nil, isInclusive: true),
+                    start: nodeStart,
+                    end: input.startIndex,
+                    mark: childMark
+                )
             }
         }
 
+        let childMark = parserChildMark()
         let rhs = try bitOr.parse(&lookahead)
         var afterRhs = lookahead
         try Spaces(includesLineBreaks: multiline).parse(&afterRhs)
@@ -772,7 +824,12 @@ private struct RangeParser: Parser {
         }
 
         input = lookahead
-        return .rangeExpr(start: lhs, end: rhs, isInclusive: isInclusive)
+        return recordParsedExpr(
+            .rangeExpr(start: lhs, end: rhs, isInclusive: isInclusive),
+            start: nodeStart,
+            end: input.startIndex,
+            mark: childMark
+        )
     }
 }
 
@@ -788,6 +845,7 @@ private struct ComparisonParser: Parser {
             allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket,
             onOpenEndedRange: onOpenEndedRange
         )
+        let nodeStart = input.startIndex
         let lhs = try range.parse(&input)
         if case .rangeSlice = lhs {
             return lhs
@@ -798,6 +856,7 @@ private struct ComparisonParser: Parser {
         guard let match = LilaOperators.comparison.first(where: { lookahead.hasPrefix($0.symbol) }) else {
             return lhs
         }
+        let childMark = parserChildMark()
         lookahead = lookahead.dropFirst(match.symbol.count)
         let rhs = try range.parse(&lookahead)
 
@@ -808,7 +867,12 @@ private struct ComparisonParser: Parser {
         }
 
         input = lookahead
-        return .binary(op: match.op, lhs: lhs, rhs: rhs)
+        return recordParsedExpr(
+            .binary(op: match.op, lhs: lhs, rhs: rhs),
+            start: nodeStart,
+            end: input.startIndex,
+            mark: childMark
+        )
     }
 }
 

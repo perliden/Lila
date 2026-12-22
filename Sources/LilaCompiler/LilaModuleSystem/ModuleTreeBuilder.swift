@@ -120,6 +120,14 @@ extension LilaModuleSystem {
                 tree.fileTokens[key] = file.tokens
             }
         }
+        // Keep exact parser-produced syntax spans for user files. Stdlib bodies are
+        // intentionally excluded so diagnostics caused inside stdlib helpers localize
+        // to the user call site via the VM call stack.
+        for file in userFiles {
+            for (span, nodes) in file.spans.syntaxNodesByStatementSpan {
+                tree.syntaxNodesByStatementSpan[span] = nodes
+            }
+        }
 
         var entryCandidates: [EntryFileCandidate] = []
         var moduleFiles: [FileModuleEntry] = []

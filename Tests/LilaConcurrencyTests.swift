@@ -26,36 +26,41 @@ final class LilaConcurrencyTests: XCTestCase {
 
     private func assertCompileError(
         _ source: String,
-        containing substring: String? = nil,
         file: StaticString = #filePath,
-        line: UInt = #line
+        line: UInt = #line,
+        check: (LilaCompileError) -> Void
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("Expected LilaCompileError, got \(error)", file: file, line: line)
                 return
             }
-            if let substring {
-                XCTAssertTrue(
-                    compileError.description.contains(substring),
-                    "Expected '\(compileError.description)' to contain '\(substring)'",
-                    file: file,
-                    line: line
-                )
-            }
+            XCTAssertNotNil(
+                compileError.span,
+                "Expected diagnostic span for '\(compileError.description)'",
+                file: file,
+                line: line
+            )
+            check(compileError)
         }
     }
 
     private func assertPointerError(
         _ source: String,
+        containing substring: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError = error else {
-                XCTFail("Expected pointerError, got \(error)", file: file, line: line)
-                return
+        await assertCompileError(source, file: file, line: line) { compileError in
+            guard case .pointerError(let message) = compileError else {
+                return XCTFail("Expected pointerError, got \(compileError)", file: file, line: line)
             }
+            XCTAssertTrue(
+                message.contains(substring),
+                "Expected '\(message)' to contain '\(substring)'",
+                file: file,
+                line: line
+            )
         }
     }
 
@@ -171,7 +176,7 @@ final class LilaConcurrencyTests: XCTestCase {
             println(execute(take inv))
         }
         """
-        await assertPointerError(doubleUse)
+        await assertPointerError(doubleUse, containing: "use of moved variable 'inv' after 'take'")
 
         let copyAttempt = """
         @sideEffects(Pure) fn work() -> Int { return 1 }
@@ -181,20 +186,20 @@ final class LilaConcurrencyTests: XCTestCase {
             println(execute(take invCopy))
         }
         """
-        await assertPointerError(copyAttempt)
+        await assertPointerError(copyAttempt, containing: "cannot copy single pointer without 'take'")
 
         let multiplePtrInv = """
         @sideEffects(Pure) fn work() -> Int { return 1 }
         fn takeMul(p: multiple const ptr @sideEffects(Pure) Invocation<Int>) {}
         fn main() {}
         """
-        await assertPointerError(multiplePtrInv)
+        await assertPointerError(multiplePtrInv, containing: "multiple const ptr")
 
         let multiplePtrHandle = """
         fn takeMul(h: multiple const ptr LiThreadHandle<Int>) {}
         fn main() {}
         """
-        await assertPointerError(multiplePtrHandle)
+        await assertPointerError(multiplePtrHandle, containing: "multiple const ptr")
     }
 
     func testInvocationEffectsSubtypingAndAnnotationPlacement() async throws {
@@ -233,7 +238,13 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(pureRejectsIO)
+        await assertCompileError(pureRejectsIO) { err in
+            guard case .pureViolation(let reason) = err else {
+                return XCTFail("Expected pureViolation, got \(err)")
+            }
+            XCTAssertTrue(reason.contains("cannot own local variable 'inv'"), "reason: \(reason)")
+            XCTAssertTrue(reason.contains("IO.Console"), "reason: \(reason)")
+        }
 
         let noneRejectsIO = """
         @sideEffects(IO.Console, Blocking) fn say() { println("hi") }
@@ -242,16 +253,32 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(noneRejectsIO, containing: "IO.Console")
+        await assertCompileError(noneRejectsIO) { err in
+            guard case .pointerError(let message) = err else {
+                return XCTFail("Expected pointerError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("parameter 'inv' of 'bad'"), "message: \(message)")
+            XCTAssertTrue(message.contains("must use 'take'"), "message: \(message)")
+        }
 
         // Effect annotations on pointer modifiers MUST fail syntax check
-        for badSyntax in [
-            "fn f(p: @sideEffects(Pure) single const ptr Invocation<Int>) {} fn main() {}",
-            "fn f(p: @sideEffects(IO) view Int) {} fn main() {}",
-            "fn f(p: @sideEffects(Pure) single const ptr Int) {} fn main() {}"
-        ] {
-            await assertThrowsAsync(try await run(badSyntax)) { err in
-                XCTAssertTrue(err is LilaParseError, "Expected LilaParseError for '\(badSyntax)', got \(err)")
+        let badSyntaxCases: [(source: String, column: Int)] = [
+            ("fn f(p: @sideEffects(Pure) single const ptr Invocation<Int>) {} fn main() {}", 28),
+            ("fn f(p: @sideEffects(IO) view Int) {} fn main() {}", 26),
+            ("fn f(p: @sideEffects(Pure) single const ptr Int) {} fn main() {}", 28)
+        ]
+        for item in badSyntaxCases {
+            await assertThrowsAsync(try await run(item.source)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    return XCTFail("Expected LilaParseError for '\(item.source)', got \(err)")
+                }
+                XCTAssertEqual(
+                    parseErr.message,
+                    "annotations in types can only be applied to function types '(...) -> R' or 'Invocation<R>'"
+                )
+                XCTAssertEqual(parseErr.line, 1)
+                XCTAssertEqual(parseErr.column, item.column)
+                XCTAssertNotNil(parseErr.span)
             }
         }
     }
@@ -278,7 +305,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertPointerError(returnLocalInvocation)
+        await assertPointerError(returnLocalInvocation, containing: "local access")
     }
 
     func testInvocationEqualityPrintingAndIsolationBan() async throws {
@@ -290,7 +317,13 @@ final class LilaConcurrencyTests: XCTestCase {
             println(a == b)
         }
         """
-        await assertCompileError(eqRejected)
+        await assertCompileError(eqRejected) { err in
+            guard case .typeMismatch(let expected, let actual) = err else {
+                return XCTFail("Expected typeMismatch, got \(err)")
+            }
+            XCTAssertEqual(expected, "comparable value (function equality is not supported)")
+            XCTAssertTrue(actual.contains("Invocation<Int64>"), "actual: \(actual)")
+        }
 
         let printRejected = """
         @sideEffects(Pure) fn f() -> Int { return 1 }
@@ -299,7 +332,13 @@ final class LilaConcurrencyTests: XCTestCase {
             println(a)
         }
         """
-        await assertCompileError(printRejected)
+        await assertCompileError(printRejected) { err in
+            guard case .pointerError(let message) = err else {
+                return XCTFail("Expected pointerError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("call-site marker mismatch for parameter 'value'"), "message: \(message)")
+            XCTAssertTrue(message.contains("expected 'take'"), "message: \(message)")
+        }
 
         let isolatedBanned = """
         struct SecretBox { p: single const ptr Int }
@@ -312,7 +351,13 @@ final class LilaConcurrencyTests: XCTestCase {
         fn peek(x: view SecretBox) -> Int { return 1 }
         fn main() {}
         """
-        await assertCompileError(isolatedBanned, containing: "isolated")
+        await assertCompileError(isolatedBanned) { err in
+            guard case .isolationError(let message) = err else {
+                return XCTFail("Expected isolationError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("'self.secret'"), "message: \(message)")
+            XCTAssertTrue(message.contains("from 'isolated' field 'secret' of 'Vault'"), "message: \(message)")
+        }
     }
 
     // MARK: - 2. take comptime & Static Uniqueness
@@ -358,14 +403,20 @@ final class LilaConcurrencyTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(wrongKeywordOrder)) { err in
-            XCTAssertTrue(err is LilaParseError, "Expected LilaParseError, got \(err)")
+            guard let parseErr = err as? LilaParseError else {
+                return XCTFail("Expected LilaParseError, got \(err)")
+            }
+            XCTAssertEqual(parseErr.message, "'comptime' must appear after 'take' (use 'take comptime <name>: <type>')")
+            XCTAssertEqual(parseErr.line, 1)
+            XCTAssertEqual(parseErr.column, 8)
+            XCTAssertNotNil(parseErr.span)
         }
 
         let comptimeOnNonInvocation = """
         fn bad(take comptime x: Int) -> Int { return x }
         fn main() {}
         """
-        await assertPointerError(comptimeOnNonInvocation)
+        await assertPointerError(comptimeOnNonInvocation, containing: "'comptime' parameter modifier requires 'take' and 'single const ptr Invocation<R>'")
 
         let branchDivergence = """
         @sideEffects(Pure) fn f1() -> Int { return 1 }
@@ -382,7 +433,13 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(branchDivergence)
+        await assertCompileError(branchDivergence) { err in
+            guard case .invocationNotStaticallyUnique(let message) = err else {
+                return XCTFail("Expected invocationNotStaticallyUnique, got \(err)")
+            }
+            XCTAssertTrue(message.contains("comptime' parameter 'job'"), "message: \(message)")
+            XCTAssertTrue(message.contains("variable 'inv' may hold different invocations across branches"), "message: \(message)")
+        }
 
         let nonComptimeParamPassedToComptime = """
         fn inspect(take comptime job: single const ptr Invocation<Int>) -> Int {
@@ -393,7 +450,13 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(nonComptimeParamPassedToComptime)
+        await assertCompileError(nonComptimeParamPassedToComptime) { err in
+            guard case .pointerError(let message) = err else {
+                return XCTFail("Expected pointerError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("parameter 'job' of 'relay'"), "message: \(message)")
+            XCTAssertTrue(message.contains("must use 'take'"), "message: \(message)")
+        }
     }
 
     // MARK: - 3. Extended reflect.* API (Option B)
@@ -625,7 +688,12 @@ final class LilaConcurrencyTests: XCTestCase {
             println(std.threads.join(take h))
         }
         """
-        await assertCompileError(localRejected, containing: "local borrow cannot cross threads")
+        await assertCompileError(localRejected) { err in
+            guard case .comptimeError(let message) = err else {
+                return XCTFail("Expected comptimeError, got \(err)")
+            }
+            XCTAssertEqual(message, "type 'view Box' cannot cross threads: local borrow cannot cross threads")
+        }
 
         let mutableMulRejected = """
         struct Box { val: Int }
@@ -635,7 +703,13 @@ final class LilaConcurrencyTests: XCTestCase {
             let _ := std.threads.launch(invocation tweak(mut p))
         }
         """
-        await assertCompileError(mutableMulRejected, containing: "multiple mut ptr")
+        await assertCompileError(mutableMulRejected) { err in
+            guard case .pointerError(let message) = err else {
+                return XCTFail("Expected pointerError, got \(err)")
+            }
+            XCTAssertTrue(message.contains("'link Box' ('multiple mut ptr Box')"), "message: \(message)")
+            XCTAssertTrue(message.contains("isolated object"), "message: \(message)")
+        }
 
         let immutableMulAllowed = """
         struct Box { val: Int }
@@ -661,7 +735,12 @@ final class LilaConcurrencyTests: XCTestCase {
             let _ := std.threads.launch(invocation inspect(b))
         }
         """
-        await assertCompileError(cyclicUnionNonTransferable, containing: "local borrow")
+        await assertCompileError(cyclicUnionNonTransferable) { err in
+            guard case .comptimeError(let message) = err else {
+                return XCTFail("Expected comptimeError, got \(err)")
+            }
+            XCTAssertEqual(message, "type 'view BadList' cannot cross threads: local borrow cannot cross threads")
+        }
 
         let bareIsoInUnionRejected = """
         isolated object IsoItem { var v: Int := 0 }
@@ -675,7 +754,12 @@ final class LilaConcurrencyTests: XCTestCase {
             let _ := std.threads.launch(invocation inspect(BadOpt.Empty))
         }
         """
-        await assertCompileError(bareIsoInUnionRejected, containing: "isolated object")
+        await assertCompileError(bareIsoInUnionRejected) { err in
+            guard case .isolationError(let message) = err else {
+                return XCTFail("Expected isolationError, got \(err)")
+            }
+            XCTAssertEqual(message, "isolated object 'BadOpt' cannot be captured in an invocation")
+        }
 
         let singlePtrIsoInUnionTransferable = """
         isolated object IsoItem {
@@ -725,7 +809,12 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(pureCallerRejected)
+        await assertCompileError(pureCallerRejected) { err in
+            guard case .pureViolation(let reason) = err else {
+                return XCTFail("Expected pureViolation, got \(err)")
+            }
+            XCTAssertTrue(reason.contains("cannot perform 'Threads' via calling 'std.threads.launch'"), "reason: \(reason)")
+        }
 
         let smugglingIORejected = """
         @sideEffects(IO.Console, Blocking) fn talk() { println("hi") }
@@ -734,7 +823,14 @@ final class LilaConcurrencyTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(smugglingIORejected, containing: "Threads")
+        await assertCompileError(smugglingIORejected) { err in
+            guard case .sideEffectNotPermitted(let operation, let required, let allowed) = err else {
+                return XCTFail("Expected sideEffectNotPermitted, got \(err)")
+            }
+            XCTAssertTrue(operation.contains("std.threads.launch"), "operation: \(operation)")
+            XCTAssertEqual(required, "Threads")
+            XCTAssertEqual(allowed, "Contained")
+        }
 
         let directSpawnRejected = """
         @sideEffects(Pure) fn worker() -> Int { return 1 }
@@ -742,7 +838,12 @@ final class LilaConcurrencyTests: XCTestCase {
             let _ := __spawnUnchecked(invocation worker())
         }
         """
-        await assertCompileError(directSpawnRejected)
+        await assertCompileError(directSpawnRejected) { err in
+            guard case .intrinsicRestrictedToStdlib(let name) = err else {
+                return XCTFail("Expected intrinsicRestrictedToStdlib, got \(err)")
+            }
+            XCTAssertEqual(name, "__spawnUnchecked")
+        }
     }
 
     // MARK: - 5. Section 7 Worked Example
@@ -782,7 +883,12 @@ final class LilaConcurrencyTests: XCTestCase {
             acceptLoop(take conn, logger)
         }
         """
-        await assertCompileError(source, containing: "IO.Console")
+        await assertCompileError(source) { err in
+            guard case .comptimeError(let message) = err else {
+                return XCTFail("Expected comptimeError, got \(err)")
+            }
+            XCTAssertEqual(message, "thread worker requires side effect 'IO.Console' not permitted by caller")
+        }
 
         let workedValid = """
         struct Connection {
@@ -905,7 +1011,12 @@ final class LilaConcurrencyTests: XCTestCase {
         fn main() {
             let _ := LiThread.launch(invocation work())
         }
-        """)
+        """) { err in
+            guard case .undefinedVariable(let name) = err else {
+                return XCTFail("Expected undefinedVariable, got \(err)")
+            }
+            XCTAssertEqual(name, "LiThread")
+        }
 
         await assertCompileError("""
         @sideEffects(Pure) fn work() -> Int = 1
@@ -913,7 +1024,12 @@ final class LilaConcurrencyTests: XCTestCase {
             let h := std.threads.launch(invocation work())
             let _ := join(take h)
         }
-        """)
+        """) { err in
+            guard case .undefinedFunction(let name) = err else {
+                return XCTFail("Expected undefinedFunction, got \(err)")
+            }
+            XCTAssertEqual(name, "join")
+        }
 
         await assertCompileError("""
         @sideEffects(Pure) fn work() -> Int = 1
@@ -921,7 +1037,12 @@ final class LilaConcurrencyTests: XCTestCase {
             let h := std.threads.launch(invocation work())
             let _ := __joinThread(take h)
         }
-        """)
+        """) { err in
+            guard case .intrinsicRestrictedToStdlib(let name) = err else {
+                return XCTFail("Expected intrinsicRestrictedToStdlib, got \(err)")
+            }
+            XCTAssertEqual(name, "__joinThread")
+        }
 
         // `@sideEffects(Pure)` caller cannot call `std.threads.join`
         await assertCompileError("""
@@ -929,7 +1050,12 @@ final class LilaConcurrencyTests: XCTestCase {
             return std.threads.join(take h)
         }
         fn main() {}
-        """)
+        """) { err in
+            guard case .pureViolation(let reason) = err else {
+                return XCTFail("Expected pureViolation, got \(err)")
+            }
+            XCTAssertTrue(reason.contains("cannot take ownership of parameter 'h' via 'take'"), "reason: \(reason)")
+        }
 
         // `reflect.callerSideEffects()` and `reflect.callerPermitsSideEffect(...)`
         let callerEffectsSource = """
@@ -991,7 +1117,14 @@ final class LilaConcurrencyTests: XCTestCase {
             badCaller()
         }
         """
-        await assertCompileError(mixedCallerEffects, containing: "IO.Console")
+        await assertCompileError(mixedCallerEffects) { err in
+            guard case .sideEffectNotPermitted(let operation, let required, let allowed) = err else {
+                return XCTFail("Expected sideEffectNotPermitted, got \(err)")
+            }
+            XCTAssertTrue(operation.contains("std.threads.launch"), "operation: \(operation)")
+            XCTAssertEqual(required, "Threads")
+            XCTAssertEqual(allowed, "IO.Console, Blocking")
+        }
 
         // Multi-turn REPL usage of std.threads.launch and std.threads.join
         let env = LilaREPLSession()
