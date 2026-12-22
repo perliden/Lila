@@ -187,7 +187,7 @@ extension LilaVM {
             let endpoint = try extractChannelEndpoint(from: args[0])
             let dropped = endpoint.state.closeReceiver(endpoint: endpoint)
             frame.registers[dstReg] = .void
-            try scheduleDroppedChannelValues(dropped)
+            try scheduleDroppedChannelValues(dropped, elementType: elementType)
 
         case .channelSenderIsClosed:
             try requireArgCount(args, 1, op: op)
@@ -261,7 +261,7 @@ extension LilaVM {
         for elementType: LilaType,
         op: IRChannelIntrinsic
     ) throws -> VMChannelResultBuilder {
-        guard let metadata = typeMetadata.channelResultsByElementType[elementType] else {
+        guard let metadata = typeMetadata.channelMetadata(for: elementType) else {
             throw LilaRuntimeError.invalidControlFlow(
                 "missing precomputed channel metadata for element type '\(elementType.descriptionName)' in '\(op.rawValue)'"
             )
@@ -306,7 +306,7 @@ extension LilaVM {
         let sender = state.createEndpoint(role: .sender, ownerThread: thread)
         let receiver = state.createEndpoint(role: .receiver, ownerThread: thread)
         let tupleType: LilaType = .tuple([.channelHandle(elementType), .channelHandle(elementType)])
-        guard let metadata = typeMetadata.channelResultsByElementType[elementType],
+        guard let metadata = typeMetadata.channelMetadata(for: elementType),
               let tupleID = metadata.handleTupleStructID else {
             throw LilaRuntimeError.invalidControlFlow(
                 "missing channel handle tuple layout '\(tupleType.descriptionName)'"
@@ -378,11 +378,19 @@ extension LilaVM {
         }
     }
 
-    private func scheduleDroppedChannelValues(_ dropped: [VMValue]) throws {
+    private func scheduleDroppedChannelValues(_ dropped: [VMValue], elementType: LilaType) throws {
         guard !dropped.isEmpty else { return }
+        let irElementType: IRType?
+        do {
+            irElementType = try module.layouts.lowerType(elementType)
+        } catch {
+            throw LilaRuntimeError.invalidControlFlow(
+                "cannot drop channel element type '\(elementType.descriptionName)': \(error)"
+            )
+        }
         // dropStack is LIFO; push reversed so destructors run in FIFO arrival order.
         for value in dropped.reversed() {
-            dropStack.append(.dropValue(value))
+            enqueueDrop(value, type: irElementType)
         }
         try drainDrops()
     }

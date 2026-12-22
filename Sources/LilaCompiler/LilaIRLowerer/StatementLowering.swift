@@ -160,7 +160,7 @@ extension FunctionLowerer {
         try guardTempBufferNotEscaping(valReg, context: "binding '\(name)'")
         flushCurrentTempFrame(excludingReg: valReg)
         let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
-        let irType = (valIRType != .any) ? valIRType : try lowerer.module.lowerType(resolvedType)
+        let irType = valIRType
         bindLocalSlot(
             name: name,
             lilaType: resolvedType,
@@ -1323,7 +1323,7 @@ extension FunctionLowerer {
         case .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle,
              .pointer, .function, .invocation, .threadHandle, .reflectDescriptor,
-             .invocationInfo, .ref, .captureCell, .any:
+             .invocationInfo, .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")
         }
     }

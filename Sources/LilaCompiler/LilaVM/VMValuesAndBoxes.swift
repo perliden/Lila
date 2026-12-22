@@ -1474,6 +1474,19 @@ public enum VMExecutionMode: Sendable {
 /// monitor/drop bookkeeping) is touched only by the owning task; the conformance
 /// lets `VMRef.frameReg` carry a frame reference, but such refs must stay confined
 /// to that task and are never shared across tasks.
+/// A VM-owned value that needs dropping after an invocation completes, paired
+/// with its exact IR type so buffer storage drop contracts resolve without
+/// runtime type guessing.
+public struct VMBorrowedDrop {
+    public let value: VMValue
+    public let type: IRType
+
+    public init(value: VMValue, type: IRType) {
+        self.value = value
+        self.type = type
+    }
+}
+
 public final class VMCallFrame: @unchecked Sendable {
     public let funcID: IRFuncID
     public let function: BytecodeFunction
@@ -1497,7 +1510,12 @@ public final class VMCallFrame: @unchecked Sendable {
     /// Grouped top-level destructuring initializers store their bindings through
     /// `storeGlobal` even during lazy comptime evaluation.
     public let allowsGlobalInitStores: Bool
-    public let invocationBorrowedDrops: [VMValue]
+    public let invocationBorrowedDrops: [VMBorrowedDrop]
+
+    func localType(at reg: Int) -> IRType? {
+        guard reg >= 0 && reg < function.localTypes.count else { return nil }
+        return function.localTypes[reg]
+    }
 
     public init(
         funcID: IRFuncID,
@@ -1508,7 +1526,7 @@ public final class VMCallFrame: @unchecked Sendable {
         lazyGlobalID: IRGlobalID? = nil,
         lazyGlobalGroupID: Int? = nil,
         allowsGlobalInitStores: Bool = false,
-        invocationBorrowedDrops: [VMValue] = []
+        invocationBorrowedDrops: [VMBorrowedDrop] = []
     ) {
         self.funcID = funcID
         self.function = function

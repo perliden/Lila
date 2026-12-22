@@ -50,7 +50,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 objectField("len"),
                 objectField("storage", type: .buffer(.int64), irType: .buffer(.int64)),
                 objectField("cap"),
-            ]
+            ],
+            specialKind: .array,
+            fieldRoles: IRObjectFieldRoles(storage: 1, length: 0, capacity: 2)
         ), to: &module)
         appendObject(IRObjectLayout(
             id: 1,
@@ -58,7 +60,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             isSynchronized: false,
             fields: [
                 objectField("storage", type: .buffer(.int64), irType: .buffer(.int64)),
-            ]
+            ],
+            specialKind: .fixedArray,
+            fieldRoles: IRObjectFieldRoles(storage: 0)
         ), to: &module)
         appendObject(IRObjectLayout(
             id: 2,
@@ -68,7 +72,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 objectField("len"),
                 objectField("buf", type: .pointer(.local(isMutable: false), .buffer(.int64)), irType: .pointer(.local(isMutable: false), .buffer(.int64))),
                 objectField("offset"),
-            ]
+            ],
+            specialKind: .slice,
+            fieldRoles: IRObjectFieldRoles(length: 0, buffer: 1, offset: 2)
         ), to: &module)
         appendObject(IRObjectLayout(
             id: 3,
@@ -78,7 +84,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 objectField("offset"),
                 objectField("len"),
                 objectField("buf", type: .pointer(.local(isMutable: true), .buffer(.int64)), irType: .pointer(.local(isMutable: true), .buffer(.int64))),
-            ]
+            ],
+            specialKind: .mutSlice,
+            fieldRoles: IRObjectFieldRoles(length: 1, buffer: 2, offset: 0)
         ), to: &module)
         appendObject(IRObjectLayout(
             id: 4,
@@ -88,7 +96,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 objectField("byteLength"),
                 objectField("base", type: .pointer(.local(isMutable: false), .string), irType: .pointer(.local(isMutable: false), .string)),
                 objectField("byteOffset"),
-            ]
+            ],
+            specialKind: .stringSlice,
+            fieldRoles: IRObjectFieldRoles(base: 1, byteOffset: 2, byteLength: 0)
         ), to: &module)
 
         appendStruct(IRStructLayout(
@@ -97,7 +107,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             fields: [
                 IRStructFieldLayout(name: "end", type: .int64, irType: .int64),
                 IRStructFieldLayout(name: "start", type: .int64, irType: .int64),
-            ]
+            ],
+            specialKind: .range,
+            fieldRoles: IRStructFieldRoles(start: 1, end: 0)
         ), to: &module)
         appendStruct(IRStructLayout(
             id: 1,
@@ -105,7 +117,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             fields: [
                 IRStructFieldLayout(name: "end", type: .int64, irType: .int64),
                 IRStructFieldLayout(name: "start", type: .int64, irType: .int64),
-            ]
+            ],
+            specialKind: .closedRange,
+            fieldRoles: IRStructFieldRoles(start: 1, end: 0)
         ), to: &module)
         let tupleName = LilaType.tuple([.int64, .string]).mangledName
         appendStruct(IRStructLayout(
@@ -130,7 +144,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 objectField("cap"),
                 objectField("storage", type: .buffer(.string), irType: .buffer(.string)),
                 objectField("len"),
-            ]
+            ],
+            specialKind: .array,
+            fieldRoles: IRObjectFieldRoles(storage: 1, length: 2, capacity: 0)
         ), to: &module)
         let metadata = VMTypeMetadata(module: module)
 
@@ -175,7 +191,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             variants: [
                 IRUnionVariantLayout(name: "Disconnected", fields: [IRStructFieldLayout(name: "value", type: .int64, irType: .int64)]),
                 IRUnionVariantLayout(name: "Sent", fields: []),
-            ]
+            ],
+            specialKind: .channelSendResult,
+            variantRoles: IRUnionVariantRoles(sent: 1, disconnected: 0, channelElementType: .int64)
         ), to: &module)
         appendUnion(IRUnionLayout(
             id: 1,
@@ -184,7 +202,11 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 IRUnionVariantLayout(name: "Disconnected", fields: [IRStructFieldLayout(name: "value", type: .int64, irType: .int64)]),
                 IRUnionVariantLayout(name: "Sent", fields: []),
                 IRUnionVariantLayout(name: "Full", fields: [IRStructFieldLayout(name: "value", type: .int64, irType: .int64)]),
-            ]
+            ],
+            specialKind: .channelTrySendResult,
+            variantRoles: IRUnionVariantRoles(
+                sent: 1, full: 2, disconnected: 0, channelElementType: .int64
+            )
         ), to: &module)
         appendUnion(IRUnionLayout(
             id: 2,
@@ -192,7 +214,9 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             variants: [
                 IRUnionVariantLayout(name: "Closed", fields: []),
                 IRUnionVariantLayout(name: "Value", fields: [IRStructFieldLayout(name: "value", type: .int64, irType: .int64)]),
-            ]
+            ],
+            specialKind: .channelRecvResult,
+            variantRoles: IRUnionVariantRoles(value: 1, closed: 0, channelElementType: .int64)
         ), to: &module)
         appendUnion(IRUnionLayout(
             id: 3,
@@ -201,7 +225,11 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
                 IRUnionVariantLayout(name: "Closed", fields: []),
                 IRUnionVariantLayout(name: "Empty", fields: []),
                 IRUnionVariantLayout(name: "Value", fields: [IRStructFieldLayout(name: "value", type: .int64, irType: .int64)]),
-            ]
+            ],
+            specialKind: .channelTryRecvResult,
+            variantRoles: IRUnionVariantRoles(
+                value: 2, empty: 1, closed: 0, channelElementType: .int64
+            )
         ), to: &module)
         let tupleType = LilaType.tuple([.channelHandle(.int64), .channelHandle(.int64)])
         appendStruct(IRStructLayout(
@@ -390,7 +418,8 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
             id: 0,
             name: LilaStdlibNames.stringSlice,
             isSynchronized: false,
-            fields: []
+            fields: [],
+            specialKind: .stringSlice
         ), to: &module)
         let metadata = VMTypeMetadata(module: module)
 

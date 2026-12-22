@@ -64,7 +64,6 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case invocationInfo
     case ref(IRType)
     case captureCell(IRType)
-    case any
 
     public var descriptionName: String { displayName }
 
@@ -97,7 +96,6 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .invocationInfo: return "InvocationInfo"
         case .ref(let inner): return "ref<\(inner.displayName)>"
         case .captureCell(let inner): return "cell<\(inner.displayName)>"
-        case .any: return "any"
         }
     }
 
@@ -130,7 +128,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo:
             return displayName
         }
     }
@@ -185,7 +183,6 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .invocationInfo: return "InvocationInfo"
         case .ref(let inner): return "Ref<\(inner.mangledName(in: layouts))>"
         case .captureCell(let inner): return "CaptureCell<\(inner.mangledName(in: layouts))>"
-        case .any: return "Any"
         }
     }
 
@@ -203,7 +200,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .reflectDescriptor, .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo:
             break
         }
     }
@@ -277,17 +274,240 @@ public struct IRDropRecord: Equatable, Hashable, Sendable {
     public let needsDrop: Bool
     public let destructor: IRDestructorRecord
     public let representation: IRStorageRepresentation
+    /// Per-element storage/drop contract for `buffer<T>` values; nil for non-buffer types.
+    public let bufferLayout: IRBufferLayout?
 
     public init(
         type: IRType,
         needsDrop: Bool,
         destructor: IRDestructorRecord,
-        representation: IRStorageRepresentation
+        representation: IRStorageRepresentation,
+        bufferLayout: IRBufferLayout? = nil
     ) {
         self.type = type
         self.needsDrop = needsDrop
         self.destructor = destructor
         self.representation = representation
+        self.bufferLayout = bufferLayout
+    }
+}
+
+// MARK: - Special Layout Classification Metadata
+
+public enum IRStructSpecialKind: String, Equatable, Hashable, Sendable {
+    case range
+    case closedRange
+}
+
+public struct IRStructFieldRoles: Equatable, Hashable, Sendable {
+    public let start: Int?
+    public let end: Int?
+
+    public init(start: Int? = nil, end: Int? = nil) {
+        self.start = start
+        self.end = end
+    }
+
+    public var isEmpty: Bool { start == nil && end == nil }
+}
+
+public enum IRObjectSpecialKind: String, Equatable, Hashable, Sendable {
+    case array
+    case fixedArray
+    case slice
+    case mutSlice
+    case stringSlice
+    case channelEndpoint
+}
+
+public struct IRObjectFieldRoles: Equatable, Hashable, Sendable {
+    public let storage: Int?
+    public let length: Int?
+    public let capacity: Int?
+    public let buffer: Int?
+    public let offset: Int?
+    public let base: Int?
+    public let byteOffset: Int?
+    public let byteLength: Int?
+    public let handle: Int?
+
+    public init(
+        storage: Int? = nil,
+        length: Int? = nil,
+        capacity: Int? = nil,
+        buffer: Int? = nil,
+        offset: Int? = nil,
+        base: Int? = nil,
+        byteOffset: Int? = nil,
+        byteLength: Int? = nil,
+        handle: Int? = nil
+    ) {
+        self.storage = storage
+        self.length = length
+        self.capacity = capacity
+        self.buffer = buffer
+        self.offset = offset
+        self.base = base
+        self.byteOffset = byteOffset
+        self.byteLength = byteLength
+        self.handle = handle
+    }
+
+    public var isEmpty: Bool {
+        storage == nil && length == nil && capacity == nil && buffer == nil
+            && offset == nil && base == nil && byteOffset == nil && byteLength == nil
+            && handle == nil
+    }
+}
+
+public enum IRUnionSpecialKind: String, Equatable, Hashable, Sendable {
+    case optional
+    case result
+    case fsError
+    case channelSendResult
+    case channelTrySendResult
+    case channelRecvResult
+    case channelTryRecvResult
+    case reflectSideEffect
+    case reflectPointerAccess
+}
+
+public enum IRFsErrorVariantRole: String, CaseIterable, Equatable, Hashable, Sendable {
+    case notFound = "NotFound"
+    case permissionDenied = "PermissionDenied"
+    case alreadyExists = "AlreadyExists"
+    case isDirectory = "IsDirectory"
+    case notDirectory = "NotDirectory"
+    case invalidUtf8 = "InvalidUtf8"
+    case ioFailure = "IoFailure"
+}
+
+public enum IRReflectSideEffectVariantRole: Equatable, Hashable, Sendable {
+    case pure
+    case contained
+    case effect(IREffect)
+    case unknown
+}
+
+public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
+    public let some: Int?
+    public let none: Int?
+    public let ok: Int?
+    public let err: Int?
+    public let sent: Int?
+    public let full: Int?
+    public let disconnected: Int?
+    public let value: Int?
+    public let empty: Int?
+    public let closed: Int?
+    public let pure: Int?
+    public let contained: Int?
+    public let single: Int?
+    public let multiple: Int?
+    public let sync: Int?
+    public let isolated: Int?
+    public let local: Int?
+    public let notAPointer: Int?
+    /// For `.fsError`: role per declaration index (nil for unknown/unmapped variants).
+    public let fsErrorRoles: [IRFsErrorVariantRole?]
+    /// For `.reflectSideEffect`: role per declaration index.
+    public let reflectSideEffectRoles: [IRReflectSideEffectVariantRole]
+    /// For channel result unions: exact element type stored at layout registration.
+    public let channelElementType: IRTypeDescriptor?
+
+    public init(
+        some: Int? = nil,
+        none: Int? = nil,
+        ok: Int? = nil,
+        err: Int? = nil,
+        sent: Int? = nil,
+        full: Int? = nil,
+        disconnected: Int? = nil,
+        value: Int? = nil,
+        empty: Int? = nil,
+        closed: Int? = nil,
+        pure: Int? = nil,
+        contained: Int? = nil,
+        single: Int? = nil,
+        multiple: Int? = nil,
+        sync: Int? = nil,
+        isolated: Int? = nil,
+        local: Int? = nil,
+        notAPointer: Int? = nil,
+        fsErrorRoles: [IRFsErrorVariantRole?] = [],
+        reflectSideEffectRoles: [IRReflectSideEffectVariantRole] = [],
+        channelElementType: IRTypeDescriptor? = nil
+    ) {
+        self.some = some
+        self.none = none
+        self.ok = ok
+        self.err = err
+        self.sent = sent
+        self.full = full
+        self.disconnected = disconnected
+        self.value = value
+        self.empty = empty
+        self.closed = closed
+        self.pure = pure
+        self.contained = contained
+        self.single = single
+        self.multiple = multiple
+        self.sync = sync
+        self.isolated = isolated
+        self.local = local
+        self.notAPointer = notAPointer
+        self.fsErrorRoles = fsErrorRoles
+        self.reflectSideEffectRoles = reflectSideEffectRoles
+        self.channelElementType = channelElementType
+    }
+
+    public var isEmpty: Bool {
+        some == nil && none == nil && ok == nil && err == nil
+            && sent == nil && full == nil && disconnected == nil
+            && value == nil && empty == nil && closed == nil
+            && pure == nil && contained == nil
+            && single == nil && multiple == nil && sync == nil
+            && isolated == nil && local == nil && notAPointer == nil
+            && fsErrorRoles.isEmpty && reflectSideEffectRoles.isEmpty
+            && channelElementType == nil
+    }
+}
+
+// MARK: - Buffer Storage Drop Contract
+
+public enum IRBufferDropStrategy: String, Equatable, Hashable, Sendable {
+    /// Element storage has no drop obligation; dropping the buffer is a no-op.
+    case none
+    /// Traverse initialized buffer slots once in reverse order using `elementType`.
+    case traverseElements
+}
+
+public struct IRBufferLayout: Equatable, Hashable, Sendable {
+    public let elementType: IRType
+    public let elementSize: Int
+    public let elementAlignment: Int
+    public let elementNeedsDrop: Bool
+    public let elementDestructor: IRDestructorRecord
+    /// Buffers support uninitialized/sparse slots (nil elements are skipped).
+    public let skipsUninitializedSlots: Bool
+    public let dropStrategy: IRBufferDropStrategy
+
+    public init(
+        elementType: IRType,
+        elementSize: Int,
+        elementAlignment: Int,
+        elementNeedsDrop: Bool,
+        elementDestructor: IRDestructorRecord,
+        skipsUninitializedSlots: Bool = true,
+        dropStrategy: IRBufferDropStrategy
+    ) {
+        self.elementType = elementType
+        self.elementSize = elementSize
+        self.elementAlignment = elementAlignment
+        self.elementNeedsDrop = elementNeedsDrop
+        self.elementDestructor = elementDestructor
+        self.skipsUninitializedSlots = skipsUninitializedSlots
+        self.dropStrategy = dropStrategy
     }
 }
 
@@ -301,7 +521,6 @@ public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIter
     case threadHandle
     case ref
     case invocationInfo
-    case any
 }
 
 public struct IRBuiltinLayout: Equatable, Hashable, Sendable {
@@ -382,6 +601,9 @@ public struct IRStructLayout: Equatable, Sendable {
     public var alignment: Int
     public var representation: IRStorageRepresentation
     public var destructor: IRDestructorRecord
+    /// IR-owned classification of stdlib special-layout structs (never derived by name in the VM).
+    public var specialKind: IRStructSpecialKind?
+    public var fieldRoles: IRStructFieldRoles
 
     public init(
         id: IRTypeID,
@@ -393,7 +615,9 @@ public struct IRStructLayout: Equatable, Sendable {
         size: Int = 0,
         alignment: Int = 1,
         representation: IRStorageRepresentation = .value,
-        destructor: IRDestructorRecord = .none
+        destructor: IRDestructorRecord = .none,
+        specialKind: IRStructSpecialKind? = nil,
+        fieldRoles: IRStructFieldRoles = IRStructFieldRoles()
     ) {
         self.id = id
         self.name = name
@@ -405,6 +629,8 @@ public struct IRStructLayout: Equatable, Sendable {
         self.alignment = alignment
         self.representation = representation
         self.destructor = destructor
+        self.specialKind = specialKind
+        self.fieldRoles = fieldRoles
     }
 
     public func fieldIndex(named name: String) -> Int? {
@@ -493,6 +719,9 @@ public struct IRObjectLayout: Equatable, Sendable {
     public var alignment: Int
     public var representation: IRStorageRepresentation
     public var destructor: IRDestructorRecord
+    /// IR-owned classification of stdlib special-layout objects (never derived by name in the VM).
+    public var specialKind: IRObjectSpecialKind?
+    public var fieldRoles: IRObjectFieldRoles
 
     public init(
         id: IRTypeID,
@@ -509,7 +738,9 @@ public struct IRObjectLayout: Equatable, Sendable {
         size: Int = 0,
         alignment: Int = 1,
         representation: IRStorageRepresentation = .value,
-        destructor: IRDestructorRecord = .none
+        destructor: IRDestructorRecord = .none,
+        specialKind: IRObjectSpecialKind? = nil,
+        fieldRoles: IRObjectFieldRoles = IRObjectFieldRoles()
     ) {
         self.id = id
         self.name = name
@@ -526,6 +757,8 @@ public struct IRObjectLayout: Equatable, Sendable {
         self.alignment = alignment
         self.representation = representation
         self.destructor = destructor
+        self.specialKind = specialKind
+        self.fieldRoles = fieldRoles
         self.normalizeMethods()
     }
 
@@ -605,6 +838,9 @@ public struct IRUnionLayout: Equatable, Sendable {
     public var alignment: Int
     public var representation: IRStorageRepresentation
     public var destructor: IRDestructorRecord
+    /// IR-owned classification of stdlib/builtin special unions (never derived by name in the VM).
+    public var specialKind: IRUnionSpecialKind?
+    public var variantRoles: IRUnionVariantRoles
 
     public init(
         id: IRTypeID,
@@ -619,7 +855,9 @@ public struct IRUnionLayout: Equatable, Sendable {
         size: Int = 0,
         alignment: Int = 1,
         representation: IRStorageRepresentation = .value,
-        destructor: IRDestructorRecord = .none
+        destructor: IRDestructorRecord = .none,
+        specialKind: IRUnionSpecialKind? = nil,
+        variantRoles: IRUnionVariantRoles = IRUnionVariantRoles()
     ) {
         self.id = id
         self.name = name
@@ -634,6 +872,8 @@ public struct IRUnionLayout: Equatable, Sendable {
         self.alignment = alignment
         self.representation = representation
         self.destructor = destructor
+        self.specialKind = specialKind
+        self.variantRoles = variantRoles
         self.normalizeMethods()
     }
 
@@ -1294,12 +1534,14 @@ public struct IRFunction: Equatable, Sendable {
 
 /// Data-flow-derived ABI metadata for an entire module (deterministically computed).
 public extension IRLayoutTable {
-    mutating func finalizeABI() throws {
+    mutating func finalizeABI(extraBufferElementTypes: [IRType] = []) throws {
         normalizeLayouts()
+        classifyMissingSpecialLayouts()
         try computeNominalABI()
         applyBuiltinABI()
-        applyGlobalABI()
         applyDestructorABI()
+        applyBufferLayouts(extraElementTypes: extraBufferElementTypes)
+        applyGlobalABI()
     }
 
     mutating func normalizeLayouts() {
@@ -1379,8 +1621,126 @@ public extension IRLayoutTable {
             IRBuiltinLayout(kind: .threadHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .threadHandle),
             IRBuiltinLayout(kind: .ref, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .reference, needsDrop: false, destructorABI: .none),
             IRBuiltinLayout(kind: .invocationInfo, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .value, needsDrop: false, destructorABI: .none),
-            IRBuiltinLayout(kind: .any, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .value, needsDrop: true, destructorABI: .valueRecord),
         ]
+    }
+
+    private mutating func applyBufferLayouts(extraElementTypes: [IRType]) {
+        var elementTypes = Set<IRType>(bufferLayouts.map(\.elementType))
+        collectBufferElementTypes(in: self, into: &elementTypes)
+        var visited = Set<IRType>()
+        for type in extraElementTypes {
+            collectBufferElementTypes(in: type, into: &elementTypes, visited: &visited)
+        }
+        bufferLayouts = elementTypes
+            .map { elementType in
+                makeBufferLayout(for: elementType)
+            }
+            .sorted { lhs, rhs in
+                let lKey = lhs.elementType.mangledName(in: self)
+                let rKey = rhs.elementType.mangledName(in: self)
+                if lKey != rKey { return lKey < rKey }
+                return lhs.elementType.displayName(in: self) < rhs.elementType.displayName(in: self)
+            }
+    }
+
+    private func makeBufferLayout(for elementType: IRType) -> IRBufferLayout {
+        let (size, alignment) = layoutSizeAndAlignment(of: elementType)
+        let needsDrop = typeNeedsDrop(elementType)
+        let destructor = needsDrop ? destructorRecord(for: elementType) : .none
+        return IRBufferLayout(
+            elementType: elementType,
+            elementSize: size,
+            elementAlignment: alignment,
+            elementNeedsDrop: needsDrop,
+            elementDestructor: destructor,
+            skipsUninitializedSlots: true,
+            dropStrategy: needsDrop ? .traverseElements : .none
+        )
+    }
+
+    /// Resolves the stored per-element buffer storage/drop contract, computing it
+    /// from layout metadata if the table was not finalized for this element type.
+    func bufferLayout(for elementType: IRType) -> IRBufferLayout? {
+        if let stored = bufferLayouts.first(where: { $0.elementType == elementType }) {
+            return stored
+        }
+        return makeBufferLayout(for: elementType)
+    }
+
+    private func collectBufferElementTypes(in table: IRLayoutTable, into types: inout Set<IRType>) {
+        var visited = Set<IRType>()
+        for st in table.structs {
+            for field in st.fields {
+                collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+            }
+        }
+        for obj in table.objects {
+            for field in obj.fields {
+                collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+            }
+        }
+        for union in table.unions {
+            for variant in union.variants {
+                for field in variant.fields {
+                    collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+                }
+            }
+        }
+        for global in table.globals {
+            collectBufferElementTypes(in: global.irType, into: &types, visited: &visited)
+        }
+        for builtin in table.bufferLayouts {
+            collectBufferElementTypes(in: builtin.elementType, into: &types, visited: &visited)
+        }
+    }
+
+    private func collectBufferElementTypes(
+        in type: IRType,
+        into types: inout Set<IRType>,
+        visited: inout Set<IRType>
+    ) {
+        guard visited.insert(type).inserted else { return }
+        switch type {
+        case .buffer(let elementType):
+            types.insert(elementType)
+            collectBufferElementTypes(in: elementType, into: &types, visited: &visited)
+        case .channelHandle(let elementType), .pointer(_, let elementType),
+             .ref(let elementType), .captureCell(let elementType):
+            collectBufferElementTypes(in: elementType, into: &types, visited: &visited)
+        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            for param in sig.params {
+                collectBufferElementTypes(in: param, into: &types, visited: &visited)
+            }
+            collectBufferElementTypes(in: sig.returnType, into: &types, visited: &visited)
+            for capture in sig.captures {
+                collectBufferElementTypes(in: capture.type, into: &types, visited: &visited)
+            }
+        case .structType(let sid):
+            if structs.indices.contains(sid) {
+                for field in structs[sid].fields {
+                    collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+                }
+            }
+        case .objectType(let oid), .syncObjectType(let oid):
+            if objects.indices.contains(oid) {
+                for field in objects[oid].fields {
+                    collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+                }
+            }
+        case .unionType(let uid):
+            if unions.indices.contains(uid) {
+                for variant in unions[uid].variants {
+                    for field in variant.fields {
+                        collectBufferElementTypes(in: field.irType, into: &types, visited: &visited)
+                    }
+                }
+            }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .reflectDescriptor, .invocationInfo:
+            break
+        }
     }
 
     private mutating func computeNominalABI() throws {
@@ -1402,7 +1762,7 @@ public extension IRLayoutTable {
                 return (8, 8)
             case .void:
                 return (0, 1)
-            case .string, .pointer, .ref, .captureCell, .channelHandle, .function, .invocation, .threadHandle, .invocationInfo, .any:
+            case .string, .pointer, .ref, .captureCell, .channelHandle, .function, .invocation, .threadHandle, .invocationInfo:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
             case .buffer:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
@@ -1578,7 +1938,7 @@ public extension IRLayoutTable {
             guard unions.indices.contains(uid) else { return (0, 1) }
             return (unions[uid].size, unions[uid].alignment)
         case .buffer, .pointer, .function, .invocation, .threadHandle,
-             .channelHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string, .any:
+             .channelHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string:
             return (IRABI.pointerSize, IRABI.pointerAlignment)
         }
     }
@@ -1587,11 +1947,18 @@ public extension IRLayoutTable {
     func dropRecord(for irType: IRType) -> IRDropRecord {
         let needsDrop = typeNeedsDrop(irType)
         let destructor = needsDrop ? destructorRecord(for: irType) : .none
+        let resolvedBufferLayout: IRBufferLayout?
+        if case .buffer(let elementType) = irType {
+            resolvedBufferLayout = bufferLayout(for: elementType)
+        } else {
+            resolvedBufferLayout = nil
+        }
         return IRDropRecord(
             type: irType,
             needsDrop: needsDrop,
             destructor: destructor,
-            representation: representation(for: irType)
+            representation: representation(for: irType),
+            bufferLayout: resolvedBufferLayout
         )
     }
 
@@ -1622,8 +1989,6 @@ public extension IRLayoutTable {
             return IRDestructorRecord(abi: .invocationPayload, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .threadHandle:
             return IRDestructorRecord(abi: .threadHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
-        case .any:
-            return IRDestructorRecord(abi: .valueRecord, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -1656,7 +2021,7 @@ public extension IRLayoutTable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .reflectDescriptor, .any:
+             .reflectDescriptor:
             return .value
         }
     }
@@ -1676,7 +2041,6 @@ public extension IRLayoutTable {
         case .threadHandle: return builtinLayout(for: .threadHandle)
         case .ref: return builtinLayout(for: .ref)
         case .invocationInfo: return builtinLayout(for: .invocationInfo)
-        case .any: return builtinLayout(for: .any)
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
@@ -1694,6 +2058,8 @@ public struct IRLayoutTable: Equatable, Sendable {
     public var globals: [IRGlobal] = []
     public var globalInitOrder: [IRGlobalID] = []
     public var builtinLayouts: [IRBuiltinLayout] = []
+    /// Deterministic per-element-type buffer storage/drop contracts.
+    public var bufferLayouts: [IRBufferLayout] = []
 
     public var structIDByName: [String: IRTypeID] = [:]
     public var objectIDByName: [String: IRTypeID] = [:]
@@ -1799,8 +2165,6 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .unionType(let uid):
             guard unions.indices.contains(uid) else { return false }
             return unions[uid].needsDrop
-        case .any:
-            return true
         }
     }
 
@@ -1836,7 +2200,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo:
             return false
         }
     }
@@ -1901,7 +2265,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return false
         case .string, .buffer:
             return true
-        case .structType, .unionType, .any:
+        case .structType, .unionType:
             return true
         case .objectType(let oid):
             guard objects.indices.contains(oid) else { return false }
@@ -1923,7 +2287,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .reflectDescriptor, .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo:
             return false
         }
     }
@@ -2202,6 +2566,11 @@ public struct IRModule: Equatable, Sendable {
         set { layouts.builtinLayouts = newValue }
     }
 
+    public var bufferLayouts: [IRBufferLayout] {
+        get { layouts.bufferLayouts }
+        set { layouts.bufferLayouts = newValue }
+    }
+
     public var structIDByName: [String: IRTypeID] {
         get { layouts.structIDByName }
         set { layouts.structIDByName = newValue }
@@ -2271,6 +2640,90 @@ public struct IRModule: Equatable, Sendable {
     public func dropRecord(for irType: IRType) -> IRDropRecord {
         layouts.dropRecord(for: irType)
     }
+
+    /// Finalizes layout ABI metadata and buffer storage contracts for every IR
+    /// type reachable from layouts, globals, and function bodies.
+    public mutating func finalizeABI() throws {
+        try layouts.finalizeABI(extraBufferElementTypes: collectBufferElementTypes())
+    }
+
+    func collectBufferElementTypes() -> [IRType] {
+        var types = Set<IRType>()
+        func collect(_ type: IRType) {
+            switch type {
+            case .buffer(let elementType):
+                types.insert(elementType)
+                collect(elementType)
+            case .channelHandle(let elementType), .pointer(_, let elementType),
+                 .ref(let elementType), .captureCell(let elementType):
+                collect(elementType)
+            case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+                for param in sig.params { collect(param) }
+                collect(sig.returnType)
+                for capture in sig.captures { collect(capture.type) }
+            case .structType, .objectType, .syncObjectType, .unionType:
+                break
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .reflectDescriptor, .invocationInfo:
+                break
+            }
+        }
+        for st in layouts.structs {
+            for field in st.fields { collect(field.irType) }
+        }
+        for obj in layouts.objects {
+            for field in obj.fields { collect(field.irType) }
+        }
+        for union in layouts.unions {
+            for variant in union.variants {
+                for field in variant.fields { collect(field.irType) }
+            }
+        }
+        for global in layouts.globals {
+            collect(global.irType)
+        }
+        for builtin in layouts.bufferLayouts {
+            collect(builtin.elementType)
+        }
+        for fn in functions {
+            collect(fn.returnIRType)
+            for param in fn.params { collect(param.irType) }
+            for capture in fn.captures { collect(capture.type) }
+            for local in fn.locals { collect(local.type) }
+            for block in fn.blocks {
+                for inst in block.instructions {
+                    switch inst {
+                    case .numericConvert(_, let target, _):
+                        collect(target)
+                    case .dropValue(_, let drop), .dropIfLive(_, _, let drop):
+                        collect(drop.type)
+                    case .intrinsic(_, _, let typeArgs, _):
+                        for arg in typeArgs {
+                            if let ir = arg.primitiveIRType {
+                                collect(ir)
+                            }
+                        }
+                    case .loadConst, .copy, .unary, .binary,
+                         .loadGlobal, .storeGlobal, .takeGlobal, .markGlobalMoved,
+                         .allocCell, .loadCell, .storeCell, .makeClosure, .loadCapture,
+                         .constructStruct, .constructObject, .constructSyncObject,
+                         .constructUnion, .constructBuffer, .getField, .getUnionTag,
+                         .getUnionField, .refLocal, .refGlobal, .refCell, .refPointer,
+                         .refField, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
+                         .allocPointer, .convertPointer, .derefPointer,
+                         .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
+                         .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+                         .callDirect, .callIndirect, .lockMonitor, .unlockMonitor,
+                         .createInvocation, .compileError, .reflect, .reflectMethod:
+                        break
+                    }
+                }
+            }
+        }
+        return types.sorted { $0.mangledName(in: layouts) < $1.mangledName(in: layouts) }
+    }
 }
 
 // MARK: - Human-Readable IR Dumper
@@ -2286,6 +2739,70 @@ extension IRModule {
         return " [drop=\(record.abi.rawValue)\(fnPart)]"
     }
 
+    private func formatStructSpecial(_ layout: IRStructLayout) -> String {
+        guard let kind = layout.specialKind else { return "" }
+        var parts = ["special=\(kind.rawValue)"]
+        if let start = layout.fieldRoles.start { parts.append("start=\(start)") }
+        if let end = layout.fieldRoles.end { parts.append("end=\(end)") }
+        return " [\(parts.joined(separator: ", "))]"
+    }
+
+    private func formatObjectSpecial(_ layout: IRObjectLayout) -> String {
+        guard let kind = layout.specialKind else { return "" }
+        let roles = layout.fieldRoles
+        var parts = ["special=\(kind.rawValue)"]
+        let fields: [(String, Int?)] = [
+            ("storage", roles.storage), ("len", roles.length), ("cap", roles.capacity),
+            ("buf", roles.buffer), ("offset", roles.offset), ("base", roles.base),
+            ("byteOffset", roles.byteOffset), ("byteLength", roles.byteLength),
+            ("handle", roles.handle),
+        ]
+        for (name, value) in fields {
+            if let value { parts.append("\(name)=\(value)") }
+        }
+        return " [\(parts.joined(separator: ", "))]"
+    }
+
+    private func formatUnionSpecial(_ layout: IRUnionLayout) -> String {
+        guard let kind = layout.specialKind else { return "" }
+        let roles = layout.variantRoles
+        var parts = ["special=\(kind.rawValue)"]
+        let fields: [(String, Int?)] = [
+            ("some", roles.some), ("none", roles.none), ("ok", roles.ok), ("err", roles.err),
+            ("sent", roles.sent), ("full", roles.full), ("disconnected", roles.disconnected),
+            ("value", roles.value), ("empty", roles.empty), ("closed", roles.closed),
+            ("pure", roles.pure), ("contained", roles.contained),
+            ("single", roles.single), ("multiple", roles.multiple), ("sync", roles.sync),
+            ("isolated", roles.isolated), ("local", roles.local), ("notAPointer", roles.notAPointer),
+        ]
+        for (name, value) in fields {
+            if let value { parts.append("\(name)=\(value)") }
+        }
+        if !roles.fsErrorRoles.isEmpty {
+            let values = roles.fsErrorRoles.enumerated().map { idx, role in
+                "\(idx):\(role?.rawValue ?? "?")"
+            }.joined(separator: ",")
+            parts.append("fsError=[\(values)]")
+        }
+        if !roles.reflectSideEffectRoles.isEmpty {
+            let values = roles.reflectSideEffectRoles.enumerated().map { idx, role -> String in
+                let label: String
+                switch role {
+                case .pure: label = "Pure"
+                case .contained: label = "Contained"
+                case .effect(let effect): label = effect.reflectVariantName
+                case .unknown: label = "Unknown"
+                }
+                return "\(idx):\(label)"
+            }.joined(separator: ",")
+            parts.append("sideEffects=[\(values)]")
+        }
+        if let elem = roles.channelElementType {
+            parts.append("channelElem=\(elem.descriptionName)")
+        }
+        return " [\(parts.joined(separator: ", "))]"
+    }
+
     public func dump() -> String {
         var lines: [String] = []
         lines.append("=== LILA IR Module ===")
@@ -2299,7 +2816,8 @@ extension IRModule {
                 }.joined(separator: ", ")
                 let deinitStr = funcRefSuffix("deinit", st.deinitFunc)
                 let dropStr = (st.needsDrop ? " [needsDrop]" : "") + formatDestructor(st.destructor)
-                lines.append("struct#\(st.id) \(st.name) [size=\(st.size), align=\(st.alignment), repr=\(st.representation.rawValue)] { \(fieldStr) }\(deinitStr)\(dropStr)")
+                let specialStr = formatStructSpecial(st)
+                lines.append("struct#\(st.id) \(st.name) [size=\(st.size), align=\(st.alignment), repr=\(st.representation.rawValue)] { \(fieldStr) }\(deinitStr)\(dropStr)\(specialStr)")
             }
         }
 
@@ -2315,7 +2833,8 @@ extension IRModule {
                 let deinitStr = funcRefSuffix("deinit", obj.deinitFunc)
                 let dropStr = (obj.needsDrop ? " [needsDrop]" : "") + formatDestructor(obj.destructor)
                 let methodStr = obj.methods.isEmpty ? "" : " methods=[\(obj.methods.map { "\($0.name)#\($0.methodID):fn#\($0.funcID)" }.joined(separator: ", "))]"
-                lines.append("\(kind)#\(obj.id) \(obj.name) [size=\(obj.size), align=\(obj.alignment), repr=\(obj.representation.rawValue)] { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)\(methodStr)")
+                let specialStr = formatObjectSpecial(obj)
+                lines.append("\(kind)#\(obj.id) \(obj.name) [size=\(obj.size), align=\(obj.alignment), repr=\(obj.representation.rawValue)] { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)\(methodStr)\(specialStr)")
             }
         }
 
@@ -2330,7 +2849,8 @@ extension IRModule {
                 let deinitStr = funcRefSuffix("deinit", u.deinitFunc)
                 let dropStr = (u.needsDrop ? " [needsDrop]" : "") + formatDestructor(u.destructor)
                 let methodStr = u.methods.isEmpty ? "" : " methods=[\(u.methods.map { "\($0.name)#\($0.methodID):fn#\($0.funcID)" }.joined(separator: ", "))]"
-                lines.append("union#\(u.id) \(u.name) [size=\(u.size), align=\(u.alignment), tag=\(u.tagEncoding.rawValue):\(u.tagWidth), payload=\(u.payloadOffset), repr=\(u.representation.rawValue)] = \(variants)\(deinitStr)\(dropStr)\(methodStr)")
+                let specialStr = formatUnionSpecial(u)
+                lines.append("union#\(u.id) \(u.name) [size=\(u.size), align=\(u.alignment), tag=\(u.tagEncoding.rawValue):\(u.tagWidth), payload=\(u.payloadOffset), repr=\(u.representation.rawValue)] = \(variants)\(deinitStr)\(dropStr)\(methodStr)\(specialStr)")
             }
         }
 
@@ -2352,6 +2872,18 @@ extension IRModule {
             lines.append("-- Builtin ABI Layouts --")
             for layout in builtinLayouts {
                 lines.append("builtin \(layout.kind.rawValue): size=\(layout.size), align=\(layout.alignment), repr=\(layout.representation.rawValue), drop=\(layout.destructorABI.rawValue)")
+            }
+        }
+
+        if !bufferLayouts.isEmpty {
+            lines.append("")
+            lines.append("-- Buffer Storage Drop Layouts --")
+            for layout in bufferLayouts {
+                let elementName = layout.elementType.displayName(in: layouts)
+                let destructorPart = layout.elementDestructor.abi == .none
+                    ? "none"
+                    : layout.elementDestructor.abi.rawValue
+                lines.append("buffer<\(elementName)>: elemSize=\(layout.elementSize), elemAlign=\(layout.elementAlignment), elemNeedsDrop=\(layout.elementNeedsDrop), strategy=\(layout.dropStrategy.rawValue), slots=\(layout.skipsUninitializedSlots ? "optional" : "dense"), elemDrop=\(destructorPart)")
             }
         }
 
@@ -2421,6 +2953,12 @@ extension IRInst {
 
     private func unionName(_ id: IRTypeID, in module: IRModule) -> String {
         module.unions.indices.contains(id) ? module.unions[id].name : "union#\(id)"
+    }
+
+    private static func formatBufferDrop(_ drop: IRDropRecord, in module: IRModule) -> String {
+        guard let bufferLayout = drop.bufferLayout else { return "" }
+        let elemName = bufferLayout.elementType.displayName(in: module.layouts)
+        return ", bufferDrop=\(bufferLayout.dropStrategy.rawValue):\(elemName)"
     }
 
     public func format(in module: IRModule) -> String {
@@ -2516,9 +3054,9 @@ extension IRInst {
         case .checkNotMoved(let flag, let name):
             return "check_not_moved %r\(flag), '\(name)'"
         case .dropValue(let src, let drop):
-            return "drop %r\(src) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
+            return "drop %r\(src) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)\(Self.formatBufferDrop(drop, in: module))]"
         case .dropIfLive(let src, let flag, let drop):
-            return "drop_if_live %r\(src), flag=%r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
+            return "drop_if_live %r\(src), flag=%r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)\(Self.formatBufferDrop(drop, in: module))]"
         case .pushDropGuard(let reg):
             return "push_drop_guard %r\(reg)"
         case .popDropGuard(let count):

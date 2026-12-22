@@ -47,22 +47,37 @@ extension LilaVM {
         return Int(idx)
     }
 
+    private func bufferElementIRType(_ typeArgs: [LilaType]) throws -> IRType? {
+        guard let first = typeArgs.first else { return nil }
+        return try module.layouts.lowerType(first)
+    }
+
     /// Replaces one buffer slot, dropping any previous occupant before storing the new value.
-    private func setBufferElement(_ elems: inout [VMValue?], at index: Int, to newValue: VMValue?) throws {
+    private func setBufferElement(
+        _ elems: inout [VMValue?],
+        at index: Int,
+        to newValue: VMValue?,
+        elementType: IRType?
+    ) throws {
         if let oldVal = elems[index] {
-            dropStack.append(.dropValue(oldVal))
+            enqueueDrop(oldVal, type: elementType)
             try drainDrops()
         }
         elems[index] = newValue
     }
 
-    private func mutateBufferAtTarget(_ ptrTarget: VMPointerTarget, index: Int64, newValue: VMValue?) throws {
+    private func mutateBufferAtTarget(
+        _ ptrTarget: VMPointerTarget,
+        index: Int64,
+        newValue: VMValue?,
+        elementType: IRType?
+    ) throws {
         let deref = try Self.readPointerTarget(ptrTarget)
         guard case .buffer(var elems, let cap) = deref else {
             throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: deref.typeName(in: module))
         }
         let i = try requireBufferIndex(index, count: elems.count)
-        try setBufferElement(&elems, at: i, to: newValue)
+        try setBufferElement(&elems, at: i, to: newValue, elementType: elementType)
         try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
@@ -138,15 +153,17 @@ extension LilaVM {
             guard case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
             }
-            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
+            let elementType = try bufferElementIRType(typeArgs)
+            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2], elementType: elementType)
             frame.registers[dstReg] = .void
 
         case .bufSet:
+            let elementType = try bufferElementIRType(typeArgs)
             if case .pointer(_, let ptrTarget) = args[0] {
                 guard case .int64(let idx) = args[1] else {
                     throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
                 }
-                try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
+                try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2], elementType: elementType)
                 frame.registers[dstReg] = .void
                 return nil
             }
@@ -154,7 +171,7 @@ extension LilaVM {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[0].typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
-            try setBufferElement(&elems, at: i, to: args[2])
+            try setBufferElement(&elems, at: i, to: args[2], elementType: elementType)
             frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
 
         case .bufClear:
@@ -170,7 +187,8 @@ extension LilaVM {
             guard case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[1].typeName(in: module))
             }
-            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: nil)
+            let elementType = try bufferElementIRType(typeArgs)
+            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: nil, elementType: elementType)
             frame.registers[dstReg] = .void
 
         case .bufLen:
@@ -447,8 +465,8 @@ extension LilaVM {
                         let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
                         let borrowedDrops = workerVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
                         if !borrowedDrops.isEmpty {
-                            for v in borrowedDrops {
-                                workerVM.dropStack.append(.dropValue(v))
+                            for borrowed in borrowedDrops {
+                                workerVM.enqueueDrop(borrowed.value, type: borrowed.type)
                             }
                             try await workerVM.drainDropsAsync()
                         }
@@ -461,7 +479,7 @@ extension LilaVM {
                                 runtimeHost: sharedRuntimeHost,
                                 channelDebugOwnerTracking: sharedChannelDebugOwnerTracking
                             )
-                            cleanerVM.dropStack.append(.dropValue(result))
+                            cleanerVM.enqueueDrop(result)
                             try await cleanerVM.drainDropsAsync()
                         }
                         return result
@@ -564,10 +582,10 @@ extension LilaVM {
                 "missing \(LilaStdlibNames.fsError) union layout while materializing intrinsic '\(op.rawValue)'"
             )
         }
-        let variantIndex = error.code.rawValue
-        guard variantIndex >= 0 && variantIndex < unionInfo.variantNames.count else {
+        guard let variantIndex = typeMetadata.fsErrorVariantIndexByCode[error.code],
+              variantIndex >= 0 && variantIndex < unionInfo.variantNames.count else {
             throw LilaRuntimeError.invalidControlFlow(
-                "filesystem error tag \(variantIndex) out of range for \(unionInfo.name) with \(unionInfo.variantNames.count) variants"
+                "missing filesystem error variant mapping for \(error.code.variantName) in \(unionInfo.name)"
             )
         }
         let fieldValue: VMValue

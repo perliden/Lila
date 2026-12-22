@@ -1783,7 +1783,7 @@ extension FunctionLowerer {
 
     func needsDropForIRType(_ irType: IRType) -> Bool {
         // Delegates to the single `IRLayoutTable` drop table so lowering, VM, and
-        // future backends agree on synchronized-object and `.any` behavior.
+        // future backends agree on synchronized-object drop behavior.
         lowerer.module.typeNeedsDrop(irType)
     }
 
@@ -1875,7 +1875,7 @@ extension FunctionLowerer {
         case .threadHandle(let sig):
             return .threadHandle(returnType: inferLilaType(from: sig.returnType))
         case .reflectDescriptor(let r): return .reflectDescriptor(r.lilaReflectType)
-        case .invocationInfo, .ref, .captureCell, .any: return .void
+        case .invocationInfo, .ref, .captureCell: return .void
         }
     }
 
@@ -1892,7 +1892,7 @@ extension FunctionLowerer {
         case .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
-             .ref, .captureCell, .any:
+             .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
         }
     }
@@ -2020,7 +2020,7 @@ extension FunctionLowerer {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
-             .ref, .captureCell, .any:
+             .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)
         }
     }

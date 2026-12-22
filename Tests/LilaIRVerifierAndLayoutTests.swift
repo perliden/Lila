@@ -267,7 +267,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         }
 
         let badType = makeSingleBlockModule(
-            locals: [IRLocal(reg: 0, name: "r", type: .any)],
+            locals: [IRLocal(reg: 0, name: "r", type: .int64)],
             instructions: [.constructStruct(dst: 0, typeID: 2, fields: [])],
             terminator: .returnValue(0)
         )

@@ -98,7 +98,8 @@ public final class LilaVM {
     var evaluatingGlobalGroups: Set<Int> = []
 
     enum DropAction {
-        case dropValue(VMValue)
+        case dropValue(VMValue, type: IRType?)
+        case dropBuffer(elements: [VMValue?], layout: IRBufferLayout, remaining: Int)
         case dropFieldsAfterDeinit(box: VMHeapBox, isStruct: Bool, typeID: IRTypeID)
         case disposeRegion(VMRegionHeap)
     }
@@ -351,7 +352,7 @@ public final class LilaVM {
         guard !guardedValues.isEmpty else { return }
         // Push in reverse of wanted drop order so LIFO dropStack pops nearest-first
         for val in guardedValues.reversed() {
-            dropStack.append(.dropValue(val))
+            enqueueDrop(val)
         }
         do {
             try await drainDropsAsync()

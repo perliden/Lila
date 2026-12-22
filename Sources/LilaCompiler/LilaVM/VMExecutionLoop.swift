@@ -54,8 +54,14 @@ struct RegionGCMarker {
         }
         for action in dropActions {
             switch action {
-            case .dropValue(let v):
+            case .dropValue(let v, _):
                 worklist.append(.value(v))
+            case .dropBuffer(let elements, _, _):
+                for element in elements {
+                    if let element {
+                        worklist.append(.value(element))
+                    }
+                }
             case .dropFieldsAfterDeinit(let box, _, _):
                 if !box.isCleanedUp && visitedBoxes.insert(ObjectIdentifier(box)).inserted {
                     worklist.append(.value(box.value))
@@ -257,9 +263,66 @@ extension LilaVM {
         }
     }
 
-    private func enqueueAndDrain(_ val: VMValue) throws {
-        dropStack.append(.dropValue(val))
+    private func enqueueAndDrain(
+        _ val: VMValue,
+        type: IRType? = nil,
+        bufferLayout: IRBufferLayout? = nil
+    ) throws {
+        enqueueDrop(val, type: type, bufferLayout: bufferLayout)
         try drainDrops()
+    }
+
+    /// Schedules a value drop. Buffer values use the dedicated single traversal
+    /// action driven by IR-owned storage metadata instead of per-element drops.
+    func enqueueDrop(_ val: VMValue, type: IRType? = nil, bufferLayout: IRBufferLayout? = nil) {
+        if case .buffer(let elements, _) = val {
+            let layout = bufferLayout ?? resolvedBufferLayout(for: type, elements: elements)
+            dropStack.append(.dropBuffer(elements: elements, layout: layout, remaining: elements.count))
+            return
+        }
+        dropStack.append(.dropValue(val, type: type))
+    }
+
+    private func resolvedBufferLayout(for type: IRType?, elements: [VMValue?]) -> IRBufferLayout {
+        if let type, case .buffer(let elementType) = type,
+           let layout = module.layouts.bufferLayout(for: elementType) {
+            return layout
+        }
+        let needsDrop = elements.contains { slot in
+            guard let value = slot else { return false }
+            return runtimeValueNeedsDrop(value)
+        }
+        return IRBufferLayout(
+            elementType: .void,
+            elementSize: 0,
+            elementAlignment: 1,
+            elementNeedsDrop: needsDrop,
+            elementDestructor: .none,
+            skipsUninitializedSlots: true,
+            dropStrategy: needsDrop ? .traverseElements : .none
+        )
+    }
+
+    private func runtimeValueNeedsDrop(_ value: VMValue) -> Bool {
+        switch value {
+        case .structVal(let tid, _):
+            return module.structs.indices.contains(tid) && module.structs[tid].needsDrop
+        case .objectVal(let tid, _, _):
+            return module.objects.indices.contains(tid) && module.objects[tid].needsDrop
+        case .unionVal(let tid, _, _):
+            return module.unions.indices.contains(tid) && module.unions[tid].needsDrop
+        case .buffer, .channelHandle, .closure, .invocation, .threadHandle:
+            return true
+        case .pointer(let kind, _):
+            return kind.isSingle
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .uninitialized,
+             .syncObject, .ref, .captureCell,
+             .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .reflectType, .invocationInfo:
+            return false
+        }
     }
 
     func runUntilSuspend() throws -> StepResult {
@@ -351,7 +414,13 @@ extension LilaVM {
                 let oldVal = cell.value
                 cell.value = frame.registers[src]
                 if dropOld {
-                    try enqueueAndDrain(oldVal)
+                    let oldType: IRType?
+                    if case .captureCell(let inner) = frame.localType(at: cellReg) {
+                        oldType = inner
+                    } else {
+                        oldType = frame.localType(at: src)
+                    }
+                    try enqueueAndDrain(oldVal, type: oldType)
                 }
 
             case .makeClosure(let dst, let funcID, let capRegs):
@@ -441,7 +510,13 @@ extension LilaVM {
                 let oldVal = try Self.readRefStatic(r)
                 try Self.writeRefStatic(r, value: newVal)
                 if dropOld {
-                    try enqueueAndDrain(oldVal)
+                    let oldType: IRType?
+                    if case .ref(let inner) = frame.localType(at: refReg) {
+                        oldType = inner
+                    } else {
+                        oldType = frame.localType(at: src)
+                    }
+                    try enqueueAndDrain(oldVal, type: oldType)
                 }
 
             case .swapRef(let dst, let refReg, let src):
@@ -482,12 +557,12 @@ extension LilaVM {
                     throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(varName)' after 'take'")
                 }
 
-            case .dropValue(let src, _):
-                try enqueueAndDrain(frame.registers[src])
+            case .dropValue(let src, let drop):
+                try enqueueAndDrain(frame.registers[src], type: drop.type, bufferLayout: drop.bufferLayout)
 
-            case .dropIfLive(let src, let flagReg, _):
+            case .dropIfLive(let src, let flagReg, let drop):
                 if case .bool(false) = frame.registers[flagReg] {
-                    try enqueueAndDrain(frame.registers[src])
+                    try enqueueAndDrain(frame.registers[src], type: drop.type, bufferLayout: drop.bufferLayout)
                 }
 
             case .pushDropGuard(let reg):
@@ -929,7 +1004,7 @@ extension LilaVM {
         lazyGlobalID: IRGlobalID? = nil,
         lazyGlobalGroupID: Int? = nil,
         allowsGlobalInitStores: Bool = false,
-        invocationBorrowedDrops: [VMValue] = []
+        invocationBorrowedDrops: [VMBorrowedDrop] = []
     ) throws {
         if mode.isComptime && callStack.count >= maxCallDepth {
             throw LilaCompileError.comptimeLimitExceeded("exceeded maximum recursion depth (\(maxCallDepth))")
@@ -965,13 +1040,13 @@ extension LilaVM {
         callStack.append(newFrame)
     }
 
-    func collectInvocationBorrowedDrops(funcID: IRFuncID, args: [VMValue]) -> [VMValue] {
+    func collectInvocationBorrowedDrops(funcID: IRFuncID, args: [VMValue]) -> [VMBorrowedDrop] {
         guard funcID >= 0 && funcID < module.functions.count else { return [] }
         let fn = module.functions[funcID]
-        var drops: [VMValue] = []
+        var drops: [VMBorrowedDrop] = []
         for (idx, param) in fn.params.enumerated() where idx < args.count {
             if !param.passMode.calleeOwnsParameter && module.typeNeedsDrop(param.irType) {
-                drops.append(args[idx])
+                drops.append(VMBorrowedDrop(value: args[idx], type: param.irType))
             }
         }
         return drops
@@ -1017,8 +1092,8 @@ extension LilaVM {
                 }
             }
             if !finished.invocationBorrowedDrops.isEmpty {
-                for v in finished.invocationBorrowedDrops {
-                    dropStack.append(.dropValue(v))
+                for borrowed in finished.invocationBorrowedDrops {
+                    enqueueDrop(borrowed.value, type: borrowed.type)
                 }
                 try drainDrops()
             }
@@ -1039,7 +1114,7 @@ extension LilaVM {
         // Push in forward order onto LIFO dropStack so fields drop in reverse declaration order.
         for (idx, fVal) in fields.enumerated() where idx < fieldTypes.count {
             if module.typeNeedsDrop(fieldTypes[idx]) {
-                dropStack.append(.dropValue(fVal))
+                enqueueDrop(fVal, type: fieldTypes[idx])
             }
         }
     }
@@ -1070,91 +1145,189 @@ extension LilaVM {
             switch action {
             case .dropFieldsAfterDeinit(let box, let isStruct, let typeID):
                 if isStruct {
+                    guard module.structs.indices.contains(typeID) else {
+                        throw LilaRuntimeError.invalidControlFlow("invalid struct type id \(typeID) after deinit")
+                    }
                     if case .structVal(_, let fields) = box.value {
                         enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.irType))
                     }
-                } else if case .objectVal(_, let fields, _) = box.value {
-                    enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.irType))
+                } else {
+                    guard module.objects.indices.contains(typeID) else {
+                        throw LilaRuntimeError.invalidControlFlow("invalid object type id \(typeID) after deinit")
+                    }
+                    if case .objectVal(_, let fields, _) = box.value {
+                        enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.irType))
+                    }
                 }
 
             case .disposeRegion(let region):
                 let evicted = region.disposeAll()
                 for val in evicted {
-                    dropStack.append(.dropValue(val))
+                    enqueueDrop(val)
                 }
 
-            case .dropValue(let val):
-                switch val {
-                case .int8, .int16, .int32, .int64,
-                     .uint8, .uint16, .uint32, .uint64,
-                     .float32, .float64,
-                     .string, .bool, .void, .uninitialized,
-                     .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-                     .reflectType, .invocationInfo, .channelHandle,
-                     .ref, .captureCell:
-                    break
+            case .dropBuffer(let elements, let layout, let remaining):
+                if try dropBufferStorage(elements: elements, layout: layout, remaining: remaining) {
+                    return
+                }
 
-                case .syncObject:
-                    // Synchronized object handles share monitor-guarded fields; a single
-                    // handle drop does not own or release those fields.
-                    break
-
-                case .pointer(let kind, let target):
-                    guard case .single = kind, case .heapBox(let box) = target, !box.isCleanedUp else {
-                        continue
-                    }
-                    box.isCleanedUp = true
-                    dropStack.append(.dropValue(box.value))
-
-                case .structVal(let tid, let fields):
-                    let layout = module.structs[tid]
-                    if let deinitFn = layout.deinitFunc {
-                        try enqueueDeinitFrame(for: val, isStruct: true, typeID: tid, deinitFunc: deinitFn)
-                        return // Execute deinit frame first; handleReturn will resume drainDrops()!
-                    }
-                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
-
-                case .objectVal(let tid, let fields, let region):
-                    let layout = module.objects[tid]
-                    if let region {
-                        dropStack.append(.disposeRegion(region))
-                    }
-                    if let deinitFn = layout.deinitFunc {
-                        try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
-                        return
-                    }
-                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
-
-                case .unionVal(_, _, let fieldValues):
-                    for fVal in fieldValues {
-                        dropStack.append(.dropValue(fVal))
-                    }
-
-                case .buffer(let elements, _):
-                    for elem in elements {
-                        if let e = elem {
-                            dropStack.append(.dropValue(e))
-                        }
-                    }
-
-                case .invocation(let invBox):
-                    if let unconsumed = invBox.takeUnconsumedArgsForCleanup() {
-                        for arg in unconsumed {
-                            dropStack.append(.dropValue(arg))
-                        }
-                    }
-
-                case .threadHandle(let handleBox):
-                    if let orphaned = handleBox.detach() {
-                        dropStack.append(.dropValue(orphaned))
-                    }
-
-                case .closure(_, let captures):
-                    for cell in captures {
-                        dropStack.append(.dropValue(cell.value))
-                    }
+            case .dropValue(let val, let type):
+                if case .buffer = val {
+                    enqueueDrop(val, type: type)
+                    continue
+                }
+                if try dropSingleValue(val, type: type) {
+                    return
                 }
             }
+        }
+    }
+
+    private func valueMayNeedDropWork(_ value: VMValue) -> Bool {
+        switch value {
+        case .structVal, .objectVal, .unionVal, .buffer, .invocation, .threadHandle, .closure:
+            return true
+        case .pointer(let kind, let target):
+            if case .single = kind, case .heapBox(let box) = target, !box.isCleanedUp {
+                return true
+            }
+            return false
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .uninitialized,
+             .syncObject, .channelHandle, .ref, .captureCell,
+             .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .reflectType, .invocationInfo:
+            return false
+        }
+    }
+
+    /// Traverses initialized buffer slots once (last-to-first) according to the
+    /// IR-owned drop strategy. Returns true when an element's deinit frame was
+    /// pushed and the outer drain loop must yield until it returns.
+    private func dropBufferStorage(
+        elements: [VMValue?],
+        layout: IRBufferLayout,
+        remaining: Int
+    ) throws -> Bool {
+        guard layout.dropStrategy == .traverseElements else { return false }
+        var idx = min(max(remaining, 0), elements.count)
+        while idx > 0 {
+            idx -= 1
+            guard let val = elements[idx] else { continue }
+            guard valueMayNeedDropWork(val) else { continue }
+            // Resume lower-index slots after child drops/deinit complete.
+            if idx > 0 {
+                dropStack.append(.dropBuffer(elements: elements, layout: layout, remaining: idx))
+            }
+            return try dropSingleValue(val, type: layout.elementType)
+        }
+        return false
+    }
+
+    /// Drops one value using its exact IR type when available. Returns true when
+    /// execution must yield to a pushed deinit frame before continuing drainDrops.
+    private func dropSingleValue(_ val: VMValue, type: IRType?) throws -> Bool {
+        switch val {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64,
+             .string, .bool, .void, .uninitialized,
+             .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .reflectType, .invocationInfo, .channelHandle,
+             .ref, .captureCell:
+            return false
+
+        case .syncObject:
+            // Synchronized object handles share monitor-guarded fields; a single
+            // handle drop does not own or release those fields.
+            return false
+
+        case .pointer(let kind, let target):
+            guard case .single = kind, case .heapBox(let box) = target, !box.isCleanedUp else {
+                return false
+            }
+            box.isCleanedUp = true
+            let pointeeType: IRType?
+            if case .pointer(_, let pointee) = type {
+                pointeeType = pointee
+            } else {
+                pointeeType = nil
+            }
+            enqueueDrop(box.value, type: pointeeType)
+            return false
+
+        case .structVal(let tid, let fields):
+            guard module.structs.indices.contains(tid) else {
+                throw LilaRuntimeError.invalidControlFlow("invalid struct type id \(tid) during drop")
+            }
+            let layout = module.structs[tid]
+            if let deinitFn = layout.deinitFunc {
+                try enqueueDeinitFrame(for: val, isStruct: true, typeID: tid, deinitFunc: deinitFn)
+                return true
+            }
+            enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
+            return false
+
+        case .objectVal(let tid, let fields, let region):
+            guard module.objects.indices.contains(tid) else {
+                throw LilaRuntimeError.invalidControlFlow("invalid object type id \(tid) during drop")
+            }
+            let layout = module.objects[tid]
+            if let region {
+                dropStack.append(.disposeRegion(region))
+            }
+            if let deinitFn = layout.deinitFunc {
+                try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
+                return true
+            }
+            enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.irType))
+            return false
+
+        case .unionVal(let tid, let variantIndex, let fieldValues):
+            if module.unions.indices.contains(tid),
+               module.unions[tid].variants.indices.contains(variantIndex) {
+                let fieldTypes = module.unions[tid].variants[variantIndex].fields.map(\.irType)
+                enqueueDroppableFields(fieldValues, fieldTypes: fieldTypes)
+            } else {
+                for fieldValue in fieldValues {
+                    enqueueDrop(fieldValue)
+                }
+            }
+            return false
+
+        case .buffer:
+            enqueueDrop(val, type: type)
+            return false
+
+        case .invocation(let invBox):
+            if let unconsumed = invBox.takeUnconsumedArgsForCleanup() {
+                let paramTypes: [IRType]? = module.functions.indices.contains(invBox.funcID)
+                    ? module.functions[invBox.funcID].params.map(\.irType)
+                    : nil
+                for (idx, arg) in unconsumed.enumerated() {
+                    let argType: IRType?
+                    if let paramTypes, paramTypes.indices.contains(idx) {
+                        argType = paramTypes[idx]
+                    } else {
+                        argType = nil
+                    }
+                    enqueueDrop(arg, type: argType)
+                }
+            }
+            return false
+
+        case .threadHandle(let handleBox):
+            if let orphaned = handleBox.detach() {
+                enqueueDrop(orphaned)
+            }
+            return false
+
+        case .closure(_, let captures):
+            for cell in captures {
+                enqueueDrop(cell.value)
+            }
+            return false
         }
     }
 
@@ -1191,7 +1364,7 @@ extension LilaVM {
         let evicted = targetRegion.evictUnreachable(keeping: marker.reachableSlots)
         if !evicted.isEmpty {
             for val in evicted {
-                dropStack.append(.dropValue(val))
+                enqueueDrop(val)
             }
             try drainDrops()
         }

@@ -256,7 +256,7 @@ public enum IRVerifier {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .any:
+             .reflectDescriptor, .invocationInfo:
             break
         case .buffer, .channelHandle, .pointer, .function, .invocation, .threadHandle, .ref, .captureCell:
             var children: [IRType] = []
@@ -558,26 +558,167 @@ public enum IRVerifier {
         for uid in module.unions.indices { try dfs(.unionType(uid)) }
     }
 
+    private static func verifySpecialLayoutMetadata(_ module: IRModule) throws {
+        func fail(_ detail: String) -> IRVerificationError {
+            .invalidABIMetadata(detail: detail)
+        }
+        func checkRole(_ index: Int?, count: Int, context: String) throws {
+            guard let index else { return }
+            guard index >= 0 && index < count else {
+                throw fail("\(context) role index \(index) out of bounds (count \(count))")
+            }
+        }
+        func requireRole(_ index: Int?, count: Int, context: String, role: String) throws {
+            guard let index else { throw fail("\(context) missing required '\(role)' role") }
+            try checkRole(index, count: count, context: context)
+        }
+        for st in module.structs {
+            let context = "struct '\(st.name)'"
+            let count = st.fields.count
+            if let kind = st.specialKind {
+                switch kind {
+                case .range, .closedRange:
+                    try requireRole(st.fieldRoles.start, count: count, context: context, role: "start")
+                    try requireRole(st.fieldRoles.end, count: count, context: context, role: "end")
+                }
+                try checkRole(st.fieldRoles.start, count: count, context: context)
+                try checkRole(st.fieldRoles.end, count: count, context: context)
+            } else if !st.fieldRoles.isEmpty {
+                throw fail("\(context) has field roles without a special-layout kind")
+            }
+        }
+        for obj in module.objects {
+            let context = "object '\(obj.name)'"
+            let count = obj.fields.count
+            let roles = obj.fieldRoles
+            for index in [roles.storage, roles.length, roles.capacity, roles.buffer,
+                          roles.offset, roles.base, roles.byteOffset, roles.byteLength, roles.handle] {
+                try checkRole(index, count: count, context: context)
+            }
+            if let kind = obj.specialKind {
+                switch kind {
+                case .array:
+                    try requireRole(roles.storage, count: count, context: context, role: "storage")
+                    try requireRole(roles.length, count: count, context: context, role: "length")
+                    try requireRole(roles.capacity, count: count, context: context, role: "capacity")
+                case .fixedArray:
+                    try requireRole(roles.storage, count: count, context: context, role: "storage")
+                case .slice, .mutSlice:
+                    try requireRole(roles.buffer, count: count, context: context, role: "buffer")
+                    try requireRole(roles.offset, count: count, context: context, role: "offset")
+                    try requireRole(roles.length, count: count, context: context, role: "length")
+                case .stringSlice:
+                    try requireRole(roles.base, count: count, context: context, role: "base")
+                    try requireRole(roles.byteOffset, count: count, context: context, role: "byteOffset")
+                    try requireRole(roles.byteLength, count: count, context: context, role: "byteLength")
+                case .channelEndpoint:
+                    try requireRole(roles.handle, count: count, context: context, role: "handle")
+                }
+            } else if !roles.isEmpty {
+                throw fail("\(context) has field roles without a special-layout kind")
+            }
+        }
+        for union in module.unions {
+            let context = "union '\(union.name)'"
+            let count = union.variants.count
+            let roles = union.variantRoles
+            let numericRoles: [(String, Int?)] = [
+                ("some", roles.some), ("none", roles.none), ("ok", roles.ok), ("err", roles.err),
+                ("sent", roles.sent), ("full", roles.full), ("disconnected", roles.disconnected),
+                ("value", roles.value), ("empty", roles.empty), ("closed", roles.closed),
+                ("pure", roles.pure), ("contained", roles.contained),
+                ("single", roles.single), ("multiple", roles.multiple), ("sync", roles.sync),
+                ("isolated", roles.isolated), ("local", roles.local), ("notAPointer", roles.notAPointer),
+            ]
+            for (name, index) in numericRoles {
+                try checkRole(index, count: count, context: "\(context).\(name)")
+            }
+            if let kind = union.specialKind {
+                switch kind {
+                case .optional:
+                    try requireRole(roles.some, count: count, context: context, role: "some")
+                    try requireRole(roles.none, count: count, context: context, role: "none")
+                case .result:
+                    try requireRole(roles.ok, count: count, context: context, role: "ok")
+                    try requireRole(roles.err, count: count, context: context, role: "err")
+                case .fsError:
+                    guard roles.fsErrorRoles.count == count,
+                          roles.fsErrorRoles.allSatisfy({ $0 != nil }) else {
+                        throw fail("\(context) missing FsError variant role metadata")
+                    }
+                case .channelSendResult:
+                    try requireRole(roles.sent, count: count, context: context, role: "sent")
+                    try requireRole(roles.disconnected, count: count, context: context, role: "disconnected")
+                    guard roles.channelElementType != nil else {
+                        throw fail("\(context) missing channel element type metadata")
+                    }
+                case .channelTrySendResult:
+                    try requireRole(roles.sent, count: count, context: context, role: "sent")
+                    try requireRole(roles.full, count: count, context: context, role: "full")
+                    try requireRole(roles.disconnected, count: count, context: context, role: "disconnected")
+                    guard roles.channelElementType != nil else {
+                        throw fail("\(context) missing channel element type metadata")
+                    }
+                case .channelRecvResult:
+                    try requireRole(roles.value, count: count, context: context, role: "value")
+                    try requireRole(roles.closed, count: count, context: context, role: "closed")
+                    guard roles.channelElementType != nil else {
+                        throw fail("\(context) missing channel element type metadata")
+                    }
+                case .channelTryRecvResult:
+                    try requireRole(roles.value, count: count, context: context, role: "value")
+                    try requireRole(roles.empty, count: count, context: context, role: "empty")
+                    try requireRole(roles.closed, count: count, context: context, role: "closed")
+                    guard roles.channelElementType != nil else {
+                        throw fail("\(context) missing channel element type metadata")
+                    }
+                case .reflectSideEffect:
+                    guard roles.reflectSideEffectRoles.count == count else {
+                        throw fail("\(context) reflectSideEffect roles count \(roles.reflectSideEffectRoles.count) != variants \(count)")
+                    }
+                    try requireRole(roles.pure, count: count, context: context, role: "pure")
+                    try requireRole(roles.contained, count: count, context: context, role: "contained")
+                case .reflectPointerAccess:
+                    try requireRole(roles.single, count: count, context: context, role: "single")
+                    try requireRole(roles.multiple, count: count, context: context, role: "multiple")
+                    try requireRole(roles.sync, count: count, context: context, role: "sync")
+                    try requireRole(roles.isolated, count: count, context: context, role: "isolated")
+                    try requireRole(roles.local, count: count, context: context, role: "local")
+                    try requireRole(roles.notAPointer, count: count, context: context, role: "notAPointer")
+                }
+            } else if !roles.isEmpty {
+                throw fail("\(context) has variant roles without a special-layout kind")
+            }
+        }
+    }
+
     private static func verifyABIMetadata(_ module: IRModule) throws {
         var copy = module.layouts
         let source = module.layouts
         let hasABI = !source.builtinLayouts.isEmpty
+            || !source.bufferLayouts.isEmpty
             || source.structs.contains(where: { $0.size != 0 || $0.alignment != 1 || $0.fields.contains(where: { $0.offset != 0 || $0.size != 0 }) })
             || source.objects.contains(where: { $0.size != 0 || $0.alignment != 1 || $0.fields.contains(where: { $0.offset != 0 || $0.size != 0 }) })
             || source.unions.contains(where: { $0.size != 0 || $0.alignment != 1 || $0.tagWidth != 0 || $0.payloadOffset != 0 })
-        guard hasABI else { return }
+        guard hasABI else {
+            try verifySpecialLayoutMetadata(module)
+            return
+        }
         do {
-            try copy.finalizeABI()
+            try copy.finalizeABI(extraBufferElementTypes: module.collectBufferElementTypes())
         } catch {
             throw IRVerificationError.invalidABIMetadata(detail: "layout finalization failed: \(error)")
         }
+        try verifySpecialLayoutMetadata(module)
         for idx in source.structs.indices where idx < copy.structs.count {
             let actual = source.structs[idx]
             let expected = copy.structs[idx]
             guard actual.size == expected.size,
                   actual.alignment == expected.alignment,
                   actual.representation == expected.representation,
-                  actual.fields.count == expected.fields.count else {
+                  actual.fields.count == expected.fields.count,
+                  actual.specialKind == expected.specialKind,
+                  actual.fieldRoles == expected.fieldRoles else {
                 throw IRVerificationError.invalidABIMetadata(detail: "struct '\(actual.name)' size/alignment/field metadata mismatch")
             }
             for fIdx in actual.fields.indices {
@@ -597,7 +738,9 @@ public enum IRVerifier {
             guard actual.size == expected.size,
                   actual.alignment == expected.alignment,
                   actual.representation == expected.representation,
-                  actual.fields.count == expected.fields.count else {
+                  actual.fields.count == expected.fields.count,
+                  actual.specialKind == expected.specialKind,
+                  actual.fieldRoles == expected.fieldRoles else {
                 throw IRVerificationError.invalidABIMetadata(detail: "object '\(actual.name)' size/alignment/field metadata mismatch")
             }
             for fIdx in actual.fields.indices {
@@ -622,6 +765,8 @@ public enum IRVerifier {
                   actual.representation == expected.representation,
                   actual.destructor == expected.destructor,
                   actual.needsDrop == expected.needsDrop,
+                  actual.specialKind == expected.specialKind,
+                  actual.variantRoles == expected.variantRoles,
                   actual.variants.count == expected.variants.count else {
                 throw IRVerificationError.invalidABIMetadata(detail: "union '\(actual.name)' ABI metadata mismatch")
             }
@@ -645,6 +790,25 @@ public enum IRVerifier {
         }
         guard source.builtinLayouts == copy.builtinLayouts else {
             throw IRVerificationError.invalidABIMetadata(detail: "builtin ABI layout records mismatch")
+        }
+        for layout in source.bufferLayouts {
+            try validateIRType(layout.elementType, context: "buffer layout metadata", module: module)
+            let (size, alignment) = source.layoutSizeAndAlignment(of: layout.elementType)
+            let elementNeedsDrop = source.typeNeedsDrop(layout.elementType)
+            let expectedDestructor = elementNeedsDrop ? source.destructorRecord(for: layout.elementType) : .none
+            guard layout.elementSize == size,
+                  layout.elementAlignment == alignment,
+                  layout.elementNeedsDrop == elementNeedsDrop,
+                  layout.elementDestructor == expectedDestructor,
+                  layout.skipsUninitializedSlots,
+                  layout.dropStrategy == (elementNeedsDrop ? .traverseElements : .none) else {
+                throw IRVerificationError.invalidABIMetadata(
+                    detail: "buffer layout '\(layout.elementType.displayName(in: source))' drop metadata mismatch"
+                )
+            }
+        }
+        guard source.bufferLayouts == copy.bufferLayouts else {
+            throw IRVerificationError.invalidABIMetadata(detail: "buffer storage layout records mismatch")
         }
         for idx in source.globals.indices where idx < copy.globals.count {
             let actual = source.globals[idx]
@@ -1030,7 +1194,6 @@ public enum IRVerifier {
 
     private static func typesCompatible(_ actual: IRType, _ expected: IRType) -> Bool {
         if actual == expected { return true }
-        if actual == .any || expected == .any { return true }
         switch (actual, expected) {
         case (.pointer(let actualKind, let actualPointee), .pointer(let expectedKind, let expectedPointee)):
             if actualPointee == .invocationInfo {
@@ -1128,12 +1291,12 @@ public enum IRVerifier {
                 try expect(srcType, .bool, "unary not operand")
                 try expect(dstType, .bool, "unary not result")
             case .negate:
-                guard isSignedOrFloatType(srcType) || srcType == .any else {
+                guard isSignedOrFloatType(srcType) else {
                     throw fail("unary negate requires signed numeric operand, got \(srcType.displayName)")
                 }
                 try expect(dstType, srcType, "unary negate result")
             case .bitNot:
-                guard isIntegerType(srcType) || srcType == .any else {
+                guard isIntegerType(srcType) else {
                     throw fail("unary bitNot requires integer operand, got \(srcType.displayName)")
                 }
                 try expect(dstType, srcType, "unary bitNot result")
@@ -1153,7 +1316,7 @@ public enum IRVerifier {
                 guard typesCompatible(lhsType, rhsType) else {
                     throw fail("binary \(op.symbol) operand types differ: \(lhsType.displayName) vs \(rhsType.displayName)")
                 }
-                guard isNumericType(lhsType) || lhsType == .string || lhsType == .any else {
+                guard isNumericType(lhsType) || lhsType == .string else {
                     throw fail("ordering comparison requires numeric/string operands, got \(lhsType.displayName)")
                 }
                 try expect(dstType, .bool, "comparison result")
@@ -1172,15 +1335,15 @@ public enum IRVerifier {
                 }
                 try expect(dstType, lhsType, "binary \(op.symbol) result")
                 if op == .divide {
-                    guard lhsType == .any || lhsType == .float32 || lhsType == .float64 else {
+                    guard lhsType == .float32 || lhsType == .float64 else {
                         throw fail("binary / requires floating-point operands, got \(lhsType.displayName)")
                     }
                 } else if op == .intDivide || op == .intModulo || op == .bitAnd || op == .bitOr || op == .bitXor || op == .shl || op == .shr {
-                    guard lhsType == .any || isIntegerType(lhsType) else {
+                    guard isIntegerType(lhsType) else {
                         throw fail("binary \(op.symbol) requires integer operands, got \(lhsType.displayName)")
                     }
                 } else if op == .add || op == .subtract || op == .multiply {
-                    guard lhsType == .any || isNumericType(lhsType) else {
+                    guard isNumericType(lhsType) else {
                         throw fail("binary \(op.symbol) requires numeric operands, got \(lhsType.displayName)")
                     }
                 }
@@ -1190,7 +1353,7 @@ public enum IRVerifier {
             guard isNumericType(target) else {
                 throw fail("numericConvert target must be numeric, got \(target.displayName)")
             }
-            guard isNumericType(local(src)) || local(src) == .any else {
+            guard isNumericType(local(src)) else {
                 throw fail("numericConvert source must be numeric, got \(local(src).displayName)")
             }
             try expect(local(dst), target, "numericConvert destination")
@@ -1292,9 +1455,6 @@ public enum IRVerifier {
         case .constructBuffer(let dst, let elements, _):
             guard case .buffer(let elemType) = local(dst) else {
                 throw fail("constructBuffer destination must be buffer type, got \(local(dst).displayName)")
-            }
-            if elemType == .any && !elements.isEmpty {
-                throw fail("constructBuffer has erased .any element type")
             }
             for reg in elements {
                 try expect(local(reg), elemType, "constructBuffer element")
@@ -1459,15 +1619,23 @@ public enum IRVerifier {
 
         case .dropValue(let src, let drop):
             try expect(local(src), drop.type, "dropValue record type")
+            let expectedDrop = module.dropRecord(for: local(src))
             if drop.needsDrop != module.typeNeedsDrop(local(src)) {
                 throw fail("dropValue needsDrop flag disagrees with module drop table for \(local(src).displayName)")
+            }
+            if drop.destructor != expectedDrop.destructor || drop.bufferLayout != expectedDrop.bufferLayout {
+                throw fail("dropValue destructor/buffer metadata disagrees with module drop table for \(local(src).displayName)")
             }
 
         case .dropIfLive(let src, let flag, let drop):
             try expect(local(flag), .bool, "dropIfLive flag type")
             try expect(local(src), drop.type, "dropIfLive record type")
+            let expectedDrop = module.dropRecord(for: local(src))
             if drop.needsDrop != module.typeNeedsDrop(local(src)) {
                 throw fail("dropIfLive needsDrop flag disagrees with module drop table for \(local(src).displayName)")
+            }
+            if drop.destructor != expectedDrop.destructor || drop.bufferLayout != expectedDrop.bufferLayout {
+                throw fail("dropIfLive destructor/buffer metadata disagrees with module drop table for \(local(src).displayName)")
             }
 
         case .pushRegion(let obj):

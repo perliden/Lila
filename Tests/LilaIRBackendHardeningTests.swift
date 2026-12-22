@@ -110,7 +110,7 @@ final class LilaIRBackendHardeningTests: XCTestCase {
         }
         XCTAssertTrue(foundBuffer, "Expected empty buffer literal to lower with exact element type")
 
-        // Unknown nominal types are reported instead of silently erasing to `.any`.
+        // Unknown nominal types are reported instead of being erased to a placeholder.
         let layouts = IRLayoutTable()
         XCTAssertThrowsError(try layouts.lowerType(.custom("MissingType"))) { error in
             XCTAssertEqual(error as? IRTypeLoweringError, .unknownNominalType("MissingType"))

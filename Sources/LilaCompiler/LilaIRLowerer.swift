@@ -124,13 +124,15 @@ public final class LilaIRLowerer {
     private func registerReflectUnionIfNeeded(name: String, variants: [String]) {
         guard module.unionIDByName[name] == nil else { return }
         let id = module.unions.count
-        module.unions.append(IRUnionLayout(
+        var layout = IRUnionLayout(
             id: id,
             name: name,
             variants: variants.map { IRUnionVariantLayout(name: $0, fields: []) },
             needsDrop: false,
             methods: []
-        ))
+        )
+        IRLayoutSpecialClassifier.classify(union: &layout)
+        module.unions.append(layout)
         module.unionIDByName[name] = id
     }
 
@@ -153,7 +155,9 @@ public final class LilaIRLowerer {
                 IRObjectFieldLayout(name: "len", type: .int64, irType: .int64, isMutable: true, visibility: .private),
                 IRObjectFieldLayout(name: "cap", type: .int64, irType: .int64, isMutable: true, visibility: .private),
             ]
-            module.objects.append(IRObjectLayout(id: id, name: typeName, isSynchronized: false, fields: fields))
+            var layout = IRObjectLayout(id: id, name: typeName, isSynchronized: false, fields: fields)
+            IRLayoutSpecialClassifier.classify(object: &layout)
+            module.objects.append(layout)
             module.objectIDByName[typeName] = id
         }
     }
@@ -307,6 +311,7 @@ public final class LilaIRLowerer {
             try builder.lowerInteractiveBody(execStmts, initGlobalIDs: newGlobalIDs)
             entryFuncID = funcID
         }
+        try module.finalizeABI()
 
         return (module, entryFuncID, printsLastExpr)
     }
@@ -390,7 +395,7 @@ public final class LilaIRLowerer {
         for g in externalGlobals where module.globalIDByName[g.name] == nil {
             _ = try appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
         }
-        try module.layouts.finalizeABI()
+        try module.finalizeABI()
         try lowerAllPending()
     }
 
@@ -443,6 +448,7 @@ public final class LilaIRLowerer {
             comptimeInvParams: invParams
         )
         try builder.lowerFunctionBody(body)
+        try module.finalizeABI()
         return funcID
     }
 
@@ -485,6 +491,7 @@ public final class LilaIRLowerer {
             comptimeInvParams: invParams
         )
         try builder.lowerExprReturnBody(expr)
+        try module.finalizeABI()
         return funcID
     }
 
@@ -558,7 +565,7 @@ public final class LilaIRLowerer {
             }
         }
         try synthesizeUnionDeinitFunctions()
-        try module.layouts.finalizeABI()
+        try module.finalizeABI()
         try populateSynthesizedUnionDeinitBodies()
     }
 
@@ -901,13 +908,15 @@ public final class LilaIRLowerer {
             }
             // Populate fields before registering `deinit` so self-pass metadata can
             // inspect the complete field graph for cyclic `link` pointers.
-            module.structs[sid] = IRStructLayout(
+            var layout = IRStructLayout(
                 id: sid,
                 name: def.name,
                 fields: loweredFields,
                 deinitFunc: module.structs[sid].deinitFunc,
                 isTuple: def.isTuple
             )
+            IRLayoutSpecialClassifier.classify(struct: &layout)
+            module.structs[sid] = layout
             if let deinitBody = def.deinitBody, module.structs[sid].deinitFunc == nil {
                 module.structs[sid].deinitFunc = registerStructDeinit(def: def, body: deinitBody)
             }
@@ -954,6 +963,7 @@ public final class LilaIRLowerer {
                 )
             }
             module.unions[uid].variants = loweredVariants
+            IRLayoutSpecialClassifier.classify(union: &module.unions[uid])
             for method in def.methods where module.unions[uid].methodEntry(named: method.name) == nil {
                 try registerUnionMethod(method, on: def)
             }
@@ -1008,7 +1018,7 @@ public final class LilaIRLowerer {
 
             let fieldLayouts = try makeObjectFieldLayouts(for: def)
             let initParams = try def.initializer.map { try lowerParams($0.params) } ?? []
-            module.objects[oid] = IRObjectLayout(
+            var objectLayout = IRObjectLayout(
                 id: oid,
                 name: def.name,
                 isSynchronized: def.isSynchronized,
@@ -1021,6 +1031,8 @@ public final class LilaIRLowerer {
                 methods: module.objects[oid].methods,
                 needsDrop: def.isIsolated || module.objects[oid].needsDrop
             )
+            IRLayoutSpecialClassifier.classify(object: &objectLayout)
+            module.objects[oid] = objectLayout
 
             let selfPassModeForMut: IRParamPassMode = def.isSynchronized ? .byValue : .borrowMutable
 
@@ -1261,6 +1273,7 @@ public final class LilaIRLowerer {
                 try lowerPendingFunctionBody(item)
             }
         }
+        try module.finalizeABI()
     }
 
     private func lowerPendingInit(_ initItem: PendingInit) throws {
@@ -1474,7 +1487,7 @@ public final class LilaIRLowerer {
             module.functions[item.funcID] = fn
             _ = entryInsts
         }
-        try module.layouts.finalizeABI()
+        try module.finalizeABI()
     }
 }
 

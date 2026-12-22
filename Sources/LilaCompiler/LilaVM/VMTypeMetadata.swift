@@ -1,9 +1,10 @@
 // VMTypeMetadata.swift
 //
 // Precomputed numeric type/variant/field metadata for VM hot paths. Built once
-// from a `BytecodeModule`'s layout table so runtime formatting, equality,
-// intrinsic materialization, channel result construction, and comptime
-// reflection never repeat string-keyed layout/field/variant lookups.
+// from a `BytecodeModule`'s IR-owned layout metadata so runtime formatting,
+// equality, intrinsic materialization, channel result construction, and
+// comptime reflection never repeat string-keyed layout/field/variant lookups
+// or sniff stdlib layout names.
 
 import Foundation
 
@@ -104,6 +105,23 @@ struct VMChannelElementMetadata: Equatable, Sendable {
     let handleTupleStructID: IRTypeID?
 }
 
+private struct VMChannelElementMetadataBuilder {
+    var send: VMChannelSendMetadata?
+    var trySend: VMChannelTrySendMetadata?
+    var recv: VMChannelRecvMetadata?
+    var tryRecv: VMChannelTryRecvMetadata?
+
+    func build(handleTupleStructID: IRTypeID?) -> VMChannelElementMetadata {
+        VMChannelElementMetadata(
+            send: send,
+            trySend: trySend,
+            recv: recv,
+            tryRecv: tryRecv,
+            handleTupleStructID: handleTupleStructID
+        )
+    }
+}
+
 enum VMReflectSideEffectVariant: Equatable, Sendable {
     case pure
     case contained
@@ -140,11 +158,13 @@ struct VMTypeMetadata: Equatable, Sendable {
     let resultArrayStringFsError: VMResultMetadata?
     let fsErrorUnionID: IRTypeID?
     let fsErrorVariantCount: Int
+    let fsErrorVariantIndexByCode: [LilaFsErrorCode: Int]
     let arrayStringObject: VMObjectFieldMetadata?
 
     let arrayElementTypeByLayoutName: [String: LilaType]
     let arrayObjectByElementType: [LilaType: VMObjectFieldMetadata]
     let channelResultsByElementType: [LilaType: VMChannelElementMetadata]
+    let channelResultsByMangledType: [String: VMChannelElementMetadata]
 
     let reflectSideEffect: VMReflectSideEffectMetadata?
     let reflectPointerAccess: VMReflectPointerAccessMetadata?
@@ -154,58 +174,161 @@ struct VMTypeMetadata: Equatable, Sendable {
         objects = module.objects.map(Self.buildObjectInfo)
         unions = module.unions.map(Self.buildUnionInfo)
 
-        func objectIndex(_ type: LilaType) -> IRTypeID? {
-            module.objectIDByName[type.mangledName]
-        }
-        func unionIndex(_ type: LilaType) -> IRTypeID? {
-            module.unionIDByName[type.mangledName]
-        }
-        func unionLayout(_ name: String) -> IRUnionLayout? {
-            guard let uid = module.unionIDByName[name], module.unions.indices.contains(uid) else { return nil }
-            return module.unions[uid]
-        }
-        func variantIndex(_ layout: IRUnionLayout, _ name: String) -> Int? {
-            layout.variants.firstIndex(where: { $0.name == name })
-        }
-        func resultMetadata(_ okType: LilaType) -> VMResultMetadata? {
-            let resultType = LilaType.generic(
-                name: "Result",
-                args: [okType, .custom(LilaStdlibNames.fsError)]
-            )
-            guard let uid = unionIndex(resultType), module.unions.indices.contains(uid) else { return nil }
-            let layout = module.unions[uid]
-            guard let ok = variantIndex(layout, "Ok"), let err = variantIndex(layout, "Err") else { return nil }
-            return VMResultMetadata(unionID: uid, okVariant: ok, errVariant: err)
-        }
-
-        let optionalStringType = LilaType.generic(name: "Optional", args: [.string])
-        if let uid = unionIndex(optionalStringType), module.unions.indices.contains(uid) {
-            let layout = module.unions[uid]
-            if let some = variantIndex(layout, "Some"), let none = variantIndex(layout, "None") {
-                optionalString = VMOptionalStringMetadata(
-                    unionID: uid,
-                    someVariant: some,
-                    noneVariant: none
-                )
-            } else {
-                optionalString = nil
+        var optionalString: VMOptionalStringMetadata?
+        var resultStringFsError: VMResultMetadata?
+        var resultVoidFsError: VMResultMetadata?
+        var resultArrayStringFsError: VMResultMetadata?
+        var fsErrorUnionID: IRTypeID?
+        var fsErrorVariantCount = 0
+        var fsErrorVariantIndexByCode: [LilaFsErrorCode: Int] = [:]
+        var reflectSideEffect: VMReflectSideEffectMetadata?
+        var reflectPointerAccess: VMReflectPointerAccessMetadata?
+        var channelBuilders: [String: VMChannelElementMetadataBuilder] = [:]
+        var channelTypesByMangled: [String: [LilaType]] = [:]
+        func registerChannelType(_ type: LilaType) {
+            let key = type.mangledName
+            var existing = channelTypesByMangled[key] ?? []
+            if !existing.contains(type) {
+                existing.append(type)
             }
-        } else {
-            optionalString = nil
+            channelTypesByMangled[key] = existing
         }
 
-        resultStringFsError = resultMetadata(.string)
-        resultVoidFsError = resultMetadata(.void)
-        resultArrayStringFsError = resultMetadata(.generic(name: LilaStdlibNames.array, args: [.string]))
-
-        if let uid = module.unionIDByName[LilaStdlibNames.fsError],
-           module.unions.indices.contains(uid) {
-            fsErrorUnionID = uid
-            fsErrorVariantCount = module.unions[uid].variants.count
-        } else {
-            fsErrorUnionID = nil
-            fsErrorVariantCount = 0
+        for layout in module.unions {
+            guard let specialKind = layout.specialKind else { continue }
+            let roles = layout.variantRoles
+            switch specialKind {
+            case .optional:
+                if let some = roles.some,
+                   let none = roles.none,
+                   layout.variants.indices.contains(some),
+                   layout.variants.indices.contains(none),
+                   layout.variants[some].fields.first?.type == .string {
+                    optionalString = VMOptionalStringMetadata(
+                        unionID: layout.id,
+                        someVariant: some,
+                        noneVariant: none
+                    )
+                }
+            case .result:
+                if let ok = roles.ok,
+                   let err = roles.err,
+                   layout.variants.indices.contains(ok),
+                   layout.variants.indices.contains(err),
+                   Self.isFsErrorFieldType(layout.variants[err].fields.first?.type) {
+                    let metadata = VMResultMetadata(unionID: layout.id, okVariant: ok, errVariant: err)
+                    switch Self.resultOkShape(layout.variants[ok]) {
+                    case .string?:
+                        resultStringFsError = metadata
+                    case .void?:
+                        resultVoidFsError = metadata
+                    case .arrayString?:
+                        resultArrayStringFsError = metadata
+                    case nil:
+                        break
+                    }
+                }
+            case .fsError:
+                fsErrorUnionID = layout.id
+                fsErrorVariantCount = layout.variants.count
+                for (idx, role) in roles.fsErrorRoles.enumerated() {
+                    guard layout.variants.indices.contains(idx), let role else { continue }
+                    fsErrorVariantIndexByCode[Self.fsErrorCode(for: role)] = idx
+                }
+            case .channelSendResult, .channelTrySendResult,
+                 .channelRecvResult, .channelTryRecvResult:
+                guard let elementDescriptor = roles.channelElementType else { continue }
+                let elementType = elementDescriptor.toLilaType()
+                let channelKey = elementType.mangledName
+                registerChannelType(elementType)
+                var builder = channelBuilders[channelKey] ?? VMChannelElementMetadataBuilder()
+                switch specialKind {
+                case .channelSendResult:
+                    if let sent = roles.sent, let disconnected = roles.disconnected {
+                        builder.send = VMChannelSendMetadata(
+                            unionID: layout.id,
+                            sentVariant: sent,
+                            disconnectedVariant: disconnected
+                        )
+                    }
+                case .channelTrySendResult:
+                    if let sent = roles.sent, let full = roles.full, let disconnected = roles.disconnected {
+                        builder.trySend = VMChannelTrySendMetadata(
+                            unionID: layout.id,
+                            sentVariant: sent,
+                            fullVariant: full,
+                            disconnectedVariant: disconnected
+                        )
+                    }
+                case .channelRecvResult:
+                    if let value = roles.value, let closed = roles.closed {
+                        builder.recv = VMChannelRecvMetadata(
+                            unionID: layout.id,
+                            valueVariant: value,
+                            closedVariant: closed
+                        )
+                    }
+                case .channelTryRecvResult:
+                    if let value = roles.value, let empty = roles.empty, let closed = roles.closed {
+                        builder.tryRecv = VMChannelTryRecvMetadata(
+                            unionID: layout.id,
+                            valueVariant: value,
+                            emptyVariant: empty,
+                            closedVariant: closed
+                        )
+                    }
+                case .optional, .result, .fsError, .reflectSideEffect, .reflectPointerAccess:
+                    break
+                }
+                channelBuilders[channelKey] = builder
+            case .reflectSideEffect:
+                var variantsByIndex: [VMReflectSideEffectVariant] = []
+                var indicesByEffect: [LilaEffect: Int] = [:]
+                let rolesByIndex = roles.reflectSideEffectRoles
+                if rolesByIndex.count == layout.variants.count {
+                    for (idx, role) in rolesByIndex.enumerated() {
+                        switch role {
+                        case .pure:
+                            variantsByIndex.append(.pure)
+                        case .contained:
+                            variantsByIndex.append(.contained)
+                        case .effect(let irEffect):
+                            let effect = irEffect.lilaEffect
+                            indicesByEffect[effect] = idx
+                            variantsByIndex.append(.effect(effect))
+                        case .unknown:
+                            variantsByIndex.append(.unknown(layout.variants[idx].name))
+                        }
+                    }
+                }
+                reflectSideEffect = VMReflectSideEffectMetadata(
+                    unionID: layout.id,
+                    pureVariant: roles.pure,
+                    containedVariant: roles.contained,
+                    variantIndicesByEffect: indicesByEffect,
+                    variantsByIndex: variantsByIndex
+                )
+            case .reflectPointerAccess:
+                reflectPointerAccess = VMReflectPointerAccessMetadata(
+                    unionID: layout.id,
+                    singleVariant: roles.single,
+                    multipleVariant: roles.multiple,
+                    syncVariant: roles.sync,
+                    isolatedVariant: roles.isolated,
+                    localVariant: roles.local,
+                    notAPointerVariant: roles.notAPointer
+                )
+            }
         }
+        self.optionalString = optionalString
+        self.resultStringFsError = resultStringFsError
+        self.resultVoidFsError = resultVoidFsError
+        self.resultArrayStringFsError = resultArrayStringFsError
+        self.fsErrorUnionID = fsErrorUnionID
+        self.fsErrorVariantCount = fsErrorVariantCount
+        self.fsErrorVariantIndexByCode = fsErrorVariantIndexByCode
+        self.reflectSideEffect = reflectSideEffect
+        self.reflectPointerAccess = reflectPointerAccess
 
         var arrayElementTypes: [String: LilaType] = [:]
         var arrayObjectsByElement: [LilaType: VMObjectFieldMetadata] = [:]
@@ -243,86 +366,65 @@ struct VMTypeMetadata: Equatable, Sendable {
         arrayObjectByElementType = arrayObjectsByElement
         arrayStringObject = arrayObjectsByElement[.string]
 
-        var channelTypes = Set<LilaType>()
         for fn in module.functions {
             for op in fn.instructions {
                 guard case .intrinsic(_, let intrinsic, let typeArgs, _) = op,
                       intrinsic.channelKind != nil,
                       let elementDescriptor = typeArgs.first else { continue }
-                channelTypes.insert(elementDescriptor.toLilaType())
-            }
-        }
-        // Also recover element types from monomorphized channel result-union
-        // layouts so metadata is available even when no intrinsic instruction
-        // is present in the scanned module snapshot.
-        let channelResultBases = [
-            LilaStdlibNames.channelsSendResult,
-            LilaStdlibNames.channelsTrySendResult,
-            LilaStdlibNames.channelsRecvResult,
-            LilaStdlibNames.channelsTryRecvResult,
-        ]
-        for layout in module.unions {
-            for base in channelResultBases {
-                let prefix = "\(base)__mono<"
-                guard layout.name.hasPrefix(prefix), layout.name.hasSuffix(">") else { continue }
-                let inner = String(layout.name.dropFirst(prefix.count).dropLast())
-                if let elementType = Self.decodeMangledElementType(inner) {
-                    channelTypes.insert(elementType)
-                }
-                break
+                registerChannelType(elementDescriptor.toLilaType())
             }
         }
         var channels: [LilaType: VMChannelElementMetadata] = [:]
-        for elementType in channelTypes.sorted(by: { $0.mangledName < $1.mangledName }) {
-            channels[elementType] = Self.buildChannelElementMetadata(
-                elementType: elementType,
-                module: module
-            )
+        var channelsByMangled: [String: VMChannelElementMetadata] = [:]
+        for channelKey in channelTypesByMangled.keys.sorted() {
+            let spellings = channelTypesByMangled[channelKey] ?? []
+            guard let representative = spellings.first else { continue }
+            let tupleType: LilaType = .tuple([.channelHandle(representative), .channelHandle(representative)])
+            let tupleID = module.structIDByName[tupleType.mangledName]
+            let builder = channelBuilders[channelKey] ?? VMChannelElementMetadataBuilder()
+            let metadata = builder.build(handleTupleStructID: tupleID)
+            channelsByMangled[channelKey] = metadata
+            for spelling in spellings {
+                channels[spelling] = metadata
+            }
         }
         channelResultsByElementType = channels
+        channelResultsByMangledType = channelsByMangled
+    }
 
-        if let layout = unionLayout(BuiltinReflectUnionKind.sideEffect.name) {
-            var variantsByIndex: [VMReflectSideEffectVariant] = []
-            var indicesByEffect: [LilaEffect: Int] = [:]
-            var pure: Int? = nil
-            var contained: Int? = nil
-            for (idx, variant) in layout.variants.enumerated() {
-                if variant.name == "Pure" {
-                    pure = idx
-                    variantsByIndex.append(.pure)
-                } else if variant.name == "Contained" {
-                    contained = idx
-                    variantsByIndex.append(.contained)
-                } else if let effect = LilaEffect(reflectVariantName: variant.name) {
-                    indicesByEffect[effect] = idx
-                    variantsByIndex.append(.effect(effect))
-                } else {
-                    variantsByIndex.append(.unknown(variant.name))
-                }
-            }
-            reflectSideEffect = VMReflectSideEffectMetadata(
-                unionID: layout.id,
-                pureVariant: pure,
-                containedVariant: contained,
-                variantIndicesByEffect: indicesByEffect,
-                variantsByIndex: variantsByIndex
-            )
-        } else {
-            reflectSideEffect = nil
+    private enum ResultOkShape {
+        case string
+        case void
+        case arrayString
+    }
+
+    private static func isFsErrorFieldType(_ type: IRTypeDescriptor?) -> Bool {
+        guard let type else { return false }
+        if case .custom(let name) = type {
+            return name == LilaStdlibNames.fsError
         }
+        return false
+    }
 
-        if let layout = unionLayout(BuiltinReflectUnionKind.pointerAccess.name) {
-            reflectPointerAccess = VMReflectPointerAccessMetadata(
-                unionID: layout.id,
-                singleVariant: variantIndex(layout, "Single"),
-                multipleVariant: variantIndex(layout, "Multiple"),
-                syncVariant: variantIndex(layout, "Sync"),
-                isolatedVariant: variantIndex(layout, "Isolated"),
-                localVariant: variantIndex(layout, "Local"),
-                notAPointerVariant: variantIndex(layout, "NotAPointer")
-            )
-        } else {
-            reflectPointerAccess = nil
+    private static func resultOkShape(_ variant: IRUnionVariantLayout) -> ResultOkShape? {
+        if variant.fields.isEmpty { return .void }
+        guard variant.fields.count == 1, let field = variant.fields.first else { return nil }
+        if field.type == .void { return .void }
+        if field.type == .string { return .string }
+        let arrayStringName = LilaType.generic(name: LilaStdlibNames.array, args: [.string]).mangledName
+        if field.type.toLilaType().mangledName == arrayStringName { return .arrayString }
+        return nil
+    }
+
+    private static func fsErrorCode(for role: IRFsErrorVariantRole) -> LilaFsErrorCode {
+        switch role {
+        case .notFound: return .notFound
+        case .permissionDenied: return .permissionDenied
+        case .alreadyExists: return .alreadyExists
+        case .isDirectory: return .isDirectory
+        case .notDirectory: return .notDirectory
+        case .invalidUtf8: return .invalidUtf8
+        case .ioFailure: return .ioFailure
         }
     }
 
@@ -331,16 +433,19 @@ struct VMTypeMetadata: Equatable, Sendable {
         let displayKind: VMStructTypeInfo.DisplayKind
         if layout.isTuple {
             displayKind = .tuple
-        } else if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<") {
-            displayKind = .range(
-                startField: fieldNames.firstIndex(of: "start"),
-                endField: fieldNames.firstIndex(of: "end")
-            )
-        } else if layout.name.hasPrefix("\(LilaStdlibNames.closedRange)__mono<") {
-            displayKind = .closedRange(
-                startField: fieldNames.firstIndex(of: "start"),
-                endField: fieldNames.firstIndex(of: "end")
-            )
+        } else if let specialKind = layout.specialKind {
+            switch specialKind {
+            case .range:
+                displayKind = .range(
+                    startField: layout.fieldRoles.start,
+                    endField: layout.fieldRoles.end
+                )
+            case .closedRange:
+                displayKind = .closedRange(
+                    startField: layout.fieldRoles.start,
+                    endField: layout.fieldRoles.end
+                )
+            }
         } else {
             displayKind = .regular
         }
@@ -354,34 +459,39 @@ struct VMTypeMetadata: Equatable, Sendable {
 
     private static func buildObjectInfo(_ layout: IRObjectLayout) -> VMObjectTypeInfo {
         let fieldNames = layout.fields.map(\.name)
+        let roles = layout.fieldRoles
         let displayKind: VMObjectTypeInfo.DisplayKind
-        if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<") {
-            displayKind = .array(
-                storageField: fieldNames.firstIndex(of: "storage"),
-                lengthField: fieldNames.firstIndex(of: "len"),
-                capacityField: fieldNames.firstIndex(of: "cap")
-            )
-        } else if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<") {
-            displayKind = .fixedArray(storageField: fieldNames.firstIndex(of: "storage"))
-        } else if layout.name.hasPrefix("\(LilaStdlibNames.slice)__mono<") {
-            displayKind = .slice(
-                bufferField: fieldNames.firstIndex(of: "buf"),
-                offsetField: fieldNames.firstIndex(of: "offset"),
-                lengthField: fieldNames.firstIndex(of: "len")
-            )
-        } else if layout.name.hasPrefix("\(LilaStdlibNames.mutSlice)__mono<") {
-            displayKind = .mutSlice(
-                bufferField: fieldNames.firstIndex(of: "buf"),
-                offsetField: fieldNames.firstIndex(of: "offset"),
-                lengthField: fieldNames.firstIndex(of: "len")
-            )
-        } else if layout.name == LilaStdlibNames.stringSlice
-                    || layout.name.hasPrefix("\(LilaStdlibNames.stringSlice)__mono<") {
-            displayKind = .stringSlice(
-                baseField: fieldNames.firstIndex(of: "base"),
-                byteOffsetField: fieldNames.firstIndex(of: "byteOffset"),
-                byteLengthField: fieldNames.firstIndex(of: "byteLength")
-            )
+        if let specialKind = layout.specialKind {
+            switch specialKind {
+            case .array:
+                displayKind = .array(
+                    storageField: roles.storage,
+                    lengthField: roles.length,
+                    capacityField: roles.capacity
+                )
+            case .fixedArray:
+                displayKind = .fixedArray(storageField: roles.storage)
+            case .slice:
+                displayKind = .slice(
+                    bufferField: roles.buffer,
+                    offsetField: roles.offset,
+                    lengthField: roles.length
+                )
+            case .mutSlice:
+                displayKind = .mutSlice(
+                    bufferField: roles.buffer,
+                    offsetField: roles.offset,
+                    lengthField: roles.length
+                )
+            case .stringSlice:
+                displayKind = .stringSlice(
+                    baseField: roles.base,
+                    byteOffsetField: roles.byteOffset,
+                    byteLengthField: roles.byteLength
+                )
+            case .channelEndpoint:
+                displayKind = .regular
+            }
         } else {
             displayKind = .regular
         }
@@ -390,7 +500,7 @@ struct VMTypeMetadata: Equatable, Sendable {
             typeID: layout.id,
             name: layout.name,
             fieldNames: fieldNames,
-            handleField: fieldNames.firstIndex(of: "handle"),
+            handleField: roles.handle,
             displayKind: displayKind,
             orderedMethodNames: ordered.map(\.name),
             orderedMethodFuncIDs: ordered.map(\.funcID)
@@ -409,101 +519,6 @@ struct VMTypeMetadata: Equatable, Sendable {
         )
     }
 
-    private static func decodeMangledElementType(_ mangled: String) -> LilaType? {
-        switch mangled {
-        case "Int8": return .int8
-        case "Int16": return .int16
-        case "Int32": return .int32
-        case "Int64": return .int64
-        case "UInt8": return .uint8
-        case "UInt16": return .uint16
-        case "UInt32": return .uint32
-        case "UInt64": return .uint64
-        case "Float32": return .float32
-        case "Float64": return .float64
-        case "String": return .string
-        case "Bool": return .bool
-        case "Void": return .void
-        default:
-            guard !mangled.isEmpty, !mangled.contains("<"), !mangled.contains(">") else { return nil }
-            return .custom(mangled)
-        }
-    }
-
-    private static func buildChannelElementMetadata(
-        elementType: LilaType,
-        module: BytecodeModule
-    ) -> VMChannelElementMetadata {
-        func unionLayout(base: String) -> IRUnionLayout? {
-            let type = LilaType.generic(name: base, args: [elementType])
-            guard let uid = module.unionIDByName[type.mangledName],
-                  module.unions.indices.contains(uid) else { return nil }
-            return module.unions[uid]
-        }
-        func variantIndex(_ layout: IRUnionLayout, _ name: String) -> Int? {
-            layout.variants.firstIndex(where: { $0.name == name })
-        }
-
-        var send: VMChannelSendMetadata? = nil
-        if let layout = unionLayout(base: LilaStdlibNames.channelsSendResult),
-           let sent = variantIndex(layout, "Sent"),
-           let disconnected = variantIndex(layout, "Disconnected") {
-            send = VMChannelSendMetadata(
-                unionID: layout.id,
-                sentVariant: sent,
-                disconnectedVariant: disconnected
-            )
-        }
-
-        var trySend: VMChannelTrySendMetadata? = nil
-        if let layout = unionLayout(base: LilaStdlibNames.channelsTrySendResult),
-           let sent = variantIndex(layout, "Sent"),
-           let full = variantIndex(layout, "Full"),
-           let disconnected = variantIndex(layout, "Disconnected") {
-            trySend = VMChannelTrySendMetadata(
-                unionID: layout.id,
-                sentVariant: sent,
-                fullVariant: full,
-                disconnectedVariant: disconnected
-            )
-        }
-
-        var recv: VMChannelRecvMetadata? = nil
-        if let layout = unionLayout(base: LilaStdlibNames.channelsRecvResult),
-           let value = variantIndex(layout, "Value"),
-           let closed = variantIndex(layout, "Closed") {
-            recv = VMChannelRecvMetadata(
-                unionID: layout.id,
-                valueVariant: value,
-                closedVariant: closed
-            )
-        }
-
-        var tryRecv: VMChannelTryRecvMetadata? = nil
-        if let layout = unionLayout(base: LilaStdlibNames.channelsTryRecvResult),
-           let value = variantIndex(layout, "Value"),
-           let empty = variantIndex(layout, "Empty"),
-           let closed = variantIndex(layout, "Closed") {
-            tryRecv = VMChannelTryRecvMetadata(
-                unionID: layout.id,
-                valueVariant: value,
-                emptyVariant: empty,
-                closedVariant: closed
-            )
-        }
-
-        let tupleType: LilaType = .tuple([.channelHandle(elementType), .channelHandle(elementType)])
-        let tupleID = module.structIDByName[tupleType.mangledName]
-
-        return VMChannelElementMetadata(
-            send: send,
-            trySend: trySend,
-            recv: recv,
-            tryRecv: tryRecv,
-            handleTupleStructID: tupleID
-        )
-    }
-
     func structInfo(for typeID: IRTypeID) -> VMStructTypeInfo? {
         guard typeID >= 0 && structs.indices.contains(typeID) else { return nil }
         return structs[typeID]
@@ -517,5 +532,12 @@ struct VMTypeMetadata: Equatable, Sendable {
     func unionInfo(for typeID: IRTypeID) -> VMUnionTypeInfo? {
         guard typeID >= 0 && unions.indices.contains(typeID) else { return nil }
         return unions[typeID]
+    }
+
+    func channelMetadata(for elementType: LilaType) -> VMChannelElementMetadata? {
+        if let metadata = channelResultsByMangledType[elementType.mangledName] {
+            return metadata
+        }
+        return channelResultsByElementType[elementType]
     }
 }

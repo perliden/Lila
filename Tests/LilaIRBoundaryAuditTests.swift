@@ -212,9 +212,12 @@ final class LilaIRBoundaryAuditTests: XCTestCase {
         XCTAssertTrue(layouts.typeNeedsDrop(.structType(0)))
         XCTAssertTrue(layouts.typeNeedsDrop(.buffer(.structType(0))))
         XCTAssertTrue(layouts.typeNeedsDrop(.unionType(0)))
-        XCTAssertTrue(layouts.typeNeedsDrop(.any))
         XCTAssertFalse(layouts.typeNeedsDrop(.syncObjectType(0)))
         XCTAssertFalse(layouts.typeNeedsDrop(.buffer(IRType.int64)))
+        let scalarBuffer = layouts.dropRecord(for: .buffer(.int64))
+        XCTAssertEqual(scalarBuffer.bufferLayout?.dropStrategy, IRBufferDropStrategy.none)
+        let droppableBuffer = layouts.dropRecord(for: .buffer(.structType(0)))
+        XCTAssertEqual(droppableBuffer.bufferLayout?.dropStrategy, .traverseElements)
 
         // Link pointer containment is transitive across layouts and survives exact IRType queries.
         layouts.structs.append(IRStructLayout(

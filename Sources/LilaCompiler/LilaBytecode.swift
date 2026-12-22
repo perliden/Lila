@@ -107,6 +107,8 @@ public struct BytecodeFunction: Equatable, Sendable {
     public let captureCount: Int
     public let captures: [IRCaptureSignature]
     public let registerCount: Int
+    /// Exact IR local types parallel to register indices (empty for legacy/synthetic fixtures).
+    public let localTypes: [IRType]
     public let paramRegisters: [IRReg]
     public let returnType: IRTypeDescriptor
     public let returnIRType: IRType
@@ -130,6 +132,7 @@ public struct BytecodeFunction: Equatable, Sendable {
         captureCount: Int,
         captures: [IRCaptureSignature] = [],
         registerCount: Int,
+        localTypes: [IRType] = [],
         paramRegisters: [IRReg],
         returnType: IRTypeDescriptor,
         returnIRType: IRType,
@@ -150,6 +153,7 @@ public struct BytecodeFunction: Equatable, Sendable {
         self.captureCount = captureCount
         self.captures = captures
         self.registerCount = registerCount
+        self.localTypes = localTypes
         self.paramRegisters = paramRegisters
         self.returnType = returnType
         self.returnIRType = returnIRType
@@ -363,6 +367,7 @@ public enum LilaBytecodeCompiler {
             captureCount: irFunc.captureCount,
             captures: irFunc.captures,
             registerCount: irFunc.locals.count,
+            localTypes: irFunc.locals.map(\.type),
             paramRegisters: paramRegisters,
             returnType: irFunc.returnType,
             returnIRType: irFunc.returnIRType,
