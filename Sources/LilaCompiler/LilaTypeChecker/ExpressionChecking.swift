@@ -194,8 +194,7 @@ extension LilaTypeChecker {
             return result
         } catch let error as LilaCompileError {
             ctx.lastCheckedExpression = expr
-            attachDiagnosticSpan(error, expr: expr, ctx: &ctx)
-            throw error
+            throw attachDiagnosticSpan(error, expr: expr, ctx: &ctx)
         }
     }
 

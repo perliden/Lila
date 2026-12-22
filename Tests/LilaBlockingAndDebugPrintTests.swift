@@ -214,7 +214,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         fn bad() { let _ := std.io.readLine() }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -227,7 +227,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         fn bad() { let _ := std.fs.exists("x") }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -243,7 +243,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -259,7 +259,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -286,7 +286,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             fn main() {}
             """
             await assertCompileError(src) { err in
-                guard case .synchronizedObjectError(let msg) = err else {
+                guard case .synchronizedObjectError(let msg) = err.kind else {
                     XCTFail("expected synchronizedObjectError for \(ann), got \(err)")
                     return
                 }
@@ -306,7 +306,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .synchronizedObjectError(let msg) = err else {
+            guard case .synchronizedObjectError(let msg) = err.kind else {
                 XCTFail("expected synchronizedObjectError, got \(err)")
                 return
             }
@@ -323,7 +323,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -344,7 +344,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -362,7 +362,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -381,7 +381,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -403,7 +403,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -589,7 +589,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -609,7 +609,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """, buildMode: .release) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation in release mode, got \(err)")
                 return
             }
@@ -644,7 +644,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             Debug.println(inv)
         }
         """) { err in
-            guard case .typeMismatch(expected: "printable value", _) = err else {
+            guard case .typeMismatch(expected: "printable value", _) = err.kind else {
                 XCTFail("expected printable value error, got \(err)")
                 return
             }
@@ -659,7 +659,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             Debug.println(s)
         }
         """) { err in
-            guard case .synchronizedObjectError = err else {
+            guard case .synchronizedObjectError = err.kind else {
                 XCTFail("expected synchronizedObjectError, got \(err)")
                 return
             }
@@ -675,7 +675,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .isolationError = err else {
+            guard case .isolationError = err.kind else {
                 XCTFail("expected isolationError for link T, got \(err)")
                 return
             }

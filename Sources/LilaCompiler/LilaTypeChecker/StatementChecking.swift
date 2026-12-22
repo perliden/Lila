@@ -312,13 +312,12 @@ extension LilaTypeChecker {
             _ = ctx.syntaxContext?.resolve(stmt: stmt, consume: true)
             return lowered
         } catch let error as LilaCompileError {
-            attachDiagnosticSpan(
+            throw attachDiagnosticSpan(
                 error,
                 expr: prevExpression ?? ctx.lastCheckedExpression,
                 stmt: stmt,
                 ctx: &ctx
             )
-            throw error
         }
     }
 

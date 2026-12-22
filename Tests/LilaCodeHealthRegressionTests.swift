@@ -140,7 +140,7 @@ final class LilaCodeHealthRegressionTests: XCTestCase {
         await assertCompileError(
             source,
             matching: { error in
-                if case .ambiguousName(let name, let candidates) = error {
+                if case .ambiguousName(let name, let candidates) = error.kind {
                     return name == "Dot" && candidates.contains("variant of 'Shape'")
                 }
                 return false
@@ -187,7 +187,7 @@ final class LilaCodeHealthRegressionTests: XCTestCase {
         await assertCompileError(
             source,
             matching: { error in
-                if case .invalidInvocation(let message) = error {
+                if case .invalidInvocation(let message) = error.kind {
                     return message.contains("captured")
                 }
                 return false

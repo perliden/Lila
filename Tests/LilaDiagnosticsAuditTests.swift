@@ -35,7 +35,7 @@ final class LilaDiagnosticsAuditTests: XCTestCase {
             guard let compileErr = err as? LilaCompileError else {
                 return XCTFail("Expected LilaCompileError, got \(err)")
             }
-            guard case .pointerError(let message) = compileErr else {
+            guard case .pointerError(let message) = compileErr.kind else {
                 return XCTFail("Expected pointerError, got \(compileErr)")
             }
             XCTAssertTrue(message.contains("cannot mutate 'xs'"), "got: \(message)")
@@ -160,7 +160,7 @@ final class LilaDiagnosticsAuditTests: XCTestCase {
             guard let compileErr = err as? LilaCompileError else {
                 return XCTFail("Expected LilaCompileError, got \(err)")
             }
-            guard case .genericRecursionLimitExceeded(let name) = compileErr else {
+            guard case .genericRecursionLimitExceeded(let name) = compileErr.kind else {
                 return XCTFail("Expected genericRecursionLimitExceeded, got \(compileErr)")
             }
             XCTAssertTrue(name.hasPrefix("Box<Box<"), "got: \(name)")

@@ -107,7 +107,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", "fn start() {}\nalias main = start"),
         ]) { err in
-            guard case .invalidEntryPoint = err else {
+            guard case .invalidEntryPoint = err.kind else {
                 XCTFail("expected invalidEntryPoint, got \(err)")
                 return
             }
@@ -115,7 +115,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", "let main := 42"),
         ]) { err in
-            guard case .invalidEntryPoint = err else {
+            guard case .invalidEntryPoint = err.kind else {
                 XCTFail("expected invalidEntryPoint, got \(err)")
                 return
             }
@@ -227,7 +227,7 @@ final class LilaModuleTests: XCTestCase {
             fn main() {}
             """),
         ]) { err in
-            guard case .nameShadowsModule = err else {
+            guard case .nameShadowsModule = err.kind else {
                 XCTFail("expected nameShadowsModule, got \(err)")
                 return
             }
@@ -359,7 +359,7 @@ final class LilaModuleTests: XCTestCase {
             """),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .isolationError = err else {
+            guard case .isolationError = err.kind else {
                 XCTFail("expected isolationError, got \(err)")
                 return
             }
@@ -602,7 +602,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError(mods + [
             ("main.lila", "open A\nopen B\nfn main() { println(x) }"),
         ]) { err in
-            guard case .ambiguousName(let name, _) = err else {
+            guard case .ambiguousName(let name, _) = err.kind else {
                 XCTFail("expected ambiguousName, got \(err)")
                 return
             }
@@ -614,7 +614,7 @@ final class LilaModuleTests: XCTestCase {
             mods[0],
             ("main.lila", "open A\nlet x := 5\nfn main() { println(x) }"),
         ]) { err in
-            guard case .ambiguousName(let name, _) = err else {
+            guard case .ambiguousName(let name, _) = err.kind else {
                 XCTFail("expected ambiguousName, got \(err)")
                 return
             }
@@ -753,7 +753,7 @@ final class LilaModuleTests: XCTestCase {
             ("b.lila", "module B\npublic let y := A.x + 1"),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .circularConstant = err else {
+            guard case .circularConstant = err.kind else {
                 XCTFail("expected circularConstant, got \(err)")
                 return
             }
@@ -768,7 +768,7 @@ final class LilaModuleTests: XCTestCase {
             """),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .circularConstant = err else {
+            guard case .circularConstant = err.kind else {
                 XCTFail("expected circularConstant, got \(err)")
                 return
             }
@@ -795,7 +795,7 @@ final class LilaModuleTests: XCTestCase {
             """),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -904,7 +904,7 @@ final class LilaModuleTests: XCTestCase {
             ("b.lila", "module collection\npublic let y := x + 1"),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .circularConstant = err else {
+            guard case .circularConstant = err.kind else {
                 XCTFail("expected circularConstant, got \(err)")
                 return
             }
@@ -1335,7 +1335,7 @@ final class LilaModuleTests: XCTestCase {
             ("b.lila", "module b\npublic open a"),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .circularReexport = err else {
+            guard case .circularReexport = err.kind else {
                 XCTFail("expected circularReexport, got \(err)")
                 return
             }
@@ -1466,7 +1466,7 @@ final class LilaModuleTests: XCTestCase {
             """),
             ("main.lila", "fn main() {}"),
         ]) { err in
-            guard case .publicSignatureExposesLessVisibleType = err else {
+            guard case .publicSignatureExposesLessVisibleType = err.kind else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
                 return
             }
@@ -1478,7 +1478,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", "fn main() { let b := __bufAlloc<Int>(2) }"),
         ]) { err in
-            guard case .intrinsicRestrictedToStdlib = err else {
+            guard case .intrinsicRestrictedToStdlib = err.kind else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
                 return
             }
@@ -1486,7 +1486,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", "fn main() { println(__strLen(\"abc\")) }"),
         ]) { err in
-            guard case .intrinsicRestrictedToStdlib = err else {
+            guard case .intrinsicRestrictedToStdlib = err.kind else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
                 return
             }
@@ -1494,7 +1494,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", "fn bad(b: __Buffer<Int>) {}\nfn main() {}"),
         ]) { err in
-            guard case .intrinsicRestrictedToStdlib = err else {
+            guard case .intrinsicRestrictedToStdlib = err.kind else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
                 return
             }

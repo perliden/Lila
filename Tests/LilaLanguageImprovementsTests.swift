@@ -180,7 +180,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(missingInGeneric) { err in
-            guard case .missingReturn = err else {
+            guard case .missingReturn = err.kind else {
                 XCTFail("expected missingReturn, got \(err)")
                 return
             }
@@ -208,7 +208,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(missingInObjectMethod) { err in
-            guard case .missingReturn = err else {
+            guard case .missingReturn = err.kind else {
                 XCTFail("expected missingReturn, got \(err)")
                 return
             }
@@ -222,7 +222,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
         """
         await assertCompileError(missingInClosure) { err in
-            guard case .missingReturn = err else {
+            guard case .missingReturn = err.kind else {
                 XCTFail("expected missingReturn, got \(err)")
                 return
             }
@@ -335,7 +335,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(guardedNotExhaustive) { err in
-            guard case .nonExhaustiveMatch = err else {
+            guard case .nonExhaustiveMatch = err.kind else {
                 XCTFail("expected nonExhaustiveMatch, got \(err)")
                 return
             }
@@ -351,7 +351,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(boolNotExhaustive) { err in
-            guard case .nonExhaustiveMatch = err else {
+            guard case .nonExhaustiveMatch = err.kind else {
                 XCTFail("expected nonExhaustiveMatch, got \(err)")
                 return
             }
@@ -369,7 +369,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(duplicateLiteralArm) { err in
-            guard case .unreachableMatchArm = err else {
+            guard case .unreachableMatchArm = err.kind else {
                 XCTFail("expected unreachableMatchArm, got \(err)")
                 return
             }
@@ -403,7 +403,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
         """
         await assertCompileError(takeInGuardRejected) { err in
-            guard case .pureReadConditionViolation(let msg) = err else {
+            guard case .pureReadConditionViolation(let msg) = err.kind else {
                 XCTFail("expected pureReadConditionViolation for take inside match guard, got \(err)")
                 return
             }
@@ -659,7 +659,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(declTimeConstraintViolation) { err in
-            guard case .constraintNotSatisfied = err else {
+            guard case .constraintNotSatisfied = err.kind else {
                 XCTFail("expected constraintNotSatisfied, got \(err)")
                 return
             }
@@ -673,7 +673,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
         """
         await assertCompileError(callSiteConstraintViolation) { err in
-            guard case .constraintNotSatisfied = err else {
+            guard case .constraintNotSatisfied = err.kind else {
                 XCTFail("expected constraintNotSatisfied, got \(err)")
                 return
             }
@@ -685,7 +685,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(arityMismatch) { err in
-            guard case .genericArgumentCountMismatch = err else {
+            guard case .genericArgumentCountMismatch = err.kind else {
                 XCTFail("expected genericArgumentCountMismatch, got \(err)")
                 return
             }
@@ -697,7 +697,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(circularAlias) { err in
-            guard case .circularAlias = err else {
+            guard case .circularAlias = err.kind else {
                 XCTFail("expected circularAlias, got \(err)")
                 return
             }
@@ -713,7 +713,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {}
         """)
         await assertCompileErrorFiles([modLeak, user]) { err in
-            guard case .publicSignatureExposesLessVisibleType = err else {
+            guard case .publicSignatureExposesLessVisibleType = err.kind else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
                 return
             }
@@ -801,7 +801,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
         """
         await assertCompileError(printViewToFunction) { err in
-            guard case .typeMismatch(expected: "printable value", _) = err else {
+            guard case .typeMismatch(expected: "printable value", _) = err.kind else {
                 XCTFail("expected printable value error, got \(err)")
                 return
             }

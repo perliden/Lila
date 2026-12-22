@@ -98,24 +98,24 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         await assertCompileError("""
         fn f(x: local Int) {}
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn f<local? T>(x: view T) {}
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn f<local? T>(x: mut T) {}
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Contradictory bounds (anything equal to or implying Escapable)
         for bound in ["Escapable", "Frozen", "Number", "Integer", "SignedInt", "UnsignedInt", "FloatingPoint"] {
             await assertCompileError("""
             fn f<local? T: \(bound)>(x: T) {}
             fn main() {}
-            """, matching: { if case .pointerError = $0 { return true }; return false }, containing: bound)
+            """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: bound)
         }
 
         // Escapable-only Array<view Int> & sync mut ptr inside user <local? T>
@@ -123,7 +123,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         fn main() {
             var a: Array<view Int> := []
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         struct Pair<local? A, local? B> {
@@ -139,7 +139,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         fn main() {
             let p := Pair<sync mut ptr Counter, Int>(Counter(), 1)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "sync mut ptr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
     }
 
     func testRejectRecursiveUnionsWithLocalOrPolymorphicLocality() async {
@@ -149,7 +149,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             | Empty
             | Node(head: T, tail: BadList<T>)
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "recursive union")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "recursive union")
 
         // Mutual recursion through struct
         await assertCompileError("""
@@ -160,7 +160,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             | Leaf
             | Branch(w: Wrap<T>)
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "recursive union")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "recursive union")
 
         // Non-generic recursive union with direct local payload
         await assertCompileError("""
@@ -168,7 +168,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             | End
             | Link(v: view Int, rest: LocalNode)
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "recursive union")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "recursive union")
 
         // Ordinary escapable recursive union instantiated with local payload via nested struct
         await assertCompileError("""
@@ -184,7 +184,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let h := Holder<view Int>(vx)
             let t := Tree<Holder<view Int>>.Node(h, Tree<Holder<view Int>>.Leaf)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
     }
 
     // MARK: - 2. Reject Cases: Universal Escape Guard, Cursor Locks & Aliasing
@@ -200,7 +200,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             p.first := val
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Concrete local object Cursor.reset storing external local slice into self.slice
         await assertCompileError("""
@@ -212,7 +212,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
     }
 
     func testRejectCursorLocksMixedFieldGuardAndAliasing() async {
@@ -225,7 +225,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             ms.set(0, 99)
             println(sub.count())
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Writing to ms while `let item := ms.tryAt(0)` is alive
         await assertCompileError("""
@@ -239,7 +239,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 None => {}
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Mutating ms1/ms2 after @lifetime(copy a, copy b) pick
         await assertCompileError("""
@@ -257,7 +257,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             ms2.set(0, 99)
             println(chosen.count())
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Escaping elem via @lifetime(copy s) where helper over ms, then mutating ms
         await assertCompileError("""
@@ -277,7 +277,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() { println(caller()) }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Mixed-field callee guard: local object returning borrow of owned Array under @lifetime(copy self)
         await assertCompileError("""
@@ -294,7 +294,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "owned field")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "owned field")
 
         // Aliasing constructors, calls & splitAtMut
         await assertCompileError("""
@@ -304,7 +304,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let m := arr.atMut(0)
             let p := Pair(m, m)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         @lifetime(copy a, copy b)
@@ -318,7 +318,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let res := pick(m, m, true)
             println(res)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn takeBoth(a: mut MutSlice<Int>, b: mut MutSlice<Int>) {}
@@ -328,7 +328,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let (var left, var right) := ms.splitAtMut(3)
             takeBoth(mut left, mut left)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn main() {
@@ -338,7 +338,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             ms.set(0, 99)
             println(left.count())
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
     }
 
     // MARK: - 3. Reject Cases: Deep Immutability, Match Modes, Optional/Result/Try/Threads
@@ -352,7 +352,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             p.first.x := 10
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // view Optional<mut Point> via match
         await assertCompileError("""
@@ -364,7 +364,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Nested struct projection through read-only self
         await assertCompileError("""
@@ -378,7 +378,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .mutatingInNonMutatingMethod(let m) = $0 { return m == "x" }; return false })
+        """, matching: { if case .mutatingInNonMutatingMethod(let m) = $0.kind { return m == "x" }; return false })
 
         // Nested match opt on Optional<mut Point>
         await assertCompileError("""
@@ -397,7 +397,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 None => {}
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Some(var g) on addressable Optional<Guard<view Int>>
         await assertCompileError("""
@@ -415,7 +415,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 None => {}
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "ownership/deinit")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "ownership/deinit")
 
         // Some(var ms) on immutable let Optional<local MutSlice<Int>>
         await assertCompileError("""
@@ -427,7 +427,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 None => {}
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
     }
 
     func testRejectOptionalResultEqTryLoopsPrintSyncAndThreads() async {
@@ -440,7 +440,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let o2 := Optional<mut Int>.Some(mut y)
             println(o1 == o2)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // take opt on Optional<view|mut|local|mut(single)>
         await assertCompileError("""
@@ -450,7 +450,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             var opt := Optional<view Int>.Some(vx)
             let extracted := take opt
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn main() {
@@ -459,7 +459,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             var opt := Optional<mut (single mut ptr Int)>.Some(mp)
             let extracted := take opt
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // unwrapOr / expect / filter / unwrapOrElse / try gated on local Optional / Result
         await assertCompileError("""
@@ -471,7 +471,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let opt := Optional<view Int>.Some(vx)
             let _ := opt.unwrapOr(vy)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn f(s: local Slice<Int>) -> Int {
@@ -479,7 +479,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             return r.unwrapOrElse(fn (e: local Slice<Int>) -> Int = e.count())
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         @lifetime(copy s)
@@ -493,7 +493,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             return Ok(got)
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "try")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "try")
 
         // tryAt / tryAtMut on container holding sync mut ptr Counter
         await assertCompileError("""
@@ -507,7 +507,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             var arr: Array<sync mut ptr Counter> := [Counter()]
             let _ := arr.tryAt(0)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -537,7 +537,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             var w := Wrap(inner: Counter())
             let _ := tryAtMut<sync mut ptr Counter, Wrap>(mut w, 0)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Unprintable local payload
         await assertCompileError("""
@@ -548,7 +548,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             let opt := Optional<view ((Int) -> Int)>.Some(vf)
             println(opt)
         }
-        """, matching: { if case .typeMismatch = $0 { return true }; return false })
+        """, matching: { if case .typeMismatch = $0.kind { return true }; return false })
 
         // for mut outer var capture & for view over temporary outer capture
         await assertCompileError("""
@@ -559,7 +559,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 best := Some(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
         fn makeTemp() -> Array<Int> = [1, 2, 3]
@@ -569,7 +569,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 best := Some(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // std.threads.launch rejecting Optional<view Int>
         await assertCompileError("""
@@ -582,7 +582,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             })
             let _ := std.threads.join(take h)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
     }
 
     // MARK: - 4. Accept Cases: Provenance, Cursor Locks, Match, APIs & Reflection

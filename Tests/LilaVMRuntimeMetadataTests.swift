@@ -396,14 +396,16 @@ final class LilaVMRuntimeMetadataTests: XCTestCase {
 
         let malformed = VMValue.objectVal(typeID: 0, fields: [])
         XCTAssertThrowsError(try malformed.format(in: module, metadata: metadata)) { error in
-            guard case LilaRuntimeError.invalidControlFlow(let message) = error else {
+            guard let runtimeErr = error as? LilaRuntimeError,
+                  case .invalidControlFlow(let message) = runtimeErr.kind else {
                 return XCTFail("Expected invalidControlFlow, got \(error)")
             }
             XCTAssertTrue(message.contains("missing required field 'base'"), message)
         }
         let unknown = VMValue.objectVal(typeID: 99, fields: [])
         XCTAssertThrowsError(try unknown.format(in: module, metadata: metadata)) { error in
-            guard case LilaRuntimeError.invalidControlFlow(let message) = error else {
+            guard let runtimeErr = error as? LilaRuntimeError,
+                  case .invalidControlFlow(let message) = runtimeErr.kind else {
                 return XCTFail("Expected invalidControlFlow, got \(error)")
             }
             XCTAssertTrue(message.contains("invalid object type id 99"), message)

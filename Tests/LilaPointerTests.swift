@@ -31,7 +31,7 @@ final class LilaPointerTests: XCTestCase {
                 XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
                 return
             }
-            guard case .pointerError = compileError else {
+            guard case .pointerError = compileError.kind else {
                 XCTFail("expected pointerError, got \(compileError)", file: file, line: line)
                 return
             }
@@ -1349,7 +1349,8 @@ final class LilaPointerTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(badDeinitEffect)) { err in
-            guard case LilaCompileError.sideEffectNotPermitted = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted = typedErr.kind else {
                 XCTFail("Expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -1365,7 +1366,8 @@ final class LilaPointerTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(badExplicitDeinitEffect)) { err in
-            guard case LilaCompileError.methodExceedsObjectEffects(let object, let member, _, _) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .methodExceedsObjectEffects(let object, let member, _, _) = typedErr.kind else {
                 XCTFail("Expected methodExceedsObjectEffects, got \(err)")
                 return
             }
@@ -1434,7 +1436,8 @@ final class LilaPointerTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await run(genericMutInvariance)) { err in
-            guard case .typeMismatch = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .typeMismatch = typedErr.kind else {
                 XCTFail("expected typeMismatch for generic mut invariance, got \(err)")
                 return
             }

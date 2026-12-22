@@ -153,7 +153,7 @@ final class LilaComptimeTests: XCTestCase {
             println(greet<123>())
         }
         """) { err in
-            guard case .invalidComptimeArgument = err else {
+            guard case .invalidComptimeArgument = err.kind else {
                 XCTFail("expected invalidComptimeArgument, got \(err)")
                 return
             }
@@ -363,7 +363,7 @@ final class LilaComptimeTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .comptimeLimitExceeded = err else {
+            guard case .comptimeLimitExceeded = err.kind else {
                 XCTFail("expected comptimeLimitExceeded, got \(err)")
                 return
             }
@@ -377,7 +377,7 @@ final class LilaComptimeTests: XCTestCase {
             let x := comptime recurse(0)
         }
         """) { err in
-            guard case .comptimeLimitExceeded = err else {
+            guard case .comptimeLimitExceeded = err.kind else {
                 XCTFail("expected comptimeLimitExceeded, got \(err)")
                 return
             }
@@ -392,7 +392,7 @@ final class LilaComptimeTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -405,7 +405,7 @@ final class LilaComptimeTests: XCTestCase {
             let x := comptime mutableGlobal
         }
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -418,7 +418,7 @@ final class LilaComptimeTests: XCTestCase {
             println(ctOnly())
         }
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -430,7 +430,7 @@ final class LilaComptimeTests: XCTestCase {
             let n := reflect.name(Int)
         }
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -443,7 +443,7 @@ final class LilaComptimeTests: XCTestCase {
             let fs := comptime reflect.fields(Pt)
         }
         """) { err in
-            guard case .comptimeOnlyTypeUsedAtRuntime = err else {
+            guard case .comptimeOnlyTypeUsedAtRuntime = err.kind else {
                 XCTFail("expected comptimeOnlyTypeUsedAtRuntime, got \(err)")
                 return
             }

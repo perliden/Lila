@@ -338,7 +338,8 @@ final class LilaSemanticsFixesTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await run(constFieldWrite)) { error in
-            guard case .pointerError(let msg) = error as? LilaCompileError else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .pointerError(let msg) = typedErr.kind else {
                 XCTFail("expected pointerError, got \(error)")
                 return
             }
@@ -432,7 +433,8 @@ final class LilaSemanticsFixesTests: XCTestCase {
 
         for (contextFragment, source) in rejectedCases {
             await assertThrowsAsync(try await run(source)) { error in
-                guard case let .sideEffectNotPermitted(operation, required, allowed) = error as? LilaCompileError else {
+                guard let typedErr = error as? LilaCompileError,
+                      case let .sideEffectNotPermitted(operation, required, allowed) = typedErr.kind else {
                     XCTFail("expected sideEffectNotPermitted for \(contextFragment), got \(error)")
                     return
                 }
@@ -467,7 +469,8 @@ final class LilaSemanticsFixesTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(inheritedStructDeinitBound)) { error in
-            guard case let .sideEffectNotPermitted(_, required, allowed) = error as? LilaCompileError else {
+            guard let typedErr = error as? LilaCompileError,
+                  case let .sideEffectNotPermitted(_, required, allowed) = typedErr.kind else {
                 XCTFail("expected sideEffectNotPermitted for local struct deinit, got \(error)")
                 return
             }

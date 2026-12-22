@@ -748,7 +748,7 @@ final class LilaStrictnessTests: XCTestCase {
         )
         XCTAssertEqual(tracker.errors.count, 2, "each overwritten Result value must report exactly once")
         for error in tracker.errors {
-            guard case .strictnessUnexaminedResult(let reason) = error else {
+            guard case .strictnessUnexaminedResult(let reason) = error.kind else {
                 XCTFail("expected strictnessUnexaminedResult, got \(error)")
                 continue
             }
@@ -949,7 +949,8 @@ final class LilaStrictnessTests: XCTestCase {
         ]
         for item in placementRejected {
             XCTAssertThrowsError(try parseLila(source: item.source)) { error in
-                guard case .strictnessNotAllowed(let message) = error as? LilaCompileError else {
+                guard let compileErr = error as? LilaCompileError,
+                  case .strictnessNotAllowed(let message) = compileErr.kind else {
                     return XCTFail("Expected strictnessNotAllowed, got \(error)")
                 }
                 XCTAssertEqual(message, item.message)

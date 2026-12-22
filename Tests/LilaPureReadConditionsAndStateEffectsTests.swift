@@ -28,7 +28,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertCompileError(source, file: file, line: line) { err in
-            guard case .pureReadConditionViolation(let msg) = err else {
+            guard case .pureReadConditionViolation(let msg) = err.kind else {
                 XCTFail("expected pureReadConditionViolation, got \(err)", file: file, line: line)
                 return
             }
@@ -203,7 +203,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(writeIntoReadRejected) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -221,7 +221,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(readIntoWriteRejected) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -243,7 +243,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         ]
         for src in stateReadRejections {
             await assertCompileError(src) { err in
-                guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                     XCTFail("expected sideEffectNotPermitted for Globals.Read violation, got \(err) in:\n\(src)")
                     return
                 }
@@ -268,7 +268,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         ]
         for src in stateWriteRejections {
             await assertCompileError(src) { err in
-                guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                     XCTFail("expected sideEffectNotPermitted for Globals.Write violation, got \(err) in:\n\(src)")
                     return
                 }
@@ -289,7 +289,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(letSingleMutNoState) { err in
-            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+            guard case .sideEffectNotPermitted(_, let req, _) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -301,7 +301,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         // @sideEffects(Pure), synchronized object, and comptime reject mutable var globals
         let pureReadRejected = "var g: Int := 0\n@sideEffects(Pure) fn f() -> Int = g\nfn main() {}"
         await assertCompileError(pureReadRejected) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -317,7 +317,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(syncReadRejected) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -325,7 +325,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
         let comptimeReadRejected = "var g: Int := 0\nlet x := comptime g\nfn main() {}"
         await assertCompileError(comptimeReadRejected) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -345,7 +345,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             """
             await assertCompileError(src) { err in
-                guard case .typeMismatch = err else {
+                guard case .typeMismatch = err.kind else {
                     XCTFail("expected typeMismatch from std.threads.launch for \(eff), got \(err)")
                     return
                 }
@@ -447,7 +447,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             """
             await assertCompileError(src) { err in
-                guard case .pointerError(let msg) = err else {
+                guard case .pointerError(let msg) = err.kind else {
                     XCTFail("expected pointerError for Read lock + \(eff), got \(err)")
                     return
                 }
@@ -469,7 +469,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             """
             await assertCompileError(src) { err in
-                guard case .pointerError(let msg) = err else {
+                guard case .pointerError(let msg) = err.kind else {
                     XCTFail("expected pointerError for Exclusive lock + \(eff), got \(err)")
                     return
                 }
@@ -490,7 +490,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(mutArgWithStateReadRejected) { err in
-            guard case .pointerError = err else {
+            guard case .pointerError = err.kind else {
                 XCTFail("expected pointerError, got \(err)")
                 return
             }
@@ -1101,7 +1101,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(explicitElseBlock) { err in
-            guard case .pureReadConditionViolation(let msg) = err else {
+            guard case .pureReadConditionViolation(let msg) = err.kind else {
                 XCTFail("expected pureReadConditionViolation, got \(err)")
                 return
             }
@@ -1144,7 +1144,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(source) { err in
-            guard case .pointerError(let msg) = err else {
+            guard case .pointerError(let msg) = err.kind else {
                 XCTFail("expected pointerError, got \(err)")
                 return
             }

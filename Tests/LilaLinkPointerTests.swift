@@ -39,7 +39,7 @@ final class LilaLinkPointerTests: XCTestCase {
     ) async {
         await assertCompileError(
             source,
-            matching: { if case .pointerError = $0 { return true }; return false },
+            matching: { if case .pointerError = $0.kind { return true }; return false },
             expectedDescription: "pointerError",
             containing: substring,
             file: file,
@@ -458,7 +458,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             nestedIsoBad,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "isolated object"
         )
@@ -559,7 +559,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             structEqBad,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "=="
         )
@@ -578,7 +578,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             printBad,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "link"
         )
@@ -676,7 +676,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             readOnlyMutateBad,
-            matching: { if case .mutatingInNonMutatingMethod(let m) = $0 { return m == "v" }; return false },
+            matching: { if case .mutatingInNonMutatingMethod(let m) = $0.kind { return m == "v" }; return false },
             expectedDescription: "mutatingInNonMutatingMethod",
             containing: "v"
         )
@@ -907,7 +907,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             publicEscapeViaLifetimeBad,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "link"
         )
@@ -1165,7 +1165,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             genericLinkPayload,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "cannot construct 'link'-bearing union 'Gen'"
         )
@@ -1214,7 +1214,7 @@ final class LilaLinkPointerTests: XCTestCase {
         """
         await assertCompileError(
             monomorphicOutside,
-            matching: { if case .isolationError = $0 { return true }; return false },
+            matching: { if case .isolationError = $0.kind { return true }; return false },
             expectedDescription: "isolationError",
             containing: "cannot construct 'link'-bearing union"
         )

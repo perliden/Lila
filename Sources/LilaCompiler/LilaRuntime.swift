@@ -192,33 +192,67 @@ enum LilaTaskContext {
 
 // MARK: - Runtime Errors
 
-public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertible {
-    case undefinedVariable(String)
-    case cannotAssignToImmutableVariable(String)
-    case undefinedFunction(String)
-    case argumentCountMismatch(expected: Int, actual: Int)
-    case typeMismatch(expected: String, actual: String)
-    case divisionByZero
-    case integerOverflow
-    case invalidShiftAmount(amount: String, type: String, bitWidth: Int)
-    case conversionOverflow(from: String, to: String)
-    case invalidControlFlow(String)
-    case missingEntryPoint(String)
-    case cannotAssignToImmutableField(type: String, field: String)
-    case uninitializedField(type: String, field: String)
-    case trap(String)
-    case threadError(thread: String, message: String)
-
-    public var span: SourceSpan? {
-        LilaDiagnosticSpanStore.shared.span(for: self)
+public struct LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertible {
+    public enum Kind: Equatable, Sendable {
+        case undefinedVariable(String)
+        case cannotAssignToImmutableVariable(String)
+        case undefinedFunction(String)
+        case argumentCountMismatch(expected: Int, actual: Int)
+        case typeMismatch(expected: String, actual: String)
+        case divisionByZero
+        case integerOverflow
+        case invalidShiftAmount(amount: String, type: String, bitWidth: Int)
+        case conversionOverflow(from: String, to: String)
+        case invalidControlFlow(String)
+        case missingEntryPoint(String)
+        case cannotAssignToImmutableField(type: String, field: String)
+        case uninitializedField(type: String, field: String)
+        case trap(String)
+        case threadError(thread: String, message: String)
     }
+
+    public let kind: Kind
+    public let span: SourceSpan?
+
+    public init(kind: Kind, span: SourceSpan? = nil) {
+        self.kind = kind
+        self.span = span
+    }
+
+    /// Returns a copy of this diagnostic with `span` attached.
+    public func withSpan(_ span: SourceSpan) -> LilaRuntimeError {
+        LilaRuntimeError(kind: kind, span: span)
+    }
+
+    public static func == (lhs: LilaRuntimeError, rhs: LilaRuntimeError) -> Bool {
+        lhs.kind == rhs.kind
+    }
+
+    // MARK: Case Factories
+    // Enum-style construction is preserved via static factories named after each kind case.
+
+    public static func undefinedVariable(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .undefinedVariable(value)) }
+    public static func cannotAssignToImmutableVariable(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .cannotAssignToImmutableVariable(value)) }
+    public static func undefinedFunction(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .undefinedFunction(value)) }
+    public static func argumentCountMismatch(expected: Int, actual: Int) -> LilaRuntimeError { LilaRuntimeError(kind: .argumentCountMismatch(expected: expected, actual: actual)) }
+    public static func typeMismatch(expected: String, actual: String) -> LilaRuntimeError { LilaRuntimeError(kind: .typeMismatch(expected: expected, actual: actual)) }
+    public static var divisionByZero: LilaRuntimeError { LilaRuntimeError(kind: .divisionByZero) }
+    public static var integerOverflow: LilaRuntimeError { LilaRuntimeError(kind: .integerOverflow) }
+    public static func invalidShiftAmount(amount: String, type: String, bitWidth: Int) -> LilaRuntimeError { LilaRuntimeError(kind: .invalidShiftAmount(amount: amount, type: type, bitWidth: bitWidth)) }
+    public static func conversionOverflow(from: String, to: String) -> LilaRuntimeError { LilaRuntimeError(kind: .conversionOverflow(from: from, to: to)) }
+    public static func invalidControlFlow(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .invalidControlFlow(value)) }
+    public static func missingEntryPoint(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .missingEntryPoint(value)) }
+    public static func cannotAssignToImmutableField(type: String, field: String) -> LilaRuntimeError { LilaRuntimeError(kind: .cannotAssignToImmutableField(type: type, field: field)) }
+    public static func uninitializedField(type: String, field: String) -> LilaRuntimeError { LilaRuntimeError(kind: .uninitializedField(type: type, field: field)) }
+    public static func trap(_ value: String) -> LilaRuntimeError { LilaRuntimeError(kind: .trap(value)) }
+    public static func threadError(thread: String, message: String) -> LilaRuntimeError { LilaRuntimeError(kind: .threadError(thread: thread, message: message)) }
 
     public var description: String {
         LilaDiagnosticFormatting.canonicalMessage(rawDescription)
     }
 
     private var rawDescription: String {
-        switch self {
+        switch kind {
         case .undefinedVariable(let name):
             return "runtime error: undefined variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .cannotAssignToImmutableVariable(let name):
@@ -537,7 +571,6 @@ public final class LilaRunner: Sendable {
         strictness: LilaStrictnessLevel? = nil,
         buildMode: LilaBuildMode? = nil
     ) async throws -> VMValue? {
-        LilaDiagnosticSpanStore.resetCurrentTask()
         return try await session.runTurn(
             source: source,
             strictness: strictness ?? self.strictness,

@@ -915,7 +915,7 @@ public enum LilaVMComptimeEvaluator {
                 _ = try vm.runSync(funcID: thunkID)
             } catch let error as LilaCompileError {
                 if error.span == nil, let fallback = currentFallbackSpan {
-                    LilaDiagnosticSpanStore.shared.attach(fallback, to: error)
+                    throw error.withSpan(fallback)
                 }
                 throw error
             }
@@ -943,7 +943,7 @@ public enum LilaVMComptimeEvaluator {
                 return try vm.runSync(funcID: thunkID)
             } catch let error as LilaCompileError {
                 if error.span == nil, let fallback = currentFallbackSpan {
-                    LilaDiagnosticSpanStore.shared.attach(fallback, to: error)
+                    throw error.withSpan(fallback)
                 }
                 throw error
             }

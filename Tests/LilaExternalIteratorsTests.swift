@@ -93,7 +93,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime(copy self)")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime(copy self)")
 
         // Returning an element from a local OwningIter (@lifetime(mut self)) must fail
         await assertCompileError("""
@@ -121,7 +121,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return None
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "does not live long enough")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "does not live long enough")
 
         // Returning Optional<mut T> from a helper taking it: mut MutSliceIter<T> without @lifetime(copy it)/@lifetime(mut it)
         await assertCompileError("""
@@ -129,7 +129,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return it.next()
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime")
 
         await assertCompileError("""
         @lifetime(copy it)
@@ -140,7 +140,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return badReadOnlyAnnotation(mut it)
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime")
 
         // Actually verify explicit missing lifetime when returning from `for item in it`
         await assertCompileError("""
@@ -151,7 +151,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return None
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime")
     }
 
     func testRejectMutSliceIterAliasingAndCursorLocks() async {
@@ -163,7 +163,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             let a := it.next()
             let b := it.next()
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive mutable borrow")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive mutable borrow")
 
         // Outer-var while cur.isSome() { cur := it.next() } on MutSliceIter<T>
         await assertCompileError("""
@@ -175,7 +175,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 cur := it.next()
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive mutable borrow")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive mutable borrow")
 
         // Writing to ms (ms.set / ms.atMut) while let it := ms.iter() is alive (Read cursorLock)
         await assertCompileError("""
@@ -185,7 +185,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             let it := ms.iter()
             ms.set(0, 99)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "read-only borrow 'it'")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "read-only borrow 'it'")
 
         await assertCompileError("""
         fn main() {
@@ -194,7 +194,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var it := ms.iter()
             let elem := ms.atMut(0)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "read-only borrow 'it'")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "read-only borrow 'it'")
 
         // Calling s.iterMut() on read-only Slice<T>
         await assertCompileError("""
@@ -203,7 +203,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var s := nums.asSlice()
             let it := s.iterMut()
         }
-        """, matching: { if case .undefinedMember = $0 { return true }; return false }, containing: "iterMut")
+        """, matching: { if case .undefinedMember = $0.kind { return true }; return false }, containing: "iterMut")
 
         // ms.set(0, 99) while element returned from @lifetime(copy ms) helper iterating var it := ms.iterMut() is still live
         await assertCompileError("""
@@ -230,7 +230,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 None => {}
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive mutable borrow 'found'")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive mutable borrow 'found'")
     }
 
     func testRejectSyncMutPtrAndLocalFreeIterAndInvalidForForms() async {
@@ -245,7 +245,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var arr: Array<sync mut ptr Counter> := [Counter()]
             let it := arr.iter()
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "sync mut ptr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -257,7 +257,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var arr: Array<Result<sync mut ptr Counter, Err>> := [Ok(Counter())]
             let it := arr.iterMut()
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "sync mut ptr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -268,7 +268,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var arr: Array<sync mut ptr Counter> := [Counter()]
             let it := iter(arr)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "sync mut ptr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -280,7 +280,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var arr: Array<Result<sync mut ptr Counter, Err>> := [Ok(Counter())]
             let it := iterMut(mut arr)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "sync mut ptr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         // Calling free generic iter(s) / iterMut(mut ms) on local Slice / MutSlice
         await assertCompileError("""
@@ -289,7 +289,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             let s := nums.asSlice()
             let it := iter(s)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "escapable-only")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "escapable-only")
 
         await assertCompileError("""
         fn main() {
@@ -297,7 +297,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var ms := nums.asMutSlice()
             let it := iterMut(mut ms)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "escapable-only")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "escapable-only")
 
         // for view item in nums.iter() / for mut item in nums.iterMut()
         await assertCompileError("""
@@ -307,7 +307,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "Contiguous<T>")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "Contiguous<T>")
 
         await assertCompileError("""
         fn main() {
@@ -316,7 +316,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "MutContiguous<T>")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "MutContiguous<T>")
 
         // for var item in nums (non-Iterator)
         await assertCompileError("""
@@ -326,7 +326,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "Iterator<Item>")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "Iterator<Item>")
 
         // for var item in 0..<5 (range) and invalid modifier combinations
         await assertParseError("""
@@ -363,7 +363,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "cannot bind bare borrow type")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "cannot bind bare borrow type")
 
         await assertCompileError("""
         fn main() {
@@ -372,7 +372,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "cannot bind bare borrow type")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "cannot bind bare borrow type")
 
         // Ambiguity guard: structural count()/get(Int) + Iterator<Item>
         await assertCompileError("""
@@ -393,7 +393,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "ambiguous 'for' loop")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "ambiguous 'for' loop")
 
         // Ambiguity guard: Contiguous<T> + Iterator<Item>
         await assertCompileError("""
@@ -426,7 +426,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "ambiguous 'for' loop")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "ambiguous 'for' loop")
 
         // Immutable iterator variable in `for item in it`
         await assertCompileError("""
@@ -437,7 +437,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "immutable iterator")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "immutable iterator")
     }
 
     func testRejectLoopBodyViolationsPureAndThreads() async {
@@ -450,7 +450,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 let extra := it.next()
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive mutable borrow")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive mutable borrow")
 
         await assertCompileError("""
         fn main() {
@@ -460,7 +460,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 let extra := it.next()
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive mutable borrow")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive mutable borrow")
 
         // Updating outer var best: Optional<mut Int> inside for item in nums.iterMut()
         await assertCompileError("""
@@ -471,7 +471,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 best := Some(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusive local borrow depending on 'iterator'")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusive local borrow depending on 'iterator'")
 
         // Updating outer var best: Optional<view Int> from temporary container
         await assertCompileError("""
@@ -482,7 +482,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 best := Some(item)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "outer-scope")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "outer-scope")
 
         // Escaping or mutating backing container during for item in guardIter (Iterator<Guard<view Int>>)
         await assertCompileError("""
@@ -519,7 +519,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return None
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "@lifetime")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime")
 
         await assertCompileError("""
         @sideEffects(Contained)
@@ -553,7 +553,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 nums.set(0, 99)
             }
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "read-only borrow 'git'")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "read-only borrow 'git'")
 
         // Iterator.next() and for item in nums.iter() inside @sideEffects(Pure)
         await assertCompileError("""
@@ -566,7 +566,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0 { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
+        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
 
         await assertCompileError("""
         @sideEffects(Pure)
@@ -578,7 +578,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return sum
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0 { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
+        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
 
         // std.threads.launch with SliceIter / MutSliceIter
         await assertCompileError("""
@@ -593,7 +593,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             var it := nums.iter()
             let h := launch(invocation worker(it))
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "cannot cross threads")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "cannot cross threads")
     }
 
     func testRejectGlobalStateAndLevel1PureReadConditions() async {
@@ -614,7 +614,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "globalArr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "globalArr")
 
         await assertCompileError("""
         var globalArr: Array<Int> := [1, 2, 3]
@@ -631,7 +631,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "globalArr")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "globalArr")
 
         // State.Read / State.Write / State helper inside for item in globalArr.iterMut()
         await assertCompileError("""
@@ -649,7 +649,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusively borrowed")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "exclusively borrowed")
 
         // Pure-Read Condition: concrete it.next() inside if, else if, match guard, and RHS of and/or
         await assertCompileError("""
@@ -660,7 +660,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("yes")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "mutating method 'next'")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "mutating method 'next'")
 
         await assertCompileError("""
         fn main() {
@@ -673,7 +673,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("b")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "else if")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "else if")
 
         await assertCompileError("""
         fn main() {
@@ -685,7 +685,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 _ => {}
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "match")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "match")
 
         await assertCompileError("""
         fn main() {
@@ -696,7 +696,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("loop")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "'and'")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "'and'")
 
         // Pure-Read Condition: generic I: Iterator<Item> calling it.next() inside condition/RHS
         await assertCompileError("""
@@ -707,7 +707,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return false
         }
         fn main() {}
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "mutating method 'next'")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "mutating method 'next'")
 
         // Pure-Read Condition: arr.iterMut() and iterMut(mut arr) in conditions
         await assertCompileError("""
@@ -717,7 +717,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("bad")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "cannot call mutating method 'iterMut'")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "cannot call mutating method 'iterMut'")
 
         await assertCompileError("""
         fn main() {
@@ -727,7 +727,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("bad")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "cannot pass 'mut' argument")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "cannot pass 'mut' argument")
 
         // Pure-Read Condition: passing MutSliceIter<Int> by value under Exclusive reborrow in condition
         await assertCompileError("""
@@ -741,7 +741,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
                 println("bad")
             }
         }
-        """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "mut")
+        """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false }, containing: "mut")
     }
 
     // MARK: - 2. Accept: SliceIter, MutSliceIter, 3-Category Lowering, State, Pure-Read Conditions & Reflection

@@ -127,7 +127,6 @@ public enum LilaTypeChecker {
         var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
         var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
         var topLevelStatementSpans: [SourceSpan?] = []
-        var attachedDiagnosticErrorKeys: Set<String> = []
 
         init(env: LilaTypeEnv) {
             self.env = env
@@ -427,11 +426,9 @@ public enum LilaTypeChecker {
         expr: LilaExpr? = nil,
         stmt: LilaStmt? = nil,
         ctx: inout CheckContext
-    ) {
-        let key = String(reflecting: error)
-        guard !ctx.program.attachedDiagnosticErrorKeys.contains(key) else { return }
-        guard let region = ctx.currentRegionSpan else { return }
-        ctx.program.attachedDiagnosticErrorKeys.insert(key)
+    ) -> LilaCompileError {
+        guard error.span == nil else { return error }
+        guard let region = ctx.currentRegionSpan else { return error }
         let sourceIndex = ctx.program.diagnosticSourceIndex
         let startOffset = ctx.diagnosticSearchStartOffset
         let rawExpr = expr ?? ctx.currentExpression
@@ -444,23 +441,20 @@ public enum LilaTypeChecker {
                 located = ctx.syntaxContext?.resolve(expr: rawExpr)
             }
             if let located {
-                LilaDiagnosticSpanStore.shared.attach(located, to: error)
                 ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-                return
+                return error.withSpan(located)
             }
         }
         if rawExpr == nil, let located = ctx.syntaxContext?.resolve(stmt: rawStatement) {
-            LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-            return
+            return error.withSpan(located)
         }
         // Exact parser spans exist for parsed source. Token projections below remain a
         // fallback for synthesized AST nodes and manually constructed files.
         if let rawExpr,
            let located = sourceIndex.locate(expr: rawExpr, in: region, searchStartOffset: startOffset) {
-            LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-            return
+            return error.withSpan(located)
         }
         let preferMessage: Bool = {
             guard expr == nil, ctx.currentExpression == nil, let rawStatement else { return false }
@@ -477,44 +471,41 @@ public enum LilaTypeChecker {
                in: region,
                searchStartOffset: startOffset
            ) {
-            LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-            return
+            return error.withSpan(located)
         }
         if let rawStatement,
            let located = sourceIndex.locate(stmt: rawStatement, in: region, searchStartOffset: startOffset) {
-            LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-            return
+            return error.withSpan(located)
         }
         if let located = sourceIndex.locate(
             diagnosticMessage: error.description,
             in: region,
             searchStartOffset: startOffset
         ) {
-            LilaDiagnosticSpanStore.shared.attach(located, to: error)
             ctx.diagnosticSearchStartOffset = located.utf8Offset + located.length
-            return
+            return error.withSpan(located)
         }
-        LilaDiagnosticSpanStore.shared.attach(region, to: error)
+        return error.withSpan(region)
     }
 
     static func attachDiagnosticSpanByMessage(
         _ error: LilaCompileError,
         spans: [SourceSpan?],
         sourceIndex: DiagnosticSourceIndex
-    ) {
-        guard error.span == nil else { return }
+    ) -> LilaCompileError {
+        guard error.span == nil else { return error }
         for case let span? in spans {
             if let located = sourceIndex.locate(
                 diagnosticMessage: error.description,
                 in: span,
                 searchStartOffset: nil
             ) {
-                LilaDiagnosticSpanStore.shared.attach(located, to: error)
-                return
+                return error.withSpan(located)
             }
         }
+        return error
     }
 
     static func topLevelStatementSpan(
@@ -714,7 +705,6 @@ public enum LilaTypeChecker {
         buildMode: LilaBuildMode = .debug,
         runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
-        LilaDiagnosticSpanStore.resetCurrentTask()
         let resolved = try LilaModuleSystem.compileFiles(
             files,
             requireEntryFile: requireEntryFile,
@@ -759,8 +749,8 @@ public enum LilaTypeChecker {
         } catch let error as LilaCompileError {
             if error.span == nil {
                 let sourceIndex = ctx.program.diagnosticSourceIndex
-                var located = false
-                for (idx, span) in topLevelSpans.enumerated() {
+                var locatedError: LilaCompileError? = nil
+                for span in topLevelSpans {
                     guard let span else { continue }
                     ctx.currentRegionSpan = span
                     if let found = sourceIndex.locate(
@@ -768,15 +758,12 @@ public enum LilaTypeChecker {
                         in: span,
                         searchStartOffset: nil
                     ) {
-                        LilaDiagnosticSpanStore.shared.attach(found, to: error)
-                        located = true
+                        locatedError = error.withSpan(found)
                         break
                     }
-                    _ = idx
                 }
-                if !located {
-                    attachDiagnosticSpan(error, ctx: &ctx)
-                }
+                let resolvedError = locatedError ?? attachDiagnosticSpan(error, ctx: &ctx)
+                throw resolvedError
             }
             throw error
         }
@@ -788,12 +775,11 @@ public enum LilaTypeChecker {
                 strictness: &ctx.program.strictness
             )
         } catch let error as LilaCompileError {
-            attachDiagnosticSpanByMessage(
+            throw attachDiagnosticSpanByMessage(
                 error,
                 spans: topLevelSpans,
                 sourceIndex: ctx.program.diagnosticSourceIndex
             )
-            throw error
         }
 
         var mainName: String? = nil
@@ -835,12 +821,11 @@ public enum LilaTypeChecker {
                 runtimeHost: runtimeHost
             )
         } catch let error as LilaCompileError {
-            attachDiagnosticSpanByMessage(
+            throw attachDiagnosticSpanByMessage(
                 error,
                 spans: topLevelSpans,
                 sourceIndex: ctx.program.diagnosticSourceIndex
             )
-            throw error
         }
         let loweredProgram = try LoweredASTBuilder.lowerProgram(
             statements: lowered,
@@ -944,7 +929,6 @@ public enum LilaTypeChecker {
         nextTypeEnv: LilaTypeEnv,
         warnings: [LilaCompileWarning]
     ) {
-        LilaDiagnosticSpanStore.resetCurrentTask()
         let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
             statements,
             into: typeEnv.moduleTree,

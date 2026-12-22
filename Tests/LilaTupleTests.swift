@@ -349,11 +349,11 @@ final class LilaTupleTests: XCTestCase {
 
     func testTupleRejectSemantics() async {
         await assertCompileError("fn main() { let x: local (Int, String) := (1, \"a\") }") {
-            if case .pointerError(let msg) = $0 { return msg.contains("local") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("local") }
             return false
         }
         await assertCompileError("public let (var a, b) := (1, 2)\nfn main() {}") {
-            if case .pointerError(let msg) = $0 { return msg.contains("mutable") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("mutable") }
             return false
         }
         await assertCompileError("""
@@ -361,7 +361,7 @@ final class LilaTupleTests: XCTestCase {
         public let (a, b) := (makeHandle(), 2)
         fn main() {}
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("Frozen") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("Frozen") }
             return false
         }
         await assertCompileError("""
@@ -371,7 +371,7 @@ final class LilaTupleTests: XCTestCase {
             let (a, b) := pair
         }
         """) {
-            if case .pointerError = $0 { return true }
+            if case .pointerError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -383,7 +383,7 @@ final class LilaTupleTests: XCTestCase {
             }
         }
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("guard") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("guard") }
             return false
         }
         await assertCompileError("""
@@ -394,7 +394,7 @@ final class LilaTupleTests: XCTestCase {
             }
         }
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("read-only") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("read-only") }
             return false
         }
         await assertCompileError("""
@@ -405,7 +405,7 @@ final class LilaTupleTests: XCTestCase {
             }
         }
         """) {
-            if case .nonExhaustiveMatch = $0 { return true }
+            if case .nonExhaustiveMatch = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -416,7 +416,7 @@ final class LilaTupleTests: XCTestCase {
             }
         }
         """) {
-            if case .unreachableMatchArm = $0 { return true }
+            if case .unreachableMatchArm = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -425,7 +425,7 @@ final class LilaTupleTests: XCTestCase {
             let _ := (arr.atMut(0), arr.atMut(1))
         }
         """) {
-            if case .pointerError = $0 { return true }
+            if case .pointerError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -434,7 +434,7 @@ final class LilaTupleTests: XCTestCase {
             let _ := (arr.at(0), arr.atMut(0))
         }
         """) {
-            if case .pointerError = $0 { return true }
+            if case .pointerError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -449,7 +449,7 @@ final class LilaTupleTests: XCTestCase {
             }
         }
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("shorter lifetime") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("shorter lifetime") }
             return false
         }
         await assertCompileError("""
@@ -458,7 +458,7 @@ final class LilaTupleTests: XCTestCase {
             let (var v, x) := (arr.at(0), 1)
         }
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("not 'var'") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("not 'var'") }
             return false
         }
         await assertCompileError("""
@@ -470,7 +470,7 @@ final class LilaTupleTests: XCTestCase {
             let q: (sync const ptr C, Int) := p
         }
         """) {
-            if case .typeMismatch = $0 { return true }
+            if case .typeMismatch = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -479,7 +479,7 @@ final class LilaTupleTests: XCTestCase {
         struct Holder { t: (sync mut ptr C, Int) }
         fn main() {}
         """) {
-            if case .pointerError(let msg) = $0 { return msg.contains("sync mut ptr C") }
+            if case .pointerError(let msg) = $0.kind { return msg.contains("sync mut ptr C") }
             return false
         }
         await assertCompileError("""
@@ -488,7 +488,7 @@ final class LilaTupleTests: XCTestCase {
             println(p == p)
         }
         """) {
-            if case .pointerError = $0 { return true }
+            if case .pointerError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -497,7 +497,7 @@ final class LilaTupleTests: XCTestCase {
             let _ := needEq((1, 2))
         }
         """) {
-            if case .constraintNotSatisfied = $0 { return true }
+            if case .constraintNotSatisfied = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -506,7 +506,7 @@ final class LilaTupleTests: XCTestCase {
             for view (var a, b) in arr {}
         }
         """) {
-            if case .pointerError = $0 { return true }
+            if case .pointerError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -515,7 +515,7 @@ final class LilaTupleTests: XCTestCase {
         }
         fn main() {}
         """) {
-            if case .comptimeError = $0 { return true }
+            if case .comptimeError = $0.kind { return true }
             return false
         }
         await assertCompileError("""
@@ -524,7 +524,7 @@ final class LilaTupleTests: XCTestCase {
         }
         fn main() {}
         """) {
-            if case .comptimeError = $0 { return true }
+            if case .comptimeError = $0.kind { return true }
             return false
         }
     }

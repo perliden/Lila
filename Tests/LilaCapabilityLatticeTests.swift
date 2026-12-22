@@ -232,19 +232,19 @@ final class LilaCapabilityLatticeTests: XCTestCase {
         typespec MyEsc = Escapable & Copyable
         fn f<local? T: MyEsc>(x: T) {}
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "Escapable")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "Escapable")
 
         // Cannot redefine or implement Escapable / Copyable / NoDeinit / Frozen
         for spec in ["Escapable", "Copyable", "NoDeinit", "Frozen"] {
             await assertCompileFails("""
             typespec \(spec) = object { fn x() -> Int }
             fn main() {}
-            """, matching: { if case .cannotRedefineBuiltInTypespec = $0 { return true }; return false })
+            """, matching: { if case .cannotRedefineBuiltInTypespec = $0.kind { return true }; return false })
 
             await assertCompileFails("""
             struct S implements \(spec) { x: Int }
             fn main() {}
-            """, matching: { if case .cannotImplementSealedTypespec = $0 { return true }; return false })
+            """, matching: { if case .cannotImplementSealedTypespec = $0.kind { return true }; return false })
         }
 
         // Passing <local? T: NoDeinit> to Storable (= Escapable & NoDeinit) fails
@@ -252,7 +252,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
         typespec Storable = Escapable & NoDeinit
         fn needStorable<local? U: Storable>(x: U) {}
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "Escapable")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "Escapable")
 
         // Reject Guard<view Int> for <local? T: NoDeinit>
         await assertCompileFails("""
@@ -266,7 +266,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let g := Guard<view Int>(value: n)
             let _ := check(g)
         }
-        """, matching: { if case .constraintNotSatisfied = $0 { return true }; return false }, containing: "NoDeinit")
+        """, matching: { if case .constraintNotSatisfied = $0.kind { return true }; return false }, containing: "NoDeinit")
 
         // Reject mut Int / MutSlice / single const ptr Int for <local? T: Copyable>
         await assertCompileFails("""
@@ -276,7 +276,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let m: mut Int := mut n
             dup(m)
         }
-        """, matching: { if case .constraintNotSatisfied = $0 { return true }; return false }, containing: "Copyable")
+        """, matching: { if case .constraintNotSatisfied = $0.kind { return true }; return false }, containing: "Copyable")
 
         await assertCompileFails("""
         fn dup<local? T: Copyable>(x: T) {}
@@ -284,7 +284,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let p: single const ptr Int := 10
             dup(p)
         }
-        """, matching: { if case .constraintNotSatisfied = $0 { return true }; return false }, containing: "Copyable")
+        """, matching: { if case .constraintNotSatisfied = $0.kind { return true }; return false }, containing: "Copyable")
     }
 
     func testSinglePtrLinkSyncAndNewtypeRules() async throws {
@@ -294,14 +294,14 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let _ : single const ptr T := 0
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileFails("""
         fn main() {
             let n := 1
             let _ : single mut ptr Optional<view Int> := Some(n)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // link U requires Escapable & NoDeinit
         await assertCompileFails("""
@@ -310,7 +310,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             public fn init() {}
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "Escapable")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "Escapable")
 
         // synchronized object rejects link U, Array<link U>, and <local? T: NoDeinit>
         await assertCompileFails("""
@@ -319,7 +319,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             public fn init(value: T) { self.value := value }
         }
         fn main() {}
-        """, matching: { if case .synchronizedObjectError = $0 { return true }; return false }, containing: "Escapable")
+        """, matching: { if case .synchronizedObjectError = $0.kind { return true }; return false }, containing: "Escapable")
 
         // synchronized object allows NoDeinit isolated object field
         let okSync = """
@@ -355,7 +355,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             newtype NodeWrap = link Node
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "link")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "link")
     }
 
     func testLocalClosureCaptureRules() async throws {
@@ -394,7 +394,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let g := Guard<view Int>(value: n)
             let _ := callLocal(fn [g] () -> Int = 1)
         }
-        """, matching: { if case .closureError = $0 { return true }; return false }, containing: "NoDeinit")
+        """, matching: { if case .closureError = $0.kind { return true }; return false }, containing: "NoDeinit")
 
         // Local closure rejects MutSlice<Int> (!Copyable)
         await assertCompileFails("""
@@ -404,7 +404,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             var ms := items.asMutSlice()
             let _ := callLocal(fn [ms] () -> Int = ms.count())
         }
-        """, matching: { if case .closureError = $0 { return true }; return false }, containing: "Copyable")
+        """, matching: { if case .closureError = $0.kind { return true }; return false }, containing: "Copyable")
 
         // Local closure rejects combining view capture with [take p]
         await assertCompileFails("""
@@ -416,7 +416,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let p: single const ptr Box := Box(v: 2)
             let _ := callLocal(fn [v, take p] () -> Int = v.v + p.v)
         }
-        """, matching: { if case .closureError = $0 { return true }; return false }, containing: "Copyable")
+        """, matching: { if case .closureError = $0.kind { return true }; return false }, containing: "Copyable")
     }
 
     func testOptionalAndResultMethodGatingWithLattice() async throws {
@@ -427,7 +427,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let opt: Optional<view Int> := Some(n)
             let _ := opt.unwrapOr(n)
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileFails("""
         fn main() {
@@ -435,7 +435,7 @@ final class LilaCapabilityLatticeTests: XCTestCase {
             let res: Result<view Int, String> := Ok(n)
             let _ := res.ok()
         }
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         // Result<Void, Int> satisfies Frozen and exposes err()
         let okVoid = """

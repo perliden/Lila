@@ -52,7 +52,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(helperPrints) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -106,7 +106,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         """
         await assertCompileError(siblingRejected) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -123,7 +123,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(crossCategoryRejected) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -162,7 +162,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(readMutableWithoutState) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -176,7 +176,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(writeMutableWithoutState) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -248,7 +248,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn p() -> Int { return ordinary() }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -261,7 +261,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn p() -> Int { return g }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -289,7 +289,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -306,7 +306,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -389,7 +389,7 @@ final class LilaSideEffectsTests: XCTestCase {
         // wait: note in Service operator +, Service(a.id + b.id) calls Service.init which needs Globals!
         // That SHOULD fail because operator + narrowed to IO.Console only!
         await assertCompileError(validObj) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -454,7 +454,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .methodExceedsObjectEffects = err else {
+            guard case .methodExceedsObjectEffects = err.kind else {
                 XCTFail("expected methodExceedsObjectEffects, got \(err)")
                 return
             }
@@ -505,7 +505,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn needPure(f: @sideEffects(Pure) (Int) -> Int) -> Int { return f(1) }
         fn main() { needPure(ordinary) }
         """) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -523,7 +523,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let f: (Int) -> Int := stateful
         }
         """) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -540,7 +540,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let f: @sideEffects(Contained) (Int) -> Int := noisy
         }
         """) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -568,7 +568,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -618,7 +618,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .conformanceViolation = err else {
+            guard case .conformanceViolation = err.kind else {
                 XCTFail("expected conformanceViolation, got \(err)")
                 return
             }
@@ -658,7 +658,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .conformanceViolation = err else {
+            guard case .conformanceViolation = err.kind else {
                 XCTFail("expected conformanceViolation, got \(err)")
                 return
             }
@@ -690,7 +690,7 @@ final class LilaSideEffectsTests: XCTestCase {
         for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: unannotatedReadGlobal, strictness: level)) { err in
                 guard let compileErr = err as? LilaCompileError,
-                      case .sideEffectNotPermitted(_, let req, _) = compileErr else {
+                      case .sideEffectNotPermitted(_, let req, _) = compileErr.kind else {
                     XCTFail("expected sideEffectNotPermitted for Globals.Read in \(level), got \(err)")
                     return
                 }
@@ -698,7 +698,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: unannotatedWriteGlobal, strictness: level)) { err in
                 guard let compileErr = err as? LilaCompileError,
-                      case .sideEffectNotPermitted(_, let req, _) = compileErr else {
+                      case .sideEffectNotPermitted(_, let req, _) = compileErr.kind else {
                     XCTFail("expected sideEffectNotPermitted for Globals.Write in \(level), got \(err)")
                     return
                 }
@@ -712,7 +712,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn f() { println("nope") }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -725,7 +725,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn g() { println("nope") }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -794,7 +794,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn needPure(f: @sideEffects(Pure) () -> Void) {}
         fn main() { needPure(messy) }
         """) { err in
-            guard case .typeMismatch(_, let actual) = err else {
+            guard case .typeMismatch(_, let actual) = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -1004,7 +1004,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := minVal(NoisyKey(k: 1), NoisyKey(k: 2))
         }
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation, got \(err)")
                 return
             }
@@ -1028,7 +1028,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := takeOne(mut it)
         }
         """) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -1060,7 +1060,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
             """
             await assertCompileError(base) { err in
-                guard case .pureReadConditionViolation = err else {
+                guard case .pureReadConditionViolation = err.kind else {
                     XCTFail("[\(label)] expected pureReadConditionViolation, got \(err)")
                     return
                 }
@@ -1087,7 +1087,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := callUnderReadLock(g, WriterKey(k: 1), WriterKey(k: 2))
         }
         """) { err in
-            guard case .pointerError(let msg) = err else {
+            guard case .pointerError(let msg) = err.kind else {
                 XCTFail("expected pointerError for Read borrow lock conflict, got \(err)")
                 return
             }
@@ -1111,7 +1111,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := callUnderWriteLock(mut g, ReaderKey(k: 1), ReaderKey(k: 2))
         }
         """) { err in
-            guard case .pointerError(let msg) = err else {
+            guard case .pointerError(let msg) = err.kind else {
                 XCTFail("expected pointerError for Exclusive borrow lock conflict, got \(err)")
                 return
             }
@@ -1139,7 +1139,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := s.check(GlobKey(k: 1), GlobKey(k: 2))
         }
         """) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted in synchronized object, got \(err)")
                 return
             }
@@ -1176,7 +1176,7 @@ final class LilaSideEffectsTests: XCTestCase {
             let _ := comptime ctMin(IoNum(v: 3), IoNum(v: 5))
         }
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else {
+            guard case .comptimeUnsupportedOperation = err.kind else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
                 return
             }
@@ -1203,7 +1203,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
             fn main() {}
             """) { err in
-                guard case .conformanceViolation = err else {
+                guard case .conformanceViolation = err.kind else {
                     XCTFail("[\(bound)] expected conformanceViolation, got \(err)")
                     return
                 }
@@ -1273,7 +1273,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .conformanceViolation = err else {
+            guard case .conformanceViolation = err.kind else {
                 XCTFail("expected conformanceViolation, got \(err)")
                 return
             }
@@ -1369,7 +1369,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() { let _ := needReadOnly(writer) }
         """) { err in
-            guard case .typeMismatch(let expected, _) = err else {
+            guard case .typeMismatch(let expected, _) = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
@@ -1387,7 +1387,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .synchronizedObjectError(let msg) = err else {
+            guard case .synchronizedObjectError(let msg) = err.kind else {
                 XCTFail("expected synchronizedObjectError, got \(err)")
                 return
             }
@@ -1402,7 +1402,7 @@ final class LilaSideEffectsTests: XCTestCase {
         @forbidSideEffects(Globals)
         fn main() { bump() }
         """) { err in
-            guard case .sideEffectNotPermitted = err else {
+            guard case .sideEffectNotPermitted = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -1424,7 +1424,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .conformanceViolation = err else {
+            guard case .conformanceViolation = err.kind else {
                 XCTFail("expected conformanceViolation, got \(err)")
                 return
             }
@@ -1577,7 +1577,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn bad(h: view PtrHolder) { h.item.add(1) }
         fn main() {}
         """) { err in
-            guard case .pointerError = err else {
+            guard case .pointerError = err.kind else {
                 XCTFail("expected pointerError for mutating external single mut ptr, got \(err)")
                 return
             }
@@ -1615,7 +1615,7 @@ final class LilaSideEffectsTests: XCTestCase {
             """,
         ] {
             await assertCompileError(badSrc) { err in
-                guard case .pureViolation = err else {
+                guard case .pureViolation = err.kind else {
                     XCTFail("expected pureViolation, got \(err) for:\n\(badSrc)")
                     return
                 }
@@ -1628,7 +1628,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn bad(cb: @sideEffects(Contained) (Int) -> Int) -> Int = cb(1)
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation for indirect Contained call, got \(err)")
                 return
             }
@@ -1649,7 +1649,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
+            guard case .pureViolation = err.kind else {
                 XCTFail("expected pureViolation for ambient-effect local deinit, got \(err)")
                 return
             }
@@ -1710,7 +1710,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn bad(m: sync mut ptr Meter) { m.bump() }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -1728,7 +1728,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+            guard case .sideEffectNotPermitted(_, let req, _) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted for readLine, got \(err)")
                 return
             }
@@ -1769,7 +1769,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn bad() -> Int = NON_FROZEN.x
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+            guard case .sideEffectNotPermitted(_, let req, _) = err.kind else {
                 XCTFail("expected sideEffectNotPermitted for non-Frozen let global, got \(err)")
                 return
             }
@@ -1794,7 +1794,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
             fn main() {}
             """) { err in
-                guard case .pureReadConditionViolation = err else {
+                guard case .pureReadConditionViolation = err.kind else {
                     XCTFail("expected pureReadConditionViolation for \(callBody), got \(err)")
                     return
                 }

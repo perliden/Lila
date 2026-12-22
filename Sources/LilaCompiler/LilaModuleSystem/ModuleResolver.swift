@@ -84,7 +84,7 @@ final class ModuleResolutionContext {
         case .laborious:
             let error = LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
             if let span {
-                LilaDiagnosticSpanStore.shared.attach(span, to: error)
+                throw error.withSpan(span)
             }
             throw error
         }

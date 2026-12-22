@@ -323,7 +323,7 @@ final class LilaOptionalTests: XCTestCase {
             let x := Some(1)
         }
         """) { err in
-            guard case .ambiguousVariant(let variant, let unions) = err else {
+            guard case .ambiguousVariant(let variant, let unions) = err.kind else {
                 XCTFail("expected ambiguousVariant, got \(err)")
                 return
             }
@@ -337,7 +337,7 @@ final class LilaOptionalTests: XCTestCase {
             let x := None
         }
         """) { err in
-            guard case .ambiguousVariant(let variant, let unions) = err else {
+            guard case .ambiguousVariant(let variant, let unions) = err.kind else {
                 XCTFail("expected ambiguousVariant, got \(err)")
                 return
             }
@@ -549,7 +549,7 @@ final class LilaOptionalTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pointerError = err else {
+            guard case .pointerError = err.kind else {
                 XCTFail("expected pointerError, got \(err)")
                 return
             }
@@ -607,7 +607,7 @@ final class LilaOptionalTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pointerError = err else {
+            guard case .pointerError = err.kind else {
                 XCTFail("expected pointerError, got \(err)")
                 return
             }
@@ -692,7 +692,8 @@ final class LilaOptionalTests: XCTestCase {
         await assertThrowsAsync(
             try await LilaRunner.runAndCaptureOutput(files: [mod, ambMain])
         ) { err in
-            guard case LilaCompileError.ambiguousVariant(let variant, let unions) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .ambiguousVariant(let variant, let unions) = typedErr.kind else {
                 XCTFail("expected ambiguousVariant, got \(err)")
                 return
             }
@@ -727,7 +728,8 @@ final class LilaOptionalTests: XCTestCase {
         await assertThrowsAsync(
             try await LilaRunner.runAndCaptureOutput(files: [leakMod, leakMain])
         ) { err in
-            guard case LilaCompileError.publicSignatureExposesLessVisibleType = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .publicSignatureExposesLessVisibleType = typedErr.kind else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
                 return
             }

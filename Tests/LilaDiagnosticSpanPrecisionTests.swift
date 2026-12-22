@@ -13,6 +13,17 @@ final class LilaDiagnosticSpanPrecisionTests: XCTestCase {
         }
     }
 
+    private static func runtimeError(_ source: String) async -> LilaRuntimeError? {
+        do {
+            _ = try await LilaRunner.runAndCaptureOutput(source: source)
+            return nil
+        } catch let error as LilaRuntimeError {
+            return error
+        } catch {
+            return nil
+        }
+    }
+
     func testRepeatedIdenticalSubexpressionsResolveSecondOccurrence() async throws {
         let source = """
         fn main() {
@@ -171,7 +182,7 @@ final class LilaDiagnosticSpanPrecisionTests: XCTestCase {
         """
         let maybeStdlibErr = await Self.compileError(stdlibGeneric)
         let stdlibErr = try XCTUnwrap(maybeStdlibErr)
-        guard case .comptimeError(let message) = stdlibErr else {
+        guard case .comptimeError(let message) = stdlibErr.kind else {
             return XCTFail("Expected comptimeError, got \(stdlibErr)")
         }
         XCTAssertTrue(message.contains("local borrow cannot cross threads"), "got: \(message)")
@@ -209,21 +220,153 @@ final class LilaDiagnosticSpanPrecisionTests: XCTestCase {
             let bad: Bool := missing
         }
         """
-        async let firstLine: Int? = {
-            let error = await Self.compileError(firstSource)
-            return error?.span?.line
-        }()
-        async let secondLine: Int? = {
-            let error = await Self.compileError(secondSource)
-            return error?.span?.line
-        }()
-        let lines = await (firstLine, secondLine)
-        XCTAssertEqual(lines.0, 2)
-        XCTAssertEqual(lines.1, 4)
+        async let first = Self.compileError(firstSource)
+        async let second = Self.compileError(secondSource)
+        let firstValue = await first
+        let secondValue = await second
+        let firstErr = try XCTUnwrap(firstValue)
+        let secondErr = try XCTUnwrap(secondValue)
+        XCTAssertEqual(firstErr, secondErr)
+        XCTAssertEqual(firstErr.span?.line, 2)
+        XCTAssertEqual(firstErr.span?.column, 22)
+        XCTAssertEqual(secondErr.span?.line, 4)
+        XCTAssertEqual(secondErr.span?.column, 22)
+        XCTAssertNotEqual(firstErr.span, secondErr.span)
+    }
+
+    func testConcurrentRuntimeTrapSpansAreIsolatedPerErrorInstance() async throws {
+        let firstSource = """
+        fn main() {
+            let bad := 1 div 0
+        }
+        """
+        let secondSource = """
+        fn main() {
+            let pad := 1
+            let bad := 1 div 0
+        }
+        """
+        async let first = Self.runtimeError(firstSource)
+        async let second = Self.runtimeError(secondSource)
+        let firstValue = await first
+        let secondValue = await second
+        let firstErr = try XCTUnwrap(firstValue)
+        let secondErr = try XCTUnwrap(secondValue)
+        XCTAssertEqual(firstErr, .divisionByZero)
+        XCTAssertEqual(secondErr, .divisionByZero)
+        XCTAssertEqual(firstErr.span?.line, 2)
+        XCTAssertEqual(secondErr.span?.line, 3)
+        XCTAssertNotEqual(firstErr.span, secondErr.span)
     }
 
     func testManualDiagnosticHasNoSpanWithoutProducedLocation() {
         XCTAssertNil(LilaCompileError.typeMismatch(expected: "Bool", actual: "String").span)
         XCTAssertNil(LilaRuntimeError.divisionByZero.span)
+    }
+
+    func testManualDiagnosticsDoNotCollideWithPreviouslyObservedSpans() async throws {
+        let compileSource = """
+        fn main() {
+            let bad: Bool := missing
+        }
+        """
+        let observedCompileValue = await Self.compileError(compileSource)
+        let observedCompile = try XCTUnwrap(observedCompileValue)
+        XCTAssertNotNil(observedCompile.span)
+        let manualCompile = LilaCompileError.undefinedVariable("missing")
+        XCTAssertEqual(manualCompile, observedCompile)
+        XCTAssertNil(manualCompile.span)
+        XCTAssertNotNil(observedCompile.span)
+
+        let runtimeSource = """
+        fn main() {
+            let bad := 1 div 0
+        }
+        """
+        let observedRuntimeValue = await Self.runtimeError(runtimeSource)
+        let observedRuntime = try XCTUnwrap(observedRuntimeValue)
+        XCTAssertNotNil(observedRuntime.span)
+        let manualRuntime = LilaRuntimeError.divisionByZero
+        XCTAssertEqual(manualRuntime, observedRuntime)
+        XCTAssertNil(manualRuntime.span)
+        XCTAssertNotNil(observedRuntime.span)
+    }
+
+    func testRepeatedSpanQueriesAreStable() async throws {
+        let compileSource = """
+        fn main() {
+            let bad: Bool := 1 + 2
+        }
+        """
+        let compileErrValue = await Self.compileError(compileSource)
+        let compileErr = try XCTUnwrap(compileErrValue)
+        let compileSpan = try XCTUnwrap(compileErr.span)
+        XCTAssertEqual(compileErr.span, compileSpan)
+        XCTAssertEqual(compileErr.span, compileSpan)
+        XCTAssertEqual(compileErr.span?.line, 2)
+        XCTAssertEqual(compileErr.span?.column, 22)
+        XCTAssertEqual(compileErr.span?.length, 5)
+
+        let runtimeSource = """
+        fn main() {
+            let bad := 1 div 0
+        }
+        """
+        let runtimeErrValue = await Self.runtimeError(runtimeSource)
+        let runtimeErr = try XCTUnwrap(runtimeErrValue)
+        let runtimeSpan = try XCTUnwrap(runtimeErr.span)
+        XCTAssertEqual(runtimeErr.span, runtimeSpan)
+        XCTAssertEqual(runtimeErr.span, runtimeSpan)
+        XCTAssertEqual(runtimeErr.span?.line, 2)
+        XCTAssertEqual(runtimeErr.span?.column, 16)
+    }
+
+    func testLocatedCompileErrorSpanSurvivesTaskBoundary() async throws {
+        let source = """
+        fn main() {
+            let bad: Bool := 1 + 2
+        }
+        """
+        let task = Task.detached { () async -> LilaCompileError? in
+            do {
+                _ = try await LilaRunner.runAndCaptureOutput(source: source)
+                return nil
+            } catch let error as LilaCompileError {
+                return error
+            } catch {
+                return nil
+            }
+        }
+        let value = await task.value
+        let err = try XCTUnwrap(value)
+        XCTAssertEqual(err, .typeMismatch(expected: "Bool", actual: "Int64"))
+        let span = try XCTUnwrap(err.span)
+        XCTAssertEqual(span.line, 2)
+        XCTAssertEqual(span.column, 22)
+        XCTAssertEqual(span.length, 5)
+    }
+
+    func testLocatedRuntimeErrorSpanSurvivesThreadErrorWrapping() async throws {
+        let source = """
+        fn failSoon() -> Int {
+            let x := 0
+            return 10 div x
+        }
+        fn main() {
+            let h := std.threads.launch(invocation failSoon())
+            println(std.threads.join(take h))
+        }
+        """
+        let maybeErr = await Self.runtimeError(source)
+        let err = try XCTUnwrap(maybeErr)
+        guard case .threadError(thread: let thread, message: let message) = err.kind else {
+            return XCTFail("Expected threadError, got \(err)")
+        }
+        XCTAssertTrue(thread.hasPrefix("LiThread-"))
+        XCTAssertTrue(message.contains("division by zero"), "got: \(message)")
+        let span = try XCTUnwrap(err.span)
+        XCTAssertEqual(span.line, 3)
+        XCTAssertEqual(span.column, 12)
+        XCTAssertEqual(span.length, 8)
     }
 }

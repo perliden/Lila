@@ -28,7 +28,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertCompileError(source, file: file, line: line) { err in
-            guard case .pointerError = err else {
+            guard case .pointerError = err.kind else {
                 XCTFail("Expected pointerError, got \(err)", file: file, line: line)
                 return
             }

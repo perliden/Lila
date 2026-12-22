@@ -72,7 +72,8 @@ final class LilaParserRegressionTests: XCTestCase {
             "@strictness(moderate) public /*\n*/ module m { public fn f() -> Int32 = 1 }",
         ] {
             XCTAssertThrowsError(try parseLila(source: source), "Expected rejection for:\n\(source)") { err in
-                guard case LilaCompileError.strictnessNotAllowed(let message) = err else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .strictnessNotAllowed(let message) = typedErr.kind else {
                     return XCTFail("Expected strictnessNotAllowed, got \(err)")
                 }
                 XCTAssertEqual(message, rejectionMessage)

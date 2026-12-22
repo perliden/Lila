@@ -565,7 +565,7 @@ final class DiagnosticSourceIndex: Sendable {
         for file in files.values.sorted(by: { ($0.tokens.first?.span.file ?? "") < ($1.tokens.first?.span.file ?? "") }) {
             if let bodyRange = functionBodyRange(named: simpleName, operatorDisplay: display, in: file) {
                 let isIndexTrap: Bool = {
-                    if case .trap(let msg) = error { return msg.contains("index out of bounds") }
+                    if case .trap(let msg) = error.kind { return msg.contains("index out of bounds") }
                     return false
                 }()
                 if isIndexTrap {
@@ -711,7 +711,7 @@ final class DiagnosticSourceIndex: Sendable {
                 return [DiagnosticAnchor(.symbol("["))]
             }
             if intrinsicOp == .trap {
-                if case .trap(let msg) = error {
+                if case .trap(let msg) = error.kind {
                     if msg.contains("index out of bounds") {
                         return [DiagnosticAnchor(.symbol("["))]
                     }
@@ -721,7 +721,7 @@ final class DiagnosticSourceIndex: Sendable {
             }
             return []
         }
-        switch error {
+        switch error.kind {
         case .divisionByZero:
             return [DiagnosticAnchor(.symbol("/")), DiagnosticAnchor(.word("div")), DiagnosticAnchor(.word("mod"))]
         case .integerOverflow:

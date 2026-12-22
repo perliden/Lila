@@ -472,13 +472,14 @@ extension LilaVM {
                     } catch {
                         let wrapped: LilaRuntimeError
                         let capturedSpan = (error as? LilaRuntimeError)?.span
-                        if let existing = error as? LilaRuntimeError, case .threadError = existing {
+                        if let existing = error as? LilaRuntimeError, case .threadError = existing.kind {
                             wrapped = existing
                         } else {
-                            wrapped = .threadError(thread: threadName, message: String(describing: error))
+                            var newError = LilaRuntimeError.threadError(thread: threadName, message: String(describing: error))
                             if let capturedSpan {
-                                LilaDiagnosticSpanStore.shared.attach(capturedSpan, to: wrapped)
+                                newError = newError.withSpan(capturedSpan)
                             }
+                            wrapped = newError
                         }
                         handleBox.markFailed(with: wrapped)
                         coordinator.recordFatalError(wrapped)

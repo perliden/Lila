@@ -13,7 +13,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.isolationError(let msg) = error else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .isolationError(let msg) = typedErr.kind else {
                 XCTFail("Expected isolationError, got: \(error)", file: file, line: line)
                 return
             }
@@ -35,7 +36,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError(let msg) = error else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .pointerError(let msg) = typedErr.kind else {
                 XCTFail("Expected pointerError, got: \(error)", file: file, line: line)
                 return
             }
@@ -341,7 +343,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
         fn main() {}
         """)) { err in
-            guard case LilaCompileError.selfUsedBeforeInit = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .selfUsedBeforeInit = typedErr.kind else {
                 XCTFail("Expected selfUsedBeforeInit, got: \(err)")
                 return
             }
@@ -358,7 +361,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
         fn main() {}
         """)) { err in
-            guard case LilaCompileError.conformanceViolation = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .conformanceViolation = typedErr.kind else {
                 XCTFail("Expected conformanceViolation, got: \(err)")
                 return
             }
@@ -602,7 +606,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         ]
         for bad in whereSignatureErrors {
             await assertThrowsAsync(try await run(bad)) { err in
-                guard case LilaCompileError.undefinedType(let name) = err else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .undefinedType(let name) = typedErr.kind else {
                     XCTFail("Expected undefinedType, got: \(err)")
                     return
                 }
@@ -699,7 +704,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             let _ := std.threads.launch(invocation makeIso())
         }
         """)) { err in
-            guard case LilaCompileError.isolationError(let msg) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .isolationError(let msg) = typedErr.kind else {
                 XCTFail("Expected isolationError, got: \(err)")
                 return
             }
@@ -720,7 +726,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             let _ := std.threads.launch(invocation takeBad(take b))
         }
         """)) { err in
-            guard case LilaCompileError.comptimeError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .comptimeError = typedErr.kind else {
                 XCTFail("Expected comptimeError, got: \(err)")
                 return
             }

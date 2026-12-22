@@ -27,7 +27,16 @@ extension LilaTypeChecker {
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: lType, ctx: &ctx)
             return (lExpr, lType, lIso, rExpr, rType, rIso)
-        } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+        } catch let error as LilaCompileError {
+            let shouldDefer: Bool
+            if case .cannotInferTypeArgument = error.kind {
+                shouldDefer = true
+            } else if case .ambiguousVariant = error.kind {
+                shouldDefer = true
+            } else {
+                shouldDefer = false
+            }
+            guard shouldDefer else { throw error }
             ctx.restoreSpeculativeState(savedState)
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: rType, ctx: &ctx)

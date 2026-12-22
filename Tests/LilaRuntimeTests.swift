@@ -222,7 +222,8 @@ final class LilaRuntimeTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
-            guard case .typeMismatch(let expected, let actual) = error as? LilaCompileError else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .typeMismatch(let expected, let actual) = typedErr.kind else {
                 XCTFail("Expected typeMismatch compile error, got \(error)")
                 return
             }
@@ -1582,7 +1583,8 @@ final class LilaRuntimeTests: XCTestCase {
         fn main() { printHello() }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: disallowedSideEffects)) { err in
-            guard case LilaCompileError.sideEffectNotPermitted(_, let required, let allowed) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted(_, let required, let allowed) = typedErr.kind else {
                 XCTFail("Expected sideEffectNotPermitted, got \(err)")
                 return
             }

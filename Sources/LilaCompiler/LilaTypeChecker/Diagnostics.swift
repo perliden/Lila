@@ -20,182 +20,335 @@ public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringCon
     }
 }
 
-public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertible {
-    case undefinedVariable(String)
-    case duplicateVariable(String)
-    case duplicateDeclaration(String)
-    case duplicateMember(type: String, member: String)
-    case duplicateParameter(String)
-    case duplicateArgumentLabel(type: String, label: String)
-    case cannotAssignToImmutableVariable(String)
-    case undefinedFunction(String)
-    case undefinedType(String)
-    case undefinedMember(type: String, member: String)
-    case argumentCountMismatch(expected: Int, actual: Int)
-    case missingStructField(structName: String, fieldName: String)
-    case unknownStructField(structName: String, fieldName: String)
-    case missingObjectField(objectName: String, fieldName: String)
-    case unknownObjectField(objectName: String, fieldName: String)
-    case typeMismatch(expected: String, actual: String)
-    case mixedTypeArithmetic(op: String, lhs: String, rhs: String)
-    case invalidOperatorOperands(String)
-    case integerLiteralOutOfRange(literal: String, type: String)
-    case invalidFloatLiteral(String)
-    case invalidConversion(from: String, to: String)
-    case circularNewtype(String)
-    case circularAlias(String)
-    case unresolvedAliasTarget(alias: String, target: String)
-    case invalidAliasTarget(alias: String, target: String, reason: String)
-    case cannotRedefineBuiltInType(String)
-    case invalidControlFlow(String)
-    case returnOutsideFunction
-    case missingEntryPoint(String)
-    case invalidEntryPoint(String)
-    case invalidTopLevelStatement(String)
-    case selfOutsideObject
-    case inaccessibleMember(type: String, member: String)
-    case cannotAssignToImmutableField(type: String, field: String)
-    case mutatingInNonMutatingMethod(member: String)
-    case cannotMutateTemporary(method: String)
-    case voidVariable(String)
-    case recursiveValueType(String)
+public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConvertible {
+    public enum Kind: Equatable, Sendable {
+        case undefinedVariable(String)
+        case duplicateVariable(String)
+        case duplicateDeclaration(String)
+        case duplicateMember(type: String, member: String)
+        case duplicateParameter(String)
+        case duplicateArgumentLabel(type: String, label: String)
+        case cannotAssignToImmutableVariable(String)
+        case undefinedFunction(String)
+        case undefinedType(String)
+        case undefinedMember(type: String, member: String)
+        case argumentCountMismatch(expected: Int, actual: Int)
+        case missingStructField(structName: String, fieldName: String)
+        case unknownStructField(structName: String, fieldName: String)
+        case missingObjectField(objectName: String, fieldName: String)
+        case unknownObjectField(objectName: String, fieldName: String)
+        case typeMismatch(expected: String, actual: String)
+        case mixedTypeArithmetic(op: String, lhs: String, rhs: String)
+        case invalidOperatorOperands(String)
+        case integerLiteralOutOfRange(literal: String, type: String)
+        case invalidFloatLiteral(String)
+        case invalidConversion(from: String, to: String)
+        case circularNewtype(String)
+        case circularAlias(String)
+        case unresolvedAliasTarget(alias: String, target: String)
+        case invalidAliasTarget(alias: String, target: String, reason: String)
+        case cannotRedefineBuiltInType(String)
+        case invalidControlFlow(String)
+        case returnOutsideFunction
+        case missingEntryPoint(String)
+        case invalidEntryPoint(String)
+        case invalidTopLevelStatement(String)
+        case selfOutsideObject
+        case inaccessibleMember(type: String, member: String)
+        case cannotAssignToImmutableField(type: String, field: String)
+        case mutatingInNonMutatingMethod(member: String)
+        case cannotMutateTemporary(method: String)
+        case voidVariable(String)
+        case recursiveValueType(String)
 
-    // Step 5: Typespecs & Generics
-    case cannotRedefineBuiltInTypespec(String)
-    case circularTypespec(String)
-    case undefinedTypespec(String)
-    case expectedTypespec(String)
-    case typespecUsedAsConcreteType(String)
-    case cannotImplementSealedTypespec(typespec: String, type: String)
-    case cannotImplementUnionTypespec(typespec: String)
-    case duplicateConformance(type: String, typespec: String)
-    case conflictingConformance(type: String, typespec: String, reason: String)
-    case conformanceViolation(type: String, typespec: String, reason: String)
-    case constraintNotSatisfied(type: String, constraint: String, param: String)
-    case duplicateTypeParameter(String)
-    case genericArgumentCountMismatch(name: String, expected: Int, actual: Int)
-    case cannotInferTypeArgument(param: String, target: String)
-    case selfTypeOutsideTypeContext
-    case undefinedAssociatedType(type: String, member: String)
-    case cannotRedefineBuiltInOperator(type: String, op: String)
-    case invalidOperatorDeclaration(String)
-    case anonymousBehavioralConstraintNotAllowed
-    case genericRecursionLimitExceeded(String)
-    case comptimeArgumentRequired(param: String, target: String)
-    case invalidComptimeArgument(param: String, expected: String, actual: String)
-    case invalidComptimeParameter(name: String, reason: String)
+        // Step 5: Typespecs & Generics
+        case cannotRedefineBuiltInTypespec(String)
+        case circularTypespec(String)
+        case undefinedTypespec(String)
+        case expectedTypespec(String)
+        case typespecUsedAsConcreteType(String)
+        case cannotImplementSealedTypespec(typespec: String, type: String)
+        case cannotImplementUnionTypespec(typespec: String)
+        case duplicateConformance(type: String, typespec: String)
+        case conflictingConformance(type: String, typespec: String, reason: String)
+        case conformanceViolation(type: String, typespec: String, reason: String)
+        case constraintNotSatisfied(type: String, constraint: String, param: String)
+        case duplicateTypeParameter(String)
+        case genericArgumentCountMismatch(name: String, expected: Int, actual: Int)
+        case cannotInferTypeArgument(param: String, target: String)
+        case selfTypeOutsideTypeContext
+        case undefinedAssociatedType(type: String, member: String)
+        case cannotRedefineBuiltInOperator(type: String, op: String)
+        case invalidOperatorDeclaration(String)
+        case anonymousBehavioralConstraintNotAllowed
+        case genericRecursionLimitExceeded(String)
+        case comptimeArgumentRequired(param: String, target: String)
+        case invalidComptimeArgument(param: String, expected: String, actual: String)
+        case invalidComptimeParameter(name: String, reason: String)
 
-    // Step 7: Unions & Pattern Matching
-    case invalidMatchTarget(String)
-    case invalidMatchVariant(union: String, variant: String)
-    case matchVariantArityMismatch(variant: String, expected: Int, actual: Int)
-    case nonExhaustiveMatch(union: String, missing: [String])
-    case unreachableMatchArm(pattern: String)
-    case ambiguousVariant(variant: String, unions: [String])
-    case duplicateVariant(union: String, variant: String)
-    case missingVariantField(union: String, variant: String, field: String)
-    case unknownVariantField(union: String, variant: String, field: String)
+        // Step 7: Unions & Pattern Matching
+        case invalidMatchTarget(String)
+        case invalidMatchVariant(union: String, variant: String)
+        case matchVariantArityMismatch(variant: String, expected: Int, actual: Int)
+        case nonExhaustiveMatch(union: String, missing: [String])
+        case unreachableMatchArm(pattern: String)
+        case ambiguousVariant(variant: String, unions: [String])
+        case duplicateVariant(union: String, variant: String)
+        case missingVariantField(union: String, variant: String, field: String)
+        case unknownVariantField(union: String, variant: String, field: String)
 
-    // Side Effects, Purity & Compile-Time Execution
-    case sideEffectNotPermitted(operation: String, required: String, allowed: String)
-    case pureViolation(reason: String)
-    case methodExceedsObjectEffects(
-        object: String, member: String, memberEffects: String, objectEffects: String)
-    case comptimeError(String)
-    case comptimeLimitExceeded(String)
-    case comptimeUnsupportedOperation(String)
-    case comptimeOnlyTypeUsedAtRuntime(String)
-    case invalidAnnotation(String)
+        // Side Effects, Purity & Compile-Time Execution
+        case sideEffectNotPermitted(operation: String, required: String, allowed: String)
+        case pureViolation(reason: String)
+        case methodExceedsObjectEffects(
+            object: String, member: String, memberEffects: String, objectEffects: String)
+        case comptimeError(String)
+        case comptimeLimitExceeded(String)
+        case comptimeUnsupportedOperation(String)
+        case comptimeOnlyTypeUsedAtRuntime(String)
+        case invalidAnnotation(String)
 
-    // Modules, Standard Library & Collections
-    case moduleNotFound(String)
-    case multipleEntryFiles([String])
-    case noEntryFile
-    case reservedModuleName(String)
-    case privateFileLevelModule(String)
-    case fileprivateNotAllowed(String)
-    case moduleVisibilityConflict(module: String)
-    case nameShadowsModule(name: String, module: String)
-    case invalidOpenPath(String)
-    case invalidOpenItem(module: String, item: String)
-    case publicOpenNotAllowedInScope
-    case circularReexport([String])
-    case inaccessibleModule(String)
-    case inaccessibleDeclaration(String)
-    case publicSignatureExposesLessVisibleType(declaration: String, type: String)
-    case intrinsicRestrictedToStdlib(String)
-    case ambiguousName(name: String, candidates: [String])
-    case circularConstant([String])
-    case moduleLevelVarNotSupported(String)
-    case moduleInsideFunction(String)
-    case moduleUsedAsValue(String)
-    case moduleUsedAsType(String)
-    case invalidArrayLiteral(String)
-    case invalidSubscript(String)
+        // Modules, Standard Library & Collections
+        case moduleNotFound(String)
+        case multipleEntryFiles([String])
+        case noEntryFile
+        case reservedModuleName(String)
+        case privateFileLevelModule(String)
+        case fileprivateNotAllowed(String)
+        case moduleVisibilityConflict(module: String)
+        case nameShadowsModule(name: String, module: String)
+        case invalidOpenPath(String)
+        case invalidOpenItem(module: String, item: String)
+        case publicOpenNotAllowedInScope
+        case circularReexport([String])
+        case inaccessibleModule(String)
+        case inaccessibleDeclaration(String)
+        case publicSignatureExposesLessVisibleType(declaration: String, type: String)
+        case intrinsicRestrictedToStdlib(String)
+        case ambiguousName(name: String, candidates: [String])
+        case circularConstant([String])
+        case moduleLevelVarNotSupported(String)
+        case moduleInsideFunction(String)
+        case moduleUsedAsValue(String)
+        case moduleUsedAsType(String)
+        case invalidArrayLiteral(String)
+        case invalidSubscript(String)
 
-    // Pointers, Access & Lifetime
-    case pointerError(String)
+        // Pointers, Access & Lifetime
+        case pointerError(String)
 
-    // Object Isolation & Definite Initialization
-    case isolationError(String)
-    case uninitializedField(type: String, field: String)
-    case selfUsedBeforeInit(type: String, uninitializedField: String)
+        // Object Isolation & Definite Initialization
+        case isolationError(String)
+        case uninitializedField(type: String, field: String)
+        case selfUsedBeforeInit(type: String, uninitializedField: String)
 
-    // Invocations & Concurrency
-    case invalidInvocation(String)
-    case invocationNotStaticallyUnique(String)
+        // Invocations & Concurrency
+        case invalidInvocation(String)
+        case invocationNotStaticallyUnique(String)
 
-    // Result & Error Propagation (`try`)
-    case tryOutsideResultFunction(enclosingReturnType: String?)
-    case tryNonResultOperand(actual: String)
-    case tryErrorTypeMismatch(expected: String, actual: String)
+        // Result & Error Propagation (`try`)
+        case tryOutsideResultFunction(enclosingReturnType: String?)
+        case tryNonResultOperand(actual: String)
+        case tryErrorTypeMismatch(expected: String, actual: String)
 
-    // Function-Associated Modules (`where`)
-    case whereDeclNotAllowed(kind: String)
-    case whereDeclConflictsWithEnclosing(name: String, enclosing: String)
-    case whereDeclConflictsWithParameter(name: String, param: String, enclosing: String)
-    case cannotInferWhereParamType(funcName: String, paramName: String)
-    case cannotInferWhereReturnType(funcName: String)
-    case conflictingInferredType(funcName: String, subject: String, first: String, second: String)
-    case whereExceedsEnclosingEffects(
-        funcName: String, enclosing: String, declared: String, allowed: String)
-    case cannotCaptureLocalVariable(name: String, whereContext: String)
+        // Function-Associated Modules (`where`)
+        case whereDeclNotAllowed(kind: String)
+        case whereDeclConflictsWithEnclosing(name: String, enclosing: String)
+        case whereDeclConflictsWithParameter(name: String, param: String, enclosing: String)
+        case cannotInferWhereParamType(funcName: String, paramName: String)
+        case cannotInferWhereReturnType(funcName: String)
+        case conflictingInferredType(funcName: String, subject: String, first: String, second: String)
+        case whereExceedsEnclosingEffects(
+            funcName: String, enclosing: String, declared: String, allowed: String)
+        case cannotCaptureLocalVariable(name: String, whereContext: String)
 
-    // Synchronized Objects
-    case synchronizedObjectError(String)
+        // Synchronized Objects
+        case synchronizedObjectError(String)
 
-    // Strictness Levels (`@strictness`)
-    case strictnessNotAllowed(String)
-    case strictnessUnusedLocal(name: String)
-    case strictnessUnusedParameter(name: String, callable: String)
-    case strictnessUnusedOpen(description: String)
-    case strictnessUnnecessaryMutability(target: String, reason: String)
-    case strictnessMissingDocumentation(kind: String, name: String)
-    case strictnessTryForbidden
-    case strictnessDiscardedResult(type: String)
-    case strictnessUnexaminedResult(reason: String)
-    case strictnessImplicitNewtypeConversion(from: String, to: String)
-    case strictnessMissingSideEffects(target: String, detail: String)
+        // Strictness Levels (`@strictness`)
+        case strictnessNotAllowed(String)
+        case strictnessUnusedLocal(name: String)
+        case strictnessUnusedParameter(name: String, callable: String)
+        case strictnessUnusedOpen(description: String)
+        case strictnessUnnecessaryMutability(target: String, reason: String)
+        case strictnessMissingDocumentation(kind: String, name: String)
+        case strictnessTryForbidden
+        case strictnessDiscardedResult(type: String)
+        case strictnessUnexaminedResult(reason: String)
+        case strictnessImplicitNewtypeConversion(from: String, to: String)
+        case strictnessMissingSideEffects(target: String, detail: String)
 
-    // Closures
-    case closureError(String)
+        // Closures
+        case closureError(String)
 
-    // Pure-Read Condition Restrictions
-    case pureReadConditionViolation(String)
+        // Pure-Read Condition Restrictions
+        case pureReadConditionViolation(String)
 
-    // Definite Return Analysis
-    case missingReturn(function: String, expectedReturnType: String)
-
-    public var span: SourceSpan? {
-        LilaDiagnosticSpanStore.shared.span(for: self)
+        // Definite Return Analysis
+        case missingReturn(function: String, expectedReturnType: String)
     }
+
+    public let kind: Kind
+    public let span: SourceSpan?
+
+    public init(kind: Kind, span: SourceSpan? = nil) {
+        self.kind = kind
+        self.span = span
+    }
+
+    /// Returns a copy of this diagnostic with `span` attached.
+    public func withSpan(_ span: SourceSpan) -> LilaCompileError {
+        LilaCompileError(kind: kind, span: span)
+    }
+
+    public static func == (lhs: LilaCompileError, rhs: LilaCompileError) -> Bool {
+        lhs.kind == rhs.kind
+    }
+
+    // MARK: Case Factories
+    // Enum-style construction is preserved via static factories named after each kind case.
+
+    public static func undefinedVariable(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedVariable(value)) }
+    public static func duplicateVariable(_ value: String) -> LilaCompileError { LilaCompileError(kind: .duplicateVariable(value)) }
+    public static func duplicateDeclaration(_ value: String) -> LilaCompileError { LilaCompileError(kind: .duplicateDeclaration(value)) }
+    public static func duplicateMember(type: String, member: String) -> LilaCompileError { LilaCompileError(kind: .duplicateMember(type: type, member: member)) }
+    public static func duplicateParameter(_ value: String) -> LilaCompileError { LilaCompileError(kind: .duplicateParameter(value)) }
+    public static func duplicateArgumentLabel(type: String, label: String) -> LilaCompileError { LilaCompileError(kind: .duplicateArgumentLabel(type: type, label: label)) }
+    public static func cannotAssignToImmutableVariable(_ value: String) -> LilaCompileError { LilaCompileError(kind: .cannotAssignToImmutableVariable(value)) }
+    public static func undefinedFunction(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedFunction(value)) }
+    public static func undefinedType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedType(value)) }
+    public static func undefinedMember(type: String, member: String) -> LilaCompileError { LilaCompileError(kind: .undefinedMember(type: type, member: member)) }
+    public static func argumentCountMismatch(expected: Int, actual: Int) -> LilaCompileError { LilaCompileError(kind: .argumentCountMismatch(expected: expected, actual: actual)) }
+    public static func missingStructField(structName: String, fieldName: String) -> LilaCompileError { LilaCompileError(kind: .missingStructField(structName: structName, fieldName: fieldName)) }
+    public static func unknownStructField(structName: String, fieldName: String) -> LilaCompileError { LilaCompileError(kind: .unknownStructField(structName: structName, fieldName: fieldName)) }
+    public static func missingObjectField(objectName: String, fieldName: String) -> LilaCompileError { LilaCompileError(kind: .missingObjectField(objectName: objectName, fieldName: fieldName)) }
+    public static func unknownObjectField(objectName: String, fieldName: String) -> LilaCompileError { LilaCompileError(kind: .unknownObjectField(objectName: objectName, fieldName: fieldName)) }
+    public static func typeMismatch(expected: String, actual: String) -> LilaCompileError { LilaCompileError(kind: .typeMismatch(expected: expected, actual: actual)) }
+    public static func mixedTypeArithmetic(op: String, lhs: String, rhs: String) -> LilaCompileError { LilaCompileError(kind: .mixedTypeArithmetic(op: op, lhs: lhs, rhs: rhs)) }
+    public static func invalidOperatorOperands(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidOperatorOperands(value)) }
+    public static func integerLiteralOutOfRange(literal: String, type: String) -> LilaCompileError { LilaCompileError(kind: .integerLiteralOutOfRange(literal: literal, type: type)) }
+    public static func invalidFloatLiteral(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidFloatLiteral(value)) }
+    public static func invalidConversion(from: String, to: String) -> LilaCompileError { LilaCompileError(kind: .invalidConversion(from: from, to: to)) }
+    public static func circularNewtype(_ value: String) -> LilaCompileError { LilaCompileError(kind: .circularNewtype(value)) }
+    public static func circularAlias(_ value: String) -> LilaCompileError { LilaCompileError(kind: .circularAlias(value)) }
+    public static func unresolvedAliasTarget(alias: String, target: String) -> LilaCompileError { LilaCompileError(kind: .unresolvedAliasTarget(alias: alias, target: target)) }
+    public static func invalidAliasTarget(alias: String, target: String, reason: String) -> LilaCompileError { LilaCompileError(kind: .invalidAliasTarget(alias: alias, target: target, reason: reason)) }
+    public static func cannotRedefineBuiltInType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .cannotRedefineBuiltInType(value)) }
+    public static func invalidControlFlow(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidControlFlow(value)) }
+    public static var returnOutsideFunction: LilaCompileError { LilaCompileError(kind: .returnOutsideFunction) }
+    public static func missingEntryPoint(_ value: String) -> LilaCompileError { LilaCompileError(kind: .missingEntryPoint(value)) }
+    public static func invalidEntryPoint(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidEntryPoint(value)) }
+    public static func invalidTopLevelStatement(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidTopLevelStatement(value)) }
+    public static var selfOutsideObject: LilaCompileError { LilaCompileError(kind: .selfOutsideObject) }
+    public static func inaccessibleMember(type: String, member: String) -> LilaCompileError { LilaCompileError(kind: .inaccessibleMember(type: type, member: member)) }
+    public static func cannotAssignToImmutableField(type: String, field: String) -> LilaCompileError { LilaCompileError(kind: .cannotAssignToImmutableField(type: type, field: field)) }
+    public static func mutatingInNonMutatingMethod(member: String) -> LilaCompileError { LilaCompileError(kind: .mutatingInNonMutatingMethod(member: member)) }
+    public static func cannotMutateTemporary(method: String) -> LilaCompileError { LilaCompileError(kind: .cannotMutateTemporary(method: method)) }
+    public static func voidVariable(_ value: String) -> LilaCompileError { LilaCompileError(kind: .voidVariable(value)) }
+    public static func recursiveValueType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .recursiveValueType(value)) }
+    public static func cannotRedefineBuiltInTypespec(_ value: String) -> LilaCompileError { LilaCompileError(kind: .cannotRedefineBuiltInTypespec(value)) }
+    public static func circularTypespec(_ value: String) -> LilaCompileError { LilaCompileError(kind: .circularTypespec(value)) }
+    public static func undefinedTypespec(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedTypespec(value)) }
+    public static func expectedTypespec(_ value: String) -> LilaCompileError { LilaCompileError(kind: .expectedTypespec(value)) }
+    public static func typespecUsedAsConcreteType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .typespecUsedAsConcreteType(value)) }
+    public static func cannotImplementSealedTypespec(typespec: String, type: String) -> LilaCompileError { LilaCompileError(kind: .cannotImplementSealedTypespec(typespec: typespec, type: type)) }
+    public static func cannotImplementUnionTypespec(typespec: String) -> LilaCompileError { LilaCompileError(kind: .cannotImplementUnionTypespec(typespec: typespec)) }
+    public static func duplicateConformance(type: String, typespec: String) -> LilaCompileError { LilaCompileError(kind: .duplicateConformance(type: type, typespec: typespec)) }
+    public static func conflictingConformance(type: String, typespec: String, reason: String) -> LilaCompileError { LilaCompileError(kind: .conflictingConformance(type: type, typespec: typespec, reason: reason)) }
+    public static func conformanceViolation(type: String, typespec: String, reason: String) -> LilaCompileError { LilaCompileError(kind: .conformanceViolation(type: type, typespec: typespec, reason: reason)) }
+    public static func constraintNotSatisfied(type: String, constraint: String, param: String) -> LilaCompileError { LilaCompileError(kind: .constraintNotSatisfied(type: type, constraint: constraint, param: param)) }
+    public static func duplicateTypeParameter(_ value: String) -> LilaCompileError { LilaCompileError(kind: .duplicateTypeParameter(value)) }
+    public static func genericArgumentCountMismatch(name: String, expected: Int, actual: Int) -> LilaCompileError { LilaCompileError(kind: .genericArgumentCountMismatch(name: name, expected: expected, actual: actual)) }
+    public static func cannotInferTypeArgument(param: String, target: String) -> LilaCompileError { LilaCompileError(kind: .cannotInferTypeArgument(param: param, target: target)) }
+    public static var selfTypeOutsideTypeContext: LilaCompileError { LilaCompileError(kind: .selfTypeOutsideTypeContext) }
+    public static func undefinedAssociatedType(type: String, member: String) -> LilaCompileError { LilaCompileError(kind: .undefinedAssociatedType(type: type, member: member)) }
+    public static func cannotRedefineBuiltInOperator(type: String, op: String) -> LilaCompileError { LilaCompileError(kind: .cannotRedefineBuiltInOperator(type: type, op: op)) }
+    public static func invalidOperatorDeclaration(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidOperatorDeclaration(value)) }
+    public static var anonymousBehavioralConstraintNotAllowed: LilaCompileError { LilaCompileError(kind: .anonymousBehavioralConstraintNotAllowed) }
+    public static func genericRecursionLimitExceeded(_ value: String) -> LilaCompileError { LilaCompileError(kind: .genericRecursionLimitExceeded(value)) }
+    public static func comptimeArgumentRequired(param: String, target: String) -> LilaCompileError { LilaCompileError(kind: .comptimeArgumentRequired(param: param, target: target)) }
+    public static func invalidComptimeArgument(param: String, expected: String, actual: String) -> LilaCompileError { LilaCompileError(kind: .invalidComptimeArgument(param: param, expected: expected, actual: actual)) }
+    public static func invalidComptimeParameter(name: String, reason: String) -> LilaCompileError { LilaCompileError(kind: .invalidComptimeParameter(name: name, reason: reason)) }
+    public static func invalidMatchTarget(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidMatchTarget(value)) }
+    public static func invalidMatchVariant(union: String, variant: String) -> LilaCompileError { LilaCompileError(kind: .invalidMatchVariant(union: union, variant: variant)) }
+    public static func matchVariantArityMismatch(variant: String, expected: Int, actual: Int) -> LilaCompileError { LilaCompileError(kind: .matchVariantArityMismatch(variant: variant, expected: expected, actual: actual)) }
+    public static func nonExhaustiveMatch(union: String, missing: [String]) -> LilaCompileError { LilaCompileError(kind: .nonExhaustiveMatch(union: union, missing: missing)) }
+    public static func unreachableMatchArm(pattern: String) -> LilaCompileError { LilaCompileError(kind: .unreachableMatchArm(pattern: pattern)) }
+    public static func ambiguousVariant(variant: String, unions: [String]) -> LilaCompileError { LilaCompileError(kind: .ambiguousVariant(variant: variant, unions: unions)) }
+    public static func duplicateVariant(union: String, variant: String) -> LilaCompileError { LilaCompileError(kind: .duplicateVariant(union: union, variant: variant)) }
+    public static func missingVariantField(union: String, variant: String, field: String) -> LilaCompileError { LilaCompileError(kind: .missingVariantField(union: union, variant: variant, field: field)) }
+    public static func unknownVariantField(union: String, variant: String, field: String) -> LilaCompileError { LilaCompileError(kind: .unknownVariantField(union: union, variant: variant, field: field)) }
+    public static func sideEffectNotPermitted(operation: String, required: String, allowed: String) -> LilaCompileError { LilaCompileError(kind: .sideEffectNotPermitted(operation: operation, required: required, allowed: allowed)) }
+    public static func pureViolation(reason: String) -> LilaCompileError { LilaCompileError(kind: .pureViolation(reason: reason)) }
+    public static func methodExceedsObjectEffects(object: String, member: String, memberEffects: String, objectEffects: String) -> LilaCompileError { LilaCompileError(kind: .methodExceedsObjectEffects(object: object, member: member, memberEffects: memberEffects, objectEffects: objectEffects)) }
+    public static func comptimeError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeError(value)) }
+    public static func comptimeLimitExceeded(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeLimitExceeded(value)) }
+    public static func comptimeUnsupportedOperation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeUnsupportedOperation(value)) }
+    public static func comptimeOnlyTypeUsedAtRuntime(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeOnlyTypeUsedAtRuntime(value)) }
+    public static func invalidAnnotation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidAnnotation(value)) }
+    public static func moduleNotFound(_ value: String) -> LilaCompileError { LilaCompileError(kind: .moduleNotFound(value)) }
+    public static func multipleEntryFiles(_ value: [String]) -> LilaCompileError { LilaCompileError(kind: .multipleEntryFiles(value)) }
+    public static var noEntryFile: LilaCompileError { LilaCompileError(kind: .noEntryFile) }
+    public static func reservedModuleName(_ value: String) -> LilaCompileError { LilaCompileError(kind: .reservedModuleName(value)) }
+    public static func privateFileLevelModule(_ value: String) -> LilaCompileError { LilaCompileError(kind: .privateFileLevelModule(value)) }
+    public static func fileprivateNotAllowed(_ value: String) -> LilaCompileError { LilaCompileError(kind: .fileprivateNotAllowed(value)) }
+    public static func moduleVisibilityConflict(module: String) -> LilaCompileError { LilaCompileError(kind: .moduleVisibilityConflict(module: module)) }
+    public static func nameShadowsModule(name: String, module: String) -> LilaCompileError { LilaCompileError(kind: .nameShadowsModule(name: name, module: module)) }
+    public static func invalidOpenPath(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidOpenPath(value)) }
+    public static func invalidOpenItem(module: String, item: String) -> LilaCompileError { LilaCompileError(kind: .invalidOpenItem(module: module, item: item)) }
+    public static var publicOpenNotAllowedInScope: LilaCompileError { LilaCompileError(kind: .publicOpenNotAllowedInScope) }
+    public static func circularReexport(_ value: [String]) -> LilaCompileError { LilaCompileError(kind: .circularReexport(value)) }
+    public static func inaccessibleModule(_ value: String) -> LilaCompileError { LilaCompileError(kind: .inaccessibleModule(value)) }
+    public static func inaccessibleDeclaration(_ value: String) -> LilaCompileError { LilaCompileError(kind: .inaccessibleDeclaration(value)) }
+    public static func publicSignatureExposesLessVisibleType(declaration: String, type: String) -> LilaCompileError { LilaCompileError(kind: .publicSignatureExposesLessVisibleType(declaration: declaration, type: type)) }
+    public static func intrinsicRestrictedToStdlib(_ value: String) -> LilaCompileError { LilaCompileError(kind: .intrinsicRestrictedToStdlib(value)) }
+    public static func ambiguousName(name: String, candidates: [String]) -> LilaCompileError { LilaCompileError(kind: .ambiguousName(name: name, candidates: candidates)) }
+    public static func circularConstant(_ value: [String]) -> LilaCompileError { LilaCompileError(kind: .circularConstant(value)) }
+    public static func moduleLevelVarNotSupported(_ value: String) -> LilaCompileError { LilaCompileError(kind: .moduleLevelVarNotSupported(value)) }
+    public static func moduleInsideFunction(_ value: String) -> LilaCompileError { LilaCompileError(kind: .moduleInsideFunction(value)) }
+    public static func moduleUsedAsValue(_ value: String) -> LilaCompileError { LilaCompileError(kind: .moduleUsedAsValue(value)) }
+    public static func moduleUsedAsType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .moduleUsedAsType(value)) }
+    public static func invalidArrayLiteral(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidArrayLiteral(value)) }
+    public static func invalidSubscript(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidSubscript(value)) }
+    public static func pointerError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .pointerError(value)) }
+    public static func isolationError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .isolationError(value)) }
+    public static func uninitializedField(type: String, field: String) -> LilaCompileError { LilaCompileError(kind: .uninitializedField(type: type, field: field)) }
+    public static func selfUsedBeforeInit(type: String, uninitializedField: String) -> LilaCompileError { LilaCompileError(kind: .selfUsedBeforeInit(type: type, uninitializedField: uninitializedField)) }
+    public static func invalidInvocation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invalidInvocation(value)) }
+    public static func invocationNotStaticallyUnique(_ value: String) -> LilaCompileError { LilaCompileError(kind: .invocationNotStaticallyUnique(value)) }
+    public static func tryOutsideResultFunction(enclosingReturnType: String?) -> LilaCompileError { LilaCompileError(kind: .tryOutsideResultFunction(enclosingReturnType: enclosingReturnType)) }
+    public static func tryNonResultOperand(actual: String) -> LilaCompileError { LilaCompileError(kind: .tryNonResultOperand(actual: actual)) }
+    public static func tryErrorTypeMismatch(expected: String, actual: String) -> LilaCompileError { LilaCompileError(kind: .tryErrorTypeMismatch(expected: expected, actual: actual)) }
+    public static func whereDeclNotAllowed(kind: String) -> LilaCompileError { LilaCompileError(kind: .whereDeclNotAllowed(kind: kind)) }
+    public static func whereDeclConflictsWithEnclosing(name: String, enclosing: String) -> LilaCompileError { LilaCompileError(kind: .whereDeclConflictsWithEnclosing(name: name, enclosing: enclosing)) }
+    public static func whereDeclConflictsWithParameter(name: String, param: String, enclosing: String) -> LilaCompileError { LilaCompileError(kind: .whereDeclConflictsWithParameter(name: name, param: param, enclosing: enclosing)) }
+    public static func cannotInferWhereParamType(funcName: String, paramName: String) -> LilaCompileError { LilaCompileError(kind: .cannotInferWhereParamType(funcName: funcName, paramName: paramName)) }
+    public static func cannotInferWhereReturnType(funcName: String) -> LilaCompileError { LilaCompileError(kind: .cannotInferWhereReturnType(funcName: funcName)) }
+    public static func conflictingInferredType(funcName: String, subject: String, first: String, second: String) -> LilaCompileError { LilaCompileError(kind: .conflictingInferredType(funcName: funcName, subject: subject, first: first, second: second)) }
+    public static func whereExceedsEnclosingEffects(funcName: String, enclosing: String, declared: String, allowed: String) -> LilaCompileError { LilaCompileError(kind: .whereExceedsEnclosingEffects(funcName: funcName, enclosing: enclosing, declared: declared, allowed: allowed)) }
+    public static func cannotCaptureLocalVariable(name: String, whereContext: String) -> LilaCompileError { LilaCompileError(kind: .cannotCaptureLocalVariable(name: name, whereContext: whereContext)) }
+    public static func synchronizedObjectError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .synchronizedObjectError(value)) }
+    public static func strictnessNotAllowed(_ value: String) -> LilaCompileError { LilaCompileError(kind: .strictnessNotAllowed(value)) }
+    public static func strictnessUnusedLocal(name: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnusedLocal(name: name)) }
+    public static func strictnessUnusedParameter(name: String, callable: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnusedParameter(name: name, callable: callable)) }
+    public static func strictnessUnusedOpen(description: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnusedOpen(description: description)) }
+    public static func strictnessUnnecessaryMutability(target: String, reason: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnnecessaryMutability(target: target, reason: reason)) }
+    public static func strictnessMissingDocumentation(kind: String, name: String) -> LilaCompileError { LilaCompileError(kind: .strictnessMissingDocumentation(kind: kind, name: name)) }
+    public static var strictnessTryForbidden: LilaCompileError { LilaCompileError(kind: .strictnessTryForbidden) }
+    public static func strictnessDiscardedResult(type: String) -> LilaCompileError { LilaCompileError(kind: .strictnessDiscardedResult(type: type)) }
+    public static func strictnessUnexaminedResult(reason: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnexaminedResult(reason: reason)) }
+    public static func strictnessImplicitNewtypeConversion(from: String, to: String) -> LilaCompileError { LilaCompileError(kind: .strictnessImplicitNewtypeConversion(from: from, to: to)) }
+    public static func strictnessMissingSideEffects(target: String, detail: String) -> LilaCompileError { LilaCompileError(kind: .strictnessMissingSideEffects(target: target, detail: detail)) }
+    public static func closureError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .closureError(value)) }
+    public static func pureReadConditionViolation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .pureReadConditionViolation(value)) }
+    public static func missingReturn(function: String, expectedReturnType: String) -> LilaCompileError { LilaCompileError(kind: .missingReturn(function: function, expectedReturnType: expectedReturnType)) }
 
     public var description: String {
         LilaDiagnosticFormatting.canonicalMessage(rawDescription)
     }
 
     private var rawDescription: String {
-        switch self {
+        switch kind {
         case .undefinedVariable(let name):
             return "compile error: undefined variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .duplicateVariable(let name):

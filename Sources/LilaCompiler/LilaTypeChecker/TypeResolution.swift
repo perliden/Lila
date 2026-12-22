@@ -687,7 +687,8 @@ extension LilaTypeChecker {
             let sym: ResolvedScopeSymbol
             do {
                 sym = try resolveSymbolName(name, originatingAlias: nil, ctx: ctx)
-            } catch LilaCompileError.undefinedType(let missing) {
+            } catch let error as LilaCompileError {
+                guard case .undefinedType(let missing) = error.kind else { throw error }
                 throw LilaCompileError.undefinedTypespec(missing)
             }
             switch sym {
@@ -1000,10 +1001,14 @@ extension LilaTypeChecker {
             let resolvedUnderlying: LilaType
             do {
                 resolvedUnderlying = try resolveType(rawNt.underlyingType, ctx: ctx)
-            } catch LilaCompileError.unresolvedAliasTarget(_, let target) {
-                throw LilaCompileError.undefinedType(target)
-            } catch LilaCompileError.invalidAliasTarget(_, let target, _) {
-                throw LilaCompileError.undefinedType(target)
+            } catch let error as LilaCompileError {
+                if case .unresolvedAliasTarget(_, let target) = error.kind {
+                    throw LilaCompileError.undefinedType(target)
+                }
+                if case .invalidAliasTarget(_, let target, _) = error.kind {
+                    throw LilaCompileError.undefinedType(target)
+                }
+                throw error
             }
             let baseRuntime: LilaType
             if case .custom(let uName) = resolvedUnderlying {

@@ -54,7 +54,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError(let msg) = error else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .pointerError(let msg) = typedErr.kind else {
                 XCTFail("Expected pointerError, got \(error)", file: file, line: line)
                 return
             }
@@ -674,7 +675,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await run(source)) { error in
-            guard case LilaRuntimeError.threadError = error else {
+            guard let typedErr = error as? LilaRuntimeError,
+                  case .threadError = typedErr.kind else {
                 XCTFail("Expected threadError, got \(error)")
                 return
             }
@@ -1054,7 +1056,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         await assertThrowsAsync(
             try await LilaRunner.runInteractiveAndCaptureOutput(source: badTurn, session: env)
         ) { err in
-            guard case LilaCompileError.sideEffectNotPermitted(_, let required, let allowed) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted(_, let required, let allowed) = typedErr.kind else {
                 XCTFail("Expected sideEffectNotPermitted, got \(err)")
                 return
             }
@@ -1120,7 +1123,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         ]
         for bad in borrowRejections {
             await assertThrowsAsync(try await run(bad)) { err in
-                guard case LilaCompileError.synchronizedObjectError = err else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .synchronizedObjectError = typedErr.kind else {
                     XCTFail("Expected synchronizedObjectError, got \(err)")
                     return
                 }
@@ -1138,7 +1142,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(crossInstanceIsoMethod)) { err in
-            guard case LilaCompileError.sideEffectNotPermitted(_, let req, _) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted(_, let req, _) = typedErr.kind else {
                 XCTFail("Expected sideEffectNotPermitted (Sync.Read), got \(err)")
                 return
             }
@@ -1157,7 +1162,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(outsideIsoMethod)) { err in
-            guard case LilaCompileError.isolationError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .isolationError = typedErr.kind else {
                 XCTFail("Expected isolationError, got \(err)")
                 return
             }
@@ -1172,7 +1178,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(pureIsoMethod)) { err in
-            guard case LilaCompileError.synchronizedObjectError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .synchronizedObjectError = typedErr.kind else {
                 XCTFail("Expected synchronizedObjectError, got \(err)")
                 return
             }
@@ -1244,7 +1251,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(deinitIsoInSync)) { err in
-            guard case LilaCompileError.synchronizedObjectError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .synchronizedObjectError = typedErr.kind else {
                 XCTFail("Expected synchronizedObjectError, got \(err)")
                 return
             }
@@ -1640,7 +1648,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(deadlockOnConstPtr)) { err in
-            guard case LilaCompileError.sideEffectNotPermitted(_, let req, _) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted(_, let req, _) = typedErr.kind else {
                 XCTFail("Expected sideEffectNotPermitted, got \(err)")
                 return
             }

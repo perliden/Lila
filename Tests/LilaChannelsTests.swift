@@ -28,7 +28,7 @@ final class LilaChannelsTests: XCTestCase {
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let runtimeError = error as? LilaRuntimeError,
-                  case .trap = runtimeError else {
+                  case .trap = runtimeError.kind else {
                 XCTFail("Expected runtime trap, got \(error)", file: file, line: line)
                 return
             }
@@ -299,7 +299,7 @@ final class LilaChannelsTests: XCTestCase {
         ]
         for source in rejectedSources {
             await assertCompileError(source) { err in
-                switch err {
+                switch err.kind {
                 case .pointerError(let msg), .comptimeError(let msg):
                     return msg.contains("cannot cross threads")
                 default:
@@ -320,7 +320,7 @@ final class LilaChannelsTests: XCTestCase {
             println(std.threads.join(take h))
         }
         """) { err in
-            switch err {
+            switch err.kind {
             case .pointerError(let msg), .comptimeError(let msg):
                 return msg.contains("cannot cross threads")
             default:
@@ -336,7 +336,7 @@ final class LilaChannelsTests: XCTestCase {
             if tx == tx { println("eq") }
         }
         """) { err in
-            guard case .typeMismatch(let expected, _) = err else { return false }
+            guard case .typeMismatch(let expected, _) = err.kind else { return false }
             return expected.contains("channel endpoint equality")
         }
         await assertCompileError(channelsImports + """
@@ -347,7 +347,7 @@ final class LilaChannelsTests: XCTestCase {
             if h == h { println("eq") }
         }
         """) { err in
-            guard case .typeMismatch(let expected, _) = err else { return false }
+            guard case .typeMismatch(let expected, _) = err.kind else { return false }
             return expected.contains("channel endpoint equality")
         }
         await assertCompileError(channelsImports + """
@@ -356,7 +356,7 @@ final class LilaChannelsTests: XCTestCase {
             println(tx)
         }
         """) { err in
-            guard case .pointerError(let msg) = err else { return false }
+            guard case .pointerError(let msg) = err.kind else { return false }
             return msg.contains("marker mismatch")
         }
         await assertCompileError(channelsImports + """
@@ -364,7 +364,7 @@ final class LilaChannelsTests: XCTestCase {
         fn bad(take tx: single mut ptr Sender<Int>) { let _ := tx.send(1) }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else { return false }
             return req.contains("Channels.Send") && allowed == "Contained"
         }
         await assertCompileError(channelsImports + """
@@ -372,7 +372,7 @@ final class LilaChannelsTests: XCTestCase {
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else { return false }
             return req == "Channels" && allowed == "Outside"
         }
         await assertCompileError(channelsImports + """
@@ -380,7 +380,7 @@ final class LilaChannelsTests: XCTestCase {
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else { return false }
+            guard case .pureViolation = err.kind else { return false }
             return true
         }
         await assertCompileError(channelsImports + """
@@ -393,7 +393,7 @@ final class LilaChannelsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else { return false }
             return req.contains("Channels.Send") && allowed == "Contained"
         }
         await assertCompileError(channelsImports + """
@@ -402,7 +402,7 @@ final class LilaChannelsTests: XCTestCase {
             if tx.trySend(1).isSent() { println("bad") }
         }
         """) { err in
-            guard case .pureReadConditionViolation(let msg) = err else { return false }
+            guard case .pureReadConditionViolation(let msg) = err.kind else { return false }
             return msg.contains("trySend")
         }
 
@@ -413,7 +413,7 @@ final class LilaChannelsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else { return false }
             return req.contains("Channels.Send") && allowed == "Channels.Send"
         }
         await assertCompileError(channelsImports + """
@@ -426,7 +426,7 @@ final class LilaChannelsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else { return false }
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err.kind else { return false }
             return req.contains("Channels.Recv") && allowed == "Channels"
         }
         await assertCompileError(channelsImports + """
@@ -434,7 +434,7 @@ final class LilaChannelsTests: XCTestCase {
         fn bad(take tx: single mut ptr Sender<Int>) {}
         fn main() {}
         """) { err in
-            guard case .pureViolation(let reason) = err else { return false }
+            guard case .pureViolation(let reason) = err.kind else { return false }
             return reason.contains("cannot take ownership")
         }
         await assertCompileError(channelsImports + """
@@ -444,7 +444,7 @@ final class LilaChannelsTests: XCTestCase {
             }
         }
         """) { err in
-            guard case .comptimeUnsupportedOperation = err else { return false }
+            guard case .comptimeUnsupportedOperation = err.kind else { return false }
             return true
         }
 
@@ -574,7 +574,8 @@ final class LilaChannelsTests: XCTestCase {
         """
         for source in [receiverSource, senderSource, oneShotSource] {
             await assertThrowsAsync(try await run(source)) { error in
-                guard case LilaRuntimeError.threadError(_, let message) = error else {
+                guard let typedErr = error as? LilaRuntimeError,
+                      case .threadError(_, let message) = typedErr.kind else {
                     XCTFail("Expected threadError, got \(error)")
                     return
                 }
@@ -708,7 +709,8 @@ final class LilaChannelsTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await run(source, buildMode: .release)) { error in
-            guard case LilaRuntimeError.threadError(_, let message) = error else {
+            guard let typedErr = error as? LilaRuntimeError,
+                  case .threadError(_, let message) = typedErr.kind else {
                 XCTFail("Expected threadError, got \(error)")
                 return
             }

@@ -393,7 +393,16 @@ extension LilaTypeChecker {
                         invMeta: &invMeta,
                         ctx: &ctx
                     )
-                } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+                } catch let error as LilaCompileError {
+                    let shouldDefer: Bool
+                    if case .cannotInferTypeArgument = error.kind {
+                        shouldDefer = true
+                    } else if case .ambiguousVariant = error.kind {
+                        shouldDefer = true
+                    } else {
+                        shouldDefer = false
+                    }
+                    guard shouldDefer else { throw error }
                     ctx.restoreSpeculativeState(savedState)
                     deferredIndices.append(i)
                 }
@@ -446,7 +455,16 @@ extension LilaTypeChecker {
                         ctx: &ctx
                     )
                     progressed = true
-                } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+                } catch let error as LilaCompileError {
+                    let shouldDefer: Bool
+                    if case .cannotInferTypeArgument = error.kind {
+                        shouldDefer = true
+                    } else if case .ambiguousVariant = error.kind {
+                        shouldDefer = true
+                    } else {
+                        shouldDefer = false
+                    }
+                    guard shouldDefer else { throw error }
                     ctx.restoreSpeculativeState(savedState)
                     remaining.append(i)
                 }

@@ -363,7 +363,8 @@ final class LilaStep5Tests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: infiniteMono)) { err in
-            guard case .genericRecursionLimitExceeded = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .genericRecursionLimitExceeded = typedErr.kind else {
                 XCTFail("Expected genericRecursionLimitExceeded, got \(err)")
                 return
             }
@@ -439,7 +440,8 @@ final class LilaStep5Tests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: badAssocConstraint)) { err in
-            guard case .conformanceViolation(let type, let spec, _) = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .conformanceViolation(let type, let spec, _) = typedErr.kind else {
                 XCTFail("Expected conformanceViolation, got \(err)")
                 return
             }
@@ -1124,7 +1126,8 @@ final class LilaStep5Tests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: isolatedOrigin)) { err in
-            guard case let LilaCompileError.isolationError(msg) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case let .isolationError(msg) = typedErr.kind else {
                 XCTFail("Expected isolationError, got: \(err)")
                 return
             }

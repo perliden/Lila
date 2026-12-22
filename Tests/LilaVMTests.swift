@@ -367,7 +367,8 @@ final class LilaVMTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: stepLimit)) { err in
-            guard case LilaCompileError.comptimeLimitExceeded = err else {
+            guard let compileErr = err as? LilaCompileError,
+                  case .comptimeLimitExceeded = compileErr.kind else {
                 XCTFail("Expected comptimeLimitExceeded, got \(err)")
                 return
             }
@@ -383,7 +384,8 @@ final class LilaVMTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: depthLimit)) { err in
-            guard case LilaCompileError.comptimeLimitExceeded = err else {
+            guard let compileErr = err as? LilaCompileError,
+                  case .comptimeLimitExceeded = compileErr.kind else {
                 XCTFail("Expected comptimeLimitExceeded, got \(err)")
                 return
             }
@@ -397,7 +399,8 @@ final class LilaVMTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: circularGlobal)) { err in
-            guard case LilaCompileError.comptimeError(let msg) = err else {
+            guard let compileErr = err as? LilaCompileError,
+                  case .comptimeError(let msg) = compileErr.kind else {
                 XCTFail("Expected circular global comptimeError, got \(err)")
                 return
             }
@@ -412,7 +415,8 @@ final class LilaVMTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutableGlobalRead)) { err in
-            guard case LilaCompileError.comptimeUnsupportedOperation = err else {
+            guard let compileErr = err as? LilaCompileError,
+                  case .comptimeUnsupportedOperation = compileErr.kind else {
                 XCTFail("Expected comptimeUnsupportedOperation, got \(err)")
                 return
             }

@@ -150,7 +150,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         for ctExpr in ["10 mod 0", "10 div 0", "Int8(-128) div Int8(-1)", "Int8(-128) mod Int8(-1)"] {
             let source = "fn main() { let x := comptime (\(ctExpr)) }"
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { err in
-                guard case .comptimeError = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .comptimeError = typedErr.kind else {
                     XCTFail("Expected comptimeError for \(ctExpr), got \(err)")
                     return
                 }
@@ -183,7 +184,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         ]
         for src in bothIntsCases {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
-                guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .invalidOperatorOperands(let msg) = typedErr.kind else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
                 }
@@ -202,7 +204,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         ]
         for (src, leftDesc, rightDesc, convHint) in mixedIntFloatCases {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
-                guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .invalidOperatorOperands(let msg) = typedErr.kind else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
                 }
@@ -216,7 +219,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
 
         // 'div' and 'mod' rejected on floats with helpful message
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := 7.0 div 2.0 }")) { err in
-            guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .invalidOperatorOperands(let msg) = typedErr.kind else {
                 XCTFail("Expected invalidOperatorOperands, got \(err)")
                 return
             }
@@ -226,7 +230,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         }
 
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := 7.0 mod 2 }")) { err in
-            guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .invalidOperatorOperands(let msg) = typedErr.kind else {
                 XCTFail("Expected invalidOperatorOperands, got \(err)")
                 return
             }
@@ -239,7 +244,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         fn f<T: Number>(a: T, b: T) -> T { return a / b }
         fn main() { println(f(1.0, 2.0)) }
         """)) { err in
-            guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .invalidOperatorOperands(let msg) = typedErr.kind else {
                 XCTFail("Expected invalidOperatorOperands, got \(err)")
                 return
             }
@@ -579,7 +585,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("fn main() { let a := not 1 }", "bitNot"),
         ] {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
-                guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .invalidOperatorOperands(let msg) = typedErr.kind else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
                 }
@@ -693,7 +700,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         // Out-of-range shift amounts at comptime
         for expr in ["Int8(1) shl Int8(-1)", "Int8(1) shr Int8(8)", "1 shl 64"] {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := comptime (\(expr)) }")) { err in
-                guard case .comptimeError = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .comptimeError = typedErr.kind else {
                     XCTFail("Expected comptimeError for \(expr), got \(err)")
                     return
                 }
@@ -711,7 +719,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         ]
         for src in badBitwiseSources {
             await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
-                guard case .invalidOperatorOperands = err as? LilaCompileError else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .invalidOperatorOperands = typedErr.kind else {
                     XCTFail("Expected invalidOperatorOperands for '\(src)', got \(err)")
                     return
                 }

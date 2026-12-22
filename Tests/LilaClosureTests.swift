@@ -234,7 +234,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(source) { err in
-            guard case LilaCompileError.closureError(let msg) = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError(let msg) = typedErr.kind else {
                 return XCTFail("Expected closureError for combining local capture with take, got \(err)")
             }
             XCTAssertTrue(msg.contains("Copyable"), "Expected Copyable requirement in message, got: \(msg)")
@@ -378,7 +379,8 @@ final class LilaClosureTests: XCTestCase {
         fn main() {}
         """
         await assertCompileFails(implicitVar) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError, got \(err)")
             }
         }
@@ -393,7 +395,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(mutateCapturedVar) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for mutating captured copy, got \(err)")
             }
         }
@@ -410,7 +413,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(mutateCapturedPath) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for mutating captured path, got \(err)")
             }
         }
@@ -428,7 +432,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(source) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for taking captured pointer, got \(err)")
             }
         }
@@ -447,7 +452,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(deinitSrc) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for deinit capture, got \(err)")
             }
         }
@@ -465,7 +471,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(syncSrc) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for synchronized capture, got \(err)")
             }
         }
@@ -481,7 +488,8 @@ final class LilaClosureTests: XCTestCase {
         fn main() {}
         """
         await assertCompileFails(isoSrc) { err in
-            guard case LilaCompileError.isolationError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .isolationError = typedErr.kind else {
                 return XCTFail("Expected isolationError for isolated field capture, got \(err)")
             }
         }
@@ -495,7 +503,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(multMutSrc) { err in
-            guard case LilaCompileError.pointerError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pointerError = typedErr.kind else {
                 return XCTFail("Expected pointerError for multiple mut ptr, got \(err)")
             }
         }
@@ -521,7 +530,8 @@ final class LilaClosureTests: XCTestCase {
         fn main() {}
         """
         await assertCompileFails(localMutSrc2) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError for mut borrow capture, got \(err)")
             }
         }
@@ -536,7 +546,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(nonCopyableSrc) { err in
-            guard case LilaCompileError.pointerError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pointerError = typedErr.kind else {
                 return XCTFail("Expected pointerError for bare non-copyable composite capture, got \(err)")
             }
         }
@@ -559,7 +570,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(noRetSrc) { err in
-            guard case LilaCompileError.closureError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .closureError = typedErr.kind else {
                 return XCTFail("Expected closureError, got \(err)")
             }
         }
@@ -584,7 +596,8 @@ final class LilaClosureTests: XCTestCase {
             }
             """
             await assertCompileFails(globalsSrc) { err in
-                guard case LilaCompileError.closureError = err else {
+                guard let typedErr = err as? LilaCompileError,
+                      case .closureError = typedErr.kind else {
                     return XCTFail("Expected closureError for \(globalsEff) annotation on closure, got \(err)")
                 }
             }
@@ -602,7 +615,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(pureMutSrc) { err in
-            guard case LilaCompileError.pureViolation = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pureViolation = typedErr.kind else {
                 return XCTFail("Expected pureViolation, got \(err)")
             }
         }
@@ -624,7 +638,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(letReassignSrc) { err in
-            guard case LilaCompileError.cannotAssignToImmutableVariable("f") = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .cannotAssignToImmutableVariable("f") = typedErr.kind else {
                 return XCTFail("Expected cannotAssignToImmutableVariable, got \(err)")
             }
         }
@@ -640,7 +655,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(stmtWhereMoveSrc) { err in
-            guard case LilaCompileError.pointerError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pointerError = typedErr.kind else {
                 return XCTFail("Expected pointerError for same-statement use after stmt-where take, got \(err)")
             }
         }
@@ -653,7 +669,8 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         await assertCompileFails(invSrc) { err in
-            guard case LilaCompileError.invalidInvocation = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .invalidInvocation = typedErr.kind else {
                 return XCTFail("Expected invalidInvocation for closure invocation, got \(err)")
             }
         }
@@ -668,7 +685,8 @@ final class LilaClosureTests: XCTestCase {
         fn main() {}
         """
         await assertCompileFails(localEscapeSrc) { err in
-            guard case LilaCompileError.pointerError = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pointerError = typedErr.kind else {
                 return XCTFail("Expected pointerError for view closure passed by value, got \(err)")
             }
         }
@@ -691,7 +709,8 @@ final class LilaClosureTests: XCTestCase {
         fn main() {}
         """
         await assertCompileFails(pureCallsUnannotatedSrc) { err in
-            guard case LilaCompileError.pureViolation = err else {
+            guard let typedErr = err as? LilaCompileError,
+                  case .pureViolation = typedErr.kind else {
                 return XCTFail("Expected pureViolation when @sideEffects(Pure) calls unannotated helper, got \(err)")
             }
         }

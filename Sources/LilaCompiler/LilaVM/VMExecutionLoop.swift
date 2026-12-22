@@ -616,12 +616,13 @@ extension LilaVM {
                 throw LilaRuntimeError.invalidControlFlow("executed unreachable instruction")
             }
             } catch let error as LilaRuntimeError {
+                var locatedError = error
                 var attached = false
                 for candidateFrame in callStack.reversed() {
                     let isFailingFrame = candidateFrame === frame
                     let opIndex = candidateFrame.pc - 1
                     if let exact = exactSourceSpan(for: candidateFrame, opIndex: opIndex) {
-                        LilaDiagnosticSpanStore.shared.attach(exact, to: error)
+                        locatedError = error.withSpan(exact)
                         attached = true
                         break
                     }
@@ -653,7 +654,7 @@ extension LilaVM {
                         occurrence: candidateOccurrence,
                         argumentHints: hints
                     ) {
-                        LilaDiagnosticSpanStore.shared.attach(span, to: error)
+                        locatedError = error.withSpan(span)
                         attached = true
                         break
                     }
@@ -665,18 +666,19 @@ extension LilaVM {
                     occurrence: opOccurrence,
                     argumentHints: LilaVM.scalarArgumentHints(frame: frame, op: op)
                 ) {
-                    LilaDiagnosticSpanStore.shared.attach(span, to: error)
+                    locatedError = error.withSpan(span)
                 }
-                throw error
+                throw locatedError
             } catch let error as LilaCompileError {
+                var locatedError = error
                 for candidateFrame in callStack.reversed() {
                     let opIndex = candidateFrame.pc - 1
                     if let exact = exactSourceSpan(for: candidateFrame, opIndex: opIndex) {
-                        LilaDiagnosticSpanStore.shared.attach(exact, to: error)
+                        locatedError = error.withSpan(exact)
                         break
                     }
                 }
-                throw error
+                throw locatedError
             }
         }
         return .completed(.void)

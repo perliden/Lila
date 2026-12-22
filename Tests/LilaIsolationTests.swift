@@ -13,7 +13,8 @@ final class LilaIsolationTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case let LilaCompileError.isolationError(msg) = error else {
+            guard let typedErr = error as? LilaCompileError,
+                  case let .isolationError(msg) = typedErr.kind else {
                 XCTFail("Expected LilaCompileError.isolationError, got: \(error)", file: file, line: line)
                 return
             }
@@ -29,7 +30,8 @@ final class LilaIsolationTests: XCTestCase {
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError = error else {
+            guard let typedErr = error as? LilaCompileError,
+                  case .pointerError = typedErr.kind else {
                 XCTFail("Expected pointerError, got: \(error)", file: file, line: line)
                 return
             }

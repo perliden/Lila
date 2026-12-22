@@ -189,7 +189,7 @@ final class LilaWhereModuleTests: XCTestCase {
         fn main() { println(test()) }
         """
         await assertCompileError(source) { err in
-            guard case .circularConstant(let cycle) = err else {
+            guard case .circularConstant(let cycle) = err.kind else {
                 return XCTFail("Expected circularConstant, got \(err)")
             }
             XCTAssertTrue(cycle.contains("test.where.A"), "cycle: \(cycle)")
@@ -234,7 +234,7 @@ final class LilaWhereModuleTests: XCTestCase {
         ]
         for item in cases {
             await assertCompileError(item.source) { err in
-                guard case .whereDeclNotAllowed(let kind) = err else {
+                guard case .whereDeclNotAllowed(let kind) = err.kind else {
                     return XCTFail("Expected whereDeclNotAllowed, got \(err)")
                 }
                 XCTAssertEqual(kind, item.expectedKind)
@@ -279,7 +279,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         """
         await assertCompileError(leakSource) { err in
-            guard case .undefinedFunction(let name) = err else {
+            guard case .undefinedFunction(let name) = err.kind else {
                 return XCTFail("Expected undefinedFunction, got \(err)")
             }
             XCTAssertEqual(name, "magic")
@@ -386,7 +386,7 @@ final class LilaWhereModuleTests: XCTestCase {
         where { fn unused(x) = x }
         fn main() { println(f()) }
         """) { err in
-            guard case .cannotInferWhereParamType(let funcName, let paramName) = err else {
+            guard case .cannotInferWhereParamType(let funcName, let paramName) = err.kind else {
                 return XCTFail("Expected cannotInferWhereParamType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("unused"), "funcName: \(funcName)")
@@ -403,7 +403,7 @@ final class LilaWhereModuleTests: XCTestCase {
         where { fn id(x) = x }
         fn main() { println(f()) }
         """) { err in
-            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err.kind else {
                 return XCTFail("Expected conflictingInferredType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("id"), "funcName: \(funcName)")
@@ -422,7 +422,7 @@ final class LilaWhereModuleTests: XCTestCase {
         where { fn id(x) = x }
         fn main() { println(f()) }
         """) { err in
-            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err.kind else {
                 return XCTFail("Expected conflictingInferredType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("id"), "funcName: \(funcName)")
@@ -443,7 +443,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { test() }
         """) { err in
-            guard case .cannotInferWhereReturnType(let funcName) = err else {
+            guard case .cannotInferWhereReturnType(let funcName) = err.kind else {
                 return XCTFail("Expected cannotInferWhereReturnType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("a"), "funcName: \(funcName)")
@@ -464,7 +464,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(f(true)) }
         """) { err in
-            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err else {
+            guard case .conflictingInferredType(let funcName, let subject, let first, let second) = err.kind else {
                 return XCTFail("Expected conflictingInferredType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("helper"), "funcName: \(funcName)")
@@ -495,7 +495,7 @@ final class LilaWhereModuleTests: XCTestCase {
             println(bar())
         }
         """) { err in
-            guard case .undefinedFunction(let name) = err else {
+            guard case .undefinedFunction(let name) = err.kind else {
                 return XCTFail("Expected undefinedFunction, got \(err)")
             }
             XCTAssertTrue(name.hasSuffix("bar"), "name: \(name)")
@@ -512,7 +512,7 @@ final class LilaWhereModuleTests: XCTestCase {
             let _ := make()
         }
         """) { err in
-            guard case .undefinedType(let name) = err else {
+            guard case .undefinedType(let name) = err.kind else {
                 return XCTFail("Expected undefinedType, got \(err)")
             }
             XCTAssertEqual(name, "Secret")
@@ -527,7 +527,7 @@ final class LilaWhereModuleTests: XCTestCase {
         where fn helper() = param + 1
         fn main() { println(f(5)) }
         """) { err in
-            guard case .undefinedVariable(let name) = err else {
+            guard case .undefinedVariable(let name) = err.kind else {
                 return XCTFail("Expected undefinedVariable, got \(err)")
             }
             XCTAssertEqual(name, "param")
@@ -543,7 +543,7 @@ final class LilaWhereModuleTests: XCTestCase {
             println(inner())
         }
         """) { err in
-            guard case .cannotCaptureLocalVariable(let name, let whereContext) = err else {
+            guard case .cannotCaptureLocalVariable(let name, let whereContext) = err.kind else {
                 return XCTFail("Expected cannotCaptureLocalVariable, got \(err)")
             }
             XCTAssertEqual(name, "local")
@@ -558,7 +558,7 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f() -> Int = 1 where { struct Int { x: Int } }
         fn main() { println(f()) }
         """) { err in
-            guard case .cannotRedefineBuiltInType(let name) = err else {
+            guard case .cannotRedefineBuiltInType(let name) = err.kind else {
                 return XCTFail("Expected cannotRedefineBuiltInType, got \(err)")
             }
             XCTAssertEqual(name, "Int")
@@ -572,7 +572,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(f()) }
         """) { err in
-            guard case .duplicateDeclaration(let name) = err else {
+            guard case .duplicateDeclaration(let name) = err.kind else {
                 return XCTFail("Expected duplicateDeclaration, got \(err)")
             }
             XCTAssertTrue(name.hasSuffix("h"), "name: \(name)")
@@ -583,7 +583,7 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f() -> Int = 1 where { fn f() = 2 }
         fn main() { println(f()) }
         """) { err in
-            guard case .whereDeclConflictsWithEnclosing(let name, let enclosing) = err else {
+            guard case .whereDeclConflictsWithEnclosing(let name, let enclosing) = err.kind else {
                 return XCTFail("Expected whereDeclConflictsWithEnclosing, got \(err)")
             }
             XCTAssertEqual(name, "f")
@@ -595,7 +595,7 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f(x: Int) -> Int = x where { fn x() = 2 }
         fn main() { println(f(1)) }
         """) { err in
-            guard case .whereDeclConflictsWithParameter(let name, let param, let enclosing) = err else {
+            guard case .whereDeclConflictsWithParameter(let name, let param, let enclosing) = err.kind else {
                 return XCTFail("Expected whereDeclConflictsWithParameter, got \(err)")
             }
             XCTAssertEqual(name, "x")
@@ -609,7 +609,7 @@ final class LilaWhereModuleTests: XCTestCase {
         fn f() -> Int = 1 where { fn MyMod() = 2 }
         fn main() { println(f()) }
         """) { err in
-            guard case .nameShadowsModule(let name, let module) = err else {
+            guard case .nameShadowsModule(let name, let module) = err.kind else {
                 return XCTFail("Expected nameShadowsModule, got \(err)")
             }
             XCTAssertEqual(name, "MyMod")
@@ -787,7 +787,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { let b := Bad(); println(b.get()) }
         """) { err in
-            guard case .closureError(let message) = err else {
+            guard case .closureError(let message) = err.kind else {
                 return XCTFail("Expected closureError, got \(err)")
             }
             XCTAssertTrue(message.contains("'self'"), "message: \(message)")
@@ -852,7 +852,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(outer(3)) }
         """) { err in
-            guard case .cannotInferWhereParamType(let funcName, let paramName) = err else {
+            guard case .cannotInferWhereParamType(let funcName, let paramName) = err.kind else {
                 return XCTFail("Expected cannotInferWhereParamType, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("mid"), "funcName: \(funcName)")
@@ -903,7 +903,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(badPure(1)) }
         """) { err in
-            guard case .whereExceedsEnclosingEffects(let funcName, let enclosing, let declared, let allowed) = err else {
+            guard case .whereExceedsEnclosingEffects(let funcName, let enclosing, let declared, let allowed) = err.kind else {
                 return XCTFail("Expected whereExceedsEnclosingEffects, got \(err)")
             }
             XCTAssertTrue(funcName.hasSuffix("noisy"), "funcName: \(funcName)")
@@ -924,7 +924,7 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         fn main() { println(badInherited(1)) }
         """) { err in
-            guard case .pureViolation(let reason) = err else {
+            guard case .pureViolation(let reason) = err.kind else {
                 return XCTFail("Expected pureViolation, got \(err)")
             }
             XCTAssertTrue(reason.contains("IO.Console"), "reason: \(reason)")

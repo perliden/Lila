@@ -479,9 +479,12 @@ extension ModuleResolutionContext {
             case .localBinding, .module, .declaration, .none:
                 return nil
             }
-        } catch let LilaCompileError.ambiguousName(name, candidates) {
+        } catch let err as LilaCompileError {
+            guard case .ambiguousName = err.kind else {
+                throw err
+            }
             if ignoreAmbiguity { return nil }
-            throw LilaCompileError.ambiguousName(name: name, candidates: candidates)
+            throw err
         }
     }
 

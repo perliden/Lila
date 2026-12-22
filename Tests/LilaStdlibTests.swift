@@ -221,7 +221,7 @@ final class LilaStdlibTests: XCTestCase {
             let bad: FixedArray<Int, 3> := [1, 2]
         }
         """) { err in
-            guard case .invalidArrayLiteral = err else {
+            guard case .invalidArrayLiteral = err.kind else {
                 XCTFail("expected invalidArrayLiteral, got \(err)")
                 return
             }
@@ -233,7 +233,7 @@ final class LilaStdlibTests: XCTestCase {
             let bad: FixedArray<Int, -1> := []
         }
         """) { err in
-            guard case .invalidArrayLiteral = err else {
+            guard case .invalidArrayLiteral = err.kind else {
                 XCTFail("expected invalidArrayLiteral, got \(err)")
                 return
             }
@@ -244,7 +244,7 @@ final class LilaStdlibTests: XCTestCase {
         fn takeNeg(x: FixedArray<Int, -2>) {}
         fn main() {}
         """) { err in
-            guard case .comptimeError = err else {
+            guard case .comptimeError = err.kind else {
                 XCTFail("expected comptimeError for negative FixedArray size, got \(err)")
                 return
             }
@@ -267,7 +267,7 @@ final class LilaStdlibTests: XCTestCase {
             println(f[2])
         }
         """) { err in
-            guard case .trap = err else {
+            guard case .trap = err.kind else {
                 XCTFail("expected trap, got \(err)")
                 return
             }
@@ -401,7 +401,7 @@ final class LilaStdlibTests: XCTestCase {
             let bad := []
         }
         """) { err in
-            guard case .invalidArrayLiteral = err else {
+            guard case .invalidArrayLiteral = err.kind else {
                 XCTFail("expected invalidArrayLiteral, got \(err)")
                 return
             }
@@ -436,7 +436,7 @@ final class LilaStdlibTests: XCTestCase {
             let eq := a == b
         }
         """) { err in
-            guard case .typeMismatch = err else {
+            guard case .typeMismatch = err.kind else {
                 XCTFail("expected typeMismatch for function array equality, got \(err)")
                 return
             }
@@ -449,7 +449,7 @@ final class LilaStdlibTests: XCTestCase {
             a.remove(at: 1)
         }
         """) { err in
-            guard case .trap = err else {
+            guard case .trap = err.kind else {
                 XCTFail("expected trap, got \(err)")
                 return
             }
@@ -533,7 +533,7 @@ final class LilaStdlibTests: XCTestCase {
             let x := comptime [1, 2][5]
         }
         """) { err in
-            guard case .comptimeError = err else {
+            guard case .comptimeError = err.kind else {
                 XCTFail("expected comptimeError on out-of-bounds comptime array access, got \(err)")
                 return
             }
@@ -546,7 +546,7 @@ final class LilaStdlibTests: XCTestCase {
             let fs := comptime reflect.fields(S)
         }
         """) { err in
-            guard case .comptimeOnlyTypeUsedAtRuntime = err else {
+            guard case .comptimeOnlyTypeUsedAtRuntime = err.kind else {
                 XCTFail("expected comptimeOnlyTypeUsedAtRuntime, got \(err)")
                 return
             }
