@@ -63,16 +63,32 @@ public enum LilaIntrinsicTrap: Error, Sendable {
 
 /// Structured error codes shared by `std.fs` and `std.env` intrinsics.
 ///
-/// Raw values are the exact status tokens exposed in the Lila-level
-/// `__Buffer<String>` ABI (decoded by `std.fs.decodeFsError`).
-public enum LilaFsErrorCode: String, CaseIterable, Equatable, Hashable, Sendable {
-    case notFound = "not_found"
-    case permissionDenied = "permission_denied"
-    case alreadyExists = "already_exists"
-    case isDirectory = "is_dir"
-    case notDirectory = "not_dir"
-    case invalidUtf8 = "invalid_utf8"
-    case ioFailure = "io_failure"
+/// Raw values are numeric variant tags matching the declaration order of
+/// `std.fs.FsError` (`NotFound`, `PermissionDenied`, `AlreadyExists`,
+/// `IsDirectory`, `NotDirectory`, `InvalidUtf8`, `IoFailure`). The VM
+/// materializes the corresponding union variant directly from this tag; no
+/// string error mapping exists at the Lila standard-library boundary.
+public enum LilaFsErrorCode: Int, CaseIterable, Equatable, Hashable, Sendable {
+    case notFound = 0
+    case permissionDenied = 1
+    case alreadyExists = 2
+    case isDirectory = 3
+    case notDirectory = 4
+    case invalidUtf8 = 5
+    case ioFailure = 6
+
+    /// Exact variant name in `std.fs.FsError`; verified by the cross-layer parity test.
+    public var variantName: String {
+        switch self {
+        case .notFound: return "NotFound"
+        case .permissionDenied: return "PermissionDenied"
+        case .alreadyExists: return "AlreadyExists"
+        case .isDirectory: return "IsDirectory"
+        case .notDirectory: return "NotDirectory"
+        case .invalidUtf8: return "InvalidUtf8"
+        case .ioFailure: return "IoFailure"
+        }
+    }
 }
 
 public struct LilaFsError: Equatable, Sendable {
@@ -85,120 +101,55 @@ public struct LilaFsError: Equatable, Sendable {
     }
 }
 
-/// Result contract for all `__fs*` intrinsics that return a status envelope.
+/// Result contract for all `__fs*` intrinsics.
 ///
-/// Canonical `__Buffer<String>` ABI (`bufferElements`):
-/// - `.success` -> `["ok", ""]`
-/// - `.text(s)` -> `["ok", s]`
-/// - `.entries(xs)` -> `["ok", xs[0], xs[1], ...]`
-/// - `.failure(e)` -> `[e.code.rawValue, e.detail]`
+/// Materialized by the VM as `Result<T, std.fs.FsError>`:
+/// - `.success` -> `Ok` for void-valued operations;
+/// - `.text(s)` -> `Ok(s)`;
+/// - `.entries(xs)` -> `Ok(Array<String>)`;
+/// - `.failure(e)` -> `Err(std.fs.FsError)` using `e.code.rawValue` as the variant tag.
 public enum LilaFsResult: Equatable, Sendable {
     case success
     case text(String)
     case entries([String])
     case failure(LilaFsError)
-
-    public var bufferElements: [String] {
-        switch self {
-        case .success:
-            return ["ok", ""]
-        case .text(let text):
-            return ["ok", text]
-        case .entries(let items):
-            return ["ok"] + items
-        case .failure(let error):
-            return [error.code.rawValue, error.detail]
-        }
-    }
 }
 
-/// Result contract for `__ioReadLine`.
-/// Canonical buffer ABI: `["ok", line]` or `["eof", ""]`.
+/// Result contract for `__ioReadLine`, materialized as `Optional<String>`.
 public enum LilaReadLineResult: Equatable, Sendable {
     case line(String)
     case endOfFile
 
-    public var bufferElements: [String] {
+    public var optionalValue: String? {
         switch self {
-        case .line(let line):
-            return ["ok", line]
-        case .endOfFile:
-            return ["eof", ""]
+        case .line(let line): return line
+        case .endOfFile: return nil
         }
     }
 }
 
-/// Result contract for `__envGet`.
-/// Canonical buffer ABI: `["ok", value]` or `["missing", ""]`.
+/// Result contract for `__envGet`, materialized as `Optional<String>`.
 public enum LilaEnvironmentGetResult: Equatable, Sendable {
     case value(String)
     case missing
 
-    public var bufferElements: [String] {
+    public var optionalValue: String? {
         switch self {
-        case .value(let value):
-            return ["ok", value]
-        case .missing:
-            return ["missing", ""]
+        case .value(let value): return value
+        case .missing: return nil
         }
     }
 }
 
-/// Result contract for `__envCwd`.
-/// Canonical buffer ABI: `["ok", cwd]`.
+/// Result contract for `__envCwd`, materialized as `Result<String, std.fs.FsError>`.
 public enum LilaCurrentDirectoryResult: Equatable, Sendable {
     case path(String)
-
-    public var bufferElements: [String] {
-        switch self {
-        case .path(let path):
-            return ["ok", path]
-        }
-    }
 }
 
-/// Result contract for `__envSetCwd`.
-/// Canonical buffer ABI: `["ok", ""]` or `["err", message]`.
+/// Result contract for `__envSetCwd`, materialized as `Result<Void, std.fs.FsError>`.
 public enum LilaOperationResult: Equatable, Sendable {
     case success
     case failure(String)
-
-    public var bufferElements: [String] {
-        switch self {
-        case .success:
-            return ["ok", ""]
-        case .failure(let message):
-            return ["err", message]
-        }
-    }
-}
-
-/// Typed payload carried by `ScalarValue.stringBuffer` until the VM materializes
-/// the canonical `__Buffer<String>` representation via `elements`.
-public enum LilaStringBuffer: Equatable, Sendable {
-    case readLine(LilaReadLineResult)
-    case fileSystem(LilaFsResult)
-    case environmentGet(LilaEnvironmentGetResult)
-    case currentDirectory(LilaCurrentDirectoryResult)
-    case operation(LilaOperationResult)
-    case arguments([String])
-
-    public var elements: [String] {
-        switch self {
-        case .readLine(let result):
-            return result.bufferElements
-        case .fileSystem(let result):
-            return result.bufferElements
-        case .environmentGet(let result):
-            return result.bufferElements
-        case .currentDirectory(let result):
-            return result.bufferElements
-        case .operation(let result):
-            return result.bufferElements
-        case .arguments(let items):
-            return items
-        }
-    }
 }
 
 /// Shared cross-backend implementations of standard library intrinsics.
@@ -453,9 +404,6 @@ public enum LilaStdlibIntrinsics {
         return .endOfFile
     }
 
-    public static func ioReadLine(host: LilaRuntimeHost) -> [String] {
-        ioReadLineResult(host: host).bufferElements
-    }
 
     // MARK: - File System Intrinsics
 
@@ -525,9 +473,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsReadText(_ path: String) -> [String] {
-        fsReadTextResult(path).bufferElements
-    }
 
     public static func fsWriteTextResult(_ path: String, _ contents: String) -> LilaFsResult {
         if fsIsDir(path) {
@@ -541,9 +486,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsWriteText(_ path: String, _ contents: String) -> [String] {
-        fsWriteTextResult(path, contents).bufferElements
-    }
 
     public static func fsAppendTextResult(_ path: String, _ contents: String) -> LilaFsResult {
         let fm = FileManager.default
@@ -576,9 +518,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsAppendText(_ path: String, _ contents: String) -> [String] {
-        fsAppendTextResult(path, contents).bufferElements
-    }
 
     public static func fsExists(_ path: String) -> Bool {
         FileManager.default.fileExists(atPath: path)
@@ -604,9 +543,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsRemoveFile(_ path: String) -> [String] {
-        fsRemoveFileResult(path).bufferElements
-    }
 
     public static func fsRemoveDirResult(_ path: String) -> LilaFsResult {
         if let err = requireExistingPath(path, expectDirectory: true) { return .failure(err) }
@@ -618,9 +554,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsRemoveDir(_ path: String) -> [String] {
-        fsRemoveDirResult(path).bufferElements
-    }
 
     public static func fsCreateDirAllResult(_ path: String) -> LilaFsResult {
         let (exists, isDir) = checkPathExists(path)
@@ -635,9 +568,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsCreateDirAll(_ path: String) -> [String] {
-        fsCreateDirAllResult(path).bufferElements
-    }
 
     public static func fsListDirResult(_ path: String) -> LilaFsResult {
         if let err = requireExistingPath(path, expectDirectory: true) { return .failure(err) }
@@ -649,9 +579,6 @@ public enum LilaStdlibIntrinsics {
         }
     }
 
-    public static func fsListDir(_ path: String) -> [String] {
-        fsListDirResult(path).bufferElements
-    }
 
     // MARK: - Environment Intrinsics
 
@@ -668,9 +595,6 @@ public enum LilaStdlibIntrinsics {
         return .missing
     }
 
-    public static func envGet(_ name: String) -> [String] {
-        envGetResult(name).bufferElements
-    }
 
     public static func envSet(_ name: String, _ value: String) -> Bool {
         guard isValidEnvironmentName(name) else { return false }
@@ -692,9 +616,6 @@ public enum LilaStdlibIntrinsics {
         return .path(FileManager.default.currentDirectoryPath)
     }
 
-    public static func envCwd() -> [String] {
-        envCwdResult().bufferElements
-    }
 
     public static func envSetCwdResult(_ path: String) -> LilaOperationResult {
         processStateLock.lock()
@@ -705,9 +626,6 @@ public enum LilaStdlibIntrinsics {
         return .failure("failed to change directory to '\(path)'")
     }
 
-    public static func envSetCwd(_ path: String) -> [String] {
-        envSetCwdResult(path).bufferElements
-    }
 
     // MARK: - Time & System Random Intrinsics
 
@@ -744,7 +662,11 @@ public enum LilaStdlibIntrinsics {
         case uint64(UInt64)
         case float64(Double)
         case string(String)
-        case stringBuffer(LilaStringBuffer)
+        case optionalString(String?)
+        case stringArray([String])
+        case fileSystem(LilaFsResult)
+        case currentDirectory(LilaCurrentDirectoryResult)
+        case operation(LilaOperationResult)
     }
 
     private static func expectString(_ args: [ScalarValue], _ idx: Int, _ name: String) throws -> String {
@@ -926,24 +848,24 @@ public enum LilaStdlibIntrinsics {
             host.errorOutput(try expectString(args, 0, name) + "\n")
             return .void
         case .ioReadLine:
-            return .stringBuffer(.readLine(ioReadLineResult(host: host)))
+            return .optionalString(ioReadLineResult(host: host).optionalValue)
         case .ioFlush:
             host.flushHandler()
             return .void
 
         // File system
         case .fsReadText:
-            return .stringBuffer(.fileSystem(fsReadTextResult(try expectString(args, 0, name))))
+            return .fileSystem(fsReadTextResult(try expectString(args, 0, name)))
         case .fsWriteText:
-            return .stringBuffer(.fileSystem(fsWriteTextResult(
+            return .fileSystem(fsWriteTextResult(
                 try expectString(args, 0, name),
                 try expectString(args, 1, name)
-            )))
+            ))
         case .fsAppendText:
-            return .stringBuffer(.fileSystem(fsAppendTextResult(
+            return .fileSystem(fsAppendTextResult(
                 try expectString(args, 0, name),
                 try expectString(args, 1, name)
-            )))
+            ))
         case .fsExists:
             return .bool(fsExists(try expectString(args, 0, name)))
         case .fsIsFile:
@@ -951,27 +873,27 @@ public enum LilaStdlibIntrinsics {
         case .fsIsDir:
             return .bool(fsIsDir(try expectString(args, 0, name)))
         case .fsRemoveFile:
-            return .stringBuffer(.fileSystem(fsRemoveFileResult(try expectString(args, 0, name))))
+            return .fileSystem(fsRemoveFileResult(try expectString(args, 0, name)))
         case .fsRemoveDir:
-            return .stringBuffer(.fileSystem(fsRemoveDirResult(try expectString(args, 0, name))))
+            return .fileSystem(fsRemoveDirResult(try expectString(args, 0, name)))
         case .fsCreateDirAll:
-            return .stringBuffer(.fileSystem(fsCreateDirAllResult(try expectString(args, 0, name))))
+            return .fileSystem(fsCreateDirAllResult(try expectString(args, 0, name)))
         case .fsListDir:
-            return .stringBuffer(.fileSystem(fsListDirResult(try expectString(args, 0, name))))
+            return .fileSystem(fsListDirResult(try expectString(args, 0, name)))
 
         // Environment
         case .envGet:
-            return .stringBuffer(.environmentGet(envGetResult(try expectString(args, 0, name))))
+            return .optionalString(envGetResult(try expectString(args, 0, name)).optionalValue)
         case .envSet:
             return .bool(envSet(try expectString(args, 0, name), try expectString(args, 1, name)))
         case .envUnset:
             return .bool(envUnset(try expectString(args, 0, name)))
         case .envArgs:
-            return .stringBuffer(.arguments(host.programArgs))
+            return .stringArray(host.programArgs)
         case .envCwd:
-            return .stringBuffer(.currentDirectory(envCwdResult()))
+            return .currentDirectory(envCwdResult())
         case .envSetCwd:
-            return .stringBuffer(.operation(envSetCwdResult(try expectString(args, 0, name))))
+            return .operation(envSetCwdResult(try expectString(args, 0, name)))
 
         // Time & system random
         case .timeNowUnixNanos:

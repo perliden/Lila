@@ -8,7 +8,7 @@ import Foundation
 
 // @unchecked Sendable: `reflectMetadata` is immutable after init and the mutable
 // caller-context fields are lock-protected and module-internal.
-public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
+public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareComptimeHost, @unchecked Sendable {
     private struct ReflectCallableInfo {
         let params: [VMReflectParamInfo]
         let returnType: LilaType
@@ -65,33 +65,27 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         lookupMetadata(type) { reflectMetadata.lookupUnion($0) }
     }
 
-    private func isMonomorphizedArrayName(_ name: String) -> Bool {
-        name.hasPrefix("\(LilaStdlibNames.array)__mono<") ||
-            name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<")
-    }
-
-    private func isArrayLikeType(_ type: LilaType) -> Bool {
+    private func isArrayLikeType(_ type: LilaType, metadata: VMTypeMetadata) -> Bool {
         if case .buffer = type { return true }
         if case .generic(let base, _) = type {
             return base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray
         }
         if case .custom(let n) = type {
-            return isMonomorphizedArrayName(n)
+            return metadata.arrayElementTypeByLayoutName[n] != nil
         }
         return false
     }
 
-    private func arrayElementType(_ type: LilaType) -> LilaType? {
+    private func arrayElementType(_ type: LilaType, metadata: VMTypeMetadata) -> LilaType? {
         if case .buffer(let elem) = type { return elem }
         if case .generic(let base, let typeArgs) = type,
            base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray {
             return typeArgs.first
         }
-        if case .custom(let n) = type, isMonomorphizedArrayName(n),
-           let obj = reflectMetadata.lookupObject(n),
-           let storageField = obj.fields.first(where: { $0.name == "storage" }),
-           case .buffer(let elem) = storageField.type {
-            return elem
+        if case .custom(let n) = type {
+            if let elem = metadata.arrayElementTypeByLayoutName[n] {
+                return elem
+            }
         }
         return nil
     }
@@ -197,55 +191,106 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         }
     }
 
-    private func makeArrayVMValue(_ items: [VMValue], elemType: LilaType, module: BytecodeModule) -> VMValue {
-        let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
-        guard let resolvedOID = module.objectIDByName[typeName] else {
+    private func makeArrayVMValue(
+        _ items: [VMValue],
+        elemType: LilaType,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
+        guard let arrayMeta = metadata.arrayObjectByElementType[elemType],
+              let objectInfo = metadata.objectInfo(for: arrayMeta.objectID) else {
             return .buffer(elements: items.map { Optional($0) }, capacity: items.count)
         }
-        let objLayout = module.objects[resolvedOID]
-        var fieldVals = Array<VMValue>(repeating: .void, count: objLayout.fields.count)
+        guard let lengthField = arrayMeta.lengthField, let capacityField = arrayMeta.capacityField else {
+            throw LilaCompileError.comptimeError(
+                "internal error: malformed Array<\(elemType.descriptionName)> layout '\(objectInfo.name)'"
+            )
+        }
+        var fieldVals = Array<VMValue>(repeating: .void, count: objectInfo.fieldNames.count)
+        guard arrayMeta.storageField >= 0 && arrayMeta.storageField < fieldVals.count,
+              lengthField >= 0 && lengthField < fieldVals.count,
+              capacityField >= 0 && capacityField < fieldVals.count else {
+            throw LilaCompileError.comptimeError(
+                "internal error: Array<\(elemType.descriptionName)> layout field index out of bounds"
+            )
+        }
         let bufVal = VMValue.buffer(elements: items.map { Optional($0) }, capacity: items.count)
-        if let sIdx = objLayout.fieldIndex(named: "storage") { fieldVals[sIdx] = bufVal }
-        if let lIdx = objLayout.fieldIndex(named: "len") { fieldVals[lIdx] = .int64(Int64(items.count)) }
-        if let cIdx = objLayout.fieldIndex(named: "cap") { fieldVals[cIdx] = .int64(Int64(items.count)) }
-        return .objectVal(typeID: resolvedOID, fields: fieldVals)
+        fieldVals[arrayMeta.storageField] = bufVal
+        fieldVals[lengthField] = .int64(Int64(items.count))
+        fieldVals[capacityField] = .int64(Int64(items.count))
+        return .objectVal(typeID: arrayMeta.objectID, fields: fieldVals)
     }
 
-    private func makeStringArray(_ items: [String], module: BytecodeModule) -> VMValue {
-        makeArrayVMValue(items.map { .string($0) }, elemType: .string, module: module)
+    private func makeStringArray(
+        _ items: [String],
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
+        try makeArrayVMValue(
+            items.map { .string($0) },
+            elemType: .string,
+            module: module,
+            metadata: metadata
+        )
     }
 
-    private func makeReflectSideEffectArray(_ eff: LilaEffectSet, module: BytecodeModule) throws -> VMValue {
+    private func makeReflectSideEffectArray(
+        _ eff: LilaEffectSet,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
         let unionName = Self.reflectSideEffectUnionName
-        guard let rseID = module.unionIDByName[unionName] else {
+        guard let sideEffectMeta = metadata.reflectSideEffect else {
             throw LilaCompileError.comptimeError("internal error: missing \(unionName) union in IR module")
         }
-        let rseLayout = module.unions[rseID]
-        let variantNames = eff.reflectSideEffectVariantNames
-        var values: [VMValue] = []
-        values.reserveCapacity(variantNames.count)
-        for vName in variantNames {
-            guard let vIdx = rseLayout.variantIndex(named: vName) else {
-                throw LilaCompileError.comptimeError("internal error: missing \(unionName).\(vName) variant")
+        var variantIndices: [Int] = []
+        if eff.isPure {
+            guard let pure = sideEffectMeta.pureVariant else {
+                throw LilaCompileError.comptimeError("internal error: missing \(unionName).Pure variant")
             }
-            values.append(.unionVal(typeID: rseID, variantIndex: vIdx, fields: []))
+            variantIndices.append(pure)
+        } else if eff.isContained {
+            guard let contained = sideEffectMeta.containedVariant else {
+                throw LilaCompileError.comptimeError("internal error: missing \(unionName).Contained variant")
+            }
+            variantIndices.append(contained)
+        } else {
+            for effect in eff.canonicalEffects {
+                guard let idx = sideEffectMeta.variantIndicesByEffect[effect] else {
+                    throw LilaCompileError.comptimeError(
+                        "internal error: missing \(unionName).\(effect.reflectVariantName) variant"
+                    )
+                }
+                variantIndices.append(idx)
+            }
         }
-        return makeArrayVMValue(values, elemType: .custom(unionName), module: module)
+        let values = variantIndices.map { idx in
+            VMValue.unionVal(typeID: sideEffectMeta.unionID, variantIndex: idx, fields: [])
+        }
+        return try makeArrayVMValue(
+            values,
+            elemType: .custom(unionName),
+            module: module,
+            metadata: metadata
+        )
     }
 
-    private func decodeReflectSideEffect(_ val: VMValue, module: BytecodeModule) throws -> String {
+    private func decodeReflectSideEffect(
+        _ val: VMValue,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMReflectSideEffectVariant {
         let unionName = Self.reflectSideEffectUnionName
-        guard let rseID = module.unionIDByName[unionName] else {
+        guard let sideEffectMeta = metadata.reflectSideEffect else {
             throw LilaCompileError.comptimeError("internal error: missing \(unionName) union in IR module")
         }
-        guard case .unionVal(let typeID, let vIdx, _) = val, typeID == rseID else {
+        guard case .unionVal(let typeID, let vIdx, _) = val, typeID == sideEffectMeta.unionID else {
             throw LilaCompileError.typeMismatch(expected: unionName, actual: val.typeName(in: module))
         }
-        let variants = module.unions[rseID].variants
-        guard vIdx >= 0 && vIdx < variants.count else {
+        guard vIdx >= 0 && vIdx < sideEffectMeta.variantsByIndex.count else {
             throw LilaCompileError.comptimeError("internal error: invalid \(unionName) variant index \(vIdx)")
         }
-        return variants[vIdx].name
+        return sideEffectMeta.variantsByIndex[vIdx]
     }
 
     private func uninstantiatedTypeArgMap(
@@ -257,7 +302,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         return Dictionary(zip(typeParamNames, typeArgs), uniquingKeysWith: { first, _ in first })
     }
 
-    private func makeFieldDescriptors(for t: LilaType, module: BytecodeModule) -> VMValue {
+    private func makeFieldDescriptors(
+        for t: LilaType,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
         func substitute(_ type: LilaType, map: [String: LilaType]?) -> LilaType {
             guard let map else { return type }
             return LilaTypeChecker.substituteTypeRaw(type, map: map, selfType: t)
@@ -284,10 +333,19 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
             }
         }
-        return makeArrayVMValue(items.map { .reflectFieldInfo($0) }, elemType: .reflectDescriptor(.fieldInfo), module: module)
+        return try makeArrayVMValue(
+            items.map { .reflectFieldInfo($0) },
+            elemType: .reflectDescriptor(.fieldInfo),
+            module: module,
+            metadata: metadata
+        )
     }
 
-    private func makeVariantDescriptors(for t: LilaType, module: BytecodeModule) -> VMValue {
+    private func makeVariantDescriptors(
+        for t: LilaType,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
         var items: [VMReflectVariantInfo] = []
         if let u = lookupUnionMeta(t) {
             let subMap: [String: LilaType]?
@@ -317,7 +375,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 )
             }
         }
-        return makeArrayVMValue(items.map { .reflectVariantInfo($0) }, elemType: .reflectDescriptor(.variantInfo), module: module)
+        return try makeArrayVMValue(
+            items.map { .reflectVariantInfo($0) },
+            elemType: .reflectDescriptor(.variantInfo),
+            module: module,
+            metadata: metadata
+        )
     }
 
     private func makeEffectAnnotations(effects: LilaEffectSet) -> LilaAnnotations {
@@ -353,7 +416,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         method: String,
         targetType: LilaType?,
         args: [VMValue],
-        module: BytecodeModule
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
     ) throws -> VMValue {
         let ann: LilaAnnotations
         let eff: LilaEffectSet
@@ -382,9 +446,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         switch method {
         case "annotations":
-            return makeStringArray(ann.rawNames, module: module)
+            return try makeStringArray(ann.rawNames, module: module, metadata: metadata)
         case "sideEffects":
-            return try makeReflectSideEffectArray(eff, module: module)
+            return try makeReflectSideEffectArray(eff, module: module, metadata: metadata)
         case "isPure":
             return .bool(eff.isPure)
         case "hasAnnotation":
@@ -396,17 +460,16 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             guard let effVal = extraArg else {
                 throw LilaCompileError.comptimeError("reflect.hasSideEffect requires a ReflectSideEffect argument")
             }
-            let variantName = try decodeReflectSideEffect(effVal, module: module)
-            switch variantName {
-            case "Pure":
+            let variant = try decodeReflectSideEffect(effVal, module: module, metadata: metadata)
+            switch variant {
+            case .pure:
                 return .bool(eff.isPure)
-            case "Contained":
+            case .contained:
                 return .bool(!eff.hasAmbientEffects)
-            default:
-                guard let requiredEff = LilaEffect(reflectVariantName: variantName) else {
-                    return .bool(false)
-                }
+            case .effect(let requiredEff):
                 return .bool(eff.permits(requiredEff))
+            case .unknown:
+                return .bool(false)
             }
         default:
             throw LilaCompileError.comptimeError("internal error: unexpected reflect query '\(method)'")
@@ -438,6 +501,22 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         targetType: LilaType?,
         args: [VMValue],
         module: BytecodeModule
+    ) throws -> VMValue {
+        try evaluateReflect(
+            method: method,
+            targetType: targetType,
+            args: args,
+            module: module,
+            metadata: VMTypeMetadata(module: module)
+        )
+    }
+
+    func evaluateReflect(
+        method: String,
+        targetType: LilaType?,
+        args: [VMValue],
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
     ) throws -> VMValue {
         func resolveReflectTypeValue() throws -> LilaType {
             if let t = targetType { return t }
@@ -539,7 +618,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "deinitSideEffects":
             let effects = deinitEffects(for: try resolveReflectTypeValue(), visited: [])
-            return try makeReflectSideEffectArray(effects, module: module)
+            return try makeReflectSideEffectArray(effects, module: module, metadata: metadata)
         case "isNoDeinit":
             return .bool(reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "isFrozen":
@@ -557,7 +636,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             if case .pointer = try resolveReflectTypeValue() { return .bool(true) }
             return .bool(false)
         case "isArray":
-            return .bool(isArrayLikeType(try resolveReflectTypeValue()))
+            return .bool(isArrayLikeType(try resolveReflectTypeValue(), metadata: metadata))
         case "isInvocation":
             if case .invocation = try resolveReflectTypeValue() { return .bool(true) }
             return .bool(false)
@@ -578,24 +657,26 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "pointerAccess":
             let t = try resolveReflectTypeValue()
-            let variantName: String
-            if case .pointer(let kind, _) = t {
-                switch kind {
-                case .single: variantName = "Single"
-                case .multiple(isMutable: false): variantName = "Multiple"
-                case .multiple(isMutable: true): variantName = "Isolated"
-                case .sync: variantName = "Sync"
-                case .local: variantName = "Local"
-                }
-            } else {
-                variantName = "NotAPointer"
-            }
             let unionName = Self.reflectPointerAccessUnionName
-            guard let rpaID = module.unionIDByName[unionName],
-                  let variantIdx = module.unions[rpaID].variantIndex(named: variantName) else {
+            guard let pointerAccess = metadata.reflectPointerAccess else {
                 throw LilaCompileError.comptimeError("internal error: missing \(unionName) union in IR module")
             }
-            return .unionVal(typeID: rpaID, variantIndex: variantIdx, fields: [])
+            let variantIdx: Int?
+            if case .pointer(let kind, _) = t {
+                switch kind {
+                case .single: variantIdx = pointerAccess.singleVariant
+                case .multiple(isMutable: false): variantIdx = pointerAccess.multipleVariant
+                case .multiple(isMutable: true): variantIdx = pointerAccess.isolatedVariant
+                case .sync: variantIdx = pointerAccess.syncVariant
+                case .local: variantIdx = pointerAccess.localVariant
+                }
+            } else {
+                variantIdx = pointerAccess.notAPointerVariant
+            }
+            guard let variantIdx else {
+                throw LilaCompileError.comptimeError("internal error: missing \(unionName) union variant in IR module")
+            }
+            return .unionVal(typeID: pointerAccess.unionID, variantIndex: variantIdx, fields: [])
 
         case "isPointerMutable":
             let t = try resolveReflectTypeValue()
@@ -606,7 +687,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "elementType":
             let t = try resolveReflectTypeValue()
-            guard let elem = arrayElementType(t) else {
+            guard let elem = arrayElementType(t, metadata: metadata) else {
                 throw LilaCompileError.comptimeError("reflect.elementType requires an Array or FixedArray type, found '\(t.descriptionName)'")
             }
             return .reflectType(elem)
@@ -620,11 +701,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "fields":
             let t = try resolveReflectTypeValue()
-            return makeFieldDescriptors(for: t, module: module)
+            return try makeFieldDescriptors(for: t, module: module, metadata: metadata)
 
         case "variants":
             let t = try resolveReflectTypeValue()
-            return makeVariantDescriptors(for: t, module: module)
+            return try makeVariantDescriptors(for: t, module: module, metadata: metadata)
 
         case "params", "args", "returnType", "getFuncSideEffects":
             guard let first = args.first else {
@@ -635,49 +716,57 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 return .reflectType(meta.returnType)
             }
             if method == "getFuncSideEffects" {
-                return try makeReflectSideEffectArray(meta.effectiveEffects, module: module)
+                return try makeReflectSideEffectArray(meta.effectiveEffects, module: module, metadata: metadata)
             }
-            return makeArrayVMValue(
+            return try makeArrayVMValue(
                 meta.params.map { .reflectParamInfo($0) },
                 elemType: .reflectDescriptor(.paramInfo),
-                module: module
+                module: module,
+                metadata: metadata
             )
 
         case "getObjSideEffects":
             let t = try resolveReflectTypeValue()
             guard let obj = lookupObjectMeta(t) else {
-                return try makeReflectSideEffectArray(.contained, module: module)
+                return try makeReflectSideEffectArray(.contained, module: module, metadata: metadata)
             }
             let objDefault: LilaEffectSet = obj.isSynchronized ? .contained : .unannotatedDefault
             return try makeReflectSideEffectArray(
                 obj.annotations.effectiveEffects(default: objDefault),
-                module: module
+                module: module,
+                metadata: metadata
             )
 
         case "annotations", "sideEffects", "isPure", "hasAnnotation", "hasSideEffect":
-            return try evaluateAnnotationQuery(method: method, targetType: targetType, args: args, module: module)
+            return try evaluateAnnotationQuery(
+                method: method,
+                targetType: targetType,
+                args: args,
+                module: module,
+                metadata: metadata
+            )
 
         case "callerSideEffects":
             return try makeReflectSideEffectArray(
                 currentCallerEffects,
-                module: module
+                module: module,
+                metadata: metadata
             )
 
         case "callerPermitsSideEffect":
             guard let first = args.first else {
                 throw LilaCompileError.comptimeError("reflect.callerPermitsSideEffect requires a ReflectSideEffect argument")
             }
-            let variantName = try decodeReflectSideEffect(first, module: module)
-            switch variantName {
-            case "Pure":
+            let variant = try decodeReflectSideEffect(first, module: module, metadata: metadata)
+            switch variant {
+            case .pure:
                 return .bool(true)
-            case "Contained":
+            case .contained:
                 return .bool(!currentCallerEffects.isPure)
-            default:
-                guard let requiredEff = LilaEffect(reflectVariantName: variantName) else {
-                    return .bool(false)
-                }
+            case .effect(let requiredEff):
                 return .bool(currentCallerEffects.permits(requiredEff))
+            case .unknown:
+                return .bool(false)
             }
 
         default:
@@ -691,6 +780,23 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         args: [VMValue],
         module: BytecodeModule
     ) throws -> VMValue {
+        try evaluateReflectMethod(
+            target: target,
+            method: method,
+            args: args,
+            module: module,
+            metadata: VMTypeMetadata(module: module)
+        )
+    }
+
+    func evaluateReflectMethod(
+        target: VMValue,
+        method: String,
+        args: [VMValue],
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue {
+        _ = metadata
         func evalIndex(_ count: Int) throws -> Int {
             guard args.count == 1, case .int64(let idx) = args[0] else {
                 throw LilaCompileError.comptimeError("expected Int index argument for '.\(method)'")

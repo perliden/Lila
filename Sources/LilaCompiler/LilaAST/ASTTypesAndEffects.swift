@@ -19,6 +19,7 @@ public enum LilaStdlibNames {
     public static let range = "std.ranges.Range"
     public static let closedRange = "std.ranges.ClosedRange"
     public static let stringSlice = "std.string.StringSlice"
+    public static let fsError = "std.fs.FsError"
     public static let threadsPrefix = "std.threads."
     public static let threadsLaunch = "std.threads.launch"
     public static let threadsJoin = "std.threads.join"

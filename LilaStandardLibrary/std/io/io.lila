@@ -34,11 +34,7 @@ public fn eprintln<local? T>(value: T) -> Void {
 
 @sideEffects(IO.Console, Blocking)
 public fn readLine() -> Optional<String> {
-    let res := __ioReadLine()
-    if __bufGet<String>(res, 0) == "ok" {
-        return Some(__bufGet<String>(res, 1))
-    }
-    return None
+    return __ioReadLine()
 }
 
 @sideEffects(IO.Console)

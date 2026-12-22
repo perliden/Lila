@@ -49,6 +49,25 @@ public protocol ComptimeVMHostProtocol: AnyObject, Sendable {
     func evaluateReflectMethod(target: VMValue, method: String, args: [VMValue], module: BytecodeModule) throws -> VMValue
 }
 
+/// Internal fast path used by the VM to pass precomputed numeric type metadata
+/// into comptime reflection without rebuilding it on each call.
+protocol VMTypeMetadataAwareComptimeHost: AnyObject {
+    func evaluateReflect(
+        method: String,
+        targetType: LilaType?,
+        args: [VMValue],
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue
+    func evaluateReflectMethod(
+        target: VMValue,
+        method: String,
+        args: [VMValue],
+        module: BytecodeModule,
+        metadata: VMTypeMetadata
+    ) throws -> VMValue
+}
+
 
 // MARK: - LilaVM
 
@@ -58,6 +77,7 @@ public protocol ComptimeVMHostProtocol: AnyObject, Sendable {
 /// threads construct their own `LilaVM` instead of sharing one instance.
 public final class LilaVM {
     public internal(set) var module: BytecodeModule
+    var typeMetadata: VMTypeMetadata
     public let mode: VMExecutionMode
     public let globals: VMGlobalStorage
     public let runtimeHost: LilaRuntimeHost
@@ -104,6 +124,7 @@ public final class LilaVM {
         sourceTokens: [String: [LilaToken]] = [:]
     ) {
         self.module = module
+        self.typeMetadata = VMTypeMetadata(module: module)
         self.mode = mode
         self.globals = globals ?? VMGlobalStorage(count: module.globals.count)
         self.diagnosticSourceIndex = DiagnosticSourceIndex(sources: sourceFiles, tokens: sourceTokens)
@@ -129,6 +150,7 @@ public final class LilaVM {
 
     public func updateModule(_ newModule: BytecodeModule) {
         self.module = newModule
+        self.typeMetadata = VMTypeMetadata(module: newModule)
         self.globals.ensureCapacity(newModule.globals.count)
     }
 

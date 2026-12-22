@@ -630,73 +630,284 @@ public enum VMValue: @unchecked Sendable, Equatable {
         }
     }
 
+    private static func dereferencedFieldValue(
+        _ value: VMValue,
+        module: BytecodeModule,
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> VMValue {
+        switch value {
+        case .pointer(let kind, let target):
+            switch target {
+            case .heapBox(let box):
+                return box.value
+            case .regionSlot(let slot):
+                guard let resolved = slot.region.readSlotIfAlive(slot.slotID) else {
+                    throw LilaRuntimeError.invalidControlFlow(
+                        "\(kind.modifierDescription) pointer targets reclaimed storage"
+                    )
+                }
+                return resolved
+            case .ref(let ref):
+                guard let readRef else {
+                    throw LilaRuntimeError.invalidControlFlow(
+                        "cannot dereference \(kind.modifierDescription) pointer without frame context"
+                    )
+                }
+                return try readRef(ref)
+            }
+        case .ref(let ref):
+            guard let readRef else {
+                throw LilaRuntimeError.invalidControlFlow("cannot read Ref value without frame context")
+            }
+            return try readRef(ref)
+        default:
+            return value
+        }
+    }
+
+    private static func bufferFieldValue(
+        _ value: VMValue,
+        module: BytecodeModule,
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> (elements: [VMValue?], capacity: Int) {
+        let resolved = try dereferencedFieldValue(value, module: module, readRef: readRef)
+        switch resolved {
+        case .buffer(let elements, let capacity):
+            return (elements, capacity)
+        case .pointer, .ref:
+            return try bufferFieldValue(resolved, module: module, readRef: readRef)
+        default:
+            throw LilaRuntimeError.typeMismatch(
+                expected: "buffer-backed field",
+                actual: resolved.typeName(in: module)
+            )
+        }
+    }
+
+    private static func stringFieldValue(
+        _ value: VMValue,
+        module: BytecodeModule,
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
+        let resolved = try dereferencedFieldValue(value, module: module, readRef: readRef)
+        switch resolved {
+        case .string(let text):
+            return text
+        case .pointer, .ref:
+            return try stringFieldValue(resolved, module: module, readRef: readRef)
+        default:
+            throw LilaRuntimeError.typeMismatch(
+                expected: "String-backed field",
+                actual: resolved.typeName(in: module)
+            )
+        }
+    }
+
+    private static func requireFieldIndex(
+        _ index: Int?,
+        field: String,
+        layoutName: String
+    ) throws -> Int {
+        guard let index else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "malformed layout '\(layoutName)': missing required field '\(field)'"
+            )
+        }
+        return index
+    }
+
+    private static func requireFieldValue(
+        _ fields: [VMValue],
+        at index: Int,
+        layoutName: String,
+        field: String
+    ) throws -> VMValue {
+        guard index >= 0 && index < fields.count else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "layout '\(layoutName)' field '\(field)' index \(index) out of bounds for \(fields.count) values"
+            )
+        }
+        return fields[index]
+    }
+
+    private static func requireInt64Field(
+        _ value: VMValue,
+        field: String,
+        layoutName: String,
+        module: BytecodeModule
+    ) throws -> Int64 {
+        guard case .int64(let intValue) = value else {
+            throw LilaRuntimeError.typeMismatch(
+                expected: "Int64 field '\(field)' of \(layoutName)",
+                actual: value.typeName(in: module)
+            )
+        }
+        return intValue
+    }
+
+    private static func sliceSubrange(
+        offset: Int64,
+        length: Int64,
+        elementCount: Int
+    ) -> Range<Int>? {
+        guard offset >= 0, length >= 0,
+              offset <= Int64(elementCount),
+              length <= Int64(elementCount) - offset else {
+            return nil
+        }
+        let start = Int(offset)
+        return start..<(start + Int(length))
+    }
+
+    private static func stringSliceSubrange(
+        offset: Int64,
+        length: Int64,
+        base: String
+    ) -> Range<String.UTF8View.Index>? {
+        let byteCount = base.utf8.count
+        guard offset >= 0, length >= 0,
+              offset <= Int64(byteCount),
+              length <= Int64(byteCount) - offset else {
+            return nil
+        }
+        let start = base.utf8.index(base.utf8.startIndex, offsetBy: Int(offset))
+        let end = base.utf8.index(start, offsetBy: Int(length))
+        return start..<end
+    }
+
     private static func equalsObject(
         typeID1 t1: IRTypeID,
         typeID2 t2: IRTypeID,
         fields1 f1: [VMValue],
         fields2 f2: [VMValue],
         module: BytecodeModule,
+        metadata: VMTypeMetadata,
         readRef: ((VMRef) throws -> VMValue)?
     ) throws -> Bool {
         guard t1 == t2 else { return false }
-        if t1 >= 0 && t1 < module.objects.count {
-            let layout = module.objects[t1]
-            if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
-               let storageIdx = layout.fieldIndex(named: "storage"),
-               let lenIdx = layout.fieldIndex(named: "len"),
-               case .int64(let len1) = f1[lenIdx],
-               case .int64(let len2) = f2[lenIdx],
-               case .buffer(let e1, _) = f1[storageIdx],
-               case .buffer(let e2, _) = f2[storageIdx] {
+        if let info = metadata.objectInfo(for: t1) {
+            switch info.displayKind {
+            case .array(let storageField, let lenField, _):
+                let storageIdx = try requireFieldIndex(storageField, field: "storage", layoutName: info.name)
+                let lenIdx = try requireFieldIndex(lenField, field: "len", layoutName: info.name)
+                let len1 = try requireInt64Field(
+                    requireFieldValue(f1, at: lenIdx, layoutName: info.name, field: "len"),
+                    field: "len", layoutName: info.name, module: module
+                )
+                let len2 = try requireInt64Field(
+                    requireFieldValue(f2, at: lenIdx, layoutName: info.name, field: "len"),
+                    field: "len", layoutName: info.name, module: module
+                )
                 guard len1 == len2, len1 >= 0 else { return false }
-                let count = Int(len1)
-                guard count <= e1.count && count <= e2.count else { return false }
-                for i in 0..<count {
-                    switch (e1[i], e2[i]) {
+                let buf1 = try bufferFieldValue(
+                    requireFieldValue(f1, at: storageIdx, layoutName: info.name, field: "storage"),
+                    module: module, readRef: readRef
+                ).elements
+                let buf2 = try bufferFieldValue(
+                    requireFieldValue(f2, at: storageIdx, layoutName: info.name, field: "storage"),
+                    module: module, readRef: readRef
+                ).elements
+                guard let range = sliceSubrange(offset: 0, length: len1, elementCount: min(buf1.count, buf2.count)) else {
+                    return false
+                }
+                for i in range {
+                    switch (buf1[i], buf2[i]) {
                     case (.none, .none): continue
                     case (.some(let a), .some(let b)):
-                        if try !equals(a, b, module: module, readRef: readRef) { return false }
+                        if try !equals(a, b, module: module, metadata: metadata, readRef: readRef) { return false }
                     default:
                         return false
                     }
                 }
                 return true
-            }
-            if layout.name.hasPrefix("\(LilaStdlibNames.slice)__mono<"),
-               let bufIdx = layout.fieldIndex(named: "buf"),
-               let offIdx = layout.fieldIndex(named: "offset"),
-               let lenIdx = layout.fieldIndex(named: "len"),
-               case .int64(let off1) = f1[offIdx],
-               case .int64(let off2) = f2[offIdx],
-               case .int64(let len1) = f1[lenIdx],
-               case .int64(let len2) = f2[lenIdx],
-               case .pointer(_, let ptr1) = f1[bufIdx],
-               case .pointer(_, let ptr2) = f2[bufIdx],
-               let bufVal1 = try dereferencePointerTarget(ptr1, readRef: readRef),
-               let bufVal2 = try dereferencePointerTarget(ptr2, readRef: readRef),
-               case .buffer(let b1, _) = bufVal1,
-               case .buffer(let b2, _) = bufVal2 {
-                guard len1 == len2, len1 >= 0, off1 >= 0, off2 >= 0 else { return false }
-                let count = Int(len1)
-                let start1 = Int(off1)
-                let start2 = Int(off2)
-                guard count <= b1.count, count <= b2.count,
-                      start1 <= b1.count - count, start2 <= b2.count - count else { return false }
-                for i in 0..<count {
-                    switch (b1[start1 + i], b2[start2 + i]) {
+
+            case .slice(let bufField, let offField, let lenField),
+                 .mutSlice(let bufField, let offField, let lenField):
+                let bufIdx = try requireFieldIndex(bufField, field: "buf", layoutName: info.name)
+                let offIdx = try requireFieldIndex(offField, field: "offset", layoutName: info.name)
+                let lenIdx = try requireFieldIndex(lenField, field: "len", layoutName: info.name)
+                let off1 = try requireInt64Field(
+                    requireFieldValue(f1, at: offIdx, layoutName: info.name, field: "offset"),
+                    field: "offset", layoutName: info.name, module: module
+                )
+                let off2 = try requireInt64Field(
+                    requireFieldValue(f2, at: offIdx, layoutName: info.name, field: "offset"),
+                    field: "offset", layoutName: info.name, module: module
+                )
+                let len1 = try requireInt64Field(
+                    requireFieldValue(f1, at: lenIdx, layoutName: info.name, field: "len"),
+                    field: "len", layoutName: info.name, module: module
+                )
+                let len2 = try requireInt64Field(
+                    requireFieldValue(f2, at: lenIdx, layoutName: info.name, field: "len"),
+                    field: "len", layoutName: info.name, module: module
+                )
+                guard len1 == len2 else { return false }
+                let b1 = try bufferFieldValue(
+                    requireFieldValue(f1, at: bufIdx, layoutName: info.name, field: "buf"),
+                    module: module, readRef: readRef
+                ).elements
+                let b2 = try bufferFieldValue(
+                    requireFieldValue(f2, at: bufIdx, layoutName: info.name, field: "buf"),
+                    module: module, readRef: readRef
+                ).elements
+                guard let range1 = sliceSubrange(offset: off1, length: len1, elementCount: b1.count),
+                      let range2 = sliceSubrange(offset: off2, length: len2, elementCount: b2.count) else {
+                    return false
+                }
+                for (i, j) in zip(range1, range2) {
+                    switch (b1[i], b2[j]) {
                     case (.none, .none): continue
                     case (.some(let a), .some(let b)):
-                        if try !equals(a, b, module: module, readRef: readRef) { return false }
+                        if try !equals(a, b, module: module, metadata: metadata, readRef: readRef) { return false }
                     default:
                         return false
                     }
                 }
                 return true
+
+            case .stringSlice(let baseField, let offField, let lenField):
+                let baseIdx = try requireFieldIndex(baseField, field: "base", layoutName: info.name)
+                let offIdx = try requireFieldIndex(offField, field: "byteOffset", layoutName: info.name)
+                let lenIdx = try requireFieldIndex(lenField, field: "byteLength", layoutName: info.name)
+                let base1 = try stringFieldValue(
+                    requireFieldValue(f1, at: baseIdx, layoutName: info.name, field: "base"),
+                    module: module, readRef: readRef
+                )
+                let base2 = try stringFieldValue(
+                    requireFieldValue(f2, at: baseIdx, layoutName: info.name, field: "base"),
+                    module: module, readRef: readRef
+                )
+                let off1 = try requireInt64Field(
+                    requireFieldValue(f1, at: offIdx, layoutName: info.name, field: "byteOffset"),
+                    field: "byteOffset", layoutName: info.name, module: module
+                )
+                let off2 = try requireInt64Field(
+                    requireFieldValue(f2, at: offIdx, layoutName: info.name, field: "byteOffset"),
+                    field: "byteOffset", layoutName: info.name, module: module
+                )
+                let len1 = try requireInt64Field(
+                    requireFieldValue(f1, at: lenIdx, layoutName: info.name, field: "byteLength"),
+                    field: "byteLength", layoutName: info.name, module: module
+                )
+                let len2 = try requireInt64Field(
+                    requireFieldValue(f2, at: lenIdx, layoutName: info.name, field: "byteLength"),
+                    field: "byteLength", layoutName: info.name, module: module
+                )
+                guard len1 == len2,
+                      let range1 = stringSliceSubrange(offset: off1, length: len1, base: base1),
+                      let range2 = stringSliceSubrange(offset: off2, length: len2, base: base2) else {
+                    return false
+                }
+                return base1.utf8[range1].elementsEqual(base2.utf8[range2])
+
+            case .fixedArray, .regular:
+                break
             }
         }
         guard f1.count == f2.count else { return false }
         for (a, b) in zip(f1, f2) {
-            if try !equals(a, b, module: module, readRef: readRef) { return false }
+            if try !equals(a, b, module: module, metadata: metadata, readRef: readRef) { return false }
         }
         return true
     }
@@ -705,13 +916,14 @@ public enum VMValue: @unchecked Sendable, Equatable {
         _ fields: [VMValue],
         fieldNames: [String],
         in module: BytecodeModule,
+        metadata: VMTypeMetadata,
         readRef: ((VMRef) throws -> VMValue)?
     ) throws -> String {
         let pairs = zip(fieldNames, fields).sorted { $0.0 < $1.0 }
         var parts: [String] = []
         parts.reserveCapacity(pairs.count)
         for (name, value) in pairs {
-            parts.append("\(name): \(try value.format(in: module, readRef: readRef))")
+            parts.append("\(name): \(try value.format(in: module, metadata: metadata, readRef: readRef))")
         }
         return parts.joined(separator: ", ")
     }
@@ -720,75 +932,187 @@ public enum VMValue: @unchecked Sendable, Equatable {
         typeID tid: IRTypeID,
         fields: [VMValue],
         in module: BytecodeModule,
+        metadata: VMTypeMetadata,
         readRef: ((VMRef) throws -> VMValue)?
     ) throws -> String {
-        let layout = module.structs[tid]
-        if layout.isTuple {
+        guard let info = metadata.structInfo(for: tid) else {
+            throw LilaRuntimeError.invalidControlFlow("invalid struct type id \(tid) while formatting value")
+        }
+        switch info.displayKind {
+        case .tuple:
             var parts: [String] = []
             parts.reserveCapacity(fields.count)
             for value in fields {
-                parts.append(try value.format(in: module, readRef: readRef))
+                parts.append(try value.format(in: module, metadata: metadata, readRef: readRef))
             }
             return "(\(parts.joined(separator: ", ")))"
+        case .range(let startField, let endField):
+            let startIdx = try Self.requireFieldIndex(startField, field: "start", layoutName: info.name)
+            let endIdx = try Self.requireFieldIndex(endField, field: "end", layoutName: info.name)
+            let start = try Self.requireFieldValue(fields, at: startIdx, layoutName: info.name, field: "start")
+            let end = try Self.requireFieldValue(fields, at: endIdx, layoutName: info.name, field: "end")
+            return "\(try start.format(in: module, metadata: metadata, readRef: readRef))..<\(try end.format(in: module, metadata: metadata, readRef: readRef))"
+        case .closedRange(let startField, let endField):
+            let startIdx = try Self.requireFieldIndex(startField, field: "start", layoutName: info.name)
+            let endIdx = try Self.requireFieldIndex(endField, field: "end", layoutName: info.name)
+            let start = try Self.requireFieldValue(fields, at: startIdx, layoutName: info.name, field: "start")
+            let end = try Self.requireFieldValue(fields, at: endIdx, layoutName: info.name, field: "end")
+            return "\(try start.format(in: module, metadata: metadata, readRef: readRef))..\(try end.format(in: module, metadata: metadata, readRef: readRef))"
+        case .regular:
+            let str = try formatFieldList(
+                fields,
+                fieldNames: info.fieldNames,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
+            return "\(info.name)(\(str))"
         }
-        if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<"),
-           let startIdx = layout.fieldIndex(named: "start"),
-           let endIdx = layout.fieldIndex(named: "end") {
-            let start = try fields[startIdx].format(in: module, readRef: readRef)
-            let end = try fields[endIdx].format(in: module, readRef: readRef)
-            return "\(start)..<\(end)"
+    }
+
+    private func formatSliceObject(
+        _ info: VMObjectTypeInfo,
+        fields: [VMValue],
+        bufferField: Int?,
+        offsetField: Int?,
+        lengthField: Int?,
+        in module: BytecodeModule,
+        metadata: VMTypeMetadata,
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
+        let bufIdx = try Self.requireFieldIndex(bufferField, field: "buf", layoutName: info.name)
+        let offIdx = try Self.requireFieldIndex(offsetField, field: "offset", layoutName: info.name)
+        let lenIdx = try Self.requireFieldIndex(lengthField, field: "len", layoutName: info.name)
+        let bufVal = try Self.requireFieldValue(fields, at: bufIdx, layoutName: info.name, field: "buf")
+        let offsetVal = try Self.requireFieldValue(fields, at: offIdx, layoutName: info.name, field: "offset")
+        let lenVal = try Self.requireFieldValue(fields, at: lenIdx, layoutName: info.name, field: "len")
+        let offset = try Self.requireInt64Field(offsetVal, field: "offset", layoutName: info.name, module: module)
+        let length = try Self.requireInt64Field(lenVal, field: "len", layoutName: info.name, module: module)
+        let elems = try Self.bufferFieldValue(bufVal, module: module, readRef: readRef).elements
+        guard let range = Self.sliceSubrange(offset: offset, length: length, elementCount: elems.count) else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "layout '\(info.name)' has out-of-range active window offset=\(offset) len=\(length) for \(elems.count) elements"
+            )
         }
-        if layout.name.hasPrefix("\(LilaStdlibNames.closedRange)__mono<"),
-           let startIdx = layout.fieldIndex(named: "start"),
-           let endIdx = layout.fieldIndex(named: "end") {
-            let start = try fields[startIdx].format(in: module, readRef: readRef)
-            let end = try fields[endIdx].format(in: module, readRef: readRef)
-            return "\(start)..\(end)"
+        var parts: [String] = []
+        parts.reserveCapacity(range.count)
+        for i in range {
+            if let elem = elems[i] {
+                parts.append(try elem.format(in: module, metadata: metadata, readRef: readRef))
+            } else {
+                parts.append("<uninit>")
+            }
         }
-        let str = try formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
-        return "\(layout.name)(\(str))"
+        return "[\(parts.joined(separator: ", "))]"
+    }
+
+    private func formatStringSliceObject(
+        _ info: VMObjectTypeInfo,
+        fields: [VMValue],
+        baseField: Int?,
+        byteOffsetField: Int?,
+        byteLengthField: Int?,
+        in module: BytecodeModule,
+        metadata: VMTypeMetadata,
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
+        let baseIdx = try Self.requireFieldIndex(baseField, field: "base", layoutName: info.name)
+        let offIdx = try Self.requireFieldIndex(byteOffsetField, field: "byteOffset", layoutName: info.name)
+        let lenIdx = try Self.requireFieldIndex(byteLengthField, field: "byteLength", layoutName: info.name)
+        let baseVal = try Self.requireFieldValue(fields, at: baseIdx, layoutName: info.name, field: "base")
+        let offVal = try Self.requireFieldValue(fields, at: offIdx, layoutName: info.name, field: "byteOffset")
+        let lenVal = try Self.requireFieldValue(fields, at: lenIdx, layoutName: info.name, field: "byteLength")
+        let base = try Self.stringFieldValue(baseVal, module: module, readRef: readRef)
+        let offset = try Self.requireInt64Field(offVal, field: "byteOffset", layoutName: info.name, module: module)
+        let length = try Self.requireInt64Field(lenVal, field: "byteLength", layoutName: info.name, module: module)
+        guard let range = Self.stringSliceSubrange(offset: offset, length: length, base: base) else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "layout '\(info.name)' has out-of-range byte window offset=\(offset) length=\(length) for \(base.utf8.count) UTF-8 bytes"
+            )
+        }
+        return String(decoding: base.utf8[range], as: UTF8.self)
     }
 
     private func formatObject(
         typeID tid: IRTypeID,
         fields: [VMValue],
         in module: BytecodeModule,
+        metadata: VMTypeMetadata,
         readRef: ((VMRef) throws -> VMValue)?
     ) throws -> String {
-        let layout = module.objects[tid]
-        if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
-           let storageIdx = layout.fieldIndex(named: "storage"),
-           let lenIdx = layout.fieldIndex(named: "len"),
-           case .int64(let len) = fields[lenIdx],
-           case .buffer(let elems, _) = fields[storageIdx] {
+        guard let info = metadata.objectInfo(for: tid) else {
+            throw LilaRuntimeError.invalidControlFlow("invalid object type id \(tid) while formatting value")
+        }
+        switch info.displayKind {
+        case .array(let storageField, let lenField, _):
+            let storageIdx = try Self.requireFieldIndex(storageField, field: "storage", layoutName: info.name)
+            let lenIdx = try Self.requireFieldIndex(lenField, field: "len", layoutName: info.name)
+            let lenVal = try Self.requireFieldValue(fields, at: lenIdx, layoutName: info.name, field: "len")
+            let storageVal = try Self.requireFieldValue(fields, at: storageIdx, layoutName: info.name, field: "storage")
+            let len = try Self.requireInt64Field(lenVal, field: "len", layoutName: info.name, module: module)
+            let elems = try Self.bufferFieldValue(storageVal, module: module, readRef: readRef).elements
             let count = max(0, min(Int(len), elems.count))
             var parts: [String] = []
             parts.reserveCapacity(count)
             for i in 0..<count {
                 if let elem = elems[i] {
-                    parts.append(try elem.format(in: module, readRef: readRef))
+                    parts.append(try elem.format(in: module, metadata: metadata, readRef: readRef))
                 } else {
                     parts.append("<uninit>")
                 }
             }
             return "[\(parts.joined(separator: ", "))]"
-        }
-        if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
-           let storageIdx = layout.fieldIndex(named: "storage"),
-           case .buffer(let elems, _) = fields[storageIdx] {
+
+        case .fixedArray(let storageField):
+            let storageIdx = try Self.requireFieldIndex(storageField, field: "storage", layoutName: info.name)
+            let storageVal = try Self.requireFieldValue(fields, at: storageIdx, layoutName: info.name, field: "storage")
+            let elems = try Self.bufferFieldValue(storageVal, module: module, readRef: readRef).elements
             var parts: [String] = []
             parts.reserveCapacity(elems.count)
             for elem in elems {
                 if let elem {
-                    parts.append(try elem.format(in: module, readRef: readRef))
+                    parts.append(try elem.format(in: module, metadata: metadata, readRef: readRef))
                 } else {
                     parts.append("<uninit>")
                 }
             }
             return "[\(parts.joined(separator: ", "))]"
+
+        case .slice(let bufField, let offField, let lenField),
+             .mutSlice(let bufField, let offField, let lenField):
+            return try formatSliceObject(
+                info,
+                fields: fields,
+                bufferField: bufField,
+                offsetField: offField,
+                lengthField: lenField,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
+
+        case .stringSlice(let baseField, let offField, let lenField):
+            return try formatStringSliceObject(
+                info,
+                fields: fields,
+                baseField: baseField,
+                byteOffsetField: offField,
+                byteLengthField: lenField,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
+
+        case .regular:
+            let str = try formatFieldList(
+                fields,
+                fieldNames: info.fieldNames,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
+            return "\(info.name)(\(str))"
         }
-        let str = try formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
-        return "\(layout.name)(\(str))"
     }
 
     private func strippedFunctionName(_ fid: IRFuncID, in module: BytecodeModule) -> String {
@@ -839,6 +1163,22 @@ public enum VMValue: @unchecked Sendable, Equatable {
         module: BytecodeModule,
         readRef: ((VMRef) throws -> VMValue)? = nil
     ) throws -> Bool {
+        try equals(
+            lhs,
+            rhs,
+            module: module,
+            metadata: VMTypeMetadata(module: module),
+            readRef: readRef
+        )
+    }
+
+    static func equals(
+        _ lhs: VMValue,
+        _ rhs: VMValue,
+        module: BytecodeModule,
+        metadata: VMTypeMetadata,
+        readRef: ((VMRef) throws -> VMValue)? = nil
+    ) throws -> Bool {
         switch (lhs, rhs) {
         case (.objectVal(let t1, let f1, _), .objectVal(let t2, let f2, _)):
             return try equalsObject(
@@ -847,27 +1187,28 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 fields1: f1,
                 fields2: f2,
                 module: module,
+                metadata: metadata,
                 readRef: readRef
             )
 
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)):
             guard t1 == t2, f1.count == f2.count else { return false }
             for (a, b) in zip(f1, f2) {
-                if try !equals(a, b, module: module, readRef: readRef) { return false }
+                if try !equals(a, b, module: module, metadata: metadata, readRef: readRef) { return false }
             }
             return true
 
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)):
             guard t1 == t2, v1 == v2, f1.count == f2.count else { return false }
             for (a, b) in zip(f1, f2) {
-                if try !equals(a, b, module: module, readRef: readRef) { return false }
+                if try !equals(a, b, module: module, metadata: metadata, readRef: readRef) { return false }
             }
             return true
 
         case (.pointer(let k1, let target1), .pointer(let k2, let target2)) where k1.isLocal && k2.isLocal:
             if let v1 = try dereferencePointerTarget(target1, readRef: readRef),
                let v2 = try dereferencePointerTarget(target2, readRef: readRef) {
-                return try equals(v1, v2, module: module, readRef: readRef)
+                return try equals(v1, v2, module: module, metadata: metadata, readRef: readRef)
             }
             return target1 == target2
 
@@ -940,6 +1281,18 @@ public enum VMValue: @unchecked Sendable, Equatable {
         in module: BytecodeModule,
         readRef: ((VMRef) throws -> VMValue)? = nil
     ) throws -> String {
+        try format(
+            in: module,
+            metadata: VMTypeMetadata(module: module),
+            readRef: readRef
+        )
+    }
+
+    func format(
+        in module: BytecodeModule,
+        metadata: VMTypeMetadata,
+        readRef: ((VMRef) throws -> VMValue)? = nil
+    ) throws -> String {
         switch self {
         case .int8(let v): return String(v)
         case .int16(let v): return String(v)
@@ -955,25 +1308,38 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .bool(let v): return String(v)
         case .void, .uninitialized: return ""
         case .structVal(let tid, let fields):
-            return try formatStruct(typeID: tid, fields: fields, in: module, readRef: readRef)
+            return try formatStruct(
+                typeID: tid,
+                fields: fields,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
         case .objectVal(let tid, let fields, _):
-            return try formatObject(typeID: tid, fields: fields, in: module, readRef: readRef)
+            return try formatObject(
+                typeID: tid,
+                fields: fields,
+                in: module,
+                metadata: metadata,
+                readRef: readRef
+            )
         case .syncObject(let tid, _):
-            guard module.objects.indices.contains(tid) else { return "<synchronized ?>" }
-            return "<synchronized \(LilaDiagnosticFormatting.displayName(module.objects[tid].name))>"
+            guard let info = metadata.objectInfo(for: tid) else { return "<synchronized ?>" }
+            return "<synchronized \(LilaDiagnosticFormatting.displayName(info.name))>"
         case .unionVal(let tid, let vIdx, let fieldValues):
-            let variants = module.unions[tid].variants
-            guard variants.indices.contains(vIdx) else { return "<invalid-union>" }
-            let variant = variants[vIdx]
+            guard let info = metadata.unionInfo(for: tid) else { return "<invalid-union>" }
+            guard vIdx >= 0 && vIdx < info.variantNames.count else { return "<invalid-union>" }
+            let variantName = info.variantNames[vIdx]
+            let fieldNames = info.variantFieldNames[vIdx]
             if fieldValues.isEmpty {
-                return variant.name
+                return variantName
             }
             var fieldStrs: [String] = []
-            fieldStrs.reserveCapacity(min(fieldValues.count, variant.fields.count))
-            for (field, value) in zip(variant.fields.map(\.name), fieldValues) {
-                fieldStrs.append("\(field): \(try value.format(in: module, readRef: readRef))")
+            fieldStrs.reserveCapacity(min(fieldValues.count, fieldNames.count))
+            for (field, value) in zip(fieldNames, fieldValues) {
+                fieldStrs.append("\(field): \(try value.format(in: module, metadata: metadata, readRef: readRef))")
             }
-            return "\(variant.name)(\(fieldStrs.joined(separator: ", ")))"
+            return "\(variantName)(\(fieldStrs.joined(separator: ", ")))"
         case .buffer(_, let cap):
             return "<buffer capacity=\(cap)>"
         case .channelHandle:
@@ -983,13 +1349,13 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .pointer(_, let target):
             switch target {
             case .heapBox(let box):
-                return try box.value.format(in: module, readRef: readRef)
+                return try box.value.format(in: module, metadata: metadata, readRef: readRef)
             case .regionSlot(let s):
-                return try s.region.readSlotIfAlive(s.slotID)?.format(in: module, readRef: readRef) ?? "<link>"
+                return try s.region.readSlotIfAlive(s.slotID)?.format(in: module, metadata: metadata, readRef: readRef) ?? "<link>"
             case .ref(let r):
                 if let readRef {
                     let value = try readRef(r)
-                    return try value.format(in: module, readRef: readRef)
+                    return try value.format(in: module, metadata: metadata, readRef: readRef)
                 }
                 return "<ref>"
             }

@@ -1156,6 +1156,7 @@ extension LilaTypeChecker {
                 return (expr, resultType, nil)
             }
             if let sig = stdlibIntrinsicTable[name] {
+                try ensureTypeReady(sig.returnType, ctx: &ctx)
                 return (expr, sig.returnType, nil)
             }
             throw LilaCompileError.undefinedFunction(name)

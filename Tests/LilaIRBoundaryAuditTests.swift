@@ -2,32 +2,76 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaIRBoundaryAuditTests: XCTestCase {
-    // MARK: - Typed Intrinsic Buffer Contracts
+    // MARK: - Typed Intrinsic Result Contracts
 
-    func testTypedIntrinsicBufferContractsEncodeCanonicalElements() {
-        XCTAssertEqual(LilaReadLineResult.line("hi").bufferElements, ["ok", "hi"])
-        XCTAssertEqual(LilaReadLineResult.endOfFile.bufferElements, ["eof", ""])
+    func testTypedIntrinsicResultContractsUseNumericFsErrorTags() {
+        XCTAssertEqual(LilaReadLineResult.line("hi").optionalValue, "hi")
+        XCTAssertNil(LilaReadLineResult.endOfFile.optionalValue)
+        XCTAssertEqual(LilaEnvironmentGetResult.value("v").optionalValue, "v")
+        XCTAssertNil(LilaEnvironmentGetResult.missing.optionalValue)
+        XCTAssertEqual(LilaCurrentDirectoryResult.path("/tmp"), .path("/tmp"))
+        XCTAssertEqual(LilaOperationResult.success, .success)
+        XCTAssertEqual(LilaOperationResult.failure("nope"), .failure("nope"))
 
-        XCTAssertEqual(LilaFsResult.success.bufferElements, ["ok", ""])
-        XCTAssertEqual(LilaFsResult.text("data").bufferElements, ["ok", "data"])
-        XCTAssertEqual(LilaFsResult.entries(["a", "b"]).bufferElements, ["ok", "a", "b"])
+        XCTAssertEqual(LilaFsResult.success, .success)
+        XCTAssertEqual(LilaFsResult.text("data"), .text("data"))
+        XCTAssertEqual(LilaFsResult.entries(["a", "b"]), .entries(["a", "b"]))
         XCTAssertEqual(
-            LilaFsResult.failure(LilaFsError(code: .notFound, detail: "/missing")).bufferElements,
-            ["not_found", "/missing"]
+            LilaFsResult.failure(LilaFsError(code: .notFound, detail: "/missing")),
+            .failure(LilaFsError(code: .notFound, detail: "/missing"))
         )
-        XCTAssertEqual(LilaFsErrorCode.allCases.map(\.rawValue), [
-            "not_found", "permission_denied", "already_exists",
-            "is_dir", "not_dir", "invalid_utf8", "io_failure",
+
+        XCTAssertEqual(LilaFsErrorCode.allCases.map(\.rawValue), Array(0..<7))
+        XCTAssertEqual(LilaFsErrorCode.allCases.map(\.variantName), [
+            "NotFound", "PermissionDenied", "AlreadyExists",
+            "IsDirectory", "NotDirectory", "InvalidUtf8", "IoFailure",
         ])
+    }
 
-        XCTAssertEqual(LilaEnvironmentGetResult.value("v").bufferElements, ["ok", "v"])
-        XCTAssertEqual(LilaEnvironmentGetResult.missing.bufferElements, ["missing", ""])
-        XCTAssertEqual(LilaCurrentDirectoryResult.path("/tmp").bufferElements, ["ok", "/tmp"])
-        XCTAssertEqual(LilaOperationResult.success.bufferElements, ["ok", ""])
-        XCTAssertEqual(LilaOperationResult.failure("nope").bufferElements, ["err", "nope"])
+    func testFsErrorCodeParityWithStdFsUnionOrder() throws {
+        guard let root = LilaModuleLoader.locateStandardLibrary() else {
+            return XCTFail("Expected LilaStandardLibrary directory to exist")
+        }
+        let fsURL = root.appendingPathComponent("std/fs/fs.lila")
+        let source = try String(contentsOf: fsURL, encoding: .utf8)
 
-        XCTAssertEqual(LilaStringBuffer.fileSystem(.text("x")).elements, ["ok", "x"])
-        XCTAssertEqual(LilaStringBuffer.arguments(["a", "b"]).elements, ["a", "b"])
+        var variants: [String] = []
+        var collecting = false
+        for rawLine in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("public union FsError") {
+                collecting = true
+                continue
+            }
+            guard collecting else { continue }
+            if trimmed.hasPrefix("|") {
+                let payload = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+                let name = payload.split(separator: "(", maxSplits: 1).first.map(String.init) ?? payload
+                variants.append(name.trimmingCharacters(in: .whitespaces))
+            } else if !trimmed.isEmpty {
+                break
+            }
+        }
+        XCTAssertFalse(variants.isEmpty, "Failed to parse std.fs.FsError variants")
+        XCTAssertEqual(
+            LilaFsErrorCode.allCases.map(\.variantName),
+            variants,
+            "LilaFsErrorCode numeric tags must match std.fs.FsError variant order"
+        )
+        XCTAssertEqual(LilaFsErrorCode.allCases.map(\.rawValue), Array(0..<variants.count))
+    }
+
+    func testStdIoFsEnvUseTypedResultsWithoutPositionalBufferDecoding() throws {
+        guard let root = LilaModuleLoader.locateStandardLibrary() else {
+            return XCTFail("Expected LilaStandardLibrary directory to exist")
+        }
+        for relativePath in ["std/io/io.lila", "std/fs/fs.lila", "std/env/env.lila"] {
+            let url = root.appendingPathComponent(relativePath)
+            let source = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(source.contains("__bufGet"), "\(relativePath) still decodes buffer elements by index")
+            XCTAssertFalse(source.contains("__bufLen"), "\(relativePath) still inspects buffer length envelopes")
+            XCTAssertFalse(source.contains("not_found"), "\(relativePath) still maps filesystem error strings")
+        }
     }
 
     func testIntrinsicDispatchUsesTypedResultsAndRejectsNonScalarCases() throws {
@@ -61,11 +105,16 @@ final class LilaIRBoundaryAuditTests: XCTestCase {
         )
         XCTAssertEqual(
             try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(.ioReadLine, args: [], host: host),
-            .stringBuffer(.readLine(.line("line")))
+            .optionalString("line")
+        )
+        let missingEnvKey = "LILA_DEFINITELY_MISSING_ENV_VAR_XYZ"
+        XCTAssertEqual(
+            try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(.envGet, args: [.string(missingEnvKey)], host: host),
+            .optionalString(nil)
         )
         XCTAssertEqual(
             try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(.envArgs, args: [], host: host),
-            .stringBuffer(.arguments(["one", "two"]))
+            .stringArray(["one", "two"])
         )
         XCTAssertNil(
             try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(.strLen, args: [.string("x")], host: host)
@@ -77,14 +126,39 @@ final class LilaIRBoundaryAuditTests: XCTestCase {
         XCTAssertEqual(table.count, IRIntrinsic.allCases.filter { $0.scalarSignature != nil }.count)
         XCTAssertEqual(table["__strLen"]?.params, [.string])
         XCTAssertEqual(table["__strLen"]?.returnType, .int64)
+        XCTAssertEqual(table["__ioReadLine"]?.returnType, .generic(name: "Optional", args: [.string]))
+        XCTAssertEqual(table["__envArgs"]?.returnType, .generic(name: LilaStdlibNames.array, args: [.string]))
+        XCTAssertEqual(
+            table["__fsReadText"]?.returnType,
+            .generic(name: "Result", args: [.string, .custom(LilaStdlibNames.fsError)])
+        )
+        XCTAssertEqual(
+            table["__fsWriteText"]?.returnType,
+            .generic(name: "Result", args: [.void, .custom(LilaStdlibNames.fsError)])
+        )
+        XCTAssertEqual(
+            table["__fsListDir"]?.returnType,
+            .generic(
+                name: "Result",
+                args: [
+                    .generic(name: LilaStdlibNames.array, args: [.string]),
+                    .custom(LilaStdlibNames.fsError),
+                ]
+            )
+        )
         XCTAssertEqual(table["__fsListDir"]?.effects, LilaEffectSet.normalizedAmbient([.ioFileSystem, .blocking]))
         XCTAssertNil(IRIntrinsic.debugPrintln.scalarSignature)
         XCTAssertNil(IRIntrinsic.channelSend.scalarSignature)
 
-        XCTAssertEqual(IRIntrinsic.ioReadLine.stringBufferContract, .readLine)
-        XCTAssertEqual(IRIntrinsic.fsListDir.stringBufferContract, .fileSystemStatusList)
-        XCTAssertEqual(IRIntrinsic.envArgs.stringBufferContract, .stringList)
-        XCTAssertNil(IRIntrinsic.strLen.stringBufferContract)
+        XCTAssertEqual(IRIntrinsic.ioReadLine.typedResultContract, .optionalString)
+        XCTAssertEqual(IRIntrinsic.envGet.typedResultContract, .optionalString)
+        XCTAssertEqual(IRIntrinsic.fsListDir.typedResultContract, .resultArrayStringFsError)
+        XCTAssertEqual(IRIntrinsic.fsReadText.typedResultContract, .resultStringFsError)
+        XCTAssertEqual(IRIntrinsic.fsWriteText.typedResultContract, .resultVoidFsError)
+        XCTAssertEqual(IRIntrinsic.envCwd.typedResultContract, .resultStringFsError)
+        XCTAssertEqual(IRIntrinsic.envSetCwd.typedResultContract, .resultVoidFsError)
+        XCTAssertEqual(IRIntrinsic.envArgs.typedResultContract, .stringArray)
+        XCTAssertNil(IRIntrinsic.strLen.typedResultContract)
 
         XCTAssertTrue(IRIntrinsic.isSourceCallableStdlibIntrinsicName("__strLen"))
         XCTAssertTrue(IRIntrinsic.isSourceCallableStdlibIntrinsicName("__bufGet"))

@@ -368,7 +368,7 @@ public actor LilaREPLSession {
                 if turn.printsLastExpr {
                     lastValue = val
                     if val != .void {
-                        let str = try val.format(in: vmState.bytecode) { ref in
+                        let str = try val.format(in: vmState.bytecode, metadata: vm.typeMetadata) { ref in
                             try LilaVM.readRefStatic(ref)
                         }
                         outputHandler(str + "\n")

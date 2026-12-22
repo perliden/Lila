@@ -227,7 +227,7 @@ extension LilaVM {
             )
 
         case .formatValue:
-            let str = try args[0].format(in: module) { ref in
+            let str = try args[0].format(in: module, metadata: typeMetadata) { ref in
                 try Self.readRefStatic(ref)
             }
             frame.registers[dstReg] = .string(str)
@@ -515,7 +515,212 @@ extension LilaVM {
         }
     }
 
-    private func vmValue(fromScalar scalar: LilaStdlibIntrinsics.ScalarValue) -> VMValue {
+    private func materializeOptionalString(_ value: String?, op: IRIntrinsic) throws -> VMValue {
+        guard let meta = typeMetadata.optionalString else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing Optional<String> union layout while materializing intrinsic '\(op.rawValue)'"
+            )
+        }
+        if let value {
+            return .unionVal(typeID: meta.unionID, variantIndex: meta.someVariant, fields: [.string(value)])
+        }
+        return .unionVal(typeID: meta.unionID, variantIndex: meta.noneVariant, fields: [])
+    }
+
+    private func materializeArrayString(_ items: [String], op: IRIntrinsic) throws -> VMValue {
+        guard let meta = typeMetadata.arrayStringObject,
+              let objectInfo = typeMetadata.objectInfo(for: meta.objectID) else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing Array<String> object layout while materializing intrinsic '\(op.rawValue)'"
+            )
+        }
+        guard let lengthField = meta.lengthField, let capacityField = meta.capacityField else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "malformed Array<String> object layout '\(objectInfo.name)': expected storage, len, and cap fields"
+            )
+        }
+        var fields = Array<VMValue>(repeating: .void, count: objectInfo.fieldNames.count)
+        guard meta.storageField >= 0 && meta.storageField < fields.count,
+              lengthField >= 0 && lengthField < fields.count,
+              capacityField >= 0 && capacityField < fields.count else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "malformed Array<String> object layout '\(objectInfo.name)': field index out of bounds"
+            )
+        }
+        fields[meta.storageField] = .buffer(
+            elements: items.map { Optional(VMValue.string($0)) },
+            capacity: items.count
+        )
+        fields[lengthField] = .int64(Int64(items.count))
+        fields[capacityField] = .int64(Int64(items.count))
+        return .objectVal(typeID: meta.objectID, fields: fields, region: nil)
+    }
+
+    private func materializeFsError(_ error: LilaFsError, path: String?, op: IRIntrinsic) throws -> VMValue {
+        guard let unionID = typeMetadata.fsErrorUnionID,
+              let unionInfo = typeMetadata.unionInfo(for: unionID) else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing \(LilaStdlibNames.fsError) union layout while materializing intrinsic '\(op.rawValue)'"
+            )
+        }
+        let variantIndex = error.code.rawValue
+        guard variantIndex >= 0 && variantIndex < unionInfo.variantNames.count else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "filesystem error tag \(variantIndex) out of range for \(unionInfo.name) with \(unionInfo.variantNames.count) variants"
+            )
+        }
+        let fieldValue: VMValue
+        switch error.code {
+        case .ioFailure:
+            fieldValue = .string(error.detail)
+        case .notFound, .permissionDenied, .alreadyExists,
+             .isDirectory, .notDirectory, .invalidUtf8:
+            fieldValue = .string(path ?? error.detail)
+        }
+        return .unionVal(typeID: unionID, variantIndex: variantIndex, fields: [fieldValue])
+    }
+
+    private func materializeFsResult(
+        _ metadata: VMResultMetadata?,
+        okFields: [VMValue],
+        error: LilaFsError?,
+        path: String?,
+        op: IRIntrinsic
+    ) throws -> VMValue {
+        guard let metadata else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing Result<T, FsError> union layout while materializing intrinsic '\(op.rawValue)'"
+            )
+        }
+        if let error {
+            let fsError = try materializeFsError(error, path: path, op: op)
+            return .unionVal(
+                typeID: metadata.unionID,
+                variantIndex: metadata.errVariant,
+                fields: [fsError]
+            )
+        }
+        return .unionVal(
+            typeID: metadata.unionID,
+            variantIndex: metadata.okVariant,
+            fields: okFields
+        )
+    }
+
+    private func materializeFileSystemResult(
+        _ result: LilaFsResult,
+        path: String?,
+        op: IRIntrinsic
+    ) throws -> VMValue {
+        switch result {
+        case .failure(let error):
+            switch op {
+            case .fsReadText, .envCwd:
+                return try materializeFsResult(
+                    typeMetadata.resultStringFsError,
+                    okFields: [],
+                    error: error,
+                    path: path,
+                    op: op
+                )
+            case .fsWriteText, .fsAppendText, .fsRemoveFile, .fsRemoveDir,
+                 .fsCreateDirAll, .envSetCwd:
+                return try materializeFsResult(
+                    typeMetadata.resultVoidFsError,
+                    okFields: [],
+                    error: error,
+                    path: path,
+                    op: op
+                )
+            case .fsListDir:
+                return try materializeFsResult(
+                    typeMetadata.resultArrayStringFsError,
+                    okFields: [],
+                    error: error,
+                    path: path,
+                    op: op
+                )
+            case .trap,
+                 .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+                 .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+                 .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+                 .formatValue, .builtinCompare, .builtinHash,
+                 .executeInvocation, .spawnUnchecked, .joinThread,
+                 .debugPrintln, .debugNoOp,
+                 .strLen, .strByteLen, .strCharAt, .strSlice,
+                 .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+                 .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+                 .strTrim, .strTrimStart, .strTrimEnd,
+                 .floatToString, .parseFloatValid, .parseFloatValue,
+                 .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+                 .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+                 .mathExp, .mathLn, .mathLog10, .mathLog2,
+                 .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+                 .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+                 .rngNext, .rngMix, .rngToUnitFloat,
+                 .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
+                 .fsExists, .fsIsFile, .fsIsDir,
+                 .envGet, .envSet, .envUnset, .envArgs,
+                 .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
+                 .channelOneShotCreate, .channelBounded, .channelRendezvous,
+                 .channelMpscBounded, .channelMpscRendezvous,
+                 .channelOneShotSend, .channelOneShotRecv,
+                 .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+                 .channelCloseSender, .channelCloseReceiver,
+                 .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
+                )
+            }
+        case .success:
+            guard op == .fsWriteText || op == .fsAppendText || op == .fsRemoveFile
+                    || op == .fsRemoveDir || op == .fsCreateDirAll else {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected void filesystem success"
+                )
+            }
+            return try materializeFsResult(
+                typeMetadata.resultVoidFsError,
+                okFields: [],
+                error: nil,
+                path: path,
+                op: op
+            )
+        case .text(let text):
+            guard op == .fsReadText || op == .envCwd else {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected text filesystem result"
+                )
+            }
+            return try materializeFsResult(
+                typeMetadata.resultStringFsError,
+                okFields: [.string(text)],
+                error: nil,
+                path: path,
+                op: op
+            )
+        case .entries(let items):
+            guard op == .fsListDir else {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected directory listing result"
+                )
+            }
+            let arrayValue = try materializeArrayString(items, op: op)
+            return try materializeFsResult(
+                typeMetadata.resultArrayStringFsError,
+                okFields: [arrayValue],
+                error: nil,
+                path: path,
+                op: op
+            )
+        }
+    }
+
+    private func materializeScalarResult(
+        _ scalar: LilaStdlibIntrinsics.ScalarValue,
+        op: IRIntrinsic,
+        scalarArgs: [LilaStdlibIntrinsics.ScalarValue]
+    ) throws -> VMValue {
         switch scalar {
         case .void: return .void
         case .bool(let b): return .bool(b)
@@ -523,9 +728,58 @@ extension LilaVM {
         case .uint64(let u): return .uint64(u)
         case .float64(let d): return .float64(d)
         case .string(let s): return .string(s)
-        case .stringBuffer(let payload):
-            let items = payload.elements
-            return .buffer(elements: items.map { VMValue.string($0) }, capacity: items.count)
+        case .optionalString(let value):
+            return try materializeOptionalString(value, op: op)
+        case .stringArray(let items):
+            return try materializeArrayString(items, op: op)
+        case .fileSystem(let result):
+            var path: String? = nil
+            if let first = scalarArgs.first, case .string(let s) = first {
+                path = s
+            }
+            return try materializeFileSystemResult(result, path: path, op: op)
+        case .currentDirectory(let result):
+            guard op == .envCwd else {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected current-directory result"
+                )
+            }
+            let path: String
+            switch result {
+            case .path(let value): path = value
+            }
+            return try materializeFsResult(
+                typeMetadata.resultStringFsError,
+                okFields: [.string(path)],
+                error: nil,
+                path: nil,
+                op: op
+            )
+        case .operation(let result):
+            guard op == .envSetCwd else {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "intrinsic '\(op.rawValue)' returned an unexpected operation result"
+                )
+            }
+            switch result {
+            case .success:
+                return try materializeFsResult(
+                    typeMetadata.resultVoidFsError,
+                    okFields: [],
+                    error: nil,
+                    path: nil,
+                    op: op
+                )
+            case .failure(let message):
+                let error = LilaFsError(code: .ioFailure, detail: message)
+                return try materializeFsResult(
+                    typeMetadata.resultVoidFsError,
+                    okFields: [],
+                    error: error,
+                    path: nil,
+                    op: op
+                )
+            }
         }
     }
 
@@ -552,7 +806,7 @@ extension LilaVM {
                 throw comptimeOrRuntime(msg, runtime: LilaRuntimeError.invalidControlFlow("runtime trap: \(msg)"))
             }
         }
-        return vmValue(fromScalar: result)
+        return try materializeScalarResult(result, op: op, scalarArgs: scalarArgs)
     }
 
     // MARK: - Ref Read/Write
@@ -820,7 +1074,7 @@ extension LilaVM {
     }
 
     private func valuesAreEqual(_ lhs: VMValue, _ rhs: VMValue) throws -> Bool {
-        try VMValue.equals(lhs, rhs, module: module) { ref in
+        try VMValue.equals(lhs, rhs, module: module, metadata: typeMetadata) { ref in
             try Self.readRefStatic(ref)
         }
     }

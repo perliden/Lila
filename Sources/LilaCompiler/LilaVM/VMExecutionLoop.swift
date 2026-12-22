@@ -558,7 +558,22 @@ extension LilaVM {
                     throw LilaRuntimeError.invalidControlFlow("reflect.* cannot execute at runtime")
                 }
                 let args = argRegs.map { frame.registers[$0] }
-                frame.registers[dst] = try host.evaluateReflect(method: method, targetType: targetType, args: args, module: module)
+                if let aware = host as? VMTypeMetadataAwareComptimeHost {
+                    frame.registers[dst] = try aware.evaluateReflect(
+                        method: method,
+                        targetType: targetType,
+                        args: args,
+                        module: module,
+                        metadata: typeMetadata
+                    )
+                } else {
+                    frame.registers[dst] = try host.evaluateReflect(
+                        method: method,
+                        targetType: targetType,
+                        args: args,
+                        module: module
+                    )
+                }
 
             case .reflectMethod(let dst, let targetReg, let method, let argRegs):
                 try executeReflectMethod(dst: dst, targetReg: targetReg, method: method, argRegs: argRegs, frame: frame)
@@ -824,15 +839,30 @@ extension LilaVM {
         let targetVal = frame.registers[targetReg]
         let args = argRegs.map { frame.registers[$0] }
         if case .objectVal(let tid, _, _) = targetVal,
-           tid >= 0 && tid < module.objects.count,
-           let methodEntry = module.objects[tid].methods[method] {
-            try pushCallFrame(funcID: methodEntry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
+           let objectInfo = typeMetadata.objectInfo(for: tid),
+           let methodFuncID = objectInfo.methodFuncIDsByName[method] {
+            try pushCallFrame(funcID: methodFuncID, captures: [], args: [targetVal] + args, dstReg: dst)
             return
         }
         guard case .comptime(let host, _, _) = mode else {
             throw LilaRuntimeError.invalidControlFlow("reflect method cannot execute at runtime")
         }
-        frame.registers[dst] = try host.evaluateReflectMethod(target: targetVal, method: method, args: args, module: module)
+        if let aware = host as? VMTypeMetadataAwareComptimeHost {
+            frame.registers[dst] = try aware.evaluateReflectMethod(
+                target: targetVal,
+                method: method,
+                args: args,
+                module: module,
+                metadata: typeMetadata
+            )
+        } else {
+            frame.registers[dst] = try host.evaluateReflectMethod(
+                target: targetVal,
+                method: method,
+                args: args,
+                module: module
+            )
+        }
     }
 
     func pushCallFrame(

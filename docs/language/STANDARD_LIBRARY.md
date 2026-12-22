@@ -66,8 +66,8 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
   - `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`
   - `mutating fn swap(i: Int, j: Int)`
   - `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)`
-- **`local object Slice<T>`** (`Copyable`, `implements Contiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods; `emptySlice<T>()` (`@lifetime(immortal) @sideEffects(Pure)`).
-- **`local object MutSlice<T>`** (`!Copyable`, `implements MutContiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods.
+- **`local object Slice<T>`** (`Copyable`, `implements Contiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods; `emptySlice<T>()` (`@lifetime(immortal) @sideEffects(Pure)`). VM formatting renders `[elem0, ...]` over active `[offset, offset + len)` elements; equality compares active elements.
+- **`local object MutSlice<T>`** (`!Copyable`, `implements MutContiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods. VM formatting renders the active window as `[elem0, ...]`.
 - **`typespec Iterator<local? Item>`**: `@lifetime(mut self) mutating fn next() -> Optional<Item>` (**effect-agnostic**).
 - **`local object SliceIter<T>`** (`implements Iterator<view T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<view T>`.
 - **`local object MutSliceIter<T>`** (`implements Iterator<mut T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<mut T>`.
@@ -89,7 +89,7 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 ### `std.string`
 - **`@sideEffects(Pure)`:** `length`, `byteLength`, `isEmpty`, `charAt`, `slice`, `indexOf`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `trimStart`, `trimEnd`, `toLower`, `toUpper`.
 - **`@sideEffects(Contained)`:** `replace`, `repeat`, `chars`, `split`, `lines`, `join`.
-- **`local object StringSlice`** (`@sideEffects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`.
+- **`local object StringSlice`** (`@sideEffects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`. VM formatting prints the logical substring text, and `==`/`!=` compare the sliced UTF-8 bytes across different backing strings and offsets.
 - **`object StringBuilder`** (`@sideEffects(Contained)`): `init`, `count`, `isEmpty`, `append`, `appendLine`, `toString`, `clear`.
 
 ### `std.path`
@@ -110,6 +110,19 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 
 ### `std.env`
 - **`@sideEffects(Environment)`**: `args() -> Array<String>`, `get(key: String) -> Optional<String>`, `currentDir() -> Result<String, FsError>`.
+
+### Intrinsic result boundaries (`std.io`, `std.fs`, `std.env`)
+
+The runtime intrinsics beneath these modules materialize structured Lila values directly, with no positional string-buffer status/payload envelopes:
+- `__ioReadLine` and `__envGet` materialize `Optional<String>` (`Some` / `None`);
+- `__envArgs` materializes `Array<String>`;
+- `__fsReadText` and `__envCwd` materialize `Result<String, FsError>`;
+- `__fsWriteText`, `__fsAppendText`, `__fsRemoveFile`, `__fsRemoveDir`, `__fsCreateDirAll`, and `__envSetCwd` materialize `Result<Void, FsError>`;
+- `__fsListDir` materializes `Result<Array<String>, FsError>`.
+
+`std.fs.FsError` variant order is the shared numeric ABI tag order:
+`NotFound`, `PermissionDenied`, `AlreadyExists`, `IsDirectory`, `NotDirectory`, `InvalidUtf8`, `IoFailure`.
+Swift-side `LilaFsErrorCode` uses those exact numeric tags and exposes the same variant names, verified by a cross-layer parity test. Filesystem path variants carry the requested path; `IoFailure` carries the diagnostic message.
 
 ### `std.time`
 - `@sideEffects(Pure)`: `object Duration` (`asNanoseconds`, `asMilliseconds`, `asSeconds`, `compare`, `+`, `-`, `==`, `!=`), `durationFromNanoseconds`, `durationFromMilliseconds`, `durationFromSeconds`, `object Instant` (`elapsedSince`, `compare`, `==`, `!=`).

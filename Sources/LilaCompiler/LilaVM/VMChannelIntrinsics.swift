@@ -6,61 +6,68 @@
 
 import Foundation
 
-/// Builds the stdlib result-union VM values for a monomorphized element type `T`.
+/// Builds the stdlib result-union VM values for a monomorphized element type `T`
+/// using numeric union/variant IDs precomputed in `VMTypeMetadata`.
 struct VMChannelResultBuilder {
-    let module: BytecodeModule
+    let metadata: VMChannelElementMetadata
     let elementType: LilaType
 
+    private func missing(_ base: String) -> LilaRuntimeError {
+        .invalidControlFlow(
+            "missing channel result union layout '\(base)<\(elementType.descriptionName)>'"
+        )
+    }
+
     func sendResult(_ outcome: VMChannelSendOutcome) throws -> VMValue {
+        guard let send = metadata.send else {
+            throw missing(LilaStdlibNames.channelsSendResult)
+        }
         switch outcome {
         case .sent:
-            return try makeUnion(base: LilaStdlibNames.channelsSendResult, variant: "Sent", fields: [])
+            return .unionVal(typeID: send.unionID, variantIndex: send.sentVariant, fields: [])
         case .disconnected(let value):
-            return try makeUnion(base: LilaStdlibNames.channelsSendResult, variant: "Disconnected", fields: [value])
+            return .unionVal(typeID: send.unionID, variantIndex: send.disconnectedVariant, fields: [value])
         }
     }
 
     func trySendResult(_ outcome: VMChannelTrySendOutcome) throws -> VMValue {
+        guard let trySend = metadata.trySend else {
+            throw missing(LilaStdlibNames.channelsTrySendResult)
+        }
         switch outcome {
         case .sent:
-            return try makeUnion(base: LilaStdlibNames.channelsTrySendResult, variant: "Sent", fields: [])
+            return .unionVal(typeID: trySend.unionID, variantIndex: trySend.sentVariant, fields: [])
         case .full(let value):
-            return try makeUnion(base: LilaStdlibNames.channelsTrySendResult, variant: "Full", fields: [value])
+            return .unionVal(typeID: trySend.unionID, variantIndex: trySend.fullVariant, fields: [value])
         case .disconnected(let value):
-            return try makeUnion(base: LilaStdlibNames.channelsTrySendResult, variant: "Disconnected", fields: [value])
+            return .unionVal(typeID: trySend.unionID, variantIndex: trySend.disconnectedVariant, fields: [value])
         }
     }
 
     func recvResult(_ outcome: VMChannelRecvOutcome) throws -> VMValue {
+        guard let recv = metadata.recv else {
+            throw missing(LilaStdlibNames.channelsRecvResult)
+        }
         switch outcome {
         case .value(let value):
-            return try makeUnion(base: LilaStdlibNames.channelsRecvResult, variant: "Value", fields: [value])
+            return .unionVal(typeID: recv.unionID, variantIndex: recv.valueVariant, fields: [value])
         case .closed:
-            return try makeUnion(base: LilaStdlibNames.channelsRecvResult, variant: "Closed", fields: [])
+            return .unionVal(typeID: recv.unionID, variantIndex: recv.closedVariant, fields: [])
         }
     }
 
     func tryRecvResult(_ outcome: VMChannelTryRecvOutcome) throws -> VMValue {
+        guard let tryRecv = metadata.tryRecv else {
+            throw missing(LilaStdlibNames.channelsTryRecvResult)
+        }
         switch outcome {
         case .value(let value):
-            return try makeUnion(base: LilaStdlibNames.channelsTryRecvResult, variant: "Value", fields: [value])
+            return .unionVal(typeID: tryRecv.unionID, variantIndex: tryRecv.valueVariant, fields: [value])
         case .empty:
-            return try makeUnion(base: LilaStdlibNames.channelsTryRecvResult, variant: "Empty", fields: [])
+            return .unionVal(typeID: tryRecv.unionID, variantIndex: tryRecv.emptyVariant, fields: [])
         case .closed:
-            return try makeUnion(base: LilaStdlibNames.channelsTryRecvResult, variant: "Closed", fields: [])
+            return .unionVal(typeID: tryRecv.unionID, variantIndex: tryRecv.closedVariant, fields: [])
         }
-    }
-
-    private func makeUnion(base: String, variant: String, fields: [VMValue]) throws -> VMValue {
-        let genericType = LilaType.generic(name: base, args: [elementType])
-        let mangled = genericType.mangledName
-        guard let unionID = module.unionIDByName[mangled] else {
-            throw LilaRuntimeError.invalidControlFlow("missing channel result union '\(genericType.descriptionName)'")
-        }
-        guard let variantIndex = module.unions[unionID].variantIndex(named: variant) else {
-            throw LilaRuntimeError.invalidControlFlow("missing variant '\(variant)' in '\(genericType.descriptionName)'")
-        }
-        return .unionVal(typeID: unionID, variantIndex: variantIndex, fields: fields)
     }
 }
 
@@ -78,7 +85,7 @@ extension LilaVM {
             throw LilaCompileError.comptimeUnsupportedOperation("'\(op.rawValue)' cannot execute at compile time")
         }
         let elementType = try channelElementType(typeArgs, op: op)
-        let builder = VMChannelResultBuilder(module: module, elementType: elementType)
+        let builder = try channelResultBuilder(for: elementType, op: op)
         switch op {
         case .channelOneShotCreate:
             try requireArgCount(args, 0, op: op)
@@ -224,7 +231,7 @@ extension LilaVM {
             value: value,
             thread: LilaTaskContext.threadName
         )
-        return try VMChannelResultBuilder(module: module, elementType: elementType).sendResult(outcome)
+        return try channelResultBuilder(for: elementType, op: .channelSend).sendResult(outcome)
     }
 
     func executeChannelRecvSuspension(
@@ -236,7 +243,7 @@ extension LilaVM {
             endpoint: endpoint,
             thread: LilaTaskContext.threadName
         )
-        return try VMChannelResultBuilder(module: module, elementType: elementType).recvResult(outcome)
+        return try channelResultBuilder(for: elementType, op: .channelRecv).recvResult(outcome)
     }
 
     // MARK: - Helpers
@@ -248,6 +255,18 @@ extension LilaVM {
             )
         }
         return elementType
+    }
+
+    private func channelResultBuilder(
+        for elementType: LilaType,
+        op: IRChannelIntrinsic
+    ) throws -> VMChannelResultBuilder {
+        guard let metadata = typeMetadata.channelResultsByElementType[elementType] else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing precomputed channel metadata for element type '\(elementType.descriptionName)' in '\(op.rawValue)'"
+            )
+        }
+        return VMChannelResultBuilder(metadata: metadata, elementType: elementType)
     }
 
     private func requireArgCount(_ args: [VMValue], _ expected: Int, op: IRChannelIntrinsic) throws {
@@ -287,9 +306,11 @@ extension LilaVM {
         let sender = state.createEndpoint(role: .sender, ownerThread: thread)
         let receiver = state.createEndpoint(role: .receiver, ownerThread: thread)
         let tupleType: LilaType = .tuple([.channelHandle(elementType), .channelHandle(elementType)])
-        let tupleName = tupleType.mangledName
-        guard let tupleID = module.structIDByName[tupleName] else {
-            throw LilaRuntimeError.invalidControlFlow("missing channel handle tuple layout '\(tupleType.descriptionName)'")
+        guard let metadata = typeMetadata.channelResultsByElementType[elementType],
+              let tupleID = metadata.handleTupleStructID else {
+            throw LilaRuntimeError.invalidControlFlow(
+                "missing channel handle tuple layout '\(tupleType.descriptionName)'"
+            )
         }
         return .structVal(typeID: tupleID, fields: [
             .channelHandle(VMChannelHandleBox(endpoint: sender, elementType: elementType)),
@@ -338,12 +359,14 @@ extension LilaVM {
             guard tid >= 0, tid < module.objects.count else {
                 throw LilaRuntimeError.invalidControlFlow("invalid channel endpoint object type id \(tid)")
             }
-            let layout = module.objects[tid]
-            guard let handleIndex = layout.fieldIndex(named: "handle"), handleIndex < fields.count,
+            guard let objectInfo = typeMetadata.objectInfo(for: tid) else {
+                throw LilaRuntimeError.invalidControlFlow("invalid channel endpoint object type id \(tid)")
+            }
+            guard let handleIndex = objectInfo.handleField, handleIndex < fields.count,
                   case .channelHandle(let box) = fields[handleIndex] else {
                 throw LilaRuntimeError.typeMismatch(
                     expected: "channel endpoint object with 'handle' field",
-                    actual: LilaDiagnosticFormatting.displayName(layout.name)
+                    actual: LilaDiagnosticFormatting.displayName(objectInfo.name)
                 )
             }
             return box.endpoint

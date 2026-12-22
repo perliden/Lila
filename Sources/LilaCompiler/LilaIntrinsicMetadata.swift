@@ -19,7 +19,11 @@ enum IntrinsicResultShape: Sendable {
     case string
     case element
     case bufferOfElement
-    case bufferOfString
+    case optionalString
+    case arrayOfString
+    case resultStringFsError
+    case resultVoidFsError
+    case resultArrayStringFsError
     case constPointerToElement
     case mutablePointerToElement
     case constPointerToBufferOfElement
@@ -50,23 +54,26 @@ public struct LilaIntrinsicSignature: Equatable, Sendable {
     }
 }
 
-/// Documents the exact element layout of `__Buffer<String>` results for intrinsics
-/// that return string buffers, so C/native backends emit a matching ABI wrapper.
-public enum IntrinsicStringBufferContract: Equatable, Sendable {
-    /// `["ok", line]` or `["eof", ""]`.
-    case readLine
-    /// `["ok", payload]` or `[fileSystemErrorCode, detail]`.
-    case fileSystemStatusPayload
-    /// `["ok", entry, ...]` or `[fileSystemErrorCode, detail]`.
-    case fileSystemStatusList
-    /// `["ok", value]` or `["missing", ""]`.
-    case environmentGet
-    /// `["ok", cwd]`.
-    case environmentCurrentDirectory
-    /// `["ok", ""]` or `["err", message]`.
-    case operationStatus
-    /// Raw string list (no status envelope).
-    case stringList
+/// Typed result contract for stdlib intrinsics that return structured values
+/// rather than positional status/payload envelopes.
+///
+/// Every case describes a structured Lila value that is materialized directly by
+/// the runtime:
+/// - `.optionalString` -> `Optional<String>` (`Some(value)` / `None`);
+/// - `.stringArray` -> `Array<String>`;
+/// - `.resultStringFsError` -> `Result<String, std.fs.FsError>`;
+/// - `.resultVoidFsError` -> `Result<Void, std.fs.FsError>`;
+/// - `.resultArrayStringFsError` -> `Result<Array<String>, std.fs.FsError>`.
+///
+/// Filesystem errors use `LilaFsErrorCode` numeric variant tags, which match the
+/// declaration order of `std.fs.FsError` (see the parity test in
+/// `LilaIRBoundaryAuditTests`).
+public enum IntrinsicTypedResultContract: Equatable, Sendable {
+    case optionalString
+    case stringArray
+    case resultStringFsError
+    case resultVoidFsError
+    case resultArrayStringFsError
 }
 
 extension IRIntrinsic {
@@ -117,31 +124,37 @@ extension IRIntrinsic {
         case .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine:
             return LilaIntrinsicSignature([.string], .void, .ioConsole)
         case .ioReadLine:
-            return LilaIntrinsicSignature([], .buffer(.string), [.ioConsole, .blocking])
+            return LilaIntrinsicSignature([], .generic(name: "Optional", args: [.string]), [.ioConsole, .blocking])
         case .ioFlush:
             return LilaIntrinsicSignature([], .void, .ioConsole)
 
         case .fsReadText:
-            return LilaIntrinsicSignature([.string], .buffer(.string), [.ioFileSystem, .blocking])
+            return LilaIntrinsicSignature([.string], Self.fsResultType(.string), [.ioFileSystem, .blocking])
         case .fsWriteText, .fsAppendText:
-            return LilaIntrinsicSignature([.string, .string], .buffer(.string), [.ioFileSystem, .blocking])
+            return LilaIntrinsicSignature([.string, .string], Self.fsResultType(.void), [.ioFileSystem, .blocking])
         case .fsExists, .fsIsFile, .fsIsDir:
             return LilaIntrinsicSignature([.string], .bool, [.ioFileSystem, .blocking])
-        case .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir:
-            return LilaIntrinsicSignature([.string], .buffer(.string), [.ioFileSystem, .blocking])
+        case .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll:
+            return LilaIntrinsicSignature([.string], Self.fsResultType(.void), [.ioFileSystem, .blocking])
+        case .fsListDir:
+            return LilaIntrinsicSignature(
+                [.string],
+                Self.fsResultType(.generic(name: LilaStdlibNames.array, args: [.string])),
+                [.ioFileSystem, .blocking]
+            )
 
         case .envGet:
-            return LilaIntrinsicSignature([.string], .buffer(.string), .environment)
+            return LilaIntrinsicSignature([.string], .generic(name: "Optional", args: [.string]), .environment)
         case .envSet:
             return LilaIntrinsicSignature([.string, .string], .bool, .environment)
         case .envUnset:
             return LilaIntrinsicSignature([.string], .bool, .environment)
         case .envArgs:
-            return LilaIntrinsicSignature([], .buffer(.string), .environment)
+            return LilaIntrinsicSignature([], .generic(name: LilaStdlibNames.array, args: [.string]), .environment)
         case .envCwd:
-            return LilaIntrinsicSignature([], .buffer(.string), .environment)
+            return LilaIntrinsicSignature([], Self.fsResultType(.string), .environment)
         case .envSetCwd:
-            return LilaIntrinsicSignature([.string], .buffer(.string), .environment)
+            return LilaIntrinsicSignature([.string], Self.fsResultType(.void), .environment)
 
         case .timeNowUnixNanos, .timeMonotonicNanos:
             return LilaIntrinsicSignature([], .int64, .time)
@@ -179,24 +192,24 @@ extension IRIntrinsic {
         return table
     }()
 
-    /// String-buffer result layout for intrinsics returning `__Buffer<String>`.
-    public var stringBufferContract: IntrinsicStringBufferContract? {
+    private static func fsResultType(_ okType: LilaType) -> LilaType {
+        .generic(name: "Result", args: [okType, .custom(LilaStdlibNames.fsError)])
+    }
+
+    /// Structured result contract for intrinsics with typed union/optional/array results.
+    public var typedResultContract: IntrinsicTypedResultContract? {
         switch self {
-        case .ioReadLine:
-            return .readLine
-        case .fsReadText, .fsWriteText, .fsAppendText,
-             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll:
-            return .fileSystemStatusPayload
-        case .fsListDir:
-            return .fileSystemStatusList
-        case .envGet:
-            return .environmentGet
-        case .envCwd:
-            return .environmentCurrentDirectory
-        case .envSetCwd:
-            return .operationStatus
+        case .ioReadLine, .envGet:
+            return .optionalString
         case .envArgs:
-            return .stringList
+            return .stringArray
+        case .fsReadText, .envCwd:
+            return .resultStringFsError
+        case .fsWriteText, .fsAppendText, .fsRemoveFile, .fsRemoveDir,
+             .fsCreateDirAll, .envSetCwd:
+            return .resultVoidFsError
+        case .fsListDir:
+            return .resultArrayStringFsError
         case .trap,
              .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
@@ -352,10 +365,17 @@ extension IRIntrinsic {
         case .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush, .timeSleepMillis,
              .debugPrintln, .debugNoOp:
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
-        case .ioReadLine, .fsReadText, .fsWriteText, .fsAppendText,
-             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
-             .envGet, .envArgs, .envCwd, .envSetCwd:
-            return IntrinsicDescriptor(result: .bufferOfString, bufferArgumentMode: nil)
+        case .ioReadLine, .envGet:
+            return IntrinsicDescriptor(result: .optionalString, bufferArgumentMode: nil)
+        case .envArgs:
+            return IntrinsicDescriptor(result: .arrayOfString, bufferArgumentMode: nil)
+        case .fsReadText, .envCwd:
+            return IntrinsicDescriptor(result: .resultStringFsError, bufferArgumentMode: nil)
+        case .fsWriteText, .fsAppendText, .fsRemoveFile, .fsRemoveDir,
+             .fsCreateDirAll, .envSetCwd:
+            return IntrinsicDescriptor(result: .resultVoidFsError, bufferArgumentMode: nil)
+        case .fsListDir:
+            return IntrinsicDescriptor(result: .resultArrayStringFsError, bufferArgumentMode: nil)
         case .fsExists, .fsIsFile, .fsIsDir, .envSet, .envUnset:
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
         case .timeNowUnixNanos, .timeMonotonicNanos:
@@ -398,8 +418,16 @@ extension IRIntrinsic {
             return try requireElementType(typeArgs)
         case .bufferOfElement:
             return .buffer(try requireElementType(typeArgs))
-        case .bufferOfString:
-            return .buffer(.string)
+        case .optionalString:
+            return .generic(name: "Optional", args: [.string])
+        case .arrayOfString:
+            return .generic(name: LilaStdlibNames.array, args: [.string])
+        case .resultStringFsError:
+            return Self.fsResultType(.string)
+        case .resultVoidFsError:
+            return Self.fsResultType(.void)
+        case .resultArrayStringFsError:
+            return Self.fsResultType(.generic(name: LilaStdlibNames.array, args: [.string]))
         case .constPointerToElement:
             return .pointer(.local(isMutable: false), try requireElementType(typeArgs))
         case .mutablePointerToElement:
