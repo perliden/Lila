@@ -65,7 +65,7 @@ fn main() -> Int {
 * **Forward References & Global Initialization:**
   * Type declarations, typespecs, aliases, and `fn` declarations within a scope may be referenced before their textual declaration order (including from global initializers).
   * Global `let` and `var` bindings are checked and initialized strictly in declaration order before `main()` runs. A global initializer may reference earlier globals, not later ones. If a global initializer fails at runtime, execution halts before `main()` runs.
-* **Error Reporting:** Parse errors, compile-time errors, and runtime errors print a diagnostic message to `stderr` and terminate standalone execution with exit code `1`. When source text is available, diagnostics carry a `SourceSpan` (`file:line:column:`) pointing at the offending token or expression, and render canonical user-facing type spellings (never internal/mangled compiler names such as `$__iter_*`, `func#N`, `__op_*`, or `__mono`).
+* **Error Reporting:** Parse errors, compile-time errors, and runtime errors print a diagnostic message to `stderr` and terminate standalone execution with exit code `1`. When source text is available, diagnostics carry a `SourceSpan` (`file:line:column:`) pointing at the exact offending expression/statement occurrence recorded by the parser (including repeated identical subexpressions, monomorphized generic bodies, stdlib call sites, and VM trap sites), and render canonical user-facing type spellings (never internal/mangled compiler names such as `$__iter_*`, `func#N`, `__op_*`, or `__mono`). Span attachment is isolated per task and reset at each compilation/execution boundary so concurrent compilations cannot overwrite each other's locations.
 
 ### Interactive Mode (REPL)
 
@@ -297,8 +297,8 @@ if fastCheck(data) {
 | `view T` | Pointed-to value equality (iff `T` supports equality; `view (link T)` compares by slot identity) |
 | `mut T` | Rejected (non-copyable local type) |
 | `Slice<T>` | Logical active-element equality over `[offset, offset + len)` when `T` supports equality |
-| `MutSlice<T>` | Rejected (non-copyable local type) |
-| `StringSlice` | Structural field equality (`base`, `byteOffset`, `byteLength` — compares same base string and byte span; use `.toString() == ...` for text-content equality across different slices) |
+| `MutSlice<T>` | Rejected (non-copyable local type; VM formatter still renders its active window as `[elem0, ...]`) |
+| `StringSlice` | Logical UTF-8 byte-span equality (compares sliced content across different backing strings and offsets) |
 | `link T`, `Optional<link T>`, `view (link T)` | $O(1)$ slot-identity equality inside `isolated object` (structs/unions containing `link T` reject built-in `==`/`!=`) |
 | `isolated object` | Rejected (define custom `public operator ==` / `!=` instead) |
 | `synchronized object`, `sync (const \| mut) ptr T` (and containers holding it) | Rejected |
@@ -320,7 +320,7 @@ var message: String := "Status: " ++ "active"
 message := "Status: ready"
 ```
 
-* `let` bindings cannot be reassigned. For value types (`struct`, `object`, `Array`), `let` makes the entire value deeply immutable (field assignment and `mutating fn` calls fail). Direct `let p: single mut ptr T` and `let s: sync mut ptr C` bindings still permit mutation through the heap handle.
+* `let` bindings cannot be reassigned. For value types (`struct`, `object`, `Array`), `let` makes the entire value deeply immutable (field assignment and `mutating fn` calls fail). Direct `let p: single mut ptr T` and `let s: sync mut ptr C` bindings still permit mutation through the heap handle. A `let m: mut T := mut place` borrow binding also permits whole-target assignment `m := rhs` as a write through the borrow (dropping any owned old pointee); `var` remains forbidden on the borrow binding itself.
 * `var` is permitted on ordinary values, local composites (`var win := nums.mutSlice(1, 3)`), and conditionally local structs/unions (`var best: Optional<view Int> := None`). `var` is **rejected** on bare borrow bindings (`var v: view T := ...` and `var m: mut T := mut ...`).
 * Variable names cannot shadow built-in type or typespec names (`Int`, `String`, `Number`, `Frozen`, etc.).
 
@@ -453,7 +453,8 @@ fn loopExamples() {
 | `multiple const ptr T` | Pointed-to value of `T` (iff `T` is printable) |
 | `single (const \| mut) ptr T` | Pointed-to value of `T` (iff `T` is printable; because `print`/`println` are generic `<local? T>(value: T)`, passing a `single` pointer directly requires `take p`—bind `let v: view T := p` to print without moving) |
 | `view T`, `mut T` | Pointed-to value of `T` (iff `T` is printable) |
-| `Slice<T>`, `MutSlice<T>`, `StringSlice` | Generic object field formatting (`TypeName(field: val, ...)`; call `.toArray()` or `.toString()` for element/text formatting) |
+| `Slice<T>`, `MutSlice<T>` | Active-window element list `[elem0, elem1, ...]` over `[offset, offset + len)` (uninitialized slots print `<uninit>`) |
+| `StringSlice` | Logical sliced UTF-8 text (no field dump; use `.toString()` to materialize a `String`) |
 
 * **Unprintable Types (Compile-Time Error):** `Void`, functions/closures and pointers to functions, `Invocation<R>`, `LiThreadHandle<R>`, `isolated object`, `link T`, `synchronized object`, `sync (const | mut) ptr T`, channel endpoints, and any composite, tuple, container, or `view`/`mut` pointer containing any of those types.
 
@@ -679,7 +680,7 @@ fn tupleDemo(arr: mut Array<Int>) {
 * **Arity & Indexing:** Arity $\ge 2$ only (no 0-tuples; `(T)` is grouping; `(T,)` is a parse error; trailing commas allowed for arity $\ge 2$). Elements are accessed by compile-time integer literal indices (`.0`, `.1`, ...), including chained `nested.0.1`.
 * **Parser Disambiguation:** `->` lookahead after `)` separates `(Int, String)` from `(Int, String) -> Bool` and `view (Int, String)` from `view (Int, String) -> Bool`. A 1-parameter function taking a tuple writes `((Int, String)) -> Bool`.
 * **Evaluation, `take` & Expected Types:** Tuple literals evaluate strictly left-to-right, enforce within-literal exclusivity across elements, accept `take` on unique pointers directly (`(take tx, take rx)`), and propagate expected element types (numeric sizing, unqualified union variants, `take` freezing/sharing, and fresh-literal `sync mut ptr -> sync const ptr` downgrade).
-* **Destructuring `let`:** Supports `let (a, b) := expr`, whole-pattern annotations `let (a, b): (Int, String) := expr`, nested patterns `let ((a, b), c) := expr`, per-element `var` (`let (var left, var right) := ...`, rejected on bare `view`/`mut` borrows), `let (a, b) := try openPair()`, and `_` wildcards (running `deinit` on discarded non-copyable elements immediately in reverse positional order). At file scope, `public` / `fileprivate` apply to all bindings (`public` rejects `var` and requires `Frozen`). Named non-copyable tuples stay pinned (`let (a, b) := pair` and `take pair` are rejected), while fresh rvalue destructuring moves elements directly.
+* **Destructuring `let`:** Supports `let (a, b) := expr`, whole-pattern annotations `let (a, b): (Int, String) := expr`, nested patterns `let ((a, b), c) := expr`, per-element `var` (`let (var left, var right) := ...`, rejected on bare `view`/`mut` borrows), `let (a, b) := try openPair()`, and `_` wildcards (running `deinit` on discarded non-copyable elements immediately in reverse positional order). At file scope, `public` / `fileprivate` apply to all bindings (`public` rejects `var` and requires `Frozen`); each binding is initialized once by a grouped initializer (no hidden tuple temporary global), non-copyable elements move once, `_` discards drop immediately in reverse order, per-element `var` bindings stay mutable globals, and module-constant destructuring folds with module constants for compile-time evaluation. Named non-copyable tuples stay pinned (`let (a, b) := pair` and `take pair` are rejected), while fresh rvalue destructuring moves elements directly.
 * **Ownership, Borrowing & Capability Lattice:** `local (T1, T2)` is rejected; tuples are conditionally local (`Escapable` iff all elements are `Escapable`), `Copyable` iff all elements are `Copyable`, `NoDeinit` iff all elements are `NoDeinit`, and `Frozen` iff all elements are `Frozen`. Named tuples containing `Optional<single (const | mut) ptr U>` support destructive `take pair.0` on mutable places (`var`, `mut`, `single mut ptr`). Tuples containing `sync (const | mut) ptr` pass by value (no implicit covariance on existing named tuples; mixed tuples holding both `sync` and `single` handles cannot be passed whole as value parameters). See [docs/language/TUPLES.md](language/TUPLES.md).
 * **v1 Exclusions:** No `var (a, b) := ...`, no destructuring reassignment `(a, b) := (b, a)`, no parameter-list destructuring, no implicit splatting/auto-tupling, and no implicit behavioral typespec conformance (`Equatable`, etc.). *(Note: tuple `for` loop destructuring IS implemented; see [Section 4](#for-loops-ranges-borrowed-contiguous-iterators--structural-collections).)*
 
@@ -730,7 +731,7 @@ object Vec2 {
   * At most one explicit `fn init(...)` (no `mutating`, no `-> ReturnType`). Default initializers run first. Definite initialization is enforced on all paths: no field may be read/borrowed before initialization, a `let` field is assigned at most once per path, whole `self` / `self.method()` cannot be used until every field is initialized, and all fields must be initialized before `init` returns.
   * When `fn init` is omitted (and no field references a `where`-declared type or `link T`), an automatic public constructor is generated accepting either all-labeled or all-positional arguments (trailing defaulted fields optional). For `single (const | mut) ptr` fields it requires a fresh allocation or `take <place>`; for non-copyable composites it requires a fresh rvalue. Note that the auto-generated constructor exposes `isolated` and `private` fields—declare an explicit `fn init` when internal fields must stay hidden.
 * **Deinitializers (`deinit { ... }`):**
-  * At most one `deinit { ... }` block on an `object` or `struct` (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; `object` `deinit` may annotate `@sideEffects(...)` within the object's bound and cannot be `@sideEffects(Pure)`; `struct` `deinit` accepts no `@sideEffects(...)` annotation, checks under all effects recording `usedEffects` for `reflect.deinitSideEffects(T)`, and is treated conservatively as impure by `@sideEffects(Pure)`).
+  * At most one `deinit { ... }` block on an `object` or `struct` (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; `object` `deinit` may annotate `@sideEffects(...)` within the object's bound and cannot be `@sideEffects(Pure)`; `struct` `deinit` accepts no `@sideEffects(...)` annotation, checks under all effects at top level or inherits the enclosing callable's effect bound when declared locally, records `usedEffects` for `reflect.deinitSideEffects(T)`, and is treated conservatively as impure by `@sideEffects(Pure)`). Drop-site `deinit` effects are checked against the caller's `allowedEffects` for both `Pure` and narrowed non-`Pure` functions.
   * Inside `init` and `deinit`, `self` has temporary local mutable access and cannot escape.
   * Cleanup runs `deinit` first, then drops fields in reverse declaration order. Types with `deinit` are non-copyable (`!Copyable`, `!NoDeinit`); heap-allocate behind `single (const | mut) ptr T` to transfer ownership via `take`.
 * **`self` & `mutating fn`:** Fields and sibling methods must be qualified via `self.field` / `self.method()`. Methods that modify `self` fields or call `self.mutatingMethod()` require `mutating fn` and cannot be called on immutable `let` value bindings or temporaries (except mutating calls on `sync mut ptr T` rvalues).
@@ -988,7 +989,19 @@ See [docs/language/ISOLATED_OBJECTS.md](language/ISOLATED_OBJECTS.md) for the fu
 ### Direct Borrows & 2-Level Nested Borrows
 
 * **`view T`:** Deeply immutable, `Copyable` within scope. Accepts ordinary values, `single (const | mut) ptr T`, `multiple const ptr T`, `link T` (inside `isolated object`), `mut T`, `view T`, and `isolated object`. Rejects `synchronized object` and `sync (const | mut) ptr T` (and containers holding them).
-* **`mut T`:** Exclusive read-write borrow (`!Copyable`). Call sites write `mut <place>`. Values accessed through or containing `link T` always pass by reference (never copy-in/copy-out). Reading a `link T` field through `view T` or `mut T` downgrades to `view` (and read-locks a `mut T` root for the derived view's scope).
+* **`mut T`:** Exclusive read-write borrow (`!Copyable`). Call sites write `mut <place>`. Values accessed through or containing `link T` always pass by reference (never copy-in/copy-out). Reading a `link T` field through `view T` or `mut T` downgrades to `view` (and read-locks a `mut T` root for the derived view's scope). Whole-target assignment/rebinding (`x := rhs`) writes through the borrow and is supported for `mut T` parameters, `let m: mut T` bindings, `for mut x` bindings, and 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slots; overwriting an owned pointee or pointer slot drops the old value before storing the new one. Field mutation remains deeply immutable through `mut (single const ptr U)` and `mut (multiple const ptr U)`, and downgrades to `view` through `mut (link U)`.
+
+```lila
+@sideEffects(Contained)
+fn reset(x: mut Int) { x := 0 }
+
+fn main() {
+    var n := 5
+    reset(mut n)                        // n == 0
+    let m: mut Int := mut n
+    m := 9                              // writes through the borrow; n == 9
+}
+```
 * **Direct Local Borrow Aliases:** `let v: view T := <place>`, `let m: mut T := mut <place>`, and `let m: mut T := arr.atMut(0)` hold lexical borrow locks for the rest of the `let`'s block. `var` is forbidden on bare borrow bindings.
 * **2-Level Nested Borrows:** `view/mut (single (const | mut) ptr U)`, `view/mut (multiple const ptr U)`, and `view/mut (link U)` (inside `isolated object`) are valid, disambiguated from `view (P) -> R` closures by `->` lookahead, and auto-dereference on member/method access. On `mut (single const ptr U)` and `mut (multiple const ptr U)`, the pointee `U` stays deeply immutable; traversing fields through `mut (link U)` downgrades to `view`. *(Current compiler restriction: whole-slot `slot := ...` reassignment on bare `mut` bindings is rejected by the immutable-binding check; mutate via fields, subscripts, `mutating fn`, or destructive `take` on `Optional<single (const | mut) ptr U>` instead—tracked in [CODE_HEALTH.md](CODE_HEALTH.md).)*
 
@@ -1162,7 +1175,7 @@ LILA verifies memory-safety and ambient side effects statically via `@sideEffect
 
 ### Effect Hierarchy
 
-* **`Pure`** — Zero ambient effects and zero caller-visible mutation. Forbids `mut` borrow params, `take` params, `mutating fn`, `deinit` on `object` with ambient effects, and `synchronized object`. Permits local `var` mutation, local heap allocation + mutation, read-only access to `mut ptr` fields, direct calls to named `@sideEffects(Contained)` helpers/methods whose mutated/taken targets are purely function-local (e.g., `for item in localArr.iter()` works on a local `var` array; indirect calls remain strict), and local `NoDeinit` values or `object`s with `@sideEffects(Contained)` `deinit`. `struct` `deinit` is conservatively treated as impure in `Pure`. *(Note: drop-site `deinit` effect checks are currently enforced only in `Pure`, not yet in non-`Pure` narrowed `@sideEffects(...)` functions; see [CODE_HEALTH.md](CODE_HEALTH.md).)*
+* **`Pure`** — Zero ambient effects and zero caller-visible mutation. Forbids `mut` borrow params, `take` params, `mutating fn`, `deinit` on `object` with ambient effects, and `synchronized object`. Permits local `var` mutation, local heap allocation + mutation, read-only access to `mut ptr` fields, direct calls to named `@sideEffects(Contained)` helpers/methods whose mutated/taken targets are purely function-local (e.g., `for item in localArr.iter()` works on a local `var` array; indirect calls remain strict), and local `NoDeinit` values or `object`s with `@sideEffects(Contained)` `deinit`. `struct` `deinit` is conservatively treated as impure in `Pure`. Drop-site `deinit` effects are checked against the enclosing callable's `allowedEffects` for all functions: owned locals, fresh temporaries, `_` destructuring discards, rvalue matches, nested fields, and containers whose `deinit` requires an effect outside the caller's bound are rejected (with `[pureViolation]` in `Pure` and a side-effect error in narrowed non-`Pure` callers).
 * **`Contained`** — No ambient effects, but permits local/parameter/`self` mutation (internal `localMutation` bit; `mutating fn` with no ambient effects).
 * **Four Orthogonal Ambient Domains** (flat child spelling—always write `IO.Console`, `Channels.Send`, `Threads`, `Sync.Read`; never `Outside.*` or `Concurrency.*`):
   1. **`Outside`** — External world:
@@ -1373,6 +1386,7 @@ fn channelDemo() {
   * `isClosed()` on `Sender`/`MpscSender` (`Channels.Send`) and `Receiver`/`MpscReceiver` (`Channels.Recv`); permitted in Pure-Read Conditions alongside pure result predicates (`isSent`, `isFull`, `isDisconnected`, `isValue`, `isEmpty`, `isClosed`). Endpoint `deinit` uses `Channels.Send` / `Channels.Recv`.
 * **Delivery, Cleanup & Safety:**
   * FIFO buffering; failed sends return the unsent payload cleanly for recovery. Closing all senders lets receivers drain buffered items before observing `Closed`; dropping/closing a receiver drains unread items deterministically in FIFO order via `deinit` and wakes blocked senders with `Disconnected(value)`.
+  * **Fresh payload ownership transfer:** Passing a fresh non-copyable rvalue as the payload of `send`/`trySend`/`oneshot.send` (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once; callers do not separately drop the temporary. Fresh non-copyable rvalues passed to other by-value value parameters (e.g., `Array.add(Res(...))`, user helpers) follow the same ownership-transfer rule.
   * Element types pass the shared compile-time transferability check (also rejecting functions permitting `Globals` and types whose effective `deinit` requires `Globals`).
   * **Debug Self-Deadlock Detection:** In debug builds (`--debug`, default), blocking on a 1:1 or one-shot endpoint checks whether the paired opposite endpoint is live on the same `LiThread` and raises an immediate self-deadlock error (disabled in `-O`/`--release`).
 
@@ -1416,7 +1430,7 @@ fn arrayDemo() {
   * `typespec Iterator<local? Item> = object { @lifetime(mut self) mutating fn next() -> Optional<Item> }` (`next()` is **effect-agnostic**).
   * `SliceIter<T>` (`implements Iterator<view T>`, `@lifetime(copy self) @sideEffects(Contained) next()`) allows multiple concurrent `let a := it.next(); let b := it.next()` views under a Read lock. `MutSliceIter<T>` (`implements Iterator<mut T>`) holds an Exclusive `cursorLock` on `self` per live element.
   * Free generic helpers `tryAt`, `tryAtMut`, `iter` (`@sideEffects(Contained) @lifetime(c)`), and `iterMut` (`@sideEffects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
-* **`StringSlice` (`std.string`, `std.prelude`):** Zero-copy UTF-8 byte window created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte, endByte) -> local StringSlice`, and `toString() -> String` (traps on invalid range or mid-code-point split).
+* **`StringSlice` (`std.string`, `std.prelude`):** Zero-copy UTF-8 byte window created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte, endByte) -> local StringSlice`, and `toString() -> String` (traps on invalid range or mid-code-point split). It formats as its logical UTF-8 text, and `==`/`!=` compare logical byte content across slices with different backing strings or offsets.
 * **`Range<T>`, `ClosedRange<T>` & Bracket Slicing Sugar:** `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]`, `c[start..]`, `c[..<end]`, `c[..end]`, `c[..]`) returning `local Slice<T>` under a Read lock. Non-`Int` ranges, assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String`/`StringSlice` are compile errors.
 * **Other Standard Library Modules:** `std.collections` also includes `Deque<T>`, `Map<K: Hashable & Equatable, V>`, `Set<T: Hashable & Equatable>`, and algorithms (`contains`, `indexOf`, `map`, `filter`, `fold`, `any`); `std.string` includes `StringBuilder`; additional modules cover `std.assert`, `std.cmp`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.result`, `std.threads`, and `std.time`. See [docs/language/STANDARD_LIBRARY.md](language/STANDARD_LIBRARY.md).
 
@@ -1475,10 +1489,14 @@ Inside `comptime` contexts (and abstractly inside generics / `take comptime` fun
 | `reflect.hasSideEffect(target, effect)` / `reflect.callerPermitsSideEffect(effect)` | `Bool` (hierarchy-aware check: `hasSideEffect(_, Pure)` is `eff.isPure`; `hasSideEffect(_, Contained)` is `!eff.hasAmbientEffects`; `callerPermitsSideEffect(Pure)` is always `true`; `callerPermitsSideEffect(Contained)` is `!callerEffects.isPure`) |
 | `reflect.isPure(target)` | `Bool` |
 
+### IR & Backend Contracts
+
+The typed CFG IR (`IRModule`), deterministic ABI layout metadata, drop/deinit ABI, monitor trap-unwind contract, and verifier guarantees are documented in [docs/language/IR_ABI.md](language/IR_ABI.md). Source/IR lowering emits exact IR types and callable signatures without `.any` erasures, records parser-exact source spans per instruction/terminator, and uses ordered numeric method tables for backend emission.
+
 ### What Is NOT Yet Implemented
 
 The following features remain outside the current language version:
 
 1. **Future `isolated object` Extensions:** Returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
-2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, whole-target reassignment through bare `mut T` bindings (e.g., rebinding `mut (single const ptr U)` slots), `@allocator(arena)`, and `@threadlocal`.
+2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, `@allocator(arena)`, and `@threadlocal`.
 3. **Additional Standard Library & Language Features:** `select` channel multiplexing / `MpmcChannel<T>` / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.

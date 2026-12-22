@@ -890,18 +890,12 @@ extension LilaVM {
     ) throws {
         let targetVal = frame.registers[targetReg]
         let args = argRegs.map { frame.registers[$0] }
-        if case .objectVal(let tid, _, _) = targetVal {
-            if let methodID,
-               tid >= 0 && tid < module.objects.count,
-               let entry = module.objects[tid].methodEntry(id: methodID) {
-                try pushCallFrame(funcID: entry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
-                return
-            }
-            if let objectInfo = typeMetadata.objectInfo(for: tid),
-               let methodFuncID = objectInfo.methodFuncIDsByName[method] {
-                try pushCallFrame(funcID: methodFuncID, captures: [], args: [targetVal] + args, dstReg: dst)
-                return
-            }
+        if case .objectVal(let tid, _, _) = targetVal,
+           let methodID,
+           tid >= 0 && tid < module.objects.count,
+           let entry = module.objects[tid].methodEntry(id: methodID) {
+            try pushCallFrame(funcID: entry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
+            return
         }
         guard case .comptime(let host, _, _) = mode else {
             throw LilaRuntimeError.invalidControlFlow("reflect method cannot execute at runtime")

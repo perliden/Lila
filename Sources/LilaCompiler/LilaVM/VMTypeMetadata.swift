@@ -39,7 +39,6 @@ struct VMObjectTypeInfo: Equatable, Sendable {
     /// Deterministic method order derived from `IRObjectLayout.orderedMethods`.
     let orderedMethodNames: [String]
     let orderedMethodFuncIDs: [IRFuncID]
-    let methodFuncIDsByName: [String: IRFuncID]
 }
 
 struct VMUnionTypeInfo: Equatable, Sendable {
@@ -50,7 +49,6 @@ struct VMUnionTypeInfo: Equatable, Sendable {
     /// Deterministic method order derived from `IRUnionLayout.orderedMethods`.
     let orderedMethodNames: [String]
     let orderedMethodFuncIDs: [IRFuncID]
-    let methodFuncIDsByName: [String: IRFuncID]
 }
 
 struct VMOptionalStringMetadata: Equatable, Sendable {
@@ -395,8 +393,7 @@ struct VMTypeMetadata: Equatable, Sendable {
             handleField: fieldNames.firstIndex(of: "handle"),
             displayKind: displayKind,
             orderedMethodNames: ordered.map(\.name),
-            orderedMethodFuncIDs: ordered.map(\.funcID),
-            methodFuncIDsByName: Dictionary(uniqueKeysWithValues: ordered.map { ($0.name, $0.funcID) })
+            orderedMethodFuncIDs: ordered.map(\.funcID)
         )
     }
 
@@ -408,8 +405,7 @@ struct VMTypeMetadata: Equatable, Sendable {
             variantNames: layout.variants.map(\.name),
             variantFieldNames: layout.variants.map { $0.fields.map(\.name) },
             orderedMethodNames: ordered.map(\.name),
-            orderedMethodFuncIDs: ordered.map(\.funcID),
-            methodFuncIDsByName: Dictionary(uniqueKeysWithValues: ordered.map { ($0.name, $0.funcID) })
+            orderedMethodFuncIDs: ordered.map(\.funcID)
         )
     }
 
