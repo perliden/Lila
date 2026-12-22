@@ -15,7 +15,7 @@ fileprivate fn allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
     var buf := __bufAlloc<MapSlot<K, V>>(cap)
     var i := 0
     while i < cap {
-        buf := __bufSet<MapSlot<K, V>>(buf, i, MapSlot<K, V>.Empty)
+        __bufSetMut<MapSlot<K, V>>(mut buf, i, MapSlot<K, V>.Empty)
         i := i + 1
     }
     return buf
@@ -131,8 +131,8 @@ public object Map<K: Hashable & Equatable, V> {
                         target := firstTombstone
                         self.tombstones := self.tombstones - 1
                     }
-                    self.buckets := __bufSet<MapSlot<K, V>>(
-                        self.buckets,
+                    __bufSetMut<MapSlot<K, V>>(
+                        mut self.buckets,
                         target,
                         MapSlot<K, V>.Occupied(key, value)
                     )
@@ -146,8 +146,8 @@ public object Map<K: Hashable & Equatable, V> {
                 }
                 Occupied(k, oldVal) => {
                     if k == key {
-                        self.buckets := __bufSet<MapSlot<K, V>>(
-                            self.buckets,
+                        __bufSetMut<MapSlot<K, V>>(
+                            mut self.buckets,
                             idx,
                             MapSlot<K, V>.Occupied(key, value)
                         )
@@ -163,8 +163,8 @@ public object Map<K: Hashable & Equatable, V> {
         }
         if firstTombstone >= 0 {
             self.tombstones := self.tombstones - 1
-            self.buckets := __bufSet<MapSlot<K, V>>(
-                self.buckets,
+            __bufSetMut<MapSlot<K, V>>(
+                mut self.buckets,
                 firstTombstone,
                 MapSlot<K, V>.Occupied(key, value)
             )
@@ -181,7 +181,7 @@ public object Map<K: Hashable & Equatable, V> {
             return None
         }
         let slot := __bufGet<MapSlot<K, V>>(self.buckets, idx)
-        self.buckets := __bufSet<MapSlot<K, V>>(self.buckets, idx, MapSlot<K, V>.Tombstone)
+        __bufSetMut<MapSlot<K, V>>(mut self.buckets, idx, MapSlot<K, V>.Tombstone)
         self.len := self.len - 1
         self.tombstones := self.tombstones + 1
         match slot {

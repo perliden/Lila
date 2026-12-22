@@ -1,0 +1,878 @@
+// CIntrinsicEmitter.swift
+//
+// Exhaustive C11 code emission for all `IRIntrinsic` operations (buffer ops,
+// Unicode strings, float parsing, math, SplitMix64 PRNG, console I/O, POSIX
+// fs/env/time/random, invocations, threads, and std.channels).
+
+import Foundation
+
+final class CIntrinsicEmitter {
+    private let ctx: CBackendContext
+    private let freshTmp: () -> String
+    private let emitAssign: (_ dst: IRReg, _ expr: String, _ type: IRType, _ retainNew: Bool, _ lines: inout [String]) -> Void
+
+    init(
+        context: CBackendContext,
+        freshTmp: @escaping () -> String,
+        emitAssign: @escaping (_ dst: IRReg, _ expr: String, _ type: IRType, _ retainNew: Bool, _ lines: inout [String]) -> Void
+    ) {
+        self.ctx = context
+        self.freshTmp = freshTmp
+        self.emitAssign = emitAssign
+    }
+
+    private func localType(_ reg: IRReg, in fn: IRFunction) -> IRType {
+        guard fn.locals.indices.contains(reg) else { return .void }
+        return fn.locals[reg].type
+    }
+
+    private func unwrapIfLocalPtr(reg: IRReg, in fn: IRFunction) -> (expr: String, valueType: IRType) {
+        let ty = localType(reg, in: fn)
+        if case .pointer(.local, let pointee) = ty {
+            return ("*\(ctx.regName(reg))", pointee)
+        }
+        return (ctx.regName(reg), ty)
+    }
+
+    private func bufferPtrAddrExpr(reg: IRReg, in fn: IRFunction) -> String {
+        let ty = localType(reg, in: fn)
+        let r = ctx.regName(reg)
+        if case .pointer(let kind, .buffer) = ty {
+            switch kind {
+            case .local:
+                return r
+            case .single, .multiple(isMutable: false):
+                return "&(\(r)->value)"
+            case .multiple(isMutable: true):
+                return "(lila_region_check_alive(&(\(r)->header)), &(\(r)->value))"
+            case .sync:
+                return r
+            }
+        }
+        if case .ref(.buffer) = ty {
+            return r
+        }
+        return "&\(r)"
+    }
+
+    private func channelEndpointExpr(reg: IRReg, in fn: IRFunction) throws -> String {
+        let ty = localType(reg, in: fn)
+        let r = ctx.regName(reg)
+        switch ty {
+        case .channelHandle:
+            return r
+        case .pointer(let kind, .channelHandle):
+            switch kind {
+            case .local:
+                return "(\(r) ? *\(r) : NULL)"
+            case .single, .multiple(isMutable: false):
+                return "(\(r) ? \(r)->value : NULL)"
+            case .multiple(isMutable: true):
+                return "((\(r) && \(r)->header.alive) ? \(r)->value : NULL)"
+            case .sync:
+                return "NULL"
+            }
+        case .pointer(let kind, .objectType(let oid)):
+            guard ctx.module.objects.indices.contains(oid) else {
+                throw LilaCBackendError.unsupportedConstruct("invalid channel endpoint object id \(oid)")
+            }
+            let obj = ctx.module.objects[oid]
+            let handleIdx = obj.fieldRoles.handle
+                ?? obj.fields.firstIndex(where: {
+                    if case .channelHandle = $0.irType { return true }
+                    return false
+                })
+            guard let hIdx = handleIdx else {
+                throw LilaCBackendError.unsupportedConstruct("channel endpoint object '\(obj.name)' missing handle field")
+            }
+            switch kind {
+            case .local:
+                return "(\(r) ? \(r)->f\(hIdx) : NULL)"
+            case .single, .multiple(isMutable: false):
+                return "((\(r) && !\(r)->header.cleaned_up) ? \(r)->value.f\(hIdx) : NULL)"
+            case .multiple(isMutable: true):
+                return "((\(r) && \(r)->header.alive) ? \(r)->value.f\(hIdx) : NULL)"
+            case .sync:
+                return "NULL"
+            }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .buffer, .pointer, .function, .invocation, .threadHandle,
+             .reflectDescriptor, .invocationInfo, .ref, .captureCell:
+            throw LilaCBackendError.unsupportedConstruct("expected channel endpoint handle, got '\(ty.displayName)'")
+        }
+    }
+
+    private func channelElemType(fromEndpoint reg: IRReg, in fn: IRFunction) -> IRType {
+        let ty = localType(reg, in: fn)
+        switch ty {
+        case .channelHandle(let elem), .pointer(_, .channelHandle(let elem)):
+            return elem
+        case .pointer(_, .objectType(let oid)):
+            if ctx.module.objects.indices.contains(oid) {
+                let obj = ctx.module.objects[oid]
+                if let hIdx = obj.fieldRoles.handle,
+                   obj.fields.indices.contains(hIdx),
+                   case .channelHandle(let elem) = obj.fields[hIdx].irType {
+                    return elem
+                }
+                for f in obj.fields {
+                    if case .channelHandle(let elem) = f.irType { return elem }
+                }
+            }
+            return .void
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .buffer, .pointer, .function, .invocation, .threadHandle,
+             .reflectDescriptor, .invocationInfo, .ref, .captureCell:
+            return .void
+        }
+    }
+
+    private func isBufferPointerArg(_ reg: IRReg, in fn: IRFunction) -> Bool {
+        let ty = localType(reg, in: fn)
+        switch ty {
+        case .pointer(_, .buffer), .ref(.buffer): return true
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType,
+             .buffer, .channelHandle, .pointer, .function,
+             .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
+             .ref, .captureCell:
+            return false
+        }
+    }
+
+    func emit(
+        dst: IRReg,
+        op: IRIntrinsic,
+        args: [IRReg],
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let d = ctx.regName(dst)
+        let dstType = localType(dst, in: fn)
+
+        switch op {
+        // MARK: Traps, Debug, Format, Compare, Hash
+        case .trap:
+            let arg = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            lines.append("    lila_panic(\(arg) ? \(arg)->data : \"trap\");")
+        case .debugPrintln:
+            let arg = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            lines.append("    lila_io_write_err_line(\(arg));")
+        case .debugNoOp:
+            break
+        case .formatValue:
+            let argType = localType(args[0], in: fn)
+            ctx.requestFmtHelper(for: argType)
+            let expr = "lila_fmt_\(ctx.typeKey(for: argType))(\(ctx.regName(args[0])))"
+            emitAssign(dst, expr, .string, false, &lines)
+        case .floatToString:
+            let arg = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            emitAssign(dst, "lila_fmt_f64(\(arg))", .string, false, &lines)
+        case .builtinCompare:
+            let l = unwrapIfLocalPtr(reg: args[0], in: fn)
+            let r = unwrapIfLocalPtr(reg: args[1], in: fn)
+            let expr: String
+            if l.valueType == .string {
+                expr = "lila_string_cmp(\(l.expr), \(r.expr))"
+            } else if l.valueType == .bool {
+                expr = "lila_cmp_bool(\(l.expr), \(r.expr))"
+            } else if let sfx = ctx.numericSuffix(for: l.valueType) {
+                expr = "lila_cmp_\(sfx)(\(l.expr), \(r.expr))"
+            } else {
+                throw LilaCBackendError.unsupportedConstruct("builtinCompare on '\(l.valueType.displayName)'")
+            }
+            lines.append("    \(d) = \(expr);")
+        case .builtinHash:
+            let v = unwrapIfLocalPtr(reg: args[0], in: fn)
+            let expr: String
+            if v.valueType == .string {
+                expr = "lila_hash_str(\(v.expr))"
+            } else if v.valueType == .bool {
+                expr = "lila_hash_bool(\(v.expr))"
+            } else if let sfx = ctx.numericSuffix(for: v.valueType) {
+                expr = "lila_hash_\(sfx)(\(v.expr))"
+            } else {
+                throw LilaCBackendError.unsupportedConstruct("builtinHash on '\(v.valueType.displayName)'")
+            }
+            lines.append("    \(d) = \(expr);")
+
+        // MARK: Buffer Intrinsics (Atomic RC + COW)
+        case .bufAlloc:
+            guard case .buffer(let elem) = dstType else {
+                throw LilaCBackendError.unsupportedConstruct("bufAlloc destination is not a buffer")
+            }
+            let eKey = ctx.typeKey(for: elem)
+            let eCT = ctx.cTypeName(for: elem)
+            let retainFn = ctx.isCManagedRC(elem) ? "lila_retain_void_\(eKey)" : "NULL"
+            let dropFn = (ctx.module.typeNeedsDrop(elem) || ctx.needsCRelease(elem) || CBackendContext.isInvocationOrThreadHandle(elem)) ? "lila_drop_void_\(eKey)" : "NULL"
+            let traceFn = ctx.mayReachRegionSlot(elem) ? "lila_trace_\(eKey)" : "NULL"
+            let cap = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            emitAssign(dst, "lila_buffer_alloc(\(cap), sizeof(\(eCT)), \(retainFn), \(dropFn), \(traceFn))", dstType, false, &lines)
+
+        case .bufGet:
+            let buf = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let eCT = ctx.cTypeName(for: dstType)
+            let expr = "(*(\(eCT)*)lila_buffer_get_ptr(\(buf), \(idx)))"
+            emitAssign(dst, expr, dstType, true, &lines)
+
+        case .bufSetMut:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let valType = localType(args[2], in: fn)
+            let retainNew = ctx.isCManagedRC(valType) ? "true" : "false"
+            lines.append("    lila_buffer_set_mut(\(bufPtr), \(idx), &\(ctx.regName(args[2])), \(retainNew));")
+
+        case .bufSet:
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let valType = localType(args[2], in: fn)
+            let retainNew = ctx.isCManagedRC(valType) ? "true" : "false"
+            if isBufferPointerArg(args[0], in: fn) {
+                let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+                lines.append("    lila_buffer_set_mut(\(bufPtr), \(idx), &\(ctx.regName(args[2])), \(retainNew));")
+            } else {
+                let buf = ctx.regName(args[0])
+                emitAssign(dst, "lila_buffer_set_val(\(buf), \(idx), &\(ctx.regName(args[2])), \(retainNew))", dstType, false, &lines)
+            }
+
+        case .bufClear:
+            let buf = ctx.regName(args[0])
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            emitAssign(dst, "lila_buffer_clear_val(\(buf), \(idx))", dstType, false, &lines)
+
+        case .bufClearMut:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            lines.append("    lila_buffer_clear_mut(\(bufPtr), \(idx));")
+
+        case .bufLen:
+            let buf = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            lines.append("    \(d) = lila_buffer_len(\(buf));")
+
+        case .bufAt:
+            let buf = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let ct = ctx.cTypeName(for: dstType)
+            lines.append("    \(d) = (\(ct))lila_buffer_get_ptr(\(buf), \(idx));")
+
+        case .bufAtMut:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let ct = ctx.cTypeName(for: dstType)
+            lines.append("    \(d) = (\(ct))lila_buffer_at_mut_ptr(\(bufPtr), \(idx));")
+
+        case .bufSwap:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let i = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let j = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    lila_buffer_swap(\(bufPtr), \(i), \(j));")
+
+        case .bufResize:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let len = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let newCap = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    lila_buffer_resize(\(bufPtr), \(len), \(newCap));")
+
+        case .bufTake:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let tmp = freshTmp()
+            let ct = ctx.cTypeName(for: dstType)
+            lines.append("    \(ct) \(tmp) = \(ctx.zeroExpr(for: dstType));")
+            lines.append("    lila_buffer_take(\(bufPtr), \(idx), &\(tmp));")
+            emitAssign(dst, tmp, dstType, false, &lines)
+
+        case .bufShiftRight:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let fromIdx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let len = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    lila_buffer_shift_right(\(bufPtr), \(fromIdx), \(len));")
+
+        case .bufShiftLeft:
+            let bufPtr = bufferPtrAddrExpr(reg: args[0], in: fn)
+            let fromIdx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let len = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    lila_buffer_shift_left(\(bufPtr), \(fromIdx), \(len));")
+
+        case .bufMutDup:
+            lines.append("    \(d) = lila_buffer_mut_dup(\(ctx.regName(args[0])));")
+
+        case .bufEmpty:
+            lines.append("    \(d) = lila_buffer_empty_ref();")
+
+        // MARK: Invocations & Threads
+        case .executeInvocation:
+            let invBox = ctx.regName(args[0])
+            let invTmp = freshTmp()
+            lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+            lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+            lines.append("    \(invBox)->value = NULL;")
+            lines.append("    \(invBox)->header.cleaned_up = 1;")
+            if dstType == .void {
+                lines.append("    lila_invocation_execute(\(invTmp), NULL);")
+            } else {
+                let resTmp = freshTmp()
+                lines.append("    \(ctx.cTypeName(for: dstType)) \(resTmp) = \(ctx.zeroExpr(for: dstType));")
+                lines.append("    lila_invocation_execute(\(invTmp), &\(resTmp));")
+                emitAssign(dst, resTmp, dstType, false, &lines)
+            }
+            lines.append("    lila_invocation_drop(\(invTmp));")
+
+        case .spawnUnchecked:
+            let invBox = ctx.regName(args[0])
+            let invTmp = freshTmp()
+            let thrTmp = freshTmp()
+            let boxTmp = freshTmp()
+            lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+            lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+            lines.append("    \(invBox)->value = NULL;")
+            lines.append("    \(invBox)->header.cleaned_up = 1;")
+            lines.append("    LilaThreadHandle* \(thrTmp) = lila_thread_spawn(\(invTmp));")
+            lines.append("    lila_invocation_drop(\(invTmp));")
+            lines.append("    LilaBox_thr* \(boxTmp) = (LilaBox_thr*)calloc(1, sizeof(LilaBox_thr));")
+            lines.append("    if (!\(boxTmp)) lila_panic(\"out of memory\");")
+            lines.append("    atomic_init(&\(boxTmp)->header.rc, 1u);")
+            lines.append("    \(boxTmp)->value = \(thrTmp);")
+            emitAssign(dst, boxTmp, dstType, false, &lines)
+
+        case .joinThread:
+            let thrBox = ctx.regName(args[0])
+            let thrTmp = freshTmp()
+            lines.append("    if (!\(thrBox) || \(thrBox)->header.cleaned_up || !\(thrBox)->value) lila_panic(\"thread handle already joined or detached\");")
+            lines.append("    LilaThreadHandle* \(thrTmp) = (LilaThreadHandle*)\(thrBox)->value;")
+            lines.append("    \(thrBox)->value = NULL;")
+            lines.append("    \(thrBox)->header.cleaned_up = 1;")
+            if dstType == .void {
+                lines.append("    lila_thread_join(\(thrTmp), NULL);")
+            } else {
+                let resTmp = freshTmp()
+                lines.append("    \(ctx.cTypeName(for: dstType)) \(resTmp) = \(ctx.zeroExpr(for: dstType));")
+                lines.append("    lila_thread_join(\(thrTmp), &\(resTmp));")
+                emitAssign(dst, resTmp, dstType, false, &lines)
+            }
+
+        // MARK: String Intrinsics (Unicode Scalar)
+        case .strLen:
+            lines.append("    \(d) = lila_str_len(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .strByteLen:
+            lines.append("    \(d) = lila_str_byte_len(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .strCharAt:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let i = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            emitAssign(dst, "lila_str_char_at(\(s), \(i))", .string, false, &lines)
+        case .strSlice:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let a = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let b = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            emitAssign(dst, "lila_str_slice(\(s), \(a), \(b))", .string, false, &lines)
+        case .strValidateUtf8Range:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let a = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let b = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    lila_str_validate_utf8_range(\(s), \(a), \(b));")
+        case .strByteSlice:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let a = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let b = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            emitAssign(dst, "lila_str_byte_slice(\(s), \(a), \(b))", .string, false, &lines)
+        case .strCodePointAt:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let i = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            lines.append("    \(d) = lila_str_code_point_at(\(s), \(i));")
+        case .strFromCodePoint:
+            let cp = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            emitAssign(dst, "lila_str_from_code_point(\(cp))", .string, false, &lines)
+        case .strIndexOf:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let n = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let st = unwrapIfLocalPtr(reg: args[2], in: fn).expr
+            lines.append("    \(d) = lila_str_index_of(\(s), \(n), \(st));")
+        case .strLastIndexOf:
+            let s = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let n = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            lines.append("    \(d) = lila_str_last_index_of(\(s), \(n));")
+        case .strToLower:
+            emitAssign(dst, "lila_str_to_lower(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr))", .string, false, &lines)
+        case .strToUpper:
+            emitAssign(dst, "lila_str_to_upper(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr))", .string, false, &lines)
+        case .strTrim:
+            emitAssign(dst, "lila_str_trim(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr))", .string, false, &lines)
+        case .strTrimStart:
+            emitAssign(dst, "lila_str_trim_start(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr))", .string, false, &lines)
+        case .strTrimEnd:
+            emitAssign(dst, "lila_str_trim_end(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr))", .string, false, &lines)
+
+        // MARK: Float Parsing
+        case .parseFloatValid:
+            lines.append("    \(d) = lila_parse_float_valid(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .parseFloatValue:
+            lines.append("    \(d) = lila_parse_float_value(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+
+        // MARK: Math Intrinsics
+        case .mathSqrt: lines.append("    \(d) = lila_math_sqrt(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathCbrt: lines.append("    \(d) = lila_math_cbrt(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathPow:
+            lines.append("    \(d) = lila_math_pow(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr), \(unwrapIfLocalPtr(reg: args[1], in: fn).expr));")
+        case .mathSin: lines.append("    \(d) = lila_math_sin(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathCos: lines.append("    \(d) = lila_math_cos(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathTan: lines.append("    \(d) = lila_math_tan(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathAsin: lines.append("    \(d) = lila_math_asin(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathAcos: lines.append("    \(d) = lila_math_acos(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathAtan: lines.append("    \(d) = lila_math_atan(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathAtan2:
+            lines.append("    \(d) = lila_math_atan2(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr), \(unwrapIfLocalPtr(reg: args[1], in: fn).expr));")
+        case .mathHypot:
+            lines.append("    \(d) = lila_math_hypot(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr), \(unwrapIfLocalPtr(reg: args[1], in: fn).expr));")
+        case .mathExp: lines.append("    \(d) = lila_math_exp(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathLn: lines.append("    \(d) = lila_math_ln(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathLog10: lines.append("    \(d) = lila_math_log10(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathLog2: lines.append("    \(d) = lila_math_log2(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathFloor: lines.append("    \(d) = lila_math_floor(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathCeil: lines.append("    \(d) = lila_math_ceil(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathRound: lines.append("    \(d) = lila_math_round(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathTrunc: lines.append("    \(d) = lila_math_trunc(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathFmod:
+            lines.append("    \(d) = lila_math_fmod(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr), \(unwrapIfLocalPtr(reg: args[1], in: fn).expr));")
+        case .mathIsNaN: lines.append("    \(d) = lila_math_is_nan(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathIsInfinite: lines.append("    \(d) = lila_math_is_infinite(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .mathIsFinite: lines.append("    \(d) = lila_math_is_finite(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+
+        // MARK: Deterministic PRNG
+        case .rngNext: lines.append("    \(d) = lila_rng_next(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .rngMix: lines.append("    \(d) = lila_rng_mix(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .rngToUnitFloat: lines.append("    \(d) = lila_rng_to_unit_float(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+
+        // MARK: Console I/O
+        case .ioWrite:
+            lines.append("    lila_io_write(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .ioWriteLine:
+            lines.append("    lila_io_write_line(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .ioWriteErr:
+            lines.append("    lila_io_write_err(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .ioWriteErrLine:
+            lines.append("    lila_io_write_err_line(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .ioFlush:
+            lines.append("    lila_io_flush();")
+        case .ioReadLine:
+            try emitOptionalStringResult(dst: dst, dstType: dstType, callExpr: "lila_io_read_line()", into: &lines)
+
+        // MARK: POSIX File System
+        case .fsReadText:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsTextResult(dst: dst, dstType: dstType, callExpr: "lila_fs_read_text(\(path))", into: &lines)
+        case .fsWriteText:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let content = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_fs_write_text(\(path), \(content))", into: &lines)
+        case .fsAppendText:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let content = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_fs_append_text(\(path), \(content))", into: &lines)
+        case .fsExists:
+            lines.append("    \(d) = lila_fs_exists(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .fsIsFile:
+            lines.append("    \(d) = lila_fs_is_file(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .fsIsDir:
+            lines.append("    \(d) = lila_fs_is_dir(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .fsRemoveFile:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_fs_remove_file(\(path))", into: &lines)
+        case .fsRemoveDir:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_fs_remove_dir(\(path))", into: &lines)
+        case .fsCreateDirAll:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_fs_create_dir_all(\(path))", into: &lines)
+        case .fsListDir:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsListResult(dst: dst, dstType: dstType, callExpr: "lila_fs_list_dir(\(path))", into: &lines)
+
+        // MARK: POSIX Environment
+        case .envGet:
+            let name = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitOptionalStringResult(dst: dst, dstType: dstType, callExpr: "lila_env_get(\(name))", into: &lines)
+        case .envSet:
+            let name = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let val = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            lines.append("    \(d) = lila_env_set(\(name), \(val));")
+        case .envUnset:
+            let name = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            lines.append("    \(d) = lila_env_unset(\(name));")
+        case .envArgs:
+            try emitArrayStringResult(dst: dst, dstType: dstType, bufExpr: "lila_env_args()", into: &lines)
+        case .envCwd:
+            let tmp = freshTmp()
+            lines.append("    LilaFsTextRes \(tmp) = { true, LILA_FS_ERR_NOT_FOUND, lila_env_cwd() };")
+            try emitFsTextResult(dst: dst, dstType: dstType, varName: tmp, into: &lines)
+        case .envSetCwd:
+            let path = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            try emitFsVoidResult(dst: dst, dstType: dstType, callExpr: "lila_env_set_cwd(\(path))", into: &lines)
+
+        // MARK: POSIX Time & System Random
+        case .timeNowUnixNanos:
+            lines.append("    \(d) = lila_time_now_unix_nanos();")
+        case .timeMonotonicNanos:
+            lines.append("    \(d) = lila_time_monotonic_nanos();")
+        case .timeSleepMillis:
+            lines.append("    lila_time_sleep_millis(\(unwrapIfLocalPtr(reg: args[0], in: fn).expr));")
+        case .randUInt64:
+            lines.append("    \(d) = lila_rand_u64();")
+
+        // MARK: Channels (std.channels: OneShot, SPSC, MPSC)
+        case .channelOneShotCreate:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_ONESHOT", capExpr: "0", into: &lines)
+        case .channelBounded:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_SPSC", capExpr: unwrapIfLocalPtr(reg: args[0], in: fn).expr, into: &lines)
+        case .channelRendezvous:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_SPSC", capExpr: "0", into: &lines)
+        case .channelMpscBounded:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPSC", capExpr: unwrapIfLocalPtr(reg: args[0], in: fn).expr, into: &lines)
+        case .channelMpscRendezvous:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPSC", capExpr: "0", into: &lines)
+        case .channelOneShotSend:
+            try emitChannelSend(dst: dst, dstType: dstType, epReg: args[0], valReg: args[1], cFn: "lila_channel_oneshot_send", fn: fn, into: &lines)
+        case .channelSend:
+            try emitChannelSend(dst: dst, dstType: dstType, epReg: args[0], valReg: args[1], cFn: "lila_channel_send", fn: fn, into: &lines)
+        case .channelTrySend:
+            try emitChannelTrySend(dst: dst, dstType: dstType, epReg: args[0], valReg: args[1], fn: fn, into: &lines)
+        case .channelOneShotRecv, .channelRecv:
+            try emitChannelRecv(dst: dst, dstType: dstType, epReg: args[0], fn: fn, into: &lines)
+        case .channelTryRecv:
+            try emitChannelTryRecv(dst: dst, dstType: dstType, epReg: args[0], fn: fn, into: &lines)
+        case .channelCloseSender:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            lines.append("    lila_channel_close_sender(\(ep));")
+        case .channelCloseReceiver:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            lines.append("    lila_channel_close_receiver(\(ep));")
+        case .channelSenderIsClosed:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            lines.append("    \(d) = lila_channel_sender_is_closed(\(ep));")
+        case .channelReceiverIsClosed:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            lines.append("    \(d) = lila_channel_receiver_is_closed(\(ep));")
+        case .channelMpscCloneSender:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            emitAssign(dst, "lila_channel_mpsc_clone_sender(\(ep))", dstType, false, &lines)
+        }
+    }
+
+    // MARK: - Result Materialization Helpers
+
+    private func emitOptionalStringResult(dst: IRReg, dstType: IRType, callExpr: String, into lines: inout [String]) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("expected Optional<String> union return type")
+        }
+        let u = ctx.module.unions[uid]
+        guard let someIdx = u.variantRoles.some, let noneIdx = u.variantRoles.none else {
+            throw LilaCBackendError.unsupportedConstruct("Optional<String> missing some/none variant roles")
+        }
+        let sTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    LilaString* \(sTmp) = \(callExpr);")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(sTmp)) { \(outTmp).tag = \(someIdx)u; \(outTmp).payload.v\(someIdx).f0 = \(sTmp); }")
+        lines.append("    else { \(outTmp).tag = \(noneIdx)u; }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func buildArrayStringExpr(bufVar: String, arrayType: IRType, outVar: String, into lines: inout [String]) throws {
+        guard case .objectType(let oid) = arrayType else {
+            throw LilaCBackendError.unsupportedConstruct("expected Array<String> object type")
+        }
+        let obj = ctx.module.objects[oid]
+        guard let sIdx = obj.fieldRoles.storage, let lIdx = obj.fieldRoles.length else {
+            throw LilaCBackendError.unsupportedConstruct("Array<String> missing storage/length field roles")
+        }
+        lines.append("    lila_obj_\(oid) \(outVar) = {0};")
+        lines.append("    \(outVar).f\(sIdx) = \(bufVar);")
+        lines.append("    \(outVar).f\(lIdx) = lila_buffer_len(\(bufVar));")
+        if let cIdx = obj.fieldRoles.capacity {
+            lines.append("    \(outVar).f\(cIdx) = lila_buffer_len(\(bufVar));")
+        }
+    }
+
+    private func emitArrayStringResult(dst: IRReg, dstType: IRType, bufExpr: String, into lines: inout [String]) throws {
+        let bufTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    LilaBuffer* \(bufTmp) = \(bufExpr);")
+        try buildArrayStringExpr(bufVar: bufTmp, arrayType: dstType, outVar: outTmp, into: &lines)
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitFsErrorConstruction(
+        errUnionType: IRType,
+        codeExpr: String,
+        detailExpr: String,
+        outVar: String,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let errUID) = errUnionType else {
+            throw LilaCBackendError.unsupportedConstruct("expected FsError union type")
+        }
+        let errLayout = ctx.module.unions[errUID]
+        lines.append("    lila_union_\(errUID) \(outVar) = {0};")
+        lines.append("    switch (\(codeExpr)) {")
+        let mapping: [(IRFsErrorVariantRole, String)] = [
+            (.notFound, "LILA_FS_ERR_NOT_FOUND"),
+            (.permissionDenied, "LILA_FS_ERR_PERMISSION_DENIED"),
+            (.alreadyExists, "LILA_FS_ERR_ALREADY_EXISTS"),
+            (.isDirectory, "LILA_FS_ERR_IS_DIRECTORY"),
+            (.notDirectory, "LILA_FS_ERR_NOT_DIRECTORY"),
+            (.invalidUtf8, "LILA_FS_ERR_INVALID_UTF8"),
+            (.ioFailure, "LILA_FS_ERR_IO_FAILURE"),
+        ]
+        for (role, cEnum) in mapping {
+            guard let vIdx = errLayout.variantRoles.fsErrorRoles.firstIndex(where: { $0 == role }) else { continue }
+            lines.append("    case \(cEnum): \(outVar).tag = \(vIdx)u; \(outVar).payload.v\(vIdx).f0 = \(detailExpr); break;")
+        }
+        if let ioIdx = errLayout.variantRoles.fsErrorRoles.firstIndex(where: { $0 == .ioFailure }) {
+            lines.append("    default: \(outVar).tag = \(ioIdx)u; \(outVar).payload.v\(ioIdx).f0 = \(detailExpr); break;")
+        } else {
+            lines.append("    default: lila_panic(\"unknown FsError code\");")
+        }
+        lines.append("    }")
+    }
+
+    private func emitFsTextResult(dst: IRReg, dstType: IRType, callExpr: String, into lines: inout [String]) throws {
+        let tmp = freshTmp()
+        lines.append("    LilaFsTextRes \(tmp) = \(callExpr);")
+        try emitFsTextResult(dst: dst, dstType: dstType, varName: tmp, into: &lines)
+    }
+
+    private func emitFsTextResult(dst: IRReg, dstType: IRType, varName tmp: String, into lines: inout [String]) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("expected Result<String, FsError> union type")
+        }
+        let u = ctx.module.unions[uid]
+        guard let okIdx = u.variantRoles.ok, let errIdx = u.variantRoles.err,
+              let errField = u.variants[errIdx].fields.first else {
+            throw LilaCBackendError.unsupportedConstruct("Result<String, FsError> missing ok/err variant roles")
+        }
+        let outTmp = freshTmp()
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(tmp).ok) {")
+        lines.append("        \(outTmp).tag = \(okIdx)u;")
+        lines.append("        \(outTmp).payload.v\(okIdx).f0 = \(tmp).value;")
+        lines.append("    } else {")
+        let errTmp = freshTmp()
+        try emitFsErrorConstruction(errUnionType: errField.irType, codeExpr: "\(tmp).err_code", detailExpr: "\(tmp).value", outVar: errTmp, into: &lines)
+        lines.append("        \(outTmp).tag = \(errIdx)u;")
+        lines.append("        \(outTmp).payload.v\(errIdx).f0 = \(errTmp);")
+        lines.append("    }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitFsVoidResult(dst: IRReg, dstType: IRType, callExpr: String, into lines: inout [String]) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("expected Result<Void, FsError> union type")
+        }
+        let u = ctx.module.unions[uid]
+        guard let okIdx = u.variantRoles.ok, let errIdx = u.variantRoles.err,
+              let errField = u.variants[errIdx].fields.first else {
+            throw LilaCBackendError.unsupportedConstruct("Result<Void, FsError> missing ok/err variant roles")
+        }
+        let tmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    LilaFsVoidRes \(tmp) = \(callExpr);")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(tmp).ok) {")
+        lines.append("        \(outTmp).tag = \(okIdx)u;")
+        lines.append("    } else {")
+        let errTmp = freshTmp()
+        try emitFsErrorConstruction(errUnionType: errField.irType, codeExpr: "\(tmp).err_code", detailExpr: "\(tmp).err_detail", outVar: errTmp, into: &lines)
+        lines.append("        \(outTmp).tag = \(errIdx)u;")
+        lines.append("        \(outTmp).payload.v\(errIdx).f0 = \(errTmp);")
+        lines.append("    }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitFsListResult(dst: IRReg, dstType: IRType, callExpr: String, into lines: inout [String]) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("expected Result<Array<String>, FsError> union type")
+        }
+        let u = ctx.module.unions[uid]
+        guard let okIdx = u.variantRoles.ok, let errIdx = u.variantRoles.err,
+              let okField = u.variants[okIdx].fields.first,
+              let errField = u.variants[errIdx].fields.first else {
+            throw LilaCBackendError.unsupportedConstruct("Result<Array<String>, FsError> missing ok/err variant roles")
+        }
+        let tmp = freshTmp()
+        let outTmp = freshTmp()
+        let arrTmp = freshTmp()
+        lines.append("    LilaFsListRes \(tmp) = \(callExpr);")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(tmp).ok) {")
+        try buildArrayStringExpr(bufVar: "\(tmp).entries", arrayType: okField.irType, outVar: arrTmp, into: &lines)
+        lines.append("        \(outTmp).tag = \(okIdx)u;")
+        lines.append("        \(outTmp).payload.v\(okIdx).f0 = \(arrTmp);")
+        lines.append("    } else {")
+        let errTmp = freshTmp()
+        try emitFsErrorConstruction(errUnionType: errField.irType, codeExpr: "\(tmp).err_code", detailExpr: "\(tmp).err_detail", outVar: errTmp, into: &lines)
+        lines.append("        \(outTmp).tag = \(errIdx)u;")
+        lines.append("        \(outTmp).payload.v\(errIdx).f0 = \(errTmp);")
+        lines.append("    }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    // MARK: - Channel Materialization Helpers
+
+    private func emitChannelCreate(
+        dst: IRReg,
+        dstType: IRType,
+        family: String,
+        capExpr: String,
+        into lines: inout [String]
+    ) throws {
+        guard case .structType(let sid) = dstType,
+              ctx.module.structs.indices.contains(sid),
+              let firstField = ctx.module.structs[sid].fields.first,
+              case .channelHandle(let elem) = firstField.irType else {
+            throw LilaCBackendError.unsupportedConstruct("channel create expected 2-tuple of __ChannelHandle")
+        }
+        let eKey = ctx.typeKey(for: elem)
+        let eCT = ctx.cTypeName(for: elem)
+        let dropFn = (ctx.module.typeNeedsDrop(elem) || ctx.needsCRelease(elem) || CBackendContext.isInvocationOrThreadHandle(elem))
+            ? "lila_drop_void_\(eKey)" : "NULL"
+        let pairTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    LilaChannelPair \(pairTmp) = lila_channel_create_pair(\(family), \(capExpr), sizeof(\(eCT)), \(dropFn));")
+        lines.append("    lila_struct_\(sid) \(outTmp) = {0};")
+        lines.append("    \(outTmp).f0 = \(pairTmp).sender;")
+        lines.append("    \(outTmp).f1 = \(pairTmp).receiver;")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitChannelSend(
+        dst: IRReg,
+        dstType: IRType,
+        epReg: IRReg,
+        valReg: IRReg,
+        cFn: String,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("channel send expected SendResult union")
+        }
+        let u = ctx.module.unions[uid]
+        guard let sentIdx = u.variantRoles.sent, let discIdx = u.variantRoles.disconnected else {
+            throw LilaCBackendError.unsupportedConstruct("SendResult missing sent/disconnected variant roles")
+        }
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let valType = localType(valReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        let outTmp = freshTmp()
+        if ctx.isCManagedRC(valType) {
+            lines.append("    \(ctx.cTypeName(for: valType)) \(valTmp) = lila_retain_\(ctx.typeKey(for: valType))(\(ctx.regName(valReg)));")
+        } else {
+            lines.append("    \(ctx.cTypeName(for: valType)) \(valTmp) = \(ctx.regName(valReg));")
+        }
+        lines.append("    LilaChanSendStatus \(stTmp) = \(cFn)(\(ep), &\(valTmp));")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(stTmp) == LILA_CHAN_SEND_SENT) { \(outTmp).tag = \(sentIdx)u; }")
+        lines.append("    else { \(outTmp).tag = \(discIdx)u; \(outTmp).payload.v\(discIdx).f0 = \(valTmp); }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitChannelTrySend(
+        dst: IRReg,
+        dstType: IRType,
+        epReg: IRReg,
+        valReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("channel trySend expected TrySendResult union")
+        }
+        let u = ctx.module.unions[uid]
+        guard let sentIdx = u.variantRoles.sent,
+              let fullIdx = u.variantRoles.full,
+              let discIdx = u.variantRoles.disconnected else {
+            throw LilaCBackendError.unsupportedConstruct("TrySendResult missing sent/full/disconnected variant roles")
+        }
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let valType = localType(valReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        let outTmp = freshTmp()
+        if ctx.isCManagedRC(valType) {
+            lines.append("    \(ctx.cTypeName(for: valType)) \(valTmp) = lila_retain_\(ctx.typeKey(for: valType))(\(ctx.regName(valReg)));")
+        } else {
+            lines.append("    \(ctx.cTypeName(for: valType)) \(valTmp) = \(ctx.regName(valReg));")
+        }
+        lines.append("    LilaChanTrySendStatus \(stTmp) = lila_channel_try_send(\(ep), &\(valTmp));")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(stTmp) == LILA_CHAN_TRYSEND_SENT) { \(outTmp).tag = \(sentIdx)u; }")
+        lines.append("    else if (\(stTmp) == LILA_CHAN_TRYSEND_FULL) { \(outTmp).tag = \(fullIdx)u; \(outTmp).payload.v\(fullIdx).f0 = \(valTmp); }")
+        lines.append("    else { \(outTmp).tag = \(discIdx)u; \(outTmp).payload.v\(discIdx).f0 = \(valTmp); }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitChannelRecv(
+        dst: IRReg,
+        dstType: IRType,
+        epReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("channel recv expected RecvResult union")
+        }
+        let u = ctx.module.unions[uid]
+        guard let valIdx = u.variantRoles.value, let closedIdx = u.variantRoles.closed else {
+            throw LilaCBackendError.unsupportedConstruct("RecvResult missing value/closed variant roles")
+        }
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let elemType = channelElemType(fromEndpoint: epReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    \(ctx.cTypeName(for: elemType)) \(valTmp) = \(ctx.zeroExpr(for: elemType));")
+        lines.append("    LilaChanRecvStatus \(stTmp) = lila_channel_recv(\(ep), &\(valTmp));")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(stTmp) == LILA_CHAN_RECV_VALUE) { \(outTmp).tag = \(valIdx)u; \(outTmp).payload.v\(valIdx).f0 = \(valTmp); }")
+        lines.append("    else { \(outTmp).tag = \(closedIdx)u; }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitChannelTryRecv(
+        dst: IRReg,
+        dstType: IRType,
+        epReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("channel tryRecv expected TryRecvResult union")
+        }
+        let u = ctx.module.unions[uid]
+        guard let valIdx = u.variantRoles.value,
+              let emptyIdx = u.variantRoles.empty,
+              let closedIdx = u.variantRoles.closed else {
+            throw LilaCBackendError.unsupportedConstruct("TryRecvResult missing value/empty/closed variant roles")
+        }
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let elemType = channelElemType(fromEndpoint: epReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    \(ctx.cTypeName(for: elemType)) \(valTmp) = \(ctx.zeroExpr(for: elemType));")
+        lines.append("    LilaChanTryRecvStatus \(stTmp) = lila_channel_try_recv(\(ep), &\(valTmp));")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(stTmp) == LILA_CHAN_TRYRECV_VALUE) { \(outTmp).tag = \(valIdx)u; \(outTmp).payload.v\(valIdx).f0 = \(valTmp); }")
+        lines.append("    else if (\(stTmp) == LILA_CHAN_TRYRECV_EMPTY) { \(outTmp).tag = \(emptyIdx)u; }")
+        lines.append("    else { \(outTmp).tag = \(closedIdx)u; }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+}

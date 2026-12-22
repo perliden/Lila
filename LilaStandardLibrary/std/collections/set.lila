@@ -10,7 +10,7 @@ fileprivate fn allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
     var buf := __bufAlloc<SetSlot<T>>(cap)
     var i := 0
     while i < cap {
-        buf := __bufSet<SetSlot<T>>(buf, i, SetSlot<T>.Empty)
+        __bufSetMut<SetSlot<T>>(mut buf, i, SetSlot<T>.Empty)
         i := i + 1
     }
     return buf
@@ -114,8 +114,8 @@ public object Set<T: Hashable & Equatable> {
                         target := firstTombstone
                         self.tombstones := self.tombstones - 1
                     }
-                    self.buckets := __bufSet<SetSlot<T>>(
-                        self.buckets,
+                    __bufSetMut<SetSlot<T>>(
+                        mut self.buckets,
                         target,
                         SetSlot<T>.Occupied(value)
                     )
@@ -141,7 +141,7 @@ public object Set<T: Hashable & Equatable> {
         }
         if firstTombstone >= 0 {
             self.tombstones := self.tombstones - 1
-            self.buckets := __bufSet<SetSlot<T>>(self.buckets, firstTombstone, SetSlot<T>.Occupied(value))
+            __bufSetMut<SetSlot<T>>(mut self.buckets, firstTombstone, SetSlot<T>.Occupied(value))
             self.len := self.len + 1
             return true
         }
@@ -154,7 +154,7 @@ public object Set<T: Hashable & Equatable> {
         if idx < 0 {
             return false
         }
-        self.buckets := __bufSet<SetSlot<T>>(self.buckets, idx, SetSlot<T>.Tombstone)
+        __bufSetMut<SetSlot<T>>(mut self.buckets, idx, SetSlot<T>.Tombstone)
         self.len := self.len - 1
         self.tombstones := self.tombstones + 1
         return true

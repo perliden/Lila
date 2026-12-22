@@ -100,6 +100,70 @@ private func dumpIRFiles(paths: [String], includeBytecode: Bool, strictness: Lil
     }
 }
 
+private func emitCFiles(
+    paths: [String],
+    outputPath: String?,
+    strictness: LilaStrictnessLevel,
+    buildMode: LilaBuildMode
+) {
+    let loaded = loadSourceFiles(paths: paths)
+    do {
+        let cSource = try LilaCBackend.emitC(
+            files: loaded.files,
+            sourceRoot: loaded.sourceRoot,
+            strictness: strictness,
+            buildMode: buildMode
+        )
+        if let outputPath {
+            try cSource.write(toFile: outputPath, atomically: true, encoding: .utf8)
+        } else {
+            FileHandle.standardOutput.write(Data(cSource.utf8))
+        }
+    } catch {
+        printError(formatCLIError(error))
+        exit(1)
+    }
+}
+
+private func buildCFiles(
+    paths: [String],
+    outputPath: String?,
+    compiler: String?,
+    keepCFile: Bool,
+    strictness: LilaStrictnessLevel,
+    buildMode: LilaBuildMode
+) {
+    let loaded = loadSourceFiles(paths: paths)
+    let resolvedOutput = outputPath ?? defaultBinaryOutputPath(for: paths)
+    let outputURL = URL(fileURLWithPath: resolvedOutput)
+    let options = LilaCBuildOptions(
+        compiler: compiler,
+        outputPath: resolvedOutput,
+        optimizationLevel: buildMode == .release ? "-O2" : nil,
+        keepCFile: keepCFile
+    )
+    do {
+        try LilaCBackend.compileProgram(
+            files: loaded.files,
+            outputURL: outputURL,
+            sourceRoot: loaded.sourceRoot,
+            strictness: strictness,
+            buildMode: buildMode,
+            options: options
+        )
+    } catch {
+        printError(formatCLIError(error))
+        exit(1)
+    }
+}
+
+private func defaultBinaryOutputPath(for paths: [String]) -> String {
+    guard paths.count == 1 else { return "a.out" }
+    let url = URL(fileURLWithPath: paths[0])
+    let base = url.deletingPathExtension().lastPathComponent
+    return base.isEmpty ? "a.out" : base
+}
+
 private func printUsage() {
     let usage = """
     Usage:
@@ -108,6 +172,9 @@ private func printUsage() {
       lila check [options] <files-or-dirs...> Type-check source files without running (entry file optional)
       lila dump-ir [--bytecode] <files-or-dirs...>
                                               Print lowered LilaIR (and disassembled bytecode with --bytecode)
+      lila emit-c [options] <files-or-dirs...>
+                                              Emit C11 source to stdout (or -o <file>)
+      lila build [options] <files-or-dirs...> Compile to a native executable via the C backend
       lila <files-or-dirs...>                 Shorthand for 'lila run <files-or-dirs...>'
 
     Options:
@@ -115,6 +182,9 @@ private func printUsage() {
       -O, --release                           Build in release mode (strips Debug.println with warning)
       --debug                                 Build in debug mode (default; enables Debug.println on stderr)
       --bytecode                              Include disassembled register bytecode in 'dump-ir'
+      -o, --output <path>                     Output file path for 'emit-c' or 'build'
+      --cc <compiler>                         C compiler executable for 'build' (default: $CC or 'cc')
+      --keep-c                                Keep generated '.c' file alongside output in 'build'
       -h, --help                              Show this help message and exit
     """
     print(usage)
@@ -209,6 +279,9 @@ private struct ParsedArguments {
     var strictness: LilaStrictnessLevel = .easy
     var buildMode: LilaBuildMode = .debug
     var includeBytecode = false
+    var outputPath: String? = nil
+    var compiler: String? = nil
+    var keepCFile = false
     var positional: [String] = []
     var forwardedProgramArgs: [String] = []
 }
@@ -226,10 +299,30 @@ private func parseArguments(_ rawArgs: [String]) -> ParsedArguments {
             exit(0)
         } else if arg == "--bytecode" {
             parsed.includeBytecode = true
+        } else if arg == "--keep-c" {
+            parsed.keepCFile = true
         } else if arg == "-O" || arg == "--release" {
             parsed.buildMode = .release
         } else if arg == "--debug" {
             parsed.buildMode = .debug
+        } else if arg.hasPrefix("--output=") {
+            parsed.outputPath = String(arg.dropFirst("--output=".count))
+        } else if arg == "-o" || arg == "--output" {
+            guard argIdx + 1 < rawArgs.count else {
+                printError("Error: '\(arg)' requires an output path")
+                exit(1)
+            }
+            argIdx += 1
+            parsed.outputPath = rawArgs[argIdx]
+        } else if arg.hasPrefix("--cc=") {
+            parsed.compiler = String(arg.dropFirst("--cc=".count))
+        } else if arg == "--cc" {
+            guard argIdx + 1 < rawArgs.count else {
+                printError("Error: '--cc' requires a compiler path or name")
+                exit(1)
+            }
+            argIdx += 1
+            parsed.compiler = rawArgs[argIdx]
         } else if arg.hasPrefix("--strictness=") {
             let val = String(arg.dropFirst("--strictness=".count))
             parsed.strictness = parseStrictnessValue(val)
@@ -266,6 +359,19 @@ if args.positional.isEmpty {
     case "dump-ir":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "dump-ir")
         dumpIRFiles(paths: paths, includeBytecode: args.includeBytecode, strictness: args.strictness, buildMode: args.buildMode)
+    case "emit-c":
+        let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "emit-c")
+        emitCFiles(paths: paths, outputPath: args.outputPath, strictness: args.strictness, buildMode: args.buildMode)
+    case "build":
+        let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "build")
+        buildCFiles(
+            paths: paths,
+            outputPath: args.outputPath,
+            compiler: args.compiler,
+            keepCFile: args.keepCFile,
+            strictness: args.strictness,
+            buildMode: args.buildMode
+        )
     default:
         await runFiles(paths: args.positional, strictness: args.strictness, buildMode: args.buildMode, programArgs: args.forwardedProgramArgs)
     }

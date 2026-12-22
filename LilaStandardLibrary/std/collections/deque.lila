@@ -38,7 +38,7 @@ public object Deque<T> implements IndexedCollection {
         var i := 0
         while i < self.len {
             let val := __bufGet<T>(self.storage, self.physicalIndex(i))
-            newBuf := __bufSet<T>(newBuf, i, val)
+            __bufSetMut<T>(mut newBuf, i, val)
             i := i + 1
         }
         self.storage := newBuf
@@ -76,7 +76,7 @@ public object Deque<T> implements IndexedCollection {
             nextHead := self.cap - 1
         }
         self.head := nextHead
-        self.storage := __bufSet<T>(self.storage, self.head, value)
+        __bufSetMut<T>(mut self.storage, self.head, value)
         self.len := self.len + 1
     }
 
@@ -85,7 +85,7 @@ public object Deque<T> implements IndexedCollection {
             self.grow()
         }
         let slot := self.physicalIndex(self.len)
-        self.storage := __bufSet<T>(self.storage, slot, value)
+        __bufSetMut<T>(mut self.storage, slot, value)
         self.len := self.len + 1
     }
 
@@ -94,7 +94,7 @@ public object Deque<T> implements IndexedCollection {
             return None
         }
         let val := __bufGet<T>(self.storage, self.head)
-        self.storage := __bufClear<T>(self.storage, self.head)
+        __bufClearMut<T>(mut self.storage, self.head)
         var nextHead := self.head + 1
         if nextHead >= self.cap {
             nextHead := 0
@@ -110,7 +110,7 @@ public object Deque<T> implements IndexedCollection {
         }
         let backSlot := self.physicalIndex(self.len - 1)
         let val := __bufGet<T>(self.storage, backSlot)
-        self.storage := __bufClear<T>(self.storage, backSlot)
+        __bufClearMut<T>(mut self.storage, backSlot)
         self.len := self.len - 1
         return Some(val)
     }
@@ -118,7 +118,7 @@ public object Deque<T> implements IndexedCollection {
     public mutating fn clear() {
         var i := 0
         while i < self.len {
-            self.storage := __bufClear<T>(self.storage, self.physicalIndex(i))
+            __bufClearMut<T>(mut self.storage, self.physicalIndex(i))
             i := i + 1
         }
         self.head := 0
