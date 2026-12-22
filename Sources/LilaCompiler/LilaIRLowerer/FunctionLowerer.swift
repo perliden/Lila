@@ -168,9 +168,17 @@ final class FunctionLowerer {
 
     func lowerInteractiveBody(_ stmts: [LoweredStmt], initGlobalIDs: [IRGlobalID] = []) throws {
         try setupPrologue(body: stmts)
+        var initializedGroups = Set<Int>()
         for gid in initGlobalIDs {
             let global = lowerer.module.globals[gid]
             guard let initFn = global.initFunc else { continue }
+            if let groupID = global.initGroupID {
+                guard !initializedGroups.contains(groupID) else { continue }
+                initializedGroups.insert(groupID)
+                let dummyReg = allocReg(type: .void)
+                emit(.callDirect(dst: dummyReg, funcID: initFn, args: []))
+                continue
+            }
             let valReg = allocReg(type: global.irType)
             emit(.callDirect(dst: valReg, funcID: initFn, args: []))
             emit(.storeGlobal(globalID: gid, src: valReg))
@@ -199,13 +207,13 @@ final class FunctionLowerer {
         finish()
     }
 
-    private func finish() {
+    func finish() {
         lowerer.module.functions[funcID].paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
         lowerer.module.functions[funcID].locals = locals
         lowerer.module.functions[funcID].blocks = blocks
     }
 
-    private func setupPrologue(body: [LoweredStmt]) throws {
+    func setupPrologue(body: [LoweredStmt]) throws {
         let analysis = try CaptureAnalyzer.analyze(params: params, scopeNamespace: funcID, body: body)
         self.capturedKeys = analysis.capturedKeys
         self.capturesByNestedFuncIndex = analysis.capturesByNestedFuncIndex

@@ -893,9 +893,9 @@ extension LilaTypeChecker {
                 arms: arms,
                 ctx: &ctx
             )
-            if !isAddressablePath(subjectExpr, ctx: ctx) {
-                try checkLocalValuePureDeinit(effectiveSubjectType, context: "match subject", ctx: ctx)
-            }
+        }
+        if !isAddressablePath(subjectExpr, ctx: ctx) {
+            try checkLocalValuePureDeinit(effectiveSubjectType, context: "match subject", ctx: ctx)
         }
 
         var matrix: [[LilaPattern]] = []

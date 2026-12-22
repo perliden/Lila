@@ -649,12 +649,181 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Returns the union of all side effects triggered when an owned value of
+    /// `type` is dropped (including nested field/pointee deinits). Pure and
+    /// NoDeinit types contribute `.pure`.
+    static func deinitEffects(of type: LilaType, ctx: CheckContext) -> LilaEffectSet {
+        var visited = Set<LilaType>()
+        return deinitEffectsInner(type, visited: &visited, ctx: ctx)
+    }
+
+    private static func deinitEffectsInner(
+        _ type: LilaType,
+        visited: inout Set<LilaType>,
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .constant, .reflectDescriptor, .function,
+             .selfType, .associated, .inferred, .channelHandle:
+            return .pure
+        case .localComposite(let inner):
+            return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
+        case .invocation, .threadHandle:
+            return .pure
+        case .buffer(let elem):
+            return deinitEffectsInner(elem, visited: &visited, ctx: ctx)
+        case .tuple(let elements):
+            return elements.reduce(into: LilaEffectSet.pure) { result, element in
+                result.formUnion(deinitEffectsInner(element, visited: &visited, ctx: ctx))
+            }
+        case .pointer(let kind, let inner):
+            switch kind {
+            case .sync, .local:
+                return .pure
+            case .single, .multiple:
+                return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
+            }
+        case .custom(let name):
+            if ctx.callable.activeTypeParams[name] != nil {
+                return .pure
+            }
+            guard visited.insert(type).inserted else { return .pure }
+            if let aliasT = ctx.program.env.lookupTypeAlias(name) {
+                return deinitEffectsInner(aliasT, visited: &visited, ctx: ctx)
+            }
+            if let nt = ctx.program.env.lookupNewtype(name) {
+                return deinitEffectsInner(nt.immediateUnderlying, visited: &visited, ctx: ctx)
+            }
+            if let st = ctx.program.env.lookupStruct(name) {
+                var effects: LilaEffectSet = .pure
+                if st.deinitBody != nil {
+                    effects.formUnion(st.deinitEffects)
+                }
+                for field in st.fields {
+                    effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let obj = ctx.program.env.lookupObject(name) {
+                if obj.isSynchronized { return .pure }
+                var effects: LilaEffectSet = .pure
+                if let deinitDecl = obj.deinitDecl {
+                    effects.formUnion(effectiveMemberEffects(deinitDecl.annotations, on: obj))
+                }
+                for field in obj.fields {
+                    effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let u = ctx.program.env.lookupUnion(name) {
+                var effects: LilaEffectSet = .pure
+                for variant in u.variants {
+                    for field in variant.fields {
+                        effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                    }
+                }
+                return effects
+            }
+            return .pure
+        case .generic(let baseName, let args):
+            guard visited.insert(type).inserted else { return .pure }
+            let nonConstArgs = args.filter {
+                if case .constant = $0 { return false }
+                return true
+            }
+            let mangled = LilaTypeChecker.mangleType(type)
+            if let st = ctx.program.env.instantiatedStructs[mangled] {
+                var effects: LilaEffectSet = .pure
+                if st.deinitBody != nil {
+                    effects.formUnion(st.deinitEffects)
+                }
+                for field in st.fields {
+                    effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let st = ctx.program.env.lookupStruct(baseName) {
+                var effects: LilaEffectSet = .pure
+                if st.deinitBody != nil {
+                    effects.formUnion(st.deinitEffects)
+                }
+                let map = typeParamSubstitutionMap(st.typeParams, args: args)
+                for field in st.fields {
+                    let sub = substituteTypeRaw(field.type, map: map, selfType: type)
+                    effects.formUnion(deinitEffectsInner(sub, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let obj = ctx.program.env.instantiatedObjects[mangled] {
+                if obj.isSynchronized { return .pure }
+                var effects: LilaEffectSet = .pure
+                if let deinitDecl = obj.deinitDecl {
+                    effects.formUnion(effectiveMemberEffects(deinitDecl.annotations, on: obj))
+                }
+                for field in obj.fields {
+                    effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let obj = ctx.program.env.lookupObject(baseName) {
+                if obj.isSynchronized { return .pure }
+                var effects: LilaEffectSet = .pure
+                if let deinitDecl = obj.deinitDecl {
+                    effects.formUnion(effectiveMemberEffects(deinitDecl.annotations, on: obj))
+                }
+                let map = typeParamSubstitutionMap(obj.typeParams, args: args)
+                for field in obj.fields {
+                    let sub = substituteTypeRaw(field.type, map: map, selfType: type)
+                    effects.formUnion(deinitEffectsInner(sub, visited: &visited, ctx: ctx))
+                }
+                return effects
+            }
+            if let u = ctx.program.env.instantiatedUnions[mangled] {
+                var effects: LilaEffectSet = .pure
+                for variant in u.variants {
+                    for field in variant.fields {
+                        effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
+                    }
+                }
+                return effects
+            }
+            if let u = ctx.program.env.lookupUnion(baseName) {
+                var effects: LilaEffectSet = .pure
+                let map = typeParamSubstitutionMap(u.typeParams, args: args)
+                for variant in u.variants {
+                    for field in variant.fields {
+                        let sub = substituteTypeRaw(field.type, map: map, selfType: type)
+                        effects.formUnion(deinitEffectsInner(sub, visited: &visited, ctx: ctx))
+                    }
+                }
+                return effects
+            }
+            return nonConstArgs.reduce(into: LilaEffectSet.pure) { result, arg in
+                result.formUnion(deinitEffectsInner(arg, visited: &visited, ctx: ctx))
+            }
+        }
+    }
+
     static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: CheckContext) throws {
-        guard ctx.callable.isPure else { return }
-        guard !satisfiesPureDeinit(type, ctx: ctx) else { return }
-        throw LilaCompileError.pureViolation(
-            reason: "pure function cannot own \(context) of type '\(type.descriptionName)' whose 'deinit' performs ambient side effects"
-        )
+        let effects = deinitEffects(of: type, ctx: ctx)
+        if ctx.callable.isPure {
+            guard satisfiesPureDeinit(type, ctx: ctx) else {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot own \(context) of type '\(type.descriptionName)' whose 'deinit' performs ambient side effects"
+                )
+            }
+            return
+        }
+        guard effects.isSubset(of: ctx.callable.allowedEffects) else {
+            throw LilaCompileError.sideEffectNotPermitted(
+                operation: "dropping \(context) of type '\(type.descriptionName)' whose 'deinit' requires '\(effects.description)'",
+                required: effects.description,
+                allowed: ctx.callable.allowedEffects.description
+            )
+        }
     }
 
     static func validateLifetimeAnnotation(

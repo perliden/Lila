@@ -523,12 +523,9 @@ extension FunctionLowerer {
 
         if let fid = lowerer.module.funcIDByName[name] {
             let fn = lowerer.module.functions[fid]
-            let ownershipIndices = channelSendValueOwnershipIndices(functionName: fn.name)
-                .union(channelSendValueOwnershipIndices(functionName: name))
             let (argRegs, argGuardBase) = try lowerCallArgs(
                 args,
-                paramTypes: fn.params.map(\.lilaType),
-                ownedFreshValueIndices: ownershipIndices
+                paramTypes: fn.params.map(\.lilaType)
             )
             let dst = allocReg(type: fn.returnIRType)
             emit(.callDirect(dst: dst, funcID: fid, args: argRegs))
@@ -686,14 +683,9 @@ extension FunctionLowerer {
             receiverArgReg = targetReg
         }
 
-        let ownershipIndices = channelSendValueOwnershipIndices(
-            objectName: objLayout.name,
-            method: methodName
-        )
         let (argRegs, argGuardBase) = try lowerCallArgs(
             args,
-            paramTypes: methodEntry.params.map(\.type),
-            ownedFreshValueIndices: ownershipIndices
+            paramTypes: methodEntry.params.map(\.type)
         )
         let retIR = lowerer.module.lowerType(methodEntry.returnType)
         let dst = allocReg(type: retIR)
@@ -1084,17 +1076,29 @@ extension FunctionLowerer {
     func lowerArgValue(
         _ arg: LoweredCallArg,
         paramType: LilaType?,
-        pushPartial: Bool,
-        transfersValueOwnership: Bool = false
+        pushPartial: Bool
     ) throws -> IRReg {
         if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
             return try lowerPointerTypedArg(arg, paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial)
         }
         let (valReg, valType) = try lowerExpr(arg.expr)
-        if transfersValueOwnership && !Self.isAddressableExpr(arg.expr) {
-            // Channel send consumes a fresh rvalue payload directly; the caller must not
-            // schedule a temporary cleanup for a value now owned by the channel.
+        let paramOwnsValue = paramType.map { paramConsumesFreshValue($0) } ?? false
+        if paramOwnsValue && !Self.isAddressableExpr(arg.expr) {
+            // A fresh non-copyable value passed to an owned-transfer value parameter
+            // moves into the callee; the caller must not schedule temporary cleanup on
+            // the normal path, but keep a partial drop guard so a later argument trap
+            // still cleans the not-yet-transferred value up.
+            if pushPartial && needsDropForIRType(valType) {
+                pushPartialTemp(valReg, needsDrop: true)
+            }
             return valReg
+        }
+        if paramOwnsValue,
+           case .variable(let varName) = arg.expr.kind,
+           case .variable(let slot) = lookupBinding(varName),
+           let flag = slot.moveFlagReg {
+            emit(.checkNotMoved(flag: flag, name: varName))
+            emit(.markMoved(flag: flag))
         }
         recordArgTempOrPush(
             valReg,
@@ -1104,22 +1108,10 @@ extension FunctionLowerer {
         return valReg
     }
 
-    private func channelSendValueOwnershipIndices(objectName: String, method: String) -> Set<Int> {
-        guard objectName.hasPrefix(LilaStdlibNames.channelsPrefix) else { return [] }
-        guard method == "send" || method == "trySend" else { return [] }
-        guard objectName.hasPrefix(LilaStdlibNames.channelSender + "__mono<")
-            || objectName.hasPrefix(LilaStdlibNames.mpscSender + "__mono<") else {
-            return []
-        }
-        return [0]
-    }
-
-    private func channelSendValueOwnershipIndices(functionName: String) -> Set<Int> {
-        let oneShotSend = "std.channels.oneshot.send"
-        if functionName == oneShotSend || functionName.hasPrefix(oneShotSend + "__mono<") {
-            return [1]
-        }
-        return []
+    private func paramConsumesFreshValue(_ paramType: LilaType) -> Bool {
+        guard !paramType.isPointer else { return false }
+        guard lowerer.module.paramPassMode(for: paramType) == .ownedTransfer else { return false }
+        return lowerer.module.typeNeedsDrop(paramType)
     }
 
     private func recordArgTempOrPush(_ reg: IRReg, needsDrop: Bool, pushPartial: Bool) {
@@ -1235,8 +1227,7 @@ extension FunctionLowerer {
     /// values also remain registered in the statement temp frame for normal cleanup.
     func lowerCallArgs(
         _ args: [LoweredCallArg],
-        paramTypes: [LilaType]?,
-        ownedFreshValueIndices: Set<Int> = []
+        paramTypes: [LilaType]?
     ) throws -> (regs: [IRReg], guardBase: Int) {
         let savedPartial = activePartialTemps.count
         let savedCollector = callArgTempCollector
@@ -1255,8 +1246,7 @@ extension FunctionLowerer {
             result.append(try lowerArgValue(
                 arg,
                 paramType: paramType,
-                pushPartial: true,
-                transfersValueOwnership: ownedFreshValueIndices.contains(i)
+                pushPartial: true
             ))
         }
         if let collected = callArgTempCollector {

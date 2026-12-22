@@ -6,7 +6,7 @@ This document specifies LILA's scoped borrowing model: automatic read-only param
 
 ## 1. Automatic vs. Explicit Borrows
 
-- **Automatic read-only borrows on parameters:** Non-pointer aggregates, buffers, strings, and generic value parameters (`String`, `Array`, `FixedArray`, `Deque`, `Map`, `Set`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are automatically read-only borrowed under the hood (zero copy, zero callee drop overhead). Scalars, copyable closures, `multiple const ptr`, `sync (const | mut) ptr`, and value containers holding `sync (const | mut) ptr` ($O(N)$ atomic refcount copy) pass by value.
+- **Automatic read-only borrows on parameters:** Non-pointer copyable aggregates, buffers, strings, borrow-only values, and generic value parameters (`String`, `Array`, `FixedArray`, `Deque`, `Map`, `Set`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are automatically read-only borrowed under the hood (zero copy, zero callee drop overhead). Fresh non-copyable rvalues passed to value parameters (e.g. `consume(Res())`, `arr.add(Res())`, channel `send(Res())`) transfer ownership to the callee instead: the callee either drops the value once or moves it into storage, and the caller does not separately drop it. Scalars, copyable closures, `multiple const ptr`, `sync (const | mut) ptr`, and value containers holding `sync (const | mut) ptr` ($O(N)$ atomic refcount copy) pass by value.
 - **Explicit `view T`:** Stack-scoped, deeply immutable, `Copyable`, `NoDeinit`, `!Escapable`, `!Frozen`. Accepts ordinary values, `single (const | mut) ptr T`, `multiple const ptr T`, `link T` (inside `isolated object`), `mut T`, `view T`, and `isolated object`. Rejects `synchronized object` and `sync (const | mut) ptr T` (and containers holding them).
 - **Explicit `mut T`:** Stack-scoped, exclusive read-write, `!Copyable`, `NoDeinit`, `!Escapable`, `!Frozen`. Call sites write `mut <place>`. Values accessed through or containing `link T` always pass by reference (never copy-in/copy-out). Reading a `link T` field through `view T` or `mut T` downgrades to `view` (and read-locks a `mut T` root for the derived `view`'s scope).
 - **Direct local borrow aliases:** `let v: view T := <place>`, `let m: mut T := mut <place>`, and `let m: mut T := arr.atMut(0)` hold lexical borrow locks for the remainder of the `let`'s block. `var` is forbidden on bare `view`/`mut` bindings.
@@ -16,7 +16,27 @@ This document specifies LILA's scoped borrowing model: automatic read-only param
 `view/mut (single (const | mut) ptr U)`, `view/mut (multiple const ptr U)`, and `view/mut (link U)` (inside `isolated object`) are valid, disambiguated from `view (P) -> R` closures via `->` lookahead, and auto-dereference on member/method access.
 
 - Traversing fields through `mut (single const ptr U)` or `mut (multiple const ptr U)` yields deeply immutable access; traversing fields through `mut (link U)` downgrades to `view`.
-- **Current compiler restriction:** Whole-target assignment (`x := rhs`) on bare `mut` bindings (including `mut Int`, `mut (single const ptr U)`, `mut (multiple const ptr U)`, and `mut (link U)`) is currently rejected by the immutable-binding check (logged in [CODE_HEALTH.md](../CODE_HEALTH.md)). Mutate through fields (`x.f := v`), subscripts (`x[i] := v`), `mutating fn` calls, or destructive `take` on `Optional<single (const | mut) ptr U>` instead.
+- **Whole-target assignment/rebinding:** A bare `mut T` binding (`mut` parameter, `let m: mut T := ...`, `for mut x in c`, or 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slot) supports `x := rhs` as a write through the borrow. For scalars/structs this stores the new value into the borrowed place; for 2-level pointer/link slots it rebinds the slot's pointer handle (including `mut (single mut ptr U)`). Overwriting an owned pointee or slot drops the old value before storing the new one. Deep-immutability rules still apply to member access: `x.field := ...` through `mut (single const ptr U)` / `mut (multiple const ptr U)` remains rejected, and field mutation through `mut (link U)` downgrades to `view`.
+
+```lila
+@sideEffects(Contained)
+fn reset(x: mut Int) { x := 0 }
+
+@sideEffects(Contained)
+fn replace(r: mut Res) { r := Res(id: 2) }   // drops old owned Res after RHS evaluation
+
+fn main() {
+    var n := 5
+    reset(mut n)                             // n == 0
+
+    var slot: single const ptr Data := Data(v: 1)
+    {
+        let m: mut (single const ptr Data) := mut slot
+        m := Data(v: 2)                      // rebinds slot; old Data drops
+        // m.v := 9                          // rejected: single const ptr pointee is deeply immutable
+    }
+}
+```
 
 ---
 

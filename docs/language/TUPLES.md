@@ -41,7 +41,7 @@ let (p, q) := try openPair()                      // Consumes fresh rvalue from 
 
 - **Moves & immediate cleanup:** Fresh rvalue destructuring moves non-copyable elements (`single ptr`, `deinit`) directly with zero copies. `_` wildcards run `deinit` immediately at the end of the `let` statement in reverse positional order (checking enclosing effects). Named non-copyable tuples stay pinned (`let (a, b) := pair` and `take pair` are rejected), while `pair.0` reads and destructive `take optTuple.0` on mutable `Optional<single (const | mut) ptr U>` places work.
 - **Per-element `var`:** Written inside the pattern (`let (var left, var right) := ...`). Rejected on bare `view`/`mut` elements.
-- **File-scope destructuring `let`:** Supported for non-local tuples. `public` / `fileprivate` apply to every binding; `public` rejects any `var` element and requires every element to satisfy `Frozen`.
+- **File-scope destructuring `let`:** Supported for non-local tuples. Each binding is initialized once by a grouped initializer (no hidden tuple temporary global): non-copyable elements move exactly once, `_` discards drop immediately in reverse positional order, and `public` / `fileprivate` apply to every binding (`public` rejects any `var` element and requires every element to satisfy `Frozen`; per-element `var` bindings remain mutable globals). Module-constant destructuring (e.g. `public let (A, B) := (1, 2)` in a non-entry module) is folded with other module constants for `comptime` evaluation.
 
 ---
 

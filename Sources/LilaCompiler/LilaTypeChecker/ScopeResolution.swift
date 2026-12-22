@@ -2266,93 +2266,6 @@ extension LilaTypeChecker {
         return buckets
     }
 
-    private struct TopLevelDestructureBinding {
-        let name: String
-        let path: [String]
-        let isMutable: Bool
-    }
-
-    private static func flattenTopLevelDestructurePattern(
-        _ pattern: LilaPattern,
-        path: [String],
-        into bindings: inout [TopLevelDestructureBinding]
-    ) throws {
-        switch pattern {
-        case .tuple(let subs):
-            for (index, sub) in subs.enumerated() {
-                try flattenTopLevelDestructurePattern(
-                    sub,
-                    path: path + [String(index)],
-                    into: &bindings
-                )
-            }
-        case .wildcard:
-            break
-        case .identifier(let name):
-            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: false))
-        case .binding(let name):
-            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: false))
-        case .mutableBinding(let name):
-            bindings.append(TopLevelDestructureBinding(name: name, path: path, isMutable: true))
-        case .variant, .intLiteral, .boolLiteral, .stringLiteral:
-            throw LilaCompileError.pointerError("file-scope destructuring 'let' pattern must be irrefutable")
-        }
-    }
-
-    private static func expandTopLevelLetDestructure(
-        visibility: LilaVisibility,
-        pattern: LilaPattern,
-        rawType: LilaType?,
-        valueExpr: LilaExpr,
-        ctx: inout CheckContext
-    ) throws -> [LilaStmt] {
-        let checked = try checkLetDestructureStatement(
-            visibility: visibility,
-            pattern: pattern,
-            rawType: rawType,
-            valueExpr: valueExpr,
-            ctx: &ctx
-        )
-        guard case .letDestructure(_, let checkedPattern, let optionalSourceType, let checkedValue) = checked,
-              let sourceType = optionalSourceType else {
-            throw LilaCompileError.invalidControlFlow("internal error: top-level destructuring did not produce letDestructure")
-        }
-        var bindings: [TopLevelDestructureBinding] = []
-        try flattenTopLevelDestructurePattern(checkedPattern, path: [], into: &bindings)
-        guard !bindings.isEmpty else {
-            return []
-        }
-        let scopeIdx = ctx.program.env.scopes.count - 1
-        let tempName = ctx.program.env.freshCanonicalName(for: "$__tuple_destructure")
-        ctx.program.env.scopes[scopeIdx].variables[tempName] = CheckedVarBinding(
-            type: sourceType,
-            isMutable: false
-        )
-        var out: [LilaStmt] = []
-        out.append(.letDecl(visibility: .private, name: tempName, type: sourceType, value: checkedValue))
-        for binding in bindings {
-            let envType = ctx.program.env.scopes[scopeIdx].variables[binding.name]?.type
-                ?? ctx.program.env.scopes[scopeIdx].variables[binding.name]?.type
-                ?? .int64
-            let erasedType = ctx.program.env.eraseToRuntimeType(envType)
-            var value: LilaExpr = .variable(tempName)
-            for segment in binding.path {
-                value = .memberAccess(target: value, member: segment)
-            }
-            if binding.isMutable {
-                out.append(.varDecl(name: binding.name, type: erasedType, value: value))
-            } else {
-                out.append(.letDecl(
-                    visibility: visibility,
-                    name: binding.name,
-                    type: erasedType,
-                    value: value
-                ))
-            }
-        }
-        return out
-    }
-
     private static func lowerTopLevelStatements(
         _ statements: [LilaStmt],
         scopeIdx: Int,
@@ -2391,17 +2304,23 @@ extension LilaTypeChecker {
                         loweredEntryGlobals.append(lowered)
                     }
                 }
-            case .letDestructure(let visibility, let pattern, let rawType, let valueExpr):
+            case .letDestructure(_, let pattern, _, _):
                 let firstName = firstPatternBindingName(pattern) ?? ""
+                let isModuleConst: Bool
+                if let tree = ctx.program.env.moduleTree,
+                   let info = ctx.program.env.symbolIndex?.visibility(forCanonical: firstName) ?? tree.declVisibilityMap[firstName] {
+                    isModuleConst = (info.ownerModule != tree.entryModuleID)
+                } else {
+                    isModuleConst = false
+                }
                 ctx.callable.strictness = ctx.program.declStrictness[firstName] ?? ctx.program.entryStrictness
-                let expanded = try expandTopLevelLetDestructure(
-                    visibility: visibility,
-                    pattern: pattern,
-                    rawType: rawType,
-                    valueExpr: valueExpr,
-                    ctx: &ctx
-                )
-                loweredEntryGlobals.append(contentsOf: expanded)
+                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    if isModuleConst {
+                        loweredModuleConsts.append(lowered)
+                    } else {
+                        loweredEntryGlobals.append(lowered)
+                    }
+                }
             case .varDecl(let name, _, _):
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
                 if let lowered = try checkStatement(stmt, ctx: &ctx) {

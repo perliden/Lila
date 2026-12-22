@@ -74,6 +74,14 @@ public final class LilaIRLowerer {
     private enum PendingInit {
         case global(id: IRGlobalID, name: String, type: LilaType, expr: LoweredExpr)
         case fieldDefault(funcID: IRFuncID, type: LilaType, expr: LoweredExpr)
+        case destructure(
+            groupID: Int,
+            pattern: LilaPattern,
+            sourceType: LilaType,
+            expr: LoweredExpr,
+            bindingGlobalIDs: [String: IRGlobalID],
+            bindingTypes: [String: LilaType]
+        )
     }
 
     private struct PendingFuncBody {
@@ -501,8 +509,13 @@ public final class LilaIRLowerer {
             case .letDecl(_, let name, let type, let valueExpr):
                 registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: false)
 
-            case .letDestructure(_, _, _, _, _):
-                break
+            case .letDestructure(_, let pattern, let type, let valueExpr, let bindingTypes):
+                try registerTopLevelDestructure(
+                    pattern: pattern,
+                    sourceType: type,
+                    valueExpr: valueExpr,
+                    bindingTypes: bindingTypes
+                )
 
             case .varDecl(let name, let type, let valueExpr):
                 registerGlobal(name: name, type: type, valueExpr: valueExpr, isMutable: true)
@@ -564,6 +577,79 @@ public final class LilaIRLowerer {
         let gid = appendGlobal(name: name, type: type, isMutable: isMutable)
         module.globalInitOrder.append(gid)
         pendingGlobalInits.append(.global(id: gid, name: name, type: type, expr: valueExpr))
+    }
+
+    private func topLevelPatternBindings(
+        _ pattern: LilaPattern,
+        into bindings: inout [(name: String, isMutable: Bool)]
+    ) throws {
+        switch pattern {
+        case .wildcard:
+            return
+        case .identifier(let name), .binding(let name):
+            bindings.append((name, false))
+        case .mutableBinding(let name):
+            bindings.append((name, true))
+        case .tuple(let subs):
+            for sub in subs {
+                try topLevelPatternBindings(sub, into: &bindings)
+            }
+        case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+            throw LilaIRLowererError.unsupportedConstruct(
+                "file-scope destructuring pattern must be irrefutable at IR lowering"
+            )
+        }
+    }
+
+    /// Registers one global per file-scope destructuring binding plus a single
+    /// grouped initializer that evaluates the RHS once and stores each element
+    /// directly (no hidden tuple temporary global).
+    private func registerTopLevelDestructure(
+        pattern: LilaPattern,
+        sourceType: LilaType,
+        valueExpr: LoweredExpr,
+        bindingTypes: [String: LilaType]
+    ) throws {
+        var bindings: [(name: String, isMutable: Bool)] = []
+        try topLevelPatternBindings(pattern, into: &bindings)
+        var gids: [String: IRGlobalID] = [:]
+        var resolvedTypes: [String: LilaType] = [:]
+        var firstGID: IRGlobalID?
+        if bindings.isEmpty {
+            // Wildcard-only file-scope destructuring still needs an eager
+            // initializer so discarded elements drop at startup. Use a void
+            // marker global as the init hook (no tuple temporary is created).
+            let hookName = "__destructure_init_\(module.globals.count)"
+            let hookGID = appendGlobal(name: hookName, type: .void, isMutable: false)
+            module.globalInitOrder.append(hookGID)
+            firstGID = hookGID
+        }
+        for binding in bindings {
+            guard let bindingType = bindingTypes[binding.name] else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "missing binding type for '\(binding.name)' in file-scope destructuring"
+                )
+            }
+            guard module.globalIDByName[binding.name] == nil else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "duplicate global '\(binding.name)' in file-scope destructuring"
+                )
+            }
+            let gid = appendGlobal(name: binding.name, type: bindingType, isMutable: binding.isMutable)
+            module.globalInitOrder.append(gid)
+            gids[binding.name] = gid
+            resolvedTypes[binding.name] = bindingType
+            if firstGID == nil { firstGID = gid }
+        }
+        guard let groupID = firstGID else { return }
+        pendingGlobalInits.append(.destructure(
+            groupID: groupID,
+            pattern: pattern,
+            sourceType: sourceType,
+            expr: valueExpr,
+            bindingGlobalIDs: gids,
+            bindingTypes: resolvedTypes
+        ))
     }
 
     private struct TypeSkeletonScanner: LoweredASTVisitor {
@@ -1135,13 +1221,43 @@ public final class LilaIRLowerer {
     }
 
     private func lowerPendingInit(_ initItem: PendingInit) throws {
-        let fid: IRFuncID
-        let initType: LilaType
-        let initExpr: LoweredExpr
         switch initItem {
+        case .destructure(let groupID, let pattern, let sourceType, let expr, let bindingGlobalIDs, let bindingTypes):
+            let firstName = bindingGlobalIDs.keys.sorted().first ?? "\(groupID)"
+            let initName = "__global_destructure_init_\(firstName)"
+            let fid = allocateFunctionStub(
+                name: initName,
+                displayName: initName,
+                params: [],
+                returnType: .void,
+                returnIRType: .void,
+                effects: .all
+            )
+            let groupGlobalIDs = Set(bindingGlobalIDs.values).union([groupID]).sorted()
+            for gid in groupGlobalIDs {
+                module.globals[gid].initFunc = fid
+                module.globals[gid].initGroupID = groupID
+            }
+            let builder = FunctionLowerer(
+                lowerer: self,
+                funcID: fid,
+                params: [],
+                returnType: .void,
+                selfContext: nil,
+                captures: [],
+                comptimeInvParams: [:]
+            )
+            try builder.lowerTopLevelDestructureBody(
+                pattern: pattern,
+                sourceType: sourceType,
+                valueExpr: expr,
+                bindingGlobalIDs: bindingGlobalIDs,
+                bindingTypes: bindingTypes
+            )
+            return
         case .global(let gid, let name, let type, let expr):
             let initName = "__global_init_\(name)"
-            fid = allocateFunctionStub(
+            let fid = allocateFunctionStub(
                 name: initName,
                 displayName: initName,
                 params: [],
@@ -1150,23 +1266,29 @@ public final class LilaIRLowerer {
                 effects: .all
             )
             module.globals[gid].initFunc = fid
-            initType = type
-            initExpr = expr
+            let builder = FunctionLowerer(
+                lowerer: self,
+                funcID: fid,
+                params: [],
+                returnType: type,
+                selfContext: nil,
+                captures: [],
+                comptimeInvParams: [:]
+            )
+            try builder.lowerExprReturnBody(expr)
+            return
         case .fieldDefault(let defaultFuncID, let type, let expr):
-            fid = defaultFuncID
-            initType = type
-            initExpr = expr
+            let builder = FunctionLowerer(
+                lowerer: self,
+                funcID: defaultFuncID,
+                params: [],
+                returnType: type,
+                selfContext: nil,
+                captures: [],
+                comptimeInvParams: [:]
+            )
+            try builder.lowerExprReturnBody(expr)
         }
-        let builder = FunctionLowerer(
-            lowerer: self,
-            funcID: fid,
-            params: [],
-            returnType: initType,
-            selfContext: nil,
-            captures: [],
-            comptimeInvParams: [:]
-        )
-        try builder.lowerExprReturnBody(initExpr)
     }
 
     private func lowerPendingFunctionBody(_ item: PendingFuncBody) throws {

@@ -94,6 +94,8 @@ public final class LilaVM {
     let maxStepsLimit: Int
     let maxCallDepth: Int
     var evaluatingGlobals: Set<IRGlobalID> = []
+    var initializedGlobalGroups: Set<Int> = []
+    var evaluatingGlobalGroups: Set<Int> = []
 
     enum DropAction {
         case dropValue(VMValue)
@@ -252,8 +254,18 @@ public final class LilaVM {
 
     /// Initializes all top-level globals and invokes `mainFuncID` in `.runtime` mode.
     public func runProgram() async throws -> Int32 {
+        var initializedGroups = Set<Int>()
         for gid in module.globalInitOrder {
-            if let initFn = module.globals[gid].initFunc {
+            let g = module.globals[gid]
+            if let groupID = g.initGroupID {
+                guard !initializedGroups.contains(groupID) else { continue }
+                if let initFn = g.initFunc {
+                    _ = try await runAsync(funcID: initFn)
+                }
+                initializedGroups.insert(groupID)
+                continue
+            }
+            if let initFn = g.initFunc {
                 let val = try await runAsync(funcID: initFn)
                 globals.set(gid, value: val)
             }
@@ -324,6 +336,7 @@ public final class LilaVM {
         dropStack.removeAll(keepingCapacity: true)
         regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
+        evaluatingGlobalGroups.removeAll(keepingCapacity: true)
     }
 
     private func cleanupFramesOnError() {

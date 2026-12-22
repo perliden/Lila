@@ -275,6 +275,9 @@ public struct IRGlobal: Equatable, Sendable {
     public let irType: IRType
     public let isMutable: Bool
     public var initFunc: IRFuncID?
+    /// Non-nil when this global is initialized together with other bindings by
+    /// a single grouped initializer function (e.g. top-level destructuring).
+    public var initGroupID: Int?
 
     public init(
         id: IRGlobalID,
@@ -282,7 +285,8 @@ public struct IRGlobal: Equatable, Sendable {
         type: LilaType,
         irType: IRType,
         isMutable: Bool,
-        initFunc: IRFuncID? = nil
+        initFunc: IRFuncID? = nil,
+        initGroupID: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -290,6 +294,7 @@ public struct IRGlobal: Equatable, Sendable {
         self.irType = irType
         self.isMutable = isMutable
         self.initFunc = initFunc
+        self.initGroupID = initGroupID
     }
 }
 
@@ -1033,6 +1038,14 @@ public struct IRLayoutTable: Equatable, Sendable {
         }
         if isMutable {
             return .borrowMutable
+        }
+        // Non-copyable value parameters own fresh rvalues passed by callers:
+        // the callee is responsible for dropping or moving the value into
+        // storage, and callers must not schedule duplicate temporary cleanup.
+        if !lilaType.isPointer,
+           !Self.lilaTypeContainsLocal(lilaType),
+           typeNeedsDrop(lilaType) {
+            return .ownedTransfer
         }
         return isBorrowedValueType(lilaType) ? .borrowReadOnly : .byValue
     }

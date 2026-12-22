@@ -121,6 +121,9 @@ public enum LilaTypeChecker {
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
         var unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage] = [:]
+        /// Deferred non-Pure drop-site deinit checks for owned locals; validated at
+        /// callable exit so moved/returned locals are not falsely rejected.
+        var pendingLocalDeinitChecks: [(key: VarKey, type: LilaType, context: String)] = []
         var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
         var topLevelStatementSpans: [SourceSpan?] = []
         var attachedDiagnosticErrorKeys: Set<String> = []

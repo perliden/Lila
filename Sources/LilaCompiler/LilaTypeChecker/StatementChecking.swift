@@ -542,6 +542,9 @@ extension LilaTypeChecker {
                 )
                 ctx.program.strictness.consumeResultValueIfVariable(expr, env: ctx.program.env)
             }
+            if !isAddressablePath(expr, ctx: ctx) {
+                try checkLocalValuePureDeinit(exprType, context: "temporary expression", ctx: ctx)
+            }
             return .expr(loweredExpr)
 
         case .closureDecl(let annotations, let name, let captures, let params, let returnType, let isSingleExprBody, let body, let whereDecls):
@@ -588,7 +591,13 @@ extension LilaTypeChecker {
                 "cannot mutate captured value '\(name)'; closures in v1 may only mutate through an owned 'single mut ptr'"
             )
         }
-        guard binding.isMutable else {
+        let mutBorrowPointee: LilaType?
+        if case .pointer(.local(isMutable: true), let pointee) = binding.type {
+            mutBorrowPointee = pointee
+        } else {
+            mutBorrowPointee = nil
+        }
+        guard binding.isMutable || mutBorrowPointee != nil else {
             throw LilaCompileError.cannotAssignToImmutableVariable(name)
         }
         let targetKey = VarKey(scopeDepth: depth, name: name)
@@ -620,6 +629,7 @@ extension LilaTypeChecker {
             throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
         }
         let isLocalMultipleTarget = (binding.type.pointerKind == .local(isMutable: false))
+        let assignmentTargetType = mutBorrowPointee ?? binding.type
         if let origin = valIsolation {
             if depth == 0 {
                 throw DiagnosticBuilder.isolatedEscape(
@@ -643,7 +653,7 @@ extension LilaTypeChecker {
             rawValueExpr: valueExpr,
             loweredValue: checkedVal,
             inferredType: valType,
-            targetType: binding.type,
+            targetType: assignmentTargetType,
             isMutableBinding: true,
             contextDesc: "assignment to '\(name)'",
             ctx: &ctx
@@ -654,6 +664,12 @@ extension LilaTypeChecker {
                 origin: origin,
                 action: "cannot be assigned to variable '\(name)'"
             )
+        }
+        if mutBorrowPointee != nil {
+            // Whole-target assignment through a bare `mut T` borrow writes the
+            // pointee in place; the borrow binding itself stays unchanged.
+            ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
+            return .assignment(name: name, value: finalVal)
         }
         if isLocalMultipleTarget && depth == ctx.program.env.scopes.count - 1 {
             ctx.program.env.scopes[depth].variables[name] = CheckedVarBinding(
@@ -1312,6 +1328,7 @@ extension LilaTypeChecker {
         rawDeinit: [LilaStmt],
         ctx: inout CheckContext
     ) throws -> StructDeinitCheckResult {
+        let inheritedAllowedEffects = ctx.callable.allowedEffects
         return try ctx.withSavedState { ctx in
             ctx.resetStatementWhereState()
             ctx.flow.resetForCallable()
@@ -1331,7 +1348,9 @@ extension LilaTypeChecker {
             ctx.callable.selfMode = .deinitializing
             ctx.callable.enclosingLocalSelfContext = false
             ctx.callable.isInStructDeinit = true
-            ctx.callable.allowedEffects = .all
+            // Struct `deinit` has no annotation syntax; inherit the enclosing
+            // declaration context's effect bound (top-level defaults to `.all`).
+            ctx.callable.allowedEffects = inheritedAllowedEffects
             ctx.callable.usedEffects = .pure
             ctx.callable.isInComptimeContext = false
             configureStructDeinitIsolatedLinkContext(
@@ -1603,6 +1622,120 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Validates that a 2-level `mut (single|multiple ptr U)` / `mut (link U)`
+    /// borrow targets a mutable *slot* (the pointer handle itself), not the
+    /// pointer's pointee. Deep pointee mutability is still checked separately
+    /// for member access through the resulting borrow.
+    private static func checkMutableSlotBorrowPlace(
+        _ target: LilaExpr,
+        targetPointee: LilaType,
+        ctx: inout CheckContext
+    ) throws {
+        switch target {
+        case .variable(let name):
+            guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
+                throw LilaCompileError.undefinedVariable(name)
+            }
+            try checkWhereCaptureAllowed(name: name, depth: depth, ctx: ctx)
+            if let callableDepth = ctx.callable.scopeDepth, depth > 0 && depth < callableDepth {
+                throw LilaCompileError.closureError(
+                    "'\(name)' is used in the closure or nested function but not in its capture list"
+                )
+            }
+            if ctx.closureCapturedVarNames.contains(name) {
+                throw LilaCompileError.closureError(
+                    "cannot mutate captured value '\(name)'; closures in v1 may only mutate through an owned 'single mut ptr'"
+                )
+            }
+            if ctx.flow.movedVariables.contains(VarKey(scopeDepth: depth, name: name)) {
+                throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'")
+            }
+            let isMutableMutBorrow: Bool = {
+                if case .pointer(.local(isMutable: true), _) = binding.type { return true }
+                return false
+            }()
+            guard binding.isMutable || isMutableMutBorrow else {
+                throw LilaCompileError.cannotAssignToImmutableVariable(name)
+            }
+            if depth == 0 {
+                try checkGlobalWritePath(.variable(name), access: .write, ctx: &ctx)
+            } else {
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: &ctx)
+            }
+            return
+        case .selfRef:
+            guard let selfMode = ctx.callable.selfMode, let selfType = ctx.callable.selfType else {
+                throw LilaCompileError.selfOutsideObject
+            }
+            guard selfMode != .readOnly else {
+                throw LilaCompileError.mutatingInNonMutatingMethod(member: "mut")
+            }
+            if selfMode != .initializing {
+                ctx.callable.violatesPurity = true
+                if ctx.callable.isPure {
+                    throw LilaCompileError.pureViolation(reason: "pure function cannot mutate 'self' field 'mut'")
+                }
+            }
+            if selfMode == .mutating {
+                ctx.callable.methodMutatedSelf = true
+            }
+            _ = selfType
+            return
+        case .memberAccess(let inner, let member):
+            let baseInfo = try checkMutableLValue(inner, operation: .fieldAssignment(member), ctx: &ctx)
+            if let structDef = try lookupCheckedStruct(for: baseInfo.type, ctx: &ctx) {
+                guard structDef.fields.contains(where: { $0.name == member }) else {
+                    throw LilaCompileError.undefinedMember(type: baseInfo.type.descriptionName, member: member)
+                }
+                return
+            }
+            if let objDef = try lookupCheckedObject(for: baseInfo.type, ctx: &ctx) {
+                guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
+                    throw LilaCompileError.undefinedMember(type: baseInfo.type.descriptionName, member: member)
+                }
+                let isLiteralSelf: Bool
+                if case .selfRef = inner { isLiteralSelf = true } else { isLiteralSelf = false }
+                if fieldDef.visibility == .isolated {
+                    if !isLiteralSelf || ctx.callable.objectType != objDef.name {
+                        throw isolatedFieldAccessError(target: inner, objName: objDef.name, fieldName: member, ctx: ctx)
+                    }
+                } else if fieldDef.visibility == .private && ctx.callable.objectType != objDef.name {
+                    throw LilaCompileError.inaccessibleMember(type: baseInfo.type.descriptionName, member: member)
+                }
+                guard fieldDef.isMutable || baseInfo.canAssignLetField else {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: baseInfo.type.descriptionName, field: member)
+                }
+                return
+            }
+            if case .tuple = baseInfo.type {
+                _ = try tupleElementType(baseInfo.type, member: member)
+                return
+            }
+            throw LilaCompileError.typeMismatch(expected: "struct or object", actual: baseInfo.type.descriptionName)
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary, .call, .genericCall,
+             .methodCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates,
+             .constructUnion, .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral,
+             .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
+             .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
+             .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
+             .invocation, .createInvocation, .tryExpr, .closureExpr,
+             .loweredClosure, .optionalTake:
+            // Non-addressable expressions (e.g. `arr.atMut(0)` whose type is
+            // already `mut (ptr U)`) are validated by the expression/type checks
+            // that follow and by borrow-lock checking on their root path.
+            if let exprType = try? checkExpr(target, expectedType: nil, ctx: &ctx).1,
+               case .pointer(.local(isMutable: true), let pointee) = exprType,
+               pointee == targetPointee {
+                return
+            }
+            throw LilaCompileError.pointerError(
+                "mutable borrow of '\(targetPointee.descriptionName)' requires a mutable place or an existing 'mut' borrow"
+            )
+        }
+    }
+
     static func checkMutBorrowAlias(
         inner: LilaExpr,
         targetType: LilaType,
@@ -1624,7 +1757,11 @@ extension LilaTypeChecker {
                 "'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
             )
         }
-        _ = try checkMutableLValue(inner, operation: .mutatingMethod("mut"), ctx: &ctx)
+        if targetPointee.isPointer {
+            try checkMutableSlotBorrowPlace(inner, targetPointee: targetPointee, ctx: &ctx)
+        } else {
+            _ = try checkMutableLValue(inner, operation: .mutatingMethod("mut"), ctx: &ctx)
+        }
         ctx.lastExprProvenance = .empty
         ctx.lastExprDerivedThroughLink = false
         let (checkedInner, innerType, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
@@ -2015,8 +2152,14 @@ extension LilaTypeChecker {
         let valDerivedThroughLink = bindingInit.derivedThroughLink
         if scopeIdx == 0 {
             recordVariableEscape(valueExpr, type: finalType, context: "global variable '\(name)'", ctx: &ctx)
-        } else {
+        } else if ctx.callable.isPure {
             try checkLocalValuePureDeinit(finalType, context: "local variable '\(name)'", ctx: ctx)
+        } else if name != "_" {
+            ctx.program.pendingLocalDeinitChecks.append((
+                key: VarKey(scopeDepth: scopeIdx, name: name),
+                type: finalType,
+                context: "local variable '\(name)'"
+            ))
         }
 
         let storedInvOrigin: InvocationOrigin? = isInvocationType(finalType)

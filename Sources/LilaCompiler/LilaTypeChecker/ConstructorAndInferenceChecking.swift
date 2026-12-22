@@ -954,7 +954,9 @@ extension LilaTypeChecker {
             }
             try requirePureCall(calleeIsPure: false, operation: "constructing synchronized object '\(name)'", ctx: &ctx)
         }
-        try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: ctx)
+        if ctx.callable.isPure {
+            try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: ctx)
+        }
         if let initDef = objDef.initializer {
             if initDef.visibility == .private && ctx.callable.objectType != name {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")

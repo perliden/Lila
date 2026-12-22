@@ -232,7 +232,9 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
 
+        let pendingDeinitStart = ctx.program.pendingLocalDeinitChecks.count
         let loweredBody = try checkStatementList(enclosingBody, ctx: &ctx)
+        try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
         let resultingInitState = ctx.flow.initState
 
         // Drain any generic instantiations of `where`-declared generics triggered from `enclosingBody`.
@@ -298,6 +300,15 @@ extension LilaTypeChecker {
         }
     }
 
+    static func drainPendingLocalDeinitChecks(from start: Int, ctx: inout CheckContext) throws {
+        guard ctx.program.pendingLocalDeinitChecks.count > start else { return }
+        let pending = Array(ctx.program.pendingLocalDeinitChecks[start...])
+        ctx.program.pendingLocalDeinitChecks.removeSubrange(start...)
+        for item in pending where !ctx.flow.movedVariables.contains(item.key) {
+            try checkLocalValuePureDeinit(item.type, context: item.context, ctx: ctx)
+        }
+    }
+
     /// Unified callable body checking wrapper handling optional `where` blocks, parameter scope
     /// setup/teardown, initializer field state, and definite-return enforcement.
     static func checkCallableBody(
@@ -353,6 +364,7 @@ extension LilaTypeChecker {
                 ctx.flow.activeLoopInitCheck = nil
             }
         } else {
+            let pendingDeinitStart = ctx.program.pendingLocalDeinitChecks.count
             ctx.flow.initState = initState
             ctx.flow.activeLoopInitCheck = nil
             ctx.program.env.pushScope()
@@ -376,6 +388,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             loweredBody = try checkStatementList(body, ctx: &ctx)
+            try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
             finalInitState = ctx.flow.initState
         }
         if enforceReturn {

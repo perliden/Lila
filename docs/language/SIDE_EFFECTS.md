@@ -60,8 +60,27 @@ Inside `@sideEffects(Pure)`:
   - Local values satisfying `NoDeinit`, or `object`s whose `deinit` has effective effects `⊆ Contained`.
 - **Strict / Conservative:**
   - Indirect calls (closures, function values, invocations, abstract typespec requirements) stay strict (`actual ⊆ allowed`).
-  - `struct` `deinit` has no `@sideEffects(...)` syntax; it checks under `allowedEffects = .all`, records `usedEffects` into `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and is conservatively treated as impure by `@sideEffects(Pure)`.
-  - **Current limitation:** Drop-site `deinit` effect checking is currently enforced only inside `@sideEffects(Pure)`. Dropping a value whose `deinit` performs ambient effects inside a non-`Pure` narrowed `@sideEffects(...)` function is not yet checked against the caller's narrowed effect set (tracked in [CODE_HEALTH.md](../CODE_HEALTH.md)).
+  - `struct` `deinit` has no `@sideEffects(...)` syntax. A top-level `struct` `deinit` checks under `allowedEffects = .all`; a local `struct` declared inside a callable inherits that callable's effect bound. Its recorded `usedEffects` become `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and `struct` `deinit` is conservatively treated as impure by `@sideEffects(Pure)`.
+  - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, rvalue `match` subjects, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@sideEffects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@sideEffects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
+
+```lila
+struct Res { id: Int, deinit { println(self.id) } }   // deinitEffects = IO.Console
+
+@sideEffects(Contained)
+fn makeRes() -> Res = Res(id: 1)                     // returning a fresh value does not drop it
+
+@sideEffects(Contained)
+fn bad() {
+    let r := makeRes()                               // rejected: dropping 'r' requires IO.Console, not permitted by Contained
+    println(r.id)
+}
+
+@sideEffects(IO.Console, Blocking)
+fn ok() {
+    let r := makeRes()                               // allowed: IO.Console ⊆ allowed effects
+    println(r.id)
+}
+```
 
 ---
 

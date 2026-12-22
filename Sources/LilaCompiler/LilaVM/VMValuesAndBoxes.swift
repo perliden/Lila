@@ -1489,6 +1489,10 @@ public final class VMCallFrame: @unchecked Sendable {
     public let dstReg: IRReg?
     public let isDropFrame: Bool
     public let lazyGlobalID: IRGlobalID?
+    public let lazyGlobalGroupID: Int?
+    /// Grouped top-level destructuring initializers store their bindings through
+    /// `storeGlobal` even during lazy comptime evaluation.
+    public let allowsGlobalInitStores: Bool
     public let invocationBorrowedDrops: [VMValue]
 
     public init(
@@ -1498,6 +1502,8 @@ public final class VMCallFrame: @unchecked Sendable {
         dstReg: IRReg?,
         isDropFrame: Bool = false,
         lazyGlobalID: IRGlobalID? = nil,
+        lazyGlobalGroupID: Int? = nil,
+        allowsGlobalInitStores: Bool = false,
         invocationBorrowedDrops: [VMValue] = []
     ) {
         self.funcID = funcID
@@ -1507,6 +1513,8 @@ public final class VMCallFrame: @unchecked Sendable {
         self.dstReg = dstReg
         self.isDropFrame = isDropFrame
         self.lazyGlobalID = lazyGlobalID
+        self.lazyGlobalGroupID = lazyGlobalGroupID
+        self.allowsGlobalInitStores = allowsGlobalInitStores
         self.invocationBorrowedDrops = invocationBorrowedDrops
     }
 }

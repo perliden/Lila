@@ -11,6 +11,17 @@ extension FunctionLowerer {
         let reg: IRReg
         let lilaType: LilaType
         let irType: IRType
+        /// True when `reg` already holds the final borrowed pointer (field-reference
+        /// view) rather than an owned/copied subject value.
+        let isResolvedBorrow: Bool
+
+        init(name: String, reg: IRReg, lilaType: LilaType, irType: IRType, isResolvedBorrow: Bool = false) {
+            self.name = name
+            self.reg = reg
+            self.lilaType = lilaType
+            self.irType = irType
+            self.isResolvedBorrow = isResolvedBorrow
+        }
     }
 
     /// Lowered match subject (after multi-layer pointer deref, if applicable) plus
@@ -19,6 +30,9 @@ extension FunctionLowerer {
         let reg: IRReg
         let irType: IRType
         let lilaType: LilaType
+        /// Reference to the subject's original storage for read-only borrowed
+        /// pattern bindings (nil for non-addressable rvalues).
+        let storageRef: IRReg?
         /// True for a non-pointer rvalue union whose unbound fields must be dropped per matching arm.
         let dropUnusedRvalue: Bool
         /// Rvalue pointer subject whose owned pointer storage must be dropped after the match.
@@ -168,11 +182,11 @@ extension FunctionLowerer {
         if case .pointer(let pk, let pointeeType) = sourceType,
            pk.isLocal,
            case .tuple = pointeeType {
+            let (baseRef, targetIR) = try emitRefPointerToInnermostPointee(
+                ptrReg: valueReg,
+                ptrIRType: valueIRType
+            )
             if pk.isMutable {
-                let (baseRef, targetIR) = try emitRefPointerToInnermostPointee(
-                    ptrReg: valueReg,
-                    ptrIRType: valueIRType
-                )
                 try bindPointerDestructure(
                     pattern: pattern,
                     tupleType: pointeeType,
@@ -181,17 +195,12 @@ extension FunctionLowerer {
                     bindingTypes: bindingTypes
                 )
             } else {
-                let payloadReg = allocReg(type: emitDerefType(of: valueIRType))
-                emit(.derefPointer(dst: payloadReg, ptr: valueReg))
-                let payloadIR = emitDerefType(of: valueIRType)
-                var discarded: [(reg: IRReg, type: LilaType)] = []
-                try bindValueDestructure(
+                try bindReadOnlyPointerDestructure(
                     pattern: pattern,
                     tupleType: pointeeType,
-                    valueReg: payloadReg,
-                    tupleIRType: payloadIR,
-                    bindingTypes: bindingTypes,
-                    discarded: &discarded
+                    refReg: baseRef,
+                    tupleIRType: targetIR,
+                    bindingTypes: bindingTypes
                 )
             }
             return
@@ -207,6 +216,88 @@ extension FunctionLowerer {
         )
         for item in discarded.reversed() where lowerer.module.typeNeedsDrop(item.type) {
             emit(.dropValue(src: item.reg))
+        }
+    }
+
+    func lowerTopLevelDestructureBody(
+        pattern: LilaPattern,
+        sourceType: LilaType,
+        valueExpr: LoweredExpr,
+        bindingGlobalIDs: [String: IRGlobalID],
+        bindingTypes: [String: LilaType]
+    ) throws {
+        try setupPrologue(body: [])
+        pushTempFrame()
+        let (valueReg, valueIRType) = try lowerExpr(valueExpr)
+        try guardTempBufferNotEscaping(valueReg, context: "file-scope destructuring")
+        flushCurrentTempFrame(excludingReg: valueReg)
+        var discarded: [(reg: IRReg, type: LilaType)] = []
+        try storeTopLevelDestructurePattern(
+            pattern: pattern,
+            valueReg: valueReg,
+            valueIRType: valueIRType,
+            valueLilaType: sourceType,
+            bindingGlobalIDs: bindingGlobalIDs,
+            bindingTypes: bindingTypes,
+            discarded: &discarded
+        )
+        for item in discarded.reversed() where lowerer.module.typeNeedsDrop(item.type) {
+            emit(.dropValue(src: item.reg))
+        }
+        terminate(.returnValue(emitConst(.void, type: .void)))
+        finish()
+    }
+
+    private func storeTopLevelDestructurePattern(
+        pattern: LilaPattern,
+        valueReg: IRReg,
+        valueIRType: IRType,
+        valueLilaType: LilaType,
+        bindingGlobalIDs: [String: IRGlobalID],
+        bindingTypes: [String: LilaType],
+        discarded: inout [(reg: IRReg, type: LilaType)]
+    ) throws {
+        switch pattern {
+        case .wildcard:
+            discarded.append((valueReg, valueLilaType))
+        case .identifier(let name), .binding(let name), .mutableBinding(let name):
+            guard let gid = bindingGlobalIDs[name] else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "missing global for file-scope destructuring binding '\(name)'"
+                )
+            }
+            guard let expectedType = bindingTypes[name],
+                  lowerer.module.lowerType(expectedType) == valueIRType else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "file-scope destructuring binding '\(name)' type mismatch at IR lowering"
+                )
+            }
+            emit(.storeGlobal(globalID: gid, src: valueReg))
+        case .tuple(let subpatterns):
+            guard case .tuple = valueLilaType else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "file-scope destructuring tuple pattern on non-tuple type '\(valueLilaType.descriptionName)'"
+                )
+            }
+            guard let subs = tupleSubpatterns(pattern), subs.count == subpatterns.count else {
+                throw LilaIRLowererError.unsupportedConstruct("file-scope destructuring tuple pattern arity mismatch")
+            }
+            for (index, subpattern) in subpatterns.enumerated() {
+                let field = try tupleFieldLayout(tupleIRType: valueIRType, index: index, context: valueLilaType.descriptionName)
+                let fieldReg = allocReg(type: field.fieldIRType)
+                emit(.getField(dst: fieldReg, target: valueReg, fieldIndex: field.fieldIndex))
+                try storeTopLevelDestructurePattern(
+                    pattern: subpattern,
+                    valueReg: fieldReg,
+                    valueIRType: field.fieldIRType,
+                    valueLilaType: field.fieldLilaType,
+                    bindingGlobalIDs: bindingGlobalIDs,
+                    bindingTypes: bindingTypes,
+                    discarded: &discarded
+                )
+            }
+        case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+            throw LilaIRLowererError.unsupportedConstruct("refutable pattern in file-scope destructuring")
         }
     }
 
@@ -390,6 +481,80 @@ extension FunctionLowerer {
         }
     }
 
+    /// Destructures a read-only `view (tuple)` source directly through field
+    /// references, so non-copyable element views point at the original storage
+    /// rather than at copied field registers.
+    private func bindReadOnlyPointerDestructure(
+        pattern: LilaPattern,
+        tupleType: LilaType,
+        refReg: IRReg,
+        tupleIRType: IRType,
+        bindingTypes: [String: LilaType]
+    ) throws {
+        guard case .tuple(let elementTypes) = tupleType else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed tuple pattern on non-tuple type")
+        }
+        guard let subpatterns = tupleSubpatterns(pattern) else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed let destructuring pattern is not a tuple")
+        }
+        guard subpatterns.count == elementTypes.count else {
+            throw LilaIRLowererError.unsupportedConstruct("borrowed tuple pattern arity mismatch")
+        }
+        for (index, subpattern) in subpatterns.enumerated() {
+            let field = try tupleFieldLayout(tupleIRType: tupleIRType, index: index, context: tupleType.descriptionName)
+            let fieldRef = allocReg(type: .ref(field.fieldIRType))
+            emit(.refField(
+                dst: fieldRef,
+                baseRef: refReg,
+                fieldIndex: field.fieldIndex,
+                autoDerefPointer: false
+            ))
+            switch subpattern {
+            case .tuple:
+                try bindReadOnlyPointerDestructure(
+                    pattern: subpattern,
+                    tupleType: field.fieldLilaType,
+                    refReg: fieldRef,
+                    tupleIRType: field.fieldIRType,
+                    bindingTypes: bindingTypes
+                )
+            case .wildcard:
+                break
+            case .binding(let name), .mutableBinding(let name), .identifier(let name):
+                guard let bindingType = bindingTypes[name] else {
+                    throw LilaIRLowererError.unsupportedConstruct(
+                        "missing binding type for '\(name)' in borrowed let destructuring"
+                    )
+                }
+                if case .pointer(let pk, _) = bindingType, pk.isLocal {
+                    let ptrIRType = lowerer.module.lowerType(bindingType)
+                    let ptrReg = allocReg(type: ptrIRType)
+                    emit(.makeLocalPtrFromRef(dst: ptrReg, kind: pk, ref: fieldRef))
+                    bindLocalSlot(
+                        name: name,
+                        lilaType: bindingType,
+                        irType: ptrIRType,
+                        valueReg: ptrReg,
+                        needsDrop: false
+                    )
+                } else {
+                    let valueReg = allocReg(type: field.fieldIRType)
+                    emit(.loadRef(dst: valueReg, ref: fieldRef))
+                    bindLocalSlot(
+                        name: name,
+                        lilaType: bindingType,
+                        irType: field.fieldIRType,
+                        valueReg: valueReg,
+                        needsDrop: false,
+                        reuseUnownedReg: true
+                    )
+                }
+            case .variant, .intLiteral, .boolLiteral, .stringLiteral:
+                throw LilaIRLowererError.unsupportedConstruct("refutable pattern in borrowed let destructuring")
+            }
+        }
+    }
+
     private func tupleSubpatterns(_ pattern: LilaPattern) -> [LilaPattern]? {
         if case .tuple(let subs) = pattern { return subs }
         return nil
@@ -402,6 +567,24 @@ extension FunctionLowerer {
         flushCurrentTempFrame(excludingReg: valReg)
         switch lookupBinding(name) {
         case .variable(let v):
+            if case .pointer(.local(isMutable: true), let pointeeType) = v.lilaType {
+                let ptrReg: IRReg
+                if v.isCaptured {
+                    ptrReg = allocReg(type: v.irType)
+                    emit(.loadCell(dst: ptrReg, cell: v.reg))
+                } else {
+                    ptrReg = v.reg
+                }
+                let pointeeIR = Self.pointeeIRType(of: v.irType)
+                let refReg = allocReg(type: .ref(pointeeIR))
+                emit(.refPointer(dst: refReg, ptr: ptrReg))
+                emit(.storeRef(
+                    ref: refReg,
+                    src: valReg,
+                    dropOld: lowerer.module.typeNeedsDrop(pointeeType)
+                ))
+                return
+            }
             if v.isCaptured {
                 emit(.storeCell(cell: v.reg, src: valReg, dropOld: lowerer.module.typeNeedsDrop(v.lilaType)))
             } else if v.needsDrop {
@@ -603,6 +786,8 @@ extension FunctionLowerer {
             valueReg: subject.reg,
             valueIRType: subject.irType,
             valueLilaType: subject.lilaType,
+            storageRef: subject.storageRef,
+            borrowedBindings: arm.borrowedBindings,
             bindings: &bindings
         )
         try enterMatchArmAndBind(
@@ -749,7 +934,16 @@ extension FunctionLowerer {
 
     private func bindMatchArmBindings(_ bindings: [PatternBinding], borrowedBindings: [String: LilaType]) {
         for binding in bindings {
-            if let borrowedType = borrowedBindings[binding.name] {
+            if binding.isResolvedBorrow {
+                bindLocalSlot(
+                    name: binding.name,
+                    lilaType: binding.lilaType,
+                    irType: binding.irType,
+                    valueReg: binding.reg,
+                    needsDrop: false,
+                    reuseUnownedReg: true
+                )
+            } else if let borrowedType = borrowedBindings[binding.name] {
                 let (boundReg, slotIRType) = emitBorrowedPatternBinding(binding, borrowedType: borrowedType)
                 bindLocalSlot(
                     name: binding.name,
@@ -919,12 +1113,24 @@ extension FunctionLowerer {
         valueReg: IRReg,
         valueIRType: IRType,
         valueLilaType: LilaType,
+        storageRef: IRReg?,
+        borrowedBindings: [String: LilaType],
         bindings: inout [PatternBinding]
     ) throws {
         switch pattern {
         case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
             break
         case .binding(let name), .mutableBinding(let name), .identifier(let name):
+            if let borrowedType = borrowedBindings[name], let storageRef {
+                let bound = try makeResolvedBorrowedPatternBinding(
+                    name: name,
+                    borrowedType: borrowedType,
+                    valueIRType: valueIRType,
+                    storageRef: storageRef
+                )
+                bindings.append(bound)
+                return
+            }
             let bReg = allocReg(name: name, type: valueIRType)
             emit(.copy(dst: bReg, src: valueReg))
             bindings.append(PatternBinding(name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
@@ -938,6 +1144,23 @@ extension FunctionLowerer {
             }
             for (index, subpattern) in subpatterns.enumerated() {
                 let field = layout.fields[index]
+                let childRef = try makePatternChildRef(
+                    storageRef: storageRef,
+                    fieldIndex: index,
+                    fieldIRType: field.irType
+                )
+                if let name = Self.simpleBindingName(subpattern),
+                   let borrowedType = borrowedBindings[name],
+                   let childRef {
+                    let bound = try makeResolvedBorrowedPatternBinding(
+                        name: name,
+                        borrowedType: borrowedType,
+                        valueIRType: field.irType,
+                        storageRef: childRef
+                    )
+                    bindings.append(bound)
+                    continue
+                }
                 let fieldReg = allocReg(type: field.irType)
                 emit(.getField(dst: fieldReg, target: valueReg, fieldIndex: index))
                 try collectPatternBindings(
@@ -945,6 +1168,8 @@ extension FunctionLowerer {
                     valueReg: fieldReg,
                     valueIRType: field.irType,
                     valueLilaType: field.type,
+                    storageRef: childRef,
+                    borrowedBindings: borrowedBindings,
                     bindings: &bindings
                 )
             }
@@ -962,6 +1187,23 @@ extension FunctionLowerer {
             }
             for (fIdx, subpattern) in subpatterns.enumerated() {
                 let field = vFields[fIdx]
+                let childRef = try makePatternChildRef(
+                    storageRef: storageRef,
+                    fieldIndex: fIdx,
+                    fieldIRType: field.irType
+                )
+                if let name = Self.simpleBindingName(subpattern),
+                   let borrowedType = borrowedBindings[name],
+                   let childRef {
+                    let bound = try makeResolvedBorrowedPatternBinding(
+                        name: name,
+                        borrowedType: borrowedType,
+                        valueIRType: field.irType,
+                        storageRef: childRef
+                    )
+                    bindings.append(bound)
+                    continue
+                }
                 let fieldReg = allocReg(type: field.irType)
                 emit(.getUnionField(dst: fieldReg, target: valueReg, fieldIndex: fIdx))
                 try collectPatternBindings(
@@ -969,10 +1211,85 @@ extension FunctionLowerer {
                     valueReg: fieldReg,
                     valueIRType: field.irType,
                     valueLilaType: field.type,
+                    storageRef: childRef,
+                    borrowedBindings: borrowedBindings,
                     bindings: &bindings
                 )
             }
         }
+    }
+
+    private static func simpleBindingName(_ pattern: LilaPattern) -> String? {
+        switch pattern {
+        case .binding(let name), .mutableBinding(let name), .identifier(let name):
+            return name
+        case .wildcard, .tuple, .variant, .intLiteral, .boolLiteral, .stringLiteral:
+            return nil
+        }
+    }
+
+    private func makePatternChildRef(
+        storageRef: IRReg?,
+        fieldIndex: Int,
+        fieldIRType: IRType
+    ) throws -> IRReg? {
+        guard let storageRef else { return nil }
+        let childRef = allocReg(type: .ref(fieldIRType))
+        emit(.refField(
+            dst: childRef,
+            baseRef: storageRef,
+            fieldIndex: fieldIndex,
+            autoDerefPointer: false
+        ))
+        return childRef
+    }
+
+    private func makeResolvedBorrowedPatternBinding(
+        name: String,
+        borrowedType: LilaType,
+        valueIRType: IRType,
+        storageRef: IRReg
+    ) throws -> PatternBinding {
+        let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
+        let boundReg: IRReg
+        let boundIRType: IRType
+        let needsPointerHandleConversion: Bool
+        switch valueIRType {
+        case .pointer(.local(isMutable: true), _):
+            needsPointerHandleConversion = borrowKind == .local(isMutable: false)
+        case .pointer(.multiple(isMutable: true), _):
+            needsPointerHandleConversion =
+                borrowKind == .local(isMutable: false)
+                && borrowedType.pointeeType?.isPointer == false
+        default:
+            needsPointerHandleConversion = false
+        }
+        if needsPointerHandleConversion {
+            let fieldValReg = allocReg(type: valueIRType)
+            emit(.loadRef(dst: fieldValReg, ref: storageRef))
+            let (converted, _) = emitConvertPointer(
+                src: fieldValReg,
+                pointeeIR: Self.pointeeIRType(of: valueIRType),
+                kind: borrowKind
+            )
+            boundReg = converted
+            boundIRType = lowerer.module.lowerType(borrowedType)
+        } else {
+            let (ptrReg, ptrIR) = emitMakeLocalPtrFromRef(
+                refReg: storageRef,
+                pointeeIR: valueIRType,
+                kind: borrowKind
+            )
+            boundReg = ptrReg
+            boundIRType = ptrIR
+        }
+        return PatternBinding(
+            name: name,
+            reg: boundReg,
+            lilaType: borrowedType,
+            irType: boundIRType,
+            isResolvedBorrow: true
+        )
     }
 
     private static func exactIntPatternConst(_ v: Int64, for irType: IRType) throws -> IRConst {
@@ -1162,6 +1479,10 @@ extension FunctionLowerer {
         let isOwnedRvalue = !Self.isAddressableExpr(subjectExpr)
         if case .pointer = rawIRType {
             let (derefReg, derefIRType) = emitAutoDerefAll(reg: rawReg, irType: rawIRType)
+            let storageRef = try emitRefPointerToInnermostPointee(
+                ptrReg: rawReg,
+                ptrIRType: rawIRType
+            ).refReg
             let lilaType = Self.unwrapAllPointerLilaType(rawExprLilaType).flatMap {
                 $0 != .void ? $0 : nil
             } ?? inferLilaType(from: derefIRType)
@@ -1175,6 +1496,7 @@ extension FunctionLowerer {
                 reg: derefReg,
                 irType: derefIRType,
                 lilaType: lilaType,
+                storageRef: storageRef,
                 dropUnusedRvalue: false,
                 ownedPointerSubject: ownedPointer
             )
@@ -1182,10 +1504,17 @@ extension FunctionLowerer {
         let lilaType = Self.unwrapAllPointerLilaType(rawExprLilaType).flatMap {
             $0 != .void ? $0 : nil
         } ?? inferLilaType(from: rawIRType)
+        let storageRef: IRReg?
+        if Self.isAddressableExpr(subjectExpr) {
+            storageRef = try resolveMutableRefTypedForContainer(subjectExpr).refReg
+        } else {
+            storageRef = nil
+        }
         return MatchSubject(
             reg: rawReg,
             irType: rawIRType,
             lilaType: lilaType,
+            storageRef: storageRef,
             dropUnusedRvalue: isOwnedRvalue && needsDropForIRType(rawIRType),
             ownedPointerSubject: nil
         )

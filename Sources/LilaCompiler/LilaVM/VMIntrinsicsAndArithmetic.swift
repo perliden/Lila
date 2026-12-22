@@ -862,6 +862,11 @@ extension LilaVM {
                 throw LilaRuntimeError.invalidControlFlow("field index \(idx) out of bounds")
             }
             return fields[idx]
+        case .unionVal(_, _, let fields):
+            guard idx >= 0 && idx < fields.count else {
+                throw LilaRuntimeError.invalidControlFlow("field index \(idx) out of bounds")
+            }
+            return fields[idx]
         case .syncObject(_, let box):
             return try box.getField(idx)
         default:
@@ -913,6 +918,12 @@ extension LilaVM {
             }
             fields[idx] = value
             try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields, region: region))
+        case .unionVal(let tid, let variantIndex, var fields):
+            guard idx >= 0 && idx < fields.count else {
+                throw LilaRuntimeError.invalidControlFlow("field index \(idx) out of bounds")
+            }
+            fields[idx] = value
+            try writeRefStatic(parent, value: .unionVal(typeID: tid, variantIndex: variantIndex, fields: fields))
         case .syncObject(_, let box):
             try box.setField(idx, value: value)
         default:

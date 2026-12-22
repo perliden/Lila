@@ -327,7 +327,7 @@ extension LilaVM {
                 try executeLoadGlobal(dst: dst, gid: gid, frame: frame)
 
             case .storeGlobal(let gid, let src):
-                if mode.isComptime {
+                if mode.isComptime && !frame.allowsGlobalInitStores {
                     let g = module.globals[gid]
                     throw LilaCompileError.comptimeUnsupportedOperation("cannot modify mutable global variable '\(g.name)' at compile time")
                 }
@@ -422,10 +422,10 @@ extension LilaVM {
                 frame.registers[dst] = .ref(.captureCell(cell))
 
             case .refPointer(let dst, let ptrReg):
+                // Pointer mutability is enforced statically by the type checker;
+                // Ref values are shared by read-only projections (e.g. pattern field
+                // references) and writable borrows alike.
                 let pointer = try requirePointer(frame.registers[ptrReg])
-                guard pointer.kind.isMutable else {
-                    throw LilaRuntimeError.cannotAssignToImmutableVariable("pointer")
-                }
                 frame.registers[dst] = .ref(pointer.target.asVMRef)
 
             case .refField(let dst, let baseRefReg, let fieldIndex, let autoDerefPointer):
@@ -682,6 +682,30 @@ extension LilaVM {
             frame.registers[dst] = cached
             return
         }
+        if let groupID = g.initGroupID {
+            if evaluatingGlobalGroups.contains(groupID) {
+                throw LilaCompileError.comptimeError("circular global initializer involving '\(g.name)' during compile-time evaluation")
+            }
+            guard let initFn = g.initFunc else {
+                throw LilaCompileError.comptimeError("uninitialized global '\(g.name)' at compile time")
+            }
+            evaluatingGlobalGroups.insert(groupID)
+            do {
+                try pushCallFrame(
+                    funcID: initFn,
+                    captures: [],
+                    args: [],
+                    dstReg: dst,
+                    lazyGlobalID: gid,
+                    lazyGlobalGroupID: groupID,
+                    allowsGlobalInitStores: true
+                )
+            } catch {
+                evaluatingGlobalGroups.remove(groupID)
+                throw error
+            }
+            return
+        }
         if evaluatingGlobals.contains(gid) {
             throw LilaCompileError.comptimeError("circular global initializer involving '\(g.name)' during compile-time evaluation")
         }
@@ -872,6 +896,8 @@ extension LilaVM {
         dstReg: IRReg?,
         isDropFrame: Bool = false,
         lazyGlobalID: IRGlobalID? = nil,
+        lazyGlobalGroupID: Int? = nil,
+        allowsGlobalInitStores: Bool = false,
         invocationBorrowedDrops: [VMValue] = []
     ) throws {
         if mode.isComptime && callStack.count >= maxCallDepth {
@@ -891,6 +917,8 @@ extension LilaVM {
             dstReg: dstReg,
             isDropFrame: isDropFrame,
             lazyGlobalID: lazyGlobalID,
+            lazyGlobalGroupID: lazyGlobalGroupID,
+            allowsGlobalInitStores: allowsGlobalInitStores,
             invocationBorrowedDrops: invocationBorrowedDrops
         )
         // A deinit frame suspends all pending drops beneath its own boundary;
@@ -931,9 +959,16 @@ extension LilaVM {
         for mon in finished.heldMonitors.reversed() {
             mon.monitor.unlock(for: threadName)
         }
+        let initGroupID = finished.lazyGlobalGroupID
+        if let groupID = initGroupID {
+            evaluatingGlobalGroups.remove(groupID)
+            initializedGlobalGroups.insert(groupID)
+        }
         if let gid = finished.lazyGlobalID {
-            evaluatingGlobals.remove(gid)
-            globals.set(gid, value: value)
+            if initGroupID == nil {
+                evaluatingGlobals.remove(gid)
+                globals.set(gid, value: value)
+            }
         }
         if finished.isDropFrame {
             try drainDrops()
@@ -941,7 +976,14 @@ extension LilaVM {
         }
         if let caller = callStack.last {
             if let dst = finished.dstReg {
-                caller.registers[dst] = value
+                if initGroupID != nil, let gid = finished.lazyGlobalID {
+                    guard let stored = globals.get(gid) else {
+                        throw LilaRuntimeError.invalidControlFlow("grouped global initializer did not initialize '\(module.globals[gid].name)'")
+                    }
+                    caller.registers[dst] = stored
+                } else {
+                    caller.registers[dst] = value
+                }
             }
             if !finished.invocationBorrowedDrops.isEmpty {
                 for v in finished.invocationBorrowedDrops {
@@ -950,6 +992,12 @@ extension LilaVM {
                 try drainDrops()
             }
             return nil
+        }
+        if initGroupID != nil, let gid = finished.lazyGlobalID {
+            guard let stored = globals.get(gid) else {
+                throw LilaRuntimeError.invalidControlFlow("grouped global initializer did not initialize '\(module.globals[gid].name)'")
+            }
+            return stored
         }
         return value
     }

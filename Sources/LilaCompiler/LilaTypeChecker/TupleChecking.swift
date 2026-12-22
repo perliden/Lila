@@ -678,7 +678,7 @@ extension LilaTypeChecker {
         guard case .tuple(let tupleElements) = tupleType else {
             throw LilaCompileError.typeMismatch(expected: "tuple", actual: tupleType.descriptionName)
         }
-        if scopeIdx > 0 {
+        if scopeIdx > 0, case .value = mode {
             try checkLocalValuePureDeinit(tupleType, context: "destructuring 'let'", ctx: ctx)
         }
         guard let topPatternElements = tuplePatternElements(pattern) else {

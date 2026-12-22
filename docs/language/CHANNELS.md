@@ -77,6 +77,7 @@ All four unions live in `std.channels` with pure predicate methods:
 
 - **FIFO delivery:** Bounded channels buffer items FIFO up to `capacity`; rendezvous channels wait for direct sender-receiver handoff.
 - **No silent drops on failure:** Failed `send`/`trySend`/`oneshot.send` return the unsent payload inside `Disconnected(value)` or `Full(value)` so callers can recover or drop it cleanly.
+- **Fresh payload ownership transfer:** Passing a fresh non-copyable rvalue as the payload of `send`/`trySend`/`oneshot.send` (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once; callers must not separately drop the temporary.
 - **Closing behavior:**
   - Closing all senders lets receivers drain remaining buffered items before observing `Closed`.
   - Closing or dropping a receiver drains unread items deterministically in FIFO order (running payload `deinit`) and wakes blocked senders with `Disconnected(value)`.

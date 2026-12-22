@@ -711,7 +711,9 @@ extension LilaTypeChecker {
                 )
             }
 
+            let pendingDeinitStart = bodyCtx.program.pendingLocalDeinitChecks.count
             let checkedBody = try checkStatementList(body, ctx: &bodyCtx)
+            try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &bodyCtx)
             loweredBody = preWhereStmts + checkedBody
 
             if let explicitRet = resolvedExplicitReturnType {
