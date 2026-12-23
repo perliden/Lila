@@ -102,7 +102,10 @@ extension LilaTypeChecker {
                !LilaTypeChecker.containsFunctionType(type, env: env) &&
                !LilaTypeChecker.containsChannelEndpointType(type, env: env) &&
                !LilaTypeChecker.containsSynchronizedObject(type, env: env) &&
-               !LilaTypeChecker.containsNonComparableLinkType(type, env: env) {
+               !LilaTypeChecker.containsIsolatedObject(type, env: env) &&
+               !LilaTypeChecker.containsNonComparableLinkType(type, env: env) &&
+               !(LilaTypeChecker.containsLocalType(type, env: env) && LilaTypeChecker.isNonCopyable(type, env: env)) &&
+               !({ if case .tuple = type { return LilaTypeChecker.isNonCopyable(type, env: env) }; return false }()) {
                 return ([type, type], .bool)
             }
             return nil

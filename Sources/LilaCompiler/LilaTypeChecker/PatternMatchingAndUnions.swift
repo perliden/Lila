@@ -774,6 +774,11 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         for (bName, bType, bIsMutable) in bindings where bIsMutable {
+            if let pk = bType.pointerKind, pk.isLocal {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'var' pattern '\(bName)' for bare '\(pk.modifierDescription)' borrow"
+                )
+            }
             if isReadOnlyViewScrutinee || isReadOnlyLinkMatch {
                 throw LilaCompileError.pointerError(
                     "cannot bind mutable 'var' pattern '\(bName)' when matching read-only '\(subjectType.descriptionName)'"

@@ -16,7 +16,7 @@ This document specifies LILA's scoped borrowing model: automatic read-only param
 `view/mut (single (const | mut) ptr U)`, `view/mut (multiple const ptr U)`, and `view/mut (link U)` (inside `isolated object`) are valid, disambiguated from `view (P) -> R` closures via `->` lookahead, and auto-dereference on member/method access.
 
 - Traversing fields through `mut (single const ptr U)` or `mut (multiple const ptr U)` yields deeply immutable access; traversing fields through `mut (link U)` downgrades to `view`.
-- **Whole-target assignment/rebinding:** A bare `mut T` binding (`mut` parameter, `let m: mut T := ...`, `for mut x in c`, or 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slot) supports `x := rhs` as a write through the borrow. For scalars/structs this stores the new value into the borrowed place; for 2-level pointer/link slots it rebinds the slot's pointer handle (including `mut (single mut ptr U)`). Overwriting an owned pointee or slot drops the old value before storing the new one. Deep-immutability rules still apply to member access: `x.field := ...` through `mut (single const ptr U)` / `mut (multiple const ptr U)` remains rejected, and field mutation through `mut (link U)` downgrades to `view`.
+- **Whole-target assignment/rebinding:** A bare `mut T` binding (`mut` parameter, `let m: mut T := ...`, `for mut x in c`, or 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slot) supports `x := rhs` as a write through the borrow. For scalars/structs this stores the new value into the borrowed place; for 2-level pointer/link slots it rebinds the slot's pointer handle (including `mut (single mut ptr U)`). Overwriting an owned pointee or slot drops the old value before storing the new one and checks drop-site `deinit` effects against `allowedEffects`. Whole-target assignment also enforces the universal escape guard so `rhs` cannot introduce provenance shorter-lived than the borrowed slot. Deep-immutability rules still apply to member access: `x.field := ...` through `mut (single const ptr U)` / `mut (multiple const ptr U)` remains rejected, and field mutation through `mut (link U)` downgrades to `view`.
 
 ```lila
 @sideEffects(Contained)
@@ -76,7 +76,7 @@ Every local value tracks two provenance components:
 | Mutable | Mutable (e.g., `ms.mutSlice(...)`, `ms.atMut(...)`, `ms.iterMut()`) | Exclusive lock on `source` (skipped on self-narrowing `ms := ms.mutSlice(...)`) | Exclusive locks |
 
 - **Single upward-transfer boundary:** Function `return` is the only upward-transfer boundary. Returning destroys function-local sources (releasing their `cursorLock`) while transferring `inherited` outward in full. Inside `@lifetime(copy source)`, every returned borrow must trace strictly to `source`'s local fields (or bare `source` itself)—never to owned/non-local fields of `source`.
-- **Universal `self` / `mut` escape guard:** Outside `fn init(...)`, assigning into a field of `self` (`self.val := rhs`) or a `mut` parameter (`p.first := rhs`) is allowed only if every root in `rhs`'s provenance is already a subset of the destination's provenance (or immortal, such as `None`).
+- **Universal `self` / `mut` escape guard:** Outside `fn init(...)`, assigning into a field of `self` (`self.val := rhs`), a field of a `mut` parameter (`p.first := rhs`), or a whole bare `mut` target (`m := rhs`) is allowed only if every root in `rhs`'s provenance is already a subset of the destination's provenance (or immortal, such as `None`).
 
 ### Object Boundaries
 
@@ -106,6 +106,7 @@ A mutable access (`mut x`, `mutating fn` receiver, or `mut` argument) may not ov
 
 ## 5. Loops, Iterators & `deinit`-Before-Unlock
 
+- **General `deinit`-before-unlock & early-exit invariant:** On every block exit—normal fallthrough, `break`, `continue`, `return`, `try` error propagation, or runtime trap/`panic`—active locals (including channel endpoints, `Invocation<R>`, `LiThreadHandle<R>`, and `deinit` values) run `deinit` in reverse declaration order strictly **before** lexical borrow locks or enclosing monitors release.
 - **`for view item in c` / `for mut item in c`:** Require explicit conformance to `Contiguous<T>` / `MutContiguous<T>`. Place a Read / Exclusive lock on `c` and its root provenance. Inside `for view`, assigning `best := Some(item)` to an outer `var best: Optional<view T>` is permitted when `c` outlives `best`; inside `for mut`, outer-`var` assignment is rejected. Early provenanced `return` under `@lifetime(...)` is permitted.
 - **`for [var] item in iter`:** Lowers over `match __it.next()` across all three payload categories:
   - Copyable read-only/escapable payloads (`SliceIter<T>`): allows `best := Some(item)` when backing storage outlives `best`.

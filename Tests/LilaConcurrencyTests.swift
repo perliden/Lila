@@ -898,12 +898,12 @@ final class LilaConcurrencyTests: XCTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @sideEffects(IO.Console, Blocking)
         fn handleClient(take conn: single const ptr Connection, tag: multiple const ptr String) -> Int {
             return conn.id + 100
         }
 
-        @sideEffects(Threads)
+        @sideEffects(Threads, IO.Console, Blocking)
         fn acceptLoop(take conn: single const ptr Connection, tag: multiple const ptr String) -> single const ptr LiThreadHandle<Int> {
             return std.threads.launch(
                 invocation handleClient(take conn, tag)

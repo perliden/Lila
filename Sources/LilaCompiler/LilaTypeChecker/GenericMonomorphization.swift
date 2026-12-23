@@ -110,8 +110,25 @@ extension LilaTypeChecker {
             return
         case .pointer(let kind, let pointee):
             try ensureTypeReady(pointee, ctx: &ctx)
-            if case .multiple(isMutable: false) = kind {
+            switch kind {
+            case .multiple(isMutable: false):
                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
+            case .single(isMutable: false):
+                if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw LilaCompileError.pointerError(
+                        "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
+                    )
+                }
+            case .local:
+                if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw LilaCompileError.pointerError(
+                        "cannot form '\(kind.modifierDescription)' borrow over type containing '\(offending)'"
+                    )
+                }
+            case .multiple(isMutable: true):
+                try validateLinkPtrPointee(pointee: pointee, pointerType: type, ctx: ctx)
+            case .single(isMutable: true), .sync:
+                break
             }
             return
         case .generic:
@@ -2396,7 +2413,7 @@ extension LilaTypeChecker {
                 name: p.name,
                 type: p.type,
                 access: pointerAccessString(p.type.pointerKind),
-                isMutable: p.type.pointerKind?.isMutable ?? false,
+                isMutable: (p.type.pointerKind?.isMutable ?? false) || p.isMutable,
                 isTransferred: p.isTake
             )
         }

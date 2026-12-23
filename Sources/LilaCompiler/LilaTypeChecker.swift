@@ -184,6 +184,10 @@ public enum LilaTypeChecker {
         var loopDepth: Int = 0
         var currentLoopBodyScopeDepth: Int? = nil
         var iteratedPaths: [AccessPath] = []
+        var breakMovedVariables: Set<VarKey> = []
+        var breakMaybeAssignedLetFields: Set<String> = []
+        var pendingExitBreakMoved: Set<VarKey> = []
+        var pendingExitBreakMaybeLet: Set<String> = []
 
         mutating func resetForCallable() {
             movedVariables = []
@@ -197,6 +201,10 @@ public enum LilaTypeChecker {
             loopDepth = 0
             currentLoopBodyScopeDepth = nil
             iteratedPaths = []
+            breakMovedVariables = []
+            breakMaybeAssignedLetFields = []
+            pendingExitBreakMoved = []
+            pendingExitBreakMaybeLet = []
         }
 
         mutating func popScope(remainingScopeCount count: Int) {

@@ -900,7 +900,7 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
-        let childPolicy = CompositeChildPolicy.full
+        let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -949,7 +949,7 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        let childPolicy = CompositeChildPolicy.full
+        let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {

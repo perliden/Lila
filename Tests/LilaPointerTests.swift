@@ -1046,7 +1046,7 @@ final class LilaPointerTests: XCTestCase {
 
         // Move inside early-return branch -> still alive after `if`!
         let earlyReturnMove = commonDecls + """
-        @sideEffects(Contained)
+        @sideEffects(IO.Console, Blocking)
         fn eat(take r: single const ptr Resource) {}
         @sideEffects(IO.Console, Blocking)
         fn test(flag: Bool) {

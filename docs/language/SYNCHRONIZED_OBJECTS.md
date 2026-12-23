@@ -40,7 +40,7 @@ synchronized object Counter {
   - Explicit opt-in to non-blocking `Outside` effects (e.g., `@sideEffects(IO.Console)`, `@sideEffects(Time)`) or non-blocking `Channels.Send` / `Channels.Recv` is permitted.
   - `@sideEffects(Pure)` is rejected on `synchronized object`.
 - **Reentrant `self` calls:** Inside a `synchronized object`'s own method, `self.method()` and `self.isolatedHelper()` execute without re-locking and emit **no** `Sync` effect.
-- **Monitor acquisition & release:** Receivers and arguments evaluate before locking; contending threads wait asynchronously in FIFO order; monitors release on every exit path.
+- **Monitor acquisition & release:** Receivers and arguments evaluate before locking; contending threads wait asynchronously in FIFO order; monitors release on every exit path (normal return, early `return`, `try`, `break`, `match` arm, and runtime trap/`panic`), strictly after any method-local `deinit`s finish running.
 - **Caller effects:** Non-mutating calls on external `sync (const | mut) ptr T` require `Sync.Read`; mutating calls require `Sync.Write`. Lock-free `public let` (`Frozen`) reads emit no `Sync` effect.
 
 ---

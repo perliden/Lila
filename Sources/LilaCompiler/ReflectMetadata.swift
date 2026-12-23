@@ -97,15 +97,18 @@ public struct ReflectUnionMeta: Equatable, Sendable {
     public let name: String
     public let typeParams: [LilaTypeParam]
     public let variants: [ReflectUnionVariantMeta]
+    public let annotations: LilaAnnotations
 
     public init(
         name: String,
         typeParams: [LilaTypeParam] = [],
-        variants: [ReflectUnionVariantMeta]
+        variants: [ReflectUnionVariantMeta],
+        annotations: LilaAnnotations = .empty
     ) {
         self.name = name
         self.typeParams = typeParams
         self.variants = variants
+        self.annotations = annotations
     }
 }
 
@@ -324,7 +327,8 @@ extension LilaTypeEnv {
                 typeParams: u.typeParams,
                 variants: u.variants.map {
                     ReflectUnionVariantMeta(name: $0.name, fields: $0.fields)
-                }
+                },
+                annotations: u.annotations
             )
         }
 

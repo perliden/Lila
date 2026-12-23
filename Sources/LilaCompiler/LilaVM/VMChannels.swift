@@ -717,10 +717,14 @@ final class VMChannelState: @unchecked Sendable {
 
     private func recvSelfDeadlockMessageLocked(thread: String) -> String? {
         guard debugOwnerTracking else { return nil }
-        let hasLiveSenderOnThread = senderEndpoints.contains { sender in
-            sender.isAlive && sender.ownerThread == thread
+        let liveSenders = senderEndpoints.filter(\.isAlive)
+        let isSelfDeadlock: Bool
+        if family == .mpsc {
+            isSelfDeadlock = !liveSenders.isEmpty && liveSenders.allSatisfy { $0.ownerThread == thread }
+        } else {
+            isSelfDeadlock = liveSenders.contains { $0.ownerThread == thread }
         }
-        guard hasLiveSenderOnThread else { return nil }
+        guard isSelfDeadlock else { return nil }
         return "debug self-deadlock detected: receiver on '\(thread)' would block while a paired sender endpoint is still live on the same thread"
     }
 }

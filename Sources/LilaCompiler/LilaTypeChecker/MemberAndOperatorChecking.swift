@@ -465,11 +465,28 @@ extension LilaTypeChecker {
         if let label = args[0].label, label != "value" {
             throw LilaCompileError.typeMismatch(expected: "value", actual: label)
         }
+        switch args[0].expr {
+        case .take, .mutBorrow:
+            throw LilaCompileError.pointerError(
+                "Debug.println borrows its argument read-only and cannot use 'take' or 'mut'"
+            )
+        default:
+            break
+        }
         ctx.lastExprProvenance = .empty
         let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: nil, ctx: &ctx)
         let argProv = ctx.lastExprProvenance
         try validatePrintableType(argType, operation: "Debug.println", ctx: ctx)
-        let param = LilaParam(name: "value", type: argType)
+        let paramType: LilaType
+        switch argType {
+        case .pointer(.local(isMutable: true), let pt):
+            paramType = .pointer(.local(isMutable: false), pt)
+        case .pointer(.single, _):
+            paramType = .pointer(.local(isMutable: false), argType)
+        default:
+            paramType = argType
+        }
+        let param = LilaParam(name: "value", type: paramType)
         let loweredArgs = try checkPointerAwareCallArguments(
             args,
             params: [param],
@@ -485,7 +502,7 @@ extension LilaTypeChecker {
         }
         let formatted: LilaExpr = .intrinsicCall(
             name: IRIntrinsic.formatValue.rawValue,
-            typeArgs: [argType],
+            typeArgs: [paramType],
             args: [loweredArgs[0].expr]
         )
         return (.intrinsicCall(name: IRIntrinsic.debugPrintln.rawValue, typeArgs: [], args: [formatted]), .void, nil)
@@ -1460,7 +1477,9 @@ extension LilaTypeChecker {
             guard rawArgs.count == extraCount else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1 + extraCount, actual: 1 + rawArgs.count)
             }
-            resolvedTargetType = try resolveReflectTargetType(rawT, ctx: &ctx)
+            let resolved = try resolveReflectTargetType(rawT, ctx: &ctx)
+            try ensureTypeReady(resolved, ctx: &ctx)
+            resolvedTargetType = resolved
             outArgs.append(contentsOf: try checkExtraArgs(rawArgs, startIndex: 0))
         } else {
             guard rawArgs.count == 1 + extraCount else {

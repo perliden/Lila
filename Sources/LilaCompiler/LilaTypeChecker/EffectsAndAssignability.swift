@@ -439,16 +439,24 @@ extension LilaTypeChecker {
         }
     }
 
-    static func paramsHavePurityViolation(_ params: [LilaParam]) -> Bool {
+    static func paramsHavePurityViolation(
+        _ params: [LilaParam],
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
         params.contains { param in
-            param.isMutable || param.isTake || param.type.pointerKind == .local(isMutable: true)
+            param.isMutable
+                || param.isTake
+                || containsMutableLocal(param.type, env: env, activeTypeParams: activeTypeParams)
         }
     }
 
     static func validatePureSignature(
         params: [LilaParam],
         context: String,
-        isPure: Bool
+        isPure: Bool,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) throws {
         guard isPure else { return }
         for param in params {
@@ -457,9 +465,14 @@ extension LilaTypeChecker {
                     reason: "'@sideEffects(Pure)' callable '\(context)' cannot take ownership of parameter '\(param.name)' via 'take'"
                 )
             }
-            if param.type.pointerKind == .local(isMutable: true) {
+            if param.isMutable {
                 throw LilaCompileError.pureViolation(
-                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept 'mut' borrow parameter '\(param.name)'"
+                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept mutable 'var' parameter '\(param.name)'"
+                )
+            }
+            if containsMutableLocal(param.type, env: env, activeTypeParams: activeTypeParams) {
+                throw LilaCompileError.pureViolation(
+                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept mutable local borrow parameter '\(param.name)' of type '\(param.type.descriptionName)'"
                 )
             }
         }

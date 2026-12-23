@@ -30,7 +30,7 @@ public local object MutSliceIter<T> implements Iterator<mut T> {
     private var slice: local MutSlice<T>
     private var index: Int := 0
 
-    @sideEffects(Pure)
+    @sideEffects(Contained)
     public fn init(slice: local MutSlice<T>) {
         self.slice := slice
     }

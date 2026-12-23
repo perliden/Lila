@@ -333,7 +333,7 @@ final class FunctionLowerer {
 
     /// Allocates a move flag initialized live (not moved). Scope cleanup uses `dropIfLive`
     /// against this flag so a value transferred by `take` is not dropped twice.
-    private func emitMoveFlag(name: String) -> IRReg {
+    func emitMoveFlag(name: String) -> IRReg {
         let flag = allocReg(name: "\(name)_moved", type: .bool, isMoveFlag: true)
         emit(.initMoveFlag(flag: flag, isMoved: false))
         return flag
@@ -503,7 +503,7 @@ final class FunctionLowerer {
     /// Registers an owned temporary in the innermost lexical scope so scope cleanup
     /// drops it on early `return`/`break`/`continue` paths. Returns its slot index so the
     /// owner can emit the normal-path drop and remove the slot after its construct ends.
-    func bindHiddenDropSlot(irType: IRType, valueReg: IRReg) -> Int {
+    func bindHiddenDropSlot(irType: IRType, valueReg: IRReg, moveFlagReg: IRReg? = nil) -> Int {
         let frameIndex = scopeStack.count - 1
         let slotIndex = scopeStack[frameIndex].vars.count
         scopeStack[frameIndex].vars.append(VarSlot(
@@ -511,7 +511,7 @@ final class FunctionLowerer {
             lilaType: .void,
             irType: irType,
             reg: valueReg,
-            moveFlagReg: nil,
+            moveFlagReg: moveFlagReg,
             isCaptured: false,
             needsDrop: true
         ))

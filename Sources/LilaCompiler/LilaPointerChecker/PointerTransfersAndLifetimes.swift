@@ -253,6 +253,11 @@ extension LilaTypeChecker {
             ctx.flow.movedVariables.insert(moveKey)
         }
         if targetKind.isMutable && isAddressablePath(rawValueExpr, ctx: ctx) && (isNonCopyable(inferredType, ctx: ctx) || srcKind.isMutable) {
+            if let condCtx = ctx.readOnlyConditionContext {
+                throw LilaCompileError.pureReadConditionViolation(
+                    "cannot transfer mutable local '\(inferredType.descriptionName)' into \(contextDesc) inside \(condCtx.description)"
+                )
+            }
             if allowLocalFieldStore || allowLocalReturn,
                let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
                 ctx.flow.movedVariables.insert(moveKey)

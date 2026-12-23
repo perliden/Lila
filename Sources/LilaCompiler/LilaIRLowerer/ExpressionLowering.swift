@@ -91,7 +91,7 @@ extension FunctionLowerer {
             return try lowerBinary(op: op, lhsExpr: lhsExpr, rhsExpr: rhsExpr)
 
         case .take(let inner):
-            return try lowerTake(inner)
+            return try lowerTake(inner, recordIfTemp: recordIfTemp)
 
         case .mutBorrow(let inner):
             return try lowerMutBorrow(inner)
@@ -142,10 +142,10 @@ extension FunctionLowerer {
             return try lowerCreateInvocation(fnName: fnName, argExprs: argExprs, movedVars: movedVars, recordIfTemp: recordIfTemp)
 
         case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
-            return try lowerLoweredClosure(name: name, annotations: annotations, captures: captures, params: params, returnType: ret, body: body)
+            return try lowerLoweredClosure(name: name, annotations: annotations, captures: captures, params: params, returnType: ret, body: body, recordIfTemp: recordIfTemp)
 
         case .tryExpr(let inner, let targetResultType):
-            return try lowerTryExpr(inner: inner, targetResultType: targetResultType)
+            return try lowerTryExpr(inner: inner, targetResultType: targetResultType, recordIfTemp: recordIfTemp)
 
         case .comptimeExpr(let inner):
             // Only reachable when lowering inside comptime mode itself
@@ -298,7 +298,7 @@ extension FunctionLowerer {
         return (resReg, .bool)
     }
 
-    private func lowerTake(_ inner: LoweredExpr) throws -> (reg: IRReg, irType: IRType) {
+    private func lowerTake(_ inner: LoweredExpr, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
         guard case .variable(let varName) = inner.kind else {
             throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
         }
@@ -307,6 +307,9 @@ extension FunctionLowerer {
             if v.isCaptured {
                 let dst = allocReg(type: v.irType)
                 emit(.loadCell(dst: dst, cell: v.reg))
+                if recordIfTemp && needsDropForIRType(v.irType) {
+                    recordTemp(dst, needsDrop: true)
+                }
                 return (dst, v.irType)
             }
             if let flag = v.moveFlagReg {
@@ -315,6 +318,9 @@ extension FunctionLowerer {
             }
             let dst = allocReg(type: v.irType)
             emit(.copy(dst: dst, src: v.reg))
+            if recordIfTemp && needsDropForIRType(v.irType) {
+                recordTemp(dst, needsDrop: true)
+            }
             return (dst, v.irType)
         case .nestedFunc:
             throw LilaIRLowererError.unsupportedConstruct("'take' target '\(varName)' is a nested function")
@@ -325,6 +331,9 @@ extension FunctionLowerer {
             let g = lowerer.module.globals[gid]
             let dst = allocReg(type: g.irType)
             emit(.takeGlobal(dst: dst, globalID: gid, name: varName))
+            if recordIfTemp && needsDropForIRType(g.irType) {
+                recordTemp(dst, needsDrop: true)
+            }
             return (dst, g.irType)
         }
         throw LilaIRLowererError.unsupportedConstruct("'take' undefined variable '\(varName)'")
@@ -1015,7 +1024,8 @@ extension FunctionLowerer {
         captures: [LoweredClosureCapture],
         params: [LilaParam],
         returnType: LilaType,
-        body: [LoweredStmt]
+        body: [LoweredStmt],
+        recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
         let hoistedName = "\(lowerer.module.functions[funcID].name).\(name)"
         let captureSignatures = try captures.enumerated().map { idx, cap in
@@ -1076,10 +1086,17 @@ extension FunctionLowerer {
         )
         try nestedLowerer.lowerFunctionBody(body)
 
+        if recordIfTemp && needsDropForIRType(closureType) {
+            recordTemp(closureReg, needsDrop: true)
+        }
         return (closureReg, closureType)
     }
 
-    private func lowerTryExpr(inner: LoweredExpr, targetResultType: String?) throws -> (reg: IRReg, irType: IRType) {
+    private func lowerTryExpr(
+        inner: LoweredExpr,
+        targetResultType: String?,
+        recordIfTemp: Bool
+    ) throws -> (reg: IRReg, irType: IRType) {
         let (innerReg, innerType) = try lowerExpr(inner)
         guard case .unionType(let innerUnionID) = innerType else {
             throw LilaIRLowererError.unsupportedConstruct(
@@ -1159,6 +1176,9 @@ extension FunctionLowerer {
         terminate(.jump(contBlock))
 
         switchToBlock(contBlock)
+        if recordIfTemp && okHasField && needsDropForIRType(okFieldType) {
+            recordTemp(okDst, needsDrop: true)
+        }
         return (okDst, okFieldType)
     }
 

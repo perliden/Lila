@@ -2483,6 +2483,22 @@ extension LilaTypeChecker {
         ctx.callable.strictness = savedTopStrictness
         var loweredDecls: [LilaStmt] = []
         var loweredComptimeBlocks: [LilaStmt] = []
+        // Lower top-level structs first so every non-generic struct's `deinitEffects`
+        // is computed before functions/objects/unions run drop-site effect checks.
+        for (stmtIdx, stmt) in statements.enumerated() {
+            guard case .structDecl = stmt else { continue }
+            if statementSpans.indices.contains(stmtIdx) {
+                let span = statementSpans[stmtIdx]
+                ctx.currentRegionSpan = span
+                ctx.diagnosticSearchStartOffset = span?.utf8Offset
+                if let span {
+                    ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
+                }
+            }
+            if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                loweredDecls.append(lowered)
+            }
+        }
         for (stmtIdx, stmt) in statements.enumerated() {
             if statementSpans.indices.contains(stmtIdx) {
                 let span = statementSpans[stmtIdx]
@@ -2493,7 +2509,7 @@ extension LilaTypeChecker {
                 }
             }
             switch stmt {
-            case .letDecl, .letDestructure, .varDecl:
+            case .letDecl, .letDestructure, .varDecl, .structDecl:
                 continue
             case .comptimeBlock:
                 let prevStrictness = ctx.callable.strictness
@@ -2505,7 +2521,7 @@ extension LilaTypeChecker {
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
-                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
+                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block,
                  .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
                  .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .closureDecl,
                  .stmtWithWhere, .expr:

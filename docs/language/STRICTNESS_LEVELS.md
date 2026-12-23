@@ -71,11 +71,11 @@ Narrower scopes may freely tighten or loosen strictness. `where` modules inherit
 | `unexaminedResult` | `Result<T, E>` not explicitly matched, returned, or forwarded on all paths | Off | Off | Error |
 | `nestedNonCapturingFunction` | Non-capturing nested `fn` inside a function body (instead of `where`) | Off | Warning | Warning |
 | `implicitNewtypeConversion` | Immediate single-step implicit conversion between a `newtype` and its underlying type | Off | Warning | Error |
-| `missingSideEffects` | Unannotated functions & method-bearing objects/unions | Off | Warning (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-/variant-only types, `fn main()`) | Error (includes `= expr`; preserves `where`, annotated-parent, `synchronized`, `fn main()` exemptions) |
+| `missingSideEffects` | Unannotated functions & method-bearing objects/unions | Off | Warning (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Error (includes `= expr`; preserves `where`, annotated-parent, `synchronized object`, field-only/variant-only types, `fn main()` exemptions) |
 | `redundantSideEffects` | Duplicate/subsumed effects in `@sideEffects`/`@forbidSideEffects`, or full-universe `@forbidSideEffects` | Off | Warning | Warning |
 | `broadSideEffects` | Explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` wider than used effects | Off | Off | Warning (suppressed on generics calling effect-agnostic typespecs, `@forbidSideEffects` headers, `fn main()`) |
 
-Separately from `@strictness`, release builds (`-O` / `--release`) emit `[debugPrintInRelease]` for each `Debug.println(...)` call and strip it to a no-op.
+Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
 
 ---
 

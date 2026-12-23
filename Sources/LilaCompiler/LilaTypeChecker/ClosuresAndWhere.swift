@@ -633,8 +633,8 @@ extension LilaTypeChecker {
             bodyCtx.callable.allowedEffects = closureAllowedEffects
             bodyCtx.callable.usedEffects = .pure
             bodyCtx.callable.invokedEffectAgnosticRequirement = false
-            bodyCtx.callable.violatesPurity = paramsHavePurityViolation(resolvedParams)
-            try validatePureSignature(params: resolvedParams, context: nameHint ?? closureFnName, isPure: closureAllowedEffects.isPure)
+            bodyCtx.callable.violatesPurity = paramsHavePurityViolation(resolvedParams, env: bodyCtx.program.env, activeTypeParams: bodyCtx.callable.activeTypeParams)
+            try validatePureSignature(params: resolvedParams, context: nameHint ?? closureFnName, isPure: closureAllowedEffects.isPure, env: bodyCtx.program.env, activeTypeParams: bodyCtx.callable.activeTypeParams)
             bodyCtx.callable.returnType = resolvedExplicitReturnType ?? .inferred
             bodyCtx.closureInferredReturnTypes = (resolvedExplicitReturnType == nil) ? [] : nil
 

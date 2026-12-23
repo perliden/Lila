@@ -135,6 +135,21 @@ public struct CheckedVarBinding: Equatable, Sendable {
         self.isTakeParam = isTakeParam
     }
 
+    public func withLocalProvenance(_ provenance: LilaTypeChecker.TwoComponentProvenance) -> CheckedVarBinding {
+        CheckedVarBinding(
+            type: type,
+            isMutable: isMutable,
+            localOrigin: localOrigin,
+            localProvenance: provenance,
+            isolationOrigin: isolationOrigin,
+            invocationOrigin: invocationOrigin,
+            containsLocalAccess: containsLocalAccess,
+            derivedThroughLink: derivedThroughLink,
+            isAbstractComptimeInvocation: isAbstractComptimeInvocation,
+            isTakeParam: isTakeParam
+        )
+    }
+
     public func withInvocationState(
         origin: InvocationOrigin?,
         containsLocal: Bool

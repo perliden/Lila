@@ -313,11 +313,11 @@ final class LilaChannelsTests: XCTestCase {
         await assertCompileError("""
         var g: Int := 0
         struct Bad { v: Int, deinit { g := 1 } }
-        fn worker(take b: single const ptr Bad) -> Int { return b.v }
+        fn worker(take b: single const ptr Bad) -> single const ptr Bad { return take b }
         fn main() {
             let b: single const ptr Bad := Bad(v: 1)
             let h := std.threads.launch(invocation worker(take b))
-            println(std.threads.join(take h))
+            let _ := std.threads.join(take h)
         }
         """) { err in
             switch err.kind {

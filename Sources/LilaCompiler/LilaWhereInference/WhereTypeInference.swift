@@ -389,6 +389,14 @@ extension LilaTypeChecker {
             )
             loweredBody = try checkStatementList(body, ctx: &ctx)
             try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
+            if !ctx.callable.isPure {
+                for param in params where param.isTake {
+                    let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
+                    if !ctx.flow.movedVariables.contains(paramKey) {
+                        try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: ctx)
+                    }
+                }
+            }
             finalInitState = ctx.flow.initState
         }
         if enforceReturn {

@@ -420,11 +420,11 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
-        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure)
+        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = paramsHavePurityViolation(methodDef.params)
+        ctx.callable.violatesPurity = paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -487,10 +487,10 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
-        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure)
+        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params)
+        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         let (loweredBody, _) = try checkCallableBody(
             body: opDef.body,
             whereDecls: opDef.whereDecls,
@@ -597,10 +597,10 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : initDef.annotations.effectiveEffects(default: defaultEffects)
-        try validatePureSignature(params: initDef.params, context: displayName, isPure: ctx.callable.isPure)
+        try validatePureSignature(params: initDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params)
+        ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
         let initStateVal = InitDefiniteState(
             objectName: name,
@@ -735,11 +735,11 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
-        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure)
+        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = methodDef.isMutating || paramsHavePurityViolation(methodDef.params)
+        ctx.callable.violatesPurity = methodDef.isMutating || paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -819,10 +819,10 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
-        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure)
+        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params)
+        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         let (loweredBody, _) = try checkCallableBody(
             body: opDef.body,
             whereDecls: opDef.whereDecls,

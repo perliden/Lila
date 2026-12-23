@@ -67,16 +67,21 @@ extension LilaTypeChecker {
         var isolationOrigin: IsolationOrigin?
         var isolationCount = 0
         var tupleProvenance = TwoComponentProvenance.empty
+        var anyDerivedThroughLink = false
 
         for (index, rawElement) in elements.enumerated() {
             let expectedElement: LilaType? = expectedTuple?[index]
             ctx.lastExprProvenance = .empty
+            ctx.lastExprDerivedThroughLink = false
             let (checkedElement, inferredType, elementIsolation) = try checkExprFull(
                 rawElement,
                 expectedType: expectedElement,
                 ctx: &ctx
             )
             let elementProvenance = ctx.lastExprProvenance
+            if ctx.lastExprDerivedThroughLink {
+                anyDerivedThroughLink = true
+            }
             if case .selfRef = rawElement,
                (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                 throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
@@ -165,6 +170,7 @@ extension LilaTypeChecker {
             )
         }
         ctx.lastExprProvenance = tupleProvenance
+        ctx.lastExprDerivedThroughLink = anyDerivedThroughLink
         return (.tupleLiteral(lowered), tupleType, isolationOrigin)
     }
 
@@ -252,38 +258,49 @@ extension LilaTypeChecker {
     }
 
     private struct DestructureProvenanceSplit {
-        let splitRoots: [ProvenanceRoot]?
+        let splitInheritedRoots: [ProvenanceRoot]?
+        let splitCursorRoots: [ProvenanceRoot]?
         let original: TwoComponentProvenance
 
         init(provenance: TwoComponentProvenance, splitMultipleRoots: Bool) {
             original = provenance
-            let roots = provenance.allRoots.filter { $0.path.rootScopeDepth != tempRootDepth }
-            if roots.count == 1 {
-                splitRoots = roots
-            } else if roots.count > 1, splitMultipleRoots {
-                splitRoots = roots
+            let inherited = provenance.inherited.filter { $0.path.rootScopeDepth != tempRootDepth }
+            let cursors = provenance.cursorLocks.filter { $0.path.rootScopeDepth != tempRootDepth }
+            let totalCount = inherited.count + cursors.count
+            if totalCount == 1 || (totalCount > 1 && splitMultipleRoots) {
+                splitInheritedRoots = inherited
+                splitCursorRoots = cursors
             } else {
-                splitRoots = nil
+                splitInheritedRoots = nil
+                splitCursorRoots = nil
             }
         }
 
         func forFields(_ fields: [String]) -> (origin: AccessPath?, provenance: TwoComponentProvenance) {
-            guard !fields.isEmpty, let roots = splitRoots else {
+            guard !fields.isEmpty,
+                  let inhRoots = splitInheritedRoots,
+                  let curRoots = splitCursorRoots else {
                 return (nil, original)
             }
-            var splitProvenance: [ProvenanceRoot] = []
             var firstPath: AccessPath? = nil
-            for root in roots {
-                var path = root.path
-                for field in fields {
-                    path = path.appending(field)
+            func appendFields(_ roots: [ProvenanceRoot]) -> [ProvenanceRoot] {
+                roots.map { root in
+                    var path = root.path
+                    for field in fields {
+                        path = path.appending(field)
+                    }
+                    if firstPath == nil { firstPath = path }
+                    return ProvenanceRoot(path: path, mode: root.mode)
                 }
-                if firstPath == nil { firstPath = path }
-                splitProvenance.append(ProvenanceRoot(path: path, mode: root.mode))
             }
+            let splitInherited = appendFields(inhRoots)
+            let splitCursors = appendFields(curRoots)
             return (
                 firstPath,
-                TwoComponentProvenance(inherited: mergeProvenanceRoots(splitProvenance))
+                TwoComponentProvenance(
+                    inherited: mergeProvenanceRoots(splitInherited),
+                    cursorLocks: mergeProvenanceRoots(splitCursors)
+                )
             )
         }
     }
@@ -513,6 +530,7 @@ extension LilaTypeChecker {
         _ binding: PlannedBinding,
         visibility: LilaVisibility,
         scopeIdx: Int,
+        derivedThroughLink: Bool,
         ctx: inout CheckContext
     ) throws {
         let name = binding.name
@@ -564,7 +582,8 @@ extension LilaTypeChecker {
             type: type,
             isMutable: binding.isMutable,
             localOrigin: binding.localOrigin,
-            localProvenance: binding.provenance
+            localProvenance: binding.provenance,
+            derivedThroughLink: derivedThroughLink || containsLinkPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
         )
         BorrowLockValidator.recordLock(
             ownerScopeDepth: scopeIdx,
@@ -629,6 +648,7 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         let rawProvenance = ctx.lastExprProvenance
+        let rhsDerivedThroughLink = ctx.lastExprDerivedThroughLink
         if case .selfRef = valueExpr,
            (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
             throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
@@ -699,7 +719,7 @@ extension LilaTypeChecker {
         let hasDerivedChainRoot: Bool = {
             guard rawRoots.count > 1 else { return false }
             let pathSet = Set(rawRoots.map(\.path))
-            for root in rawRoots where root.path.fields.isEmpty {
+            for root in rawRoots {
                 guard let binding = ctx.program.env.lookupVariable(root.path.rootName),
                       !binding.localProvenance.isEmpty else { continue }
                 if binding.localProvenance.allRoots.contains(where: { pathSet.contains($0.path) }) {
@@ -732,6 +752,7 @@ extension LilaTypeChecker {
                 plannedBinding,
                 visibility: visibility,
                 scopeIdx: scopeIdx,
+                derivedThroughLink: rhsDerivedThroughLink,
                 ctx: &ctx
             )
         }

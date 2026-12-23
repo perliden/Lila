@@ -481,7 +481,7 @@ fn printHello() -> Void = println("Hello!")
 * **No Overloading:** Function names must be unique within their scope.
 * **Parameters (Immutable by Default & Automatic Read-Only Borrows):**
   * All function, method, operator, `init`, `where`-helper, and closure parameters are immutable `let` bindings by default. Reassigning a parameter or mutating an ordinary value parameter is a compile-time error; declare a local `var copy := xs` to mutate a copy, or accept `mut T`, `sync mut ptr T`, or `take single mut ptr T`.
-  * Non-pointer aggregates, buffers, strings, and generic value parameters (`String`, `Array`, `FixedArray`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are automatically read-only borrowed under the hood (zero copy, zero callee drop overhead). Scalars, copyable closures, `multiple const ptr`, `sync (const | mut) ptr`, and value containers holding `sync (const | mut) ptr` ($O(N)$ atomic refcount copy) pass by value.
+  * Non-pointer copyable aggregates, buffers, strings, borrow-only values, and generic value parameters (`String`, `Array`, `FixedArray`, `Deque`, `Map`, `Set`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are automatically read-only borrowed under the hood (zero copy, zero callee drop overhead). Fresh non-copyable rvalues passed to value parameters (e.g., `consume(Res())`, `arr.add(Res())`, channel `send(Res())`) transfer ownership to the callee instead: the callee drops the value once or moves it into storage, and the caller does not separately drop it. Scalars, copyable closures, `multiple const ptr`, `sync (const | mut) ptr`, and value containers holding `sync (const | mut) ptr` ($O(N)$ atomic refcount copy) pass by value.
   * Static exclusivity (see [Section 9](#exclusivity--lexical-borrow-locks)) rejects overlapping mutable and addressable borrowed paths (`arr.appendAll(arr)`, `merge(mut a, a)`), while permitting multiple simultaneous read-only borrows (`sum(xs, xs)`).
   * Parameters occupy the function body's top scope: declaring a local variable with the same name directly in the body is a duplicate declaration error, whereas inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 * **Return Type & Definite Return:** Omitting `-> ReturnType` defaults to `Void`. Bare `return` exits a `Void` function early. Every non-`Void` callable undergoes compile-time definite-return analysis: every control-flow path must end in `return` or diverge (`__trap`, `std.assert.panic`, `compileError`, or an unconditional `while true` loop with no reachable `break`).
@@ -1088,7 +1088,7 @@ LILA pre-defines nine **sealed, compiler-derived** typespecs: four orthogonal ca
             SignedInt UnsignedInt
 ```
 
-* **Implications:** `Copyable => NoDeinit`, `Frozen => Escapable & Copyable & NoDeinit`, `Number => Frozen`. `Escapable` is strictly orthogonal to both `NoDeinit` and `Copyable`.
+* **Implications:** `Copyable => NoDeinit`, `Frozen => Escapable & Copyable & NoDeinit`, `Number => Frozen & Equatable & Comparable & Hashable`. `Escapable` is strictly orthogonal to both `NoDeinit` and `Copyable`.
 * Built-in sealed typespecs cannot be redefined or listed in `implements`; user typespecs may compose them freely (`typespec Key = Escapable & Copyable & Equatable & Hashable`).
 
 | Built-In Typespec | Membership Summary |
@@ -1262,21 +1262,21 @@ module my.app.core
 
 | Check / Diagnostic | `easy` (default) | `moderate` | `laborious` |
 | :--- | :--- | :--- | :--- |
-| Unused local variables & pattern bindings (`unusedLocal`) | Warning | Warning | Compile error |
+| Unused local variables & pattern bindings (`unusedLocal`; `_` / `_prefix` exempt) | Warning | Warning | Compile error |
 | Discarded `Result<T, E>` expressions (`discardedResult`) | Warning | Warning | Compile error |
-| Unused callable parameters (`unusedParameter`) | Silent | Warning | Compile error |
+| Unused callable parameters (`unusedParameter`; `_` / `_prefix` exempt) | Silent | Warning | Compile error |
 | Unused `open` directives (`unusedOpen`) | Silent | Warning | Compile error |
-| Unmutated `var` / non-mutating `mutating fn` (`unnecessaryMutability`) | Silent | Warning | Compile error |
+| Unmutated `var` / non-mutating `mutating fn` (`unnecessaryMutability`; typespec requirements exempt) | Silent | Warning | Compile error |
 | Missing `///` / `/** ... */` doc comments on `public` items (`missingDocumentation`) | Silent | Warning | Compile error |
 | Prefix `try` on `Result<T, E>` (`tryForbidden`) | Silent | Silent | Compile error |
-| Unexamined `Result<T, E>` values (`unexaminedResult`) | Silent | Silent | Compile error |
+| Unexamined `Result<T, E>` values (`unexaminedResult`; `_`-discard rejected) | Silent | Silent | Compile error |
 | Immediate `newtype` ↔ underlying implicit conversion (`implicitNewtypeConversion`) | Silent | Warning | Compile error |
 | Nested non-capturing `fn` inside function body instead of `where` (`nestedNonCapturingFunction`) | Silent | Warning | Warning |
-| Unannotated functions & method-bearing objects/unions (`missingSideEffects`) | Silent | Warning with canonical suggestion (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Compile error (includes `= expr`; preserves `where`, annotated-parent, `synchronized`, and `fn main()` exemptions) |
+| Unannotated functions & method-bearing objects/unions (`missingSideEffects`) | Silent | Warning with canonical suggestion (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Compile error (includes `= expr`; preserves `where`, annotated-parent, `synchronized object`, field-only/variant-only types, and `fn main()` exemptions) |
 | Duplicate or subsumed effects / full-universe `@forbidSideEffects` (`redundantSideEffects`) | Silent | Warning | Warning |
 | Overly broad explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` (`broadSideEffects`) | Silent | Silent | Warning (suppressed on generics calling effect-agnostic typespecs, `@forbidSideEffects` headers, and `fn main()`) |
 
-* Explicit `@forbidSideEffects(...)` on a type header satisfies `[missingSideEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis.
+* Explicit `@forbidSideEffects(...)` on a type header satisfies `[missingSideEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis. Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
 
 See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language/STRICTNESS_LEVELS.md](language/STRICTNESS_LEVELS.md).
 
@@ -1313,7 +1313,7 @@ fn threadDemo() {
 
 * **`@sideEffects(Threads) std.threads.launch<R>(take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>) -> single const ptr LiThreadHandle<R>`:**
   * Rejects `Globals*` invocations via its parameter type; callers must permit `Threads` plus the invocation's effects (`reflect.callerPermitsSideEffect`).
-  * **Comptime Transferability:** Rejects `!Escapable` (`view`/`mut`/local) arguments, `Invocation`/`LiThreadHandle`, bare `isolated object`, standalone `link T` (`ReflectPointerAccess.Isolated`), and any composite/container/tuple containing non-transferable members (recursively inspecting tuples via `reflect.isTuple`, `reflect.tupleArity`, and `reflect.tupleElement`). `single (const | mut) ptr` (including to a sealed `isolated object`), `multiple const ptr` of `Frozen`, and `sync (const | mut) ptr` transfer cleanly.
+  * **Comptime Transferability:** Rejects `!Escapable` (`view`/`mut`/local) arguments, `Invocation`/`LiThreadHandle`, bare `isolated object`, standalone `link T` (`ReflectPointerAccess.Isolated`), capturing closure pointers, functions permitting `Globals`, types whose `deinit` uses `Globals` (via `reflect.deinitSideEffects`), and any composite/container/tuple containing non-transferable members (recursively inspecting tuples via `reflect.isTuple`, `reflect.tupleArity`, and `reflect.tupleElement`). `single (const | mut) ptr` (including to a sealed `isolated object`), `multiple const ptr` of `Frozen`, and `sync (const | mut) ptr` transfer cleanly.
 * **`@sideEffects(Threads, Blocking) std.threads.join<R>(take handle: single const ptr LiThreadHandle<R>) -> R`:** Waits for completion and returns `R`. Dropping an unjoined `LiThreadHandle<R>` detaches cleanly and drops any owned result on completion; unhandled worker runtime errors fail the program with `threadError` (`LiThread-N`).
 
 See [docs/language/INVOCATIONS_AND_THREADS.md](language/INVOCATIONS_AND_THREADS.md).
@@ -1429,7 +1429,7 @@ fn arrayDemo() {
 * **`Iterator<local? Item>`, `SliceIter<T>` & `MutSliceIter<T>`:**
   * `typespec Iterator<local? Item> = object { @lifetime(mut self) mutating fn next() -> Optional<Item> }` (`next()` is **effect-agnostic**).
   * `SliceIter<T>` (`implements Iterator<view T>`, `@lifetime(copy self) @sideEffects(Contained) next()`) allows multiple concurrent `let a := it.next(); let b := it.next()` views under a Read lock. `MutSliceIter<T>` (`implements Iterator<mut T>`) holds an Exclusive `cursorLock` on `self` per live element.
-  * Free generic helpers `tryAt`, `tryAtMut`, `iter` (`@sideEffects(Contained) @lifetime(c)`), and `iterMut` (`@sideEffects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
+  * Free generic helpers `tryAt` (`@sideEffects(Contained)`), `tryAtMut` (`@sideEffects(Contained)`), `iter` (`@sideEffects(Contained) @lifetime(c)`), and `iterMut` (`@sideEffects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
 * **`StringSlice` (`std.string`, `std.prelude`):** Zero-copy UTF-8 byte window created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte, endByte) -> local StringSlice`, and `toString() -> String` (traps on invalid range or mid-code-point split). It formats as its logical UTF-8 text, and `==`/`!=` compare logical byte content across slices with different backing strings or offsets.
 * **`Range<T>`, `ClosedRange<T>` & Bracket Slicing Sugar:** `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]`, `c[start..]`, `c[..<end]`, `c[..end]`, `c[..]`) returning `local Slice<T>` under a Read lock. Non-`Int` ranges, assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String`/`StringSlice` are compile errors.
 * **Other Standard Library Modules:** `std.collections` also includes `Deque<T>`, `Map<K: Hashable & Equatable, V>`, `Set<T: Hashable & Equatable>`, and algorithms (`contains`, `indexOf`, `map`, `filter`, `fold`, `any`); `std.string` includes `StringBuilder`; additional modules cover `std.assert`, `std.cmp`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.result`, `std.threads`, and `std.time`. See [docs/language/STANDARD_LIBRARY.md](language/STANDARD_LIBRARY.md).
@@ -1467,25 +1467,26 @@ comptime {
 
 ### Read-Only Reflection (`reflect.*`)
 
-Inside `comptime` contexts (and abstractly inside generics / `take comptime` functions), `reflect.*` provides read-only inspection using `ReflectType` (supporting `==`, `!=`, and `.name() -> String`):
+Inside `comptime` contexts (and abstractly inside generics / `take comptime` functions), `reflect.*` provides read-only inspection using `ReflectType` (supporting `==`, `!=`, and `.name() -> String`). Every type-taking `reflect.*` query accepts both type expressions and `ReflectType` handles:
 
 | Call | Return Type & Semantics |
 | :--- | :--- |
 | `reflect.typeOf(T)` | `ReflectType` handle for type `T` |
 | `reflect.name(T)` | `String` canonical display name of `T` (tuples use canonical scalar spellings, e.g., `(Int64, String)`) |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"` — including `Array`, `FixedArray`, `Slice`, `MutSlice`, `StringSlice`, channel endpoints, `isolated object`, `synchronized object`, `"union"`, `"newtype"`, `"tuple"`, `"function"`, `"pointer"` — all pointer forms: `single`/`multiple`/`sync`/`view`/`mut`/`link`, `"invocation"`, `"threadHandle"`, `"void"`, or `"primitive"`) |
-| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isPointerMutable(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isArray(T)`, `isInvocation(T)`, `isThreadHandle(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`) |
+| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isArray(T)`, `isInvocation(T)`, `isThreadHandle(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`) |
+| `reflect.isPointerMutable(T)` | `Bool` (compile-time error if `T` is not a pointer type) |
 | `reflect.isEscapable(T)`, `reflect.isLocal(T)`, `reflect.isCopyable(T)`, `reflect.isNoDeinit(T)`, `reflect.hasDeinit(T)`, `reflect.isFrozen(T)` | `Bool` — 1-to-1 capability lattice queries (`isLocal(T) == !isEscapable(T)`; `hasDeinit(T) == !isNoDeinit(T)`, strictly reflecting user `deinit` or resource teardown, so `hasDeinit(view Int) == false` and `hasDeinit(sync mut ptr C) == false`) |
-| `reflect.deinitSideEffects(T)` | `Array<ReflectSideEffect>` (`[Pure]` when `T` declares no `deinit`; declared/deduced `deinit` effects otherwise) |
+| `reflect.deinitSideEffects(T)` | `Array<ReflectSideEffect>` (shallow — direct `deinit` of `T` only, following aliases; `[Pure]` when `T` declares no `deinit`; declared/inherited object effect bound for `object` `deinit`, deduced `usedEffects` for `struct` `deinit`) |
 | `reflect.pointerAccess(T)` | `ReflectPointerAccess` (`Single`, `Multiple`, `Sync`, `Isolated`, `Local`, `NotAPointer`; `link T` yields `Isolated` with `isPointerMutable == true`; `Sync` covers both `sync mut` and `sync const`, distinguished by `isPointerMutable`) |
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner / element / underlying handle |
-| `reflect.tupleArity(T)` / `reflect.tupleElement(T, i)` | `Int` / `ReflectType` (compile error if `T` is not a tuple or `i` out of bounds; accepts both type expressions and `ReflectType`) |
+| `reflect.tupleArity(T)` / `reflect.tupleElement(T, i)` | `Int` / `ReflectType` (compile error if `T` is not a tuple or `i` out of bounds) |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type()`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i)`) |
 | `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type()`, `.access()` returning `"value"`, `"single"`, `"multiple"`, `"isolated"` for `link T`, `"sync"`, or `"local"` for `view`/`mut`, `.isMutable()`, `.isTransferred()`) |
 | `reflect.returnType(target)` | `ReflectType` return type handle of a function or `Invocation` |
 | `reflect.annotations(target)` / `reflect.hasAnnotation(target, name)` | `Array<String>` / `Bool` |
-| `reflect.sideEffects(target)` / `getFuncSideEffects(f)` / `getObjSideEffects(T)` / `callerSideEffects()` | `Array<ReflectSideEffect>` (`Pure`, `Contained`, `Outside`, `IO`, `IOConsole`, `IOFileSystem`, `IONetwork`, `Environment`, `Time`, `Random`, `Concurrency`, `Channels`, `ChannelsSend`, `ChannelsRecv`, `Threads`, `Sync`, `SyncRead`, `SyncWrite`, `Blocking`, `Globals`, `GlobalsRead`, `GlobalsWrite`) |
+| `reflect.sideEffects(target)` / `getFuncSideEffects(f)` / `getObjSideEffects(T)` / `callerSideEffects()` | `Array<ReflectSideEffect>` (`Pure`, `Contained`, `Outside`, `IO`, `IOConsole`, `IOFileSystem`, `IONetwork`, `Environment`, `Time`, `Random`, `Concurrency`, `Channels`, `ChannelsSend`, `ChannelsRecv`, `Threads`, `Sync`, `SyncRead`, `SyncWrite`, `Blocking`, `Globals`, `GlobalsRead`, `GlobalsWrite`; `getObjSideEffects(T)` returns `[Contained]` for non-object types) |
 | `reflect.hasSideEffect(target, effect)` / `reflect.callerPermitsSideEffect(effect)` | `Bool` (hierarchy-aware check: `hasSideEffect(_, Pure)` is `eff.isPure`; `hasSideEffect(_, Contained)` is `!eff.hasAmbientEffects`; `callerPermitsSideEffect(Pure)` is always `true`; `callerPermitsSideEffect(Contained)` is `!callerEffects.isPure`) |
 | `reflect.isPure(target)` | `Bool` |
 

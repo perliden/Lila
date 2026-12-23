@@ -44,7 +44,7 @@ Ownership transfer uses **`take`** on `single (const | mut) ptr T` variables and
 - Invocations & threads: `invocation f(take p)`, `std.threads.launch`, `take comptime`
 - Returns: `return take p`
 
-After `take p`, `p` is statically moved-from until reassigned (if `var`). Fresh rvalues construct directly into pointer parameters/slots without `take`. Local non-copyable ordinary values (e.g., `deinit` structs, `isolated object`s) never use `take`—wrap them behind `single (const | mut) ptr T` to move across functions or threads.
+After `take p`, `p` is statically moved-from until reassigned (if `var`). Moving `p` inside only some `if`/`match` arms leaves it moved after the join unless every non-moving arm diverges (`return`/`break` handled distinctly: `break` edges contribute their moved state to post-loop state). Moving a loop-outer `single ptr` inside a `while`/`for` loop body requires unconditional reinitialization before the next iteration/`continue` or exiting the loop. Partial moves of bare `single ptr` fields inside structs, objects, or tuples are forbidden (use `Optional<single ptr>` with destructive `take` instead). Fresh rvalues construct directly into pointer parameters/slots without `take`. Local non-copyable ordinary values (e.g., `deinit` structs, `isolated object`s) never use `take`—wrap them behind `single (const | mut) ptr T` to move across functions or threads.
 
 ### Destructive `take` on `Optional<single (const | mut) ptr T>`
 
@@ -64,7 +64,7 @@ After `take p`, `p` is statically moved-from until reassigned (if `var`). Fresh 
 | `single mut ptr T` | `single const ptr T` | Yes, with `take` (permanently freezes write access) |
 | `single const ptr T` | `single mut ptr T` | No |
 | `single (const \| mut) ptr T` | `multiple const ptr T` | Yes, with `take` when `T: Frozen` |
-| `Optional<single mut ptr T>` | `Optional<single const ptr T>` | Yes, via destructive `take` or expected-type `Some(take p)` |
+| `Optional<single mut ptr T>` | `Optional<single const ptr T>` | No implicit covariance on `take opt`; freeze via `match take opt` + `Some(take p)` or expected-type `Some(take p)` |
 | `multiple const ptr T` | `single (const \| mut) ptr T` | No |
 | `single mut ptr T` | `link T` | Yes, with `take` when `T: Escapable & NoDeinit` inside `isolated object` `mutating fn`/`init`/`deinit` (one-way absorption into `RegionHeap`) |
 | `single const ptr T` | `link T` | No |

@@ -1394,6 +1394,8 @@ extension LilaTypeChecker {
             if canReborrowBorrowOnly {
                 isBorrowOnlyReborrow = true
                 try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
+            } else if ctx.readOnlyConditionContext != nil && isNonPointerMode && isBorrowOnlyMutableLocal(effectiveValType, ctx: ctx) {
+                try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
             }
             if let msg = checkPointerConversion(
                 paramName: param.name,

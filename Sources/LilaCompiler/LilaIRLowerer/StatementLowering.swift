@@ -710,12 +710,18 @@ extension FunctionLowerer {
 
     private func lowerMatchStmt(subjectExpr: LoweredExpr, arms: [LoweredMatchArm]) throws {
         let subject = try lowerMatchSubject(subjectExpr)
-        // Store an owned pointer subject as a hidden drop slot in the enclosing scope so
-        // early return/break/continue cleanup drops it; the normal merge path drops it and
-        // removes the slot before continuing execution.
+        // Store an owned subject as a hidden drop slot in the enclosing scope so early
+        // return/break/continue/try-in-guard cleanup drops it without leaking.
+        // Non-pointer consuming rvalue subjects use a move flag cleared once an arm's
+        // pattern and `if` guard both succeed so bound/discarded parts are never double-dropped.
         var hiddenSlotIndex: Int?
+        var rvalueSubjectMovedFlag: IRReg?
         if let owned = subject.ownedPointerSubject {
             hiddenSlotIndex = bindHiddenDropSlot(irType: owned.irType, valueReg: owned.reg)
+        } else if subject.dropUnusedRvalue {
+            let flag = emitMoveFlag(name: "$match_subject")
+            rvalueSubjectMovedFlag = flag
+            hiddenSlotIndex = bindHiddenDropSlot(irType: subject.irType, valueReg: subject.reg, moveFlagReg: flag)
         }
         let mergeBlock = newBlock(label: "match_end")
         var allArmsTerminated = true
@@ -730,7 +736,8 @@ extension FunctionLowerer {
                 isLastArm: armIdx + 1 == arms.count,
                 testBlock: nextTestBlock,
                 mergeBlock: mergeBlock,
-                subject: subject
+                subject: subject,
+                rvalueSubjectMovedFlag: rvalueSubjectMovedFlag
             )
             if !armTerminated {
                 allArmsTerminated = false
@@ -762,7 +769,8 @@ extension FunctionLowerer {
         isLastArm: Bool,
         testBlock: IRBlockID,
         mergeBlock: IRBlockID,
-        subject: MatchSubject
+        subject: MatchSubject,
+        rvalueSubjectMovedFlag: IRReg?
     ) throws -> (failBlock: IRBlockID, armTerminated: Bool) {
         switchToBlock(testBlock)
         let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
@@ -799,7 +807,8 @@ extension FunctionLowerer {
             failBlock: failBlock,
             dropUnusedRvalueSubject: subject.dropUnusedRvalue,
             subjectReg: subject.reg,
-            subjectIRType: subject.irType
+            subjectIRType: subject.irType,
+            rvalueSubjectMovedFlag: rvalueSubjectMovedFlag
         )
         try lowerStatements(arm.body)
         let armTerminated = isCurrentBlockTerminated
@@ -913,7 +922,8 @@ extension FunctionLowerer {
         failBlock: IRBlockID,
         dropUnusedRvalueSubject: Bool,
         subjectReg: IRReg,
-        subjectIRType: IRType
+        subjectIRType: IRType,
+        rvalueSubjectMovedFlag: IRReg? = nil
     ) throws {
         pushScope()
         bindMatchArmBindings(bindings, borrowedBindings: borrowedBindings)
@@ -932,6 +942,9 @@ extension FunctionLowerer {
             terminate(.jump(failBlock))
 
             switchToBlock(armBodyBlock)
+        }
+        if let rvalueSubjectMovedFlag {
+            emit(.markMoved(flag: rvalueSubjectMovedFlag))
         }
         if dropUnusedRvalueSubject {
             try emitUnusedRvaluePatternDrops(

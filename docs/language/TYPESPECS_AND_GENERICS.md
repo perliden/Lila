@@ -171,8 +171,8 @@ A `sealed typespec` with no `for` list permits no user conformances.
 - `<local? T>` (placed before any `comptime` parameters) suppresses implicit `Escapable`, accepting both escapable and `!Escapable` types (`view U`, `mut U`, local composites, `view (...) -> R` closures, and conditionally local types).
 - **Valid bounds:** `NoDeinit`, `Copyable`, and marker/behavioral typespecs that do not imply `Escapable`.
 - **Rejected bounds:** Any bound equal to or transitively implying `Escapable` (`Escapable`, `Frozen`, `Number`, `Integer`, `SignedInt`, `UnsignedInt`, `FloatingPoint`, or user refinements of `Escapable`) is a declaration-time error instructing to remove `local?`.
-- **Recursion ban:** Any union participating in a direct or mutual recursion cycle cannot declare `<local? T>` or hold local payloads—all local unions remain stack-allocated.
-- **Restrictions:** Explicit `view T`/`mut T` on a bare `<local? T>` parameter is rejected. User `<local? T>` types still reject `sync (const | mut) ptr`.
+- **Recursion ban & fixed-point classification:** Any union participating in a direct or mutual recursion cycle cannot declare `<local? T>` or hold local payloads—all local unions remain stack-allocated. Across direct or mutual recursion cycles, `Copyable`, `NoDeinit`, and `Frozen` follow greatest-fixed-point semantics: a cycle satisfies the capability unless some member in the cycle transitively violates it (independent of query order).
+- **Restrictions:** Explicit `view T`/`mut T` on a bare `<local? T>` parameter is rejected; wrapping a conditionally local composite (`view Optional<T>`) remains valid. User `<local? T>` types still reject `sync (const | mut) ptr`.
 - **Reborrowing & storage:** Passing a borrow-only mutable local (`mut U`, `local MutSlice<U>`) to a `<local? T>` value parameter or constructor (`Some(elem)`, `pick(m1, m2, flag)`) requires no call-site `mut` and holds an Exclusive `cursorLock`. Conditionally local types use inline stack-compatible storage, run `deinit` before releasing borrow locks, and allow `var` bindings on structs/unions (`var opt: Optional<view Int> := None`).
 
 ### Compile-Time Generic Parameters (`comptime`)

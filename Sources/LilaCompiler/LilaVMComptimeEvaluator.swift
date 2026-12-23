@@ -118,7 +118,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         }
     }
 
-    private func makeParamInfo(name: String, type: LilaType, isTake: Bool) -> VMReflectParamInfo {
+    private func makeParamInfo(name: String, type: LilaType, isMutable: Bool, isTake: Bool) -> VMReflectParamInfo {
         let accessStr: String
         switch type.pointerKind {
         case .single?: accessStr = "single"
@@ -133,7 +133,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             typeName: type.descriptionName,
             paramType: type,
             access: accessStr,
-            isMutable: type.pointerKind?.isMutable ?? false,
+            isMutable: (type.pointerKind?.isMutable ?? false) || isMutable,
             isTransferred: isTake
         )
     }
@@ -150,14 +150,14 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             let fn = module.functions[fid]
             if let sig = reflectMetadata.lookupFunctionByCanonical(fn.name) {
                 return ReflectCallableInfo(
-                    params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isTake: $0.isTake) },
+                    params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isMutable: $0.isMutable, isTake: $0.isTake) },
                     returnType: sig.returnType,
                     annotations: sig.annotations,
                     effectiveEffects: sig.effectiveEffects
                 )
             }
             return ReflectCallableInfo(
-                params: fn.params.map { makeParamInfo(name: $0.name, type: $0.type.toLilaType(), isTake: $0.isTake) },
+                params: fn.params.map { makeParamInfo(name: $0.name, type: $0.type.toLilaType(), isMutable: $0.passMode == .borrowMutable, isTake: $0.isTake) },
                 returnType: fn.returnType.toLilaType(),
                 annotations: fn.annotations.lilaAnnotations,
                 effectiveEffects: fn.effects.lilaEffectSet
@@ -390,23 +390,33 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
     }
 
     private func effectsInfo(for type: LilaType) -> ReflectEffectsInfo {
-        if case .function(_, _, let effects) = type {
+        var unwrapped = type
+        while case .pointer(_, let inner) = unwrapped {
+            unwrapped = inner
+        }
+        if case .function(_, _, let effects) = unwrapped {
             return ReflectEffectsInfo(
                 annotations: makeEffectAnnotations(effects: effects),
                 effects: effects
             )
         }
-        if case .invocation(_, let effects) = type {
+        if case .invocation(_, let effects) = unwrapped {
             return ReflectEffectsInfo(
                 annotations: makeEffectAnnotations(effects: effects),
                 effects: effects
             )
         }
-        if let obj = lookupObjectMeta(type) {
+        if let obj = lookupObjectMeta(unwrapped) {
             let objDefault: LilaEffectSet = obj.isSynchronized ? .contained : .unannotatedDefault
             return ReflectEffectsInfo(
                 annotations: obj.annotations,
                 effects: obj.annotations.effectiveEffects(default: objDefault)
+            )
+        }
+        if let u = lookupUnionMeta(unwrapped) {
+            return ReflectEffectsInfo(
+                annotations: u.annotations,
+                effects: u.annotations.effectiveEffects(default: .unannotatedDefault)
             )
         }
         return ReflectEffectsInfo(annotations: .empty, effects: .unannotatedDefault)

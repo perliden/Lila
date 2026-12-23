@@ -60,8 +60,9 @@ Inside `@sideEffects(Pure)`:
   - Local values satisfying `NoDeinit`, or `object`s whose `deinit` has effective effects `⊆ Contained`.
 - **Strict / Conservative:**
   - Indirect calls (closures, function values, invocations, abstract typespec requirements) stay strict (`actual ⊆ allowed`).
+  - `object` `deinit` cannot be `@sideEffects(Pure)` (strictest valid annotation is `@sideEffects(Contained)`), and an unannotated `object` `deinit` inherits its enclosing object's effect bound rather than inferred `usedEffects`.
   - `struct` `deinit` has no `@sideEffects(...)` syntax. A top-level `struct` `deinit` checks under `allowedEffects = .all`; a local `struct` declared inside a callable inherits that callable's effect bound. Its recorded `usedEffects` become `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and `struct` `deinit` is conservatively treated as impure by `@sideEffects(Pure)`.
-  - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, rvalue `match` subjects, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@sideEffects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@sideEffects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
+  - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, whole-target `mut` overwrites (`m := rhs`), rvalue `match` subjects, `take` parameters that may drop unmoved, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@sideEffects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@sideEffects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
 
 ```lila
 struct Res { id: Int, deinit { println(self.id) } }   // deinitEffects = IO.Console
@@ -113,7 +114,7 @@ An explicit `@sideEffects(...)` annotation completely replaces the default.
   4. Type headers (`object`, `local object`, `isolated object`, `synchronized object`, `union`; on `synchronized object`, the lowered set must exclude `Globals, Blocking, Threads, Sync`).
   5. Top-level entry `fn main()`.
 - **Forbidden positions:** Ordinary concrete `fn` (including non-entry `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, operators, and closures.
-- **Validation:** Mutually exclusive with `@sideEffects(...)`. Empty `@forbidSideEffects()`, `Pure`, and `Contained` are parse errors. Subtracting all four ambient domains lowers to `@sideEffects(Contained)` and emits `[redundantSideEffects]` in `moderate`/`laborious`.
+- **Validation:** Mutually exclusive with `@sideEffects(...)`. Empty `@forbidSideEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@sideEffects(Contained)` and emits `[redundantSideEffects]` in `moderate`/`laborious`.
 
 | Built-In Restriction | Equivalent Forbidden-Effect Mask |
 | :--- | :--- |
