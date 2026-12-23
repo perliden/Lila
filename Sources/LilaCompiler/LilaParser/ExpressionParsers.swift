@@ -270,8 +270,31 @@ private struct AtomicParser: Parser {
                 return recordParsedExpr(.variable(word), start: nodeStart, end: input.startIndex, mark: nodeMark)
             }
         }
+        if input.hasPrefix("|>") {
+            throw LilaSyntaxError("unexpected token '|>' at start of expression", at: input)
+        }
         throw LilaSyntaxError("expected expression, found '\(first)'", at: input)
     }
+}
+
+private let binaryKeywordOperators: Set<String> = [
+    "div", "mod", "shl", "shr", "bitAnd", "bitOr", "bitXor", "and", "or", "xor", "in",
+]
+
+/// Treats `take` as an ownership-transfer prefix only when followed by a valid
+/// target starter rather than a binary keyword operator (so variables named `take`
+/// still parse in `take div 2`, `take and other`, `take |> f()`, etc.).
+private func matchesContextualTakePrefix(in input: inout Substring) -> Bool {
+    var probe = input
+    guard LilaLexicon.matchContextualKeyword("take", in: &probe, advance: true) else {
+        return false
+    }
+    if let (nextWord, _) = LilaLexicon.peekWord(probe),
+       binaryKeywordOperators.contains(String(nextWord)) {
+        return false
+    }
+    input = probe
+    return true
 }
 
 /// Call arguments inside `( ... )`. Supports both labeled `name: expr` and positional `expr`.
@@ -298,6 +321,7 @@ private struct CallArgsParser: Parser {
                     }
                 }
             }
+            let beforeMarker = cursor
             var marker: LilaArgMarker = .none
             if LilaLexicon.matchContextualKeyword(
                 "mut",
@@ -305,8 +329,21 @@ private struct CallArgsParser: Parser {
                 followedBy: { LilaLexicon.isIdentifierStart($0) || LilaLexicon.isDigit($0) || $0 == "\"" || $0 == "(" || $0 == "[" || $0 == "@" }
             ) {
                 marker = .mut
-            } else if LilaLexicon.matchContextualKeyword("take", in: &cursor) {
+            } else if matchesContextualTakePrefix(in: &cursor) {
                 marker = .take
+            }
+            if marker != .none {
+                let recMark = parserRecorder()?.mark() ?? 0
+                var pipeCheck = cursor
+                let parsedPrefix = (try? RangeParser(multiline: true).parse(&pipeCheck)) != nil
+                parserRecorder()?.rollback(to: recMark)
+                if parsedPrefix,
+                   LilaLexicon.skipSpacesNonThrowing(&pipeCheck, includesLineBreaks: true),
+                   pipeCheck.hasPrefix("|>") {
+                    // `take`/`mut` belongs to the LHS of `|>`, not the outer call argument.
+                    cursor = beforeMarker
+                    marker = .none
+                }
             }
             let expr = try ExpressionParser(multiline: true).parse(&cursor)
             return LilaCallArg(label: label, marker: marker, expr: expr)
@@ -682,7 +719,7 @@ private struct UnaryParser: Parser {
                 let operand = try Self.parseOperand(multiline: multiline, from: invCursor, input: &input)
                 return recordParsedExpr(.invocation(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "take":
-                if LilaLexicon.matchContextualKeyword("take", in: &probe) {
+                if matchesContextualTakePrefix(in: &probe) {
                     let operand = try Self.parseOperand(multiline: multiline, from: probe, input: &input)
                     return recordParsedExpr(.take(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
                 }
@@ -833,11 +870,112 @@ private struct RangeParser: Parser {
     }
 }
 
-/// Non-associative comparison expressions.
-private struct ComparisonParser: Parser {
+/// Left-associative forward pipe expressions (`lhs |> rhs(...)`), at Level 10
+/// (below Range and above Comparison). Desugars directly to call AST nodes with
+/// `lhs` prepended as argument 0, allowing multiline/comment continuation around `|>`.
+private struct PipeForwardParser: Parser {
     var multiline = false
     var allowOpenClosedRangeBeforeBracket = false
     var onOpenEndedRange: ((LilaExpr) -> Void)? = nil
+
+    /// Returns `true` when `slice` is wrapped by a single matching pair of outer
+    /// parentheses (e.g. `(f())`), and `false` for postfix calls on parenthesized
+    /// callees (e.g. `(fnRef)(a)` or `(getHandler())(a)`).
+    private static func isWholeExprParenthesized(_ slice: Substring) -> Bool {
+        guard slice.first == "(", slice.last == ")" else { return false }
+        var cursor = slice
+        var depth = 0
+        while let ch = cursor.first {
+            if ch == "\"" {
+                cursor = cursor.dropFirst()
+                var escaped = false
+                while let sch = cursor.first {
+                    cursor = cursor.dropFirst()
+                    if escaped {
+                        escaped = false
+                    } else if sch == "\\" {
+                        escaped = true
+                    } else if sch == "\"" {
+                        break
+                    }
+                }
+                continue
+            }
+            if cursor.hasPrefix("//") {
+                LilaLexicon.skipLineComment(&cursor)
+                continue
+            }
+            if cursor.hasPrefix("/*") {
+                let res = LilaLexicon.scanBlockComment(&cursor)
+                if !res.closed { return false }
+                continue
+            }
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth == 0 {
+                    return cursor.dropFirst().isEmpty
+                }
+            }
+            cursor = cursor.dropFirst()
+        }
+        return false
+    }
+
+    private static func desugarPipeStep(
+        pipedArg: LilaCallArg,
+        rhs: LilaExpr,
+        rhsStart: Substring,
+        rhsSlice: Substring
+    ) throws -> LilaExpr {
+        if case .take = rhs {
+            throw LilaSyntaxError("'take' cannot appear on the right-hand side of '|>'", at: rhsStart)
+        }
+        if case .mutBorrow = rhs {
+            throw LilaSyntaxError("'mut' cannot appear on the right-hand side of '|>'", at: rhsStart)
+        }
+        if isWholeExprParenthesized(rhsSlice) {
+            throw LilaSyntaxError(
+                "right-hand side of '|>' must be a call expression, not a parenthesized expression; remove outer parentheses or add '()' for an indirect call",
+                at: rhsStart
+            )
+        }
+        switch rhs {
+        case .call(let name, let args):
+            return .call(name: name, args: [pipedArg] + args)
+        case .genericCall(let name, let typeArgs, let args):
+            return .genericCall(name: name, typeArgs: typeArgs, args: [pipedArg] + args)
+        case .methodCall(let target, let method, let args):
+            return .methodCall(target: target, method: method, args: [pipedArg] + args)
+        case .callValue(let callee, let args):
+            return .callValue(callee: callee, args: [pipedArg] + args)
+        case .qualifiedVariant(let typeName, let typeArgs, let variant, let args?):
+            return .qualifiedVariant(typeName: typeName, typeArgs: typeArgs, variant: variant, args: [pipedArg] + args)
+        case .reflectCall(let method, nil, let args):
+            let argExpr: LilaExpr = pipedArg.marker == .take ? .take(pipedArg.expr) : pipedArg.expr
+            return .reflectCall(method: method, targetType: nil, args: [argExpr] + args)
+        case .binary, .rangeExpr, .unary:
+            throw LilaSyntaxError(
+                "right-hand side of '|>' must be a call expression; wrap the pipe in parentheses: '(x |> f()) + 1'",
+                at: rhsStart
+            )
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .variable, .selfRef,
+             .memberAccess, .functionRef, .qualifiedVariant(_, _, _, nil),
+             .variantCandidates, .constructUnion, .tupleLiteral, .arrayLiteral,
+             .unopenedArrayLiteral, .subscriptAccess, .rangeSlice, .intrinsicCall,
+             .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
+             .reflectCall(_, .some, _), .take, .mutBorrow, .allocPointer,
+             .convertPointer, .invocation, .createInvocation, .tryExpr,
+             .closureExpr, .loweredClosure, .optionalTake:
+            throw LilaSyntaxError(
+                "right-hand side of '|>' must be a call expression (e.g., 'x |> f()')",
+                at: rhsStart
+            )
+        }
+    }
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
         let range = RangeParser(
@@ -846,7 +984,64 @@ private struct ComparisonParser: Parser {
             onOpenEndedRange: onOpenEndedRange
         )
         let nodeStart = input.startIndex
-        let lhs = try range.parse(&input)
+        var lhsStart = input
+        _ = LilaLexicon.skipSpacesNonThrowing(&lhsStart, includesLineBreaks: multiline)
+
+        var lhs = try range.parse(&input)
+        if case .rangeSlice = lhs {
+            return lhs
+        }
+
+        while true {
+            var lookahead = input
+            try Spaces(includesLineBreaks: true).parse(&lookahead)
+            guard lookahead.hasPrefix("|>") else {
+                return lhs
+            }
+            if case .mutBorrow = lhs {
+                throw LilaSyntaxError(
+                    "'mut' is not allowed on the left-hand side of '|>'; use standard call syntax 'transform(mut x)'",
+                    at: lhsStart
+                )
+            }
+            lookahead = lookahead.dropFirst(2)
+            try Spaces(includesLineBreaks: true).parse(&lookahead)
+            let rhsStart = lookahead
+            let childMark = parserChildMark()
+            let rhs = try range.parse(&lookahead)
+            let rhsSlice = rhsStart[..<lookahead.startIndex]
+            let pipedArg: LilaCallArg
+            if case .take(let inner) = lhs {
+                pipedArg = LilaCallArg(label: nil, marker: .take, expr: inner)
+            } else {
+                pipedArg = LilaCallArg(label: nil, marker: .none, expr: lhs)
+            }
+            let desugared = try Self.desugarPipeStep(
+                pipedArg: pipedArg,
+                rhs: rhs,
+                rhsStart: rhsStart,
+                rhsSlice: rhsSlice
+            )
+            input = lookahead
+            lhs = recordParsedExpr(desugared, start: nodeStart, end: input.startIndex, mark: childMark)
+        }
+    }
+}
+
+/// Non-associative comparison expressions.
+private struct ComparisonParser: Parser {
+    var multiline = false
+    var allowOpenClosedRangeBeforeBracket = false
+    var onOpenEndedRange: ((LilaExpr) -> Void)? = nil
+
+    func parse(_ input: inout Substring) throws -> LilaExpr {
+        let pipe = PipeForwardParser(
+            multiline: multiline,
+            allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket,
+            onOpenEndedRange: onOpenEndedRange
+        )
+        let nodeStart = input.startIndex
+        let lhs = try pipe.parse(&input)
         if case .rangeSlice = lhs {
             return lhs
         }
@@ -858,7 +1053,7 @@ private struct ComparisonParser: Parser {
         }
         let childMark = parserChildMark()
         lookahead = lookahead.dropFirst(match.symbol.count)
-        let rhs = try range.parse(&lookahead)
+        let rhs = try pipe.parse(&lookahead)
 
         var afterRhs = lookahead
         try Spaces(includesLineBreaks: multiline).parse(&afterRhs)

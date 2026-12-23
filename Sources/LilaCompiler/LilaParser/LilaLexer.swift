@@ -131,7 +131,7 @@ public struct LilaTokenStream: Sendable {
 /// Token-stream lexer for LILA source strings, preserving exact `SourceSpan` locations.
 public enum LilaLexer {
     private static let multiCharOperators: [String] = [
-        "..<", ":=", "->", "=>", "..", "++", "==", "!=", "<=", ">=",
+        "..<", ":=", "->", "=>", "|>", "..", "++", "==", "!=", "<=", ">=",
         "&&", "||", "+=", "-=", "*=", "/=", "%=",
     ]
 

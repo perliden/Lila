@@ -204,7 +204,8 @@ final class DiagnosticSourceIndex: Sendable {
                 case .operatorSymbol(":="), .operatorSymbol("="),
                      .keyword("return"), .lParen, .comma, .lBracket,
                      .operatorSymbol("+"), .operatorSymbol("-"), .operatorSymbol("*"),
-                     .operatorSymbol("/"), .operatorSymbol("=="), .operatorSymbol("!="):
+                     .operatorSymbol("/"), .operatorSymbol("=="), .operatorSymbol("!="),
+                     .operatorSymbol("|>"):
                     score += 14
                 case .keyword("let"), .keyword("var"), .keyword("fn"),
                      .keyword("for"), .keyword("in"), .keyword("struct"),

@@ -199,12 +199,19 @@ private func endsWithIncompleteWhere(_ cleaned: String) -> Bool {
     return !(prevChar.isLetter || prevChar.isNumber || prevChar == "_")
 }
 
+/// Returns `true` when the cleaned (comment- and string-aware) source ends with a
+/// trailing forward pipe operator `|>` awaiting its right-hand call expression.
+private func endsWithIncompletePipe(_ cleaned: String) -> Bool {
+    cleaned.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("|>")
+}
+
 private func needsMoreREPLInput(_ source: String) -> Bool {
     let completeness = LilaLexer.inputCompleteness(source)
     if completeness.isIncomplete {
         return true
     }
     return endsWithIncompleteWhere(completeness.cleanedSource)
+        || endsWithIncompletePipe(completeness.cleanedSource)
 }
 
 private func handleStrictnessCommand(_ trimmed: String, currentStrictness: inout LilaStrictnessLevel) {

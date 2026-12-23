@@ -85,6 +85,12 @@ LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelu
 * **Statement Terminators & Multiline Expressions:**
   * Newlines (`\n`, `\r\n`), semicolons (`;`), and block comments containing a newline terminate statements.
   * Inside `( ... )`, `< ... >` generic argument lists, and after `|` or `&` in typespec expressions, newlines are ignored.
+  * For forward pipelines (`|>`), newlines, line comments (`// ...`), and block comments (`/* ... */`, including nested/multi-line ones) are skipped immediately before `|>` (when `|>` is the next non-trivia token) and immediately after `|>`. Semicolons (`;`) always terminate statements:
+    ```lila
+    let result := input
+        |> trim()
+        |> parse()
+    ```
   * Wrap multi-line binary expressions in parentheses:
     ```lila
     let total := (
@@ -222,10 +228,32 @@ fn numericDemo() {
 | 7. Bitwise XOR | `bitXor` | Left | Fixed-width bitwise XOR | `I bitXor I -> I`, or custom operator |
 | 8. Bitwise OR | `bitOr` | Left | Fixed-width bitwise OR | `I bitOr I -> I`, or custom operator |
 | 9. Range | `..`, `..<` | Non-associative | Closed (`[start, end]`) and half-open (`[start, end)`) integer ranges | `I .. I -> ClosedRange<I>`, `I ..< I -> Range<I>` (same `Integer` type `I`) |
-| 10. Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` | Non-associative | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool`, `N [rel] N -> Bool`, or custom operator (any non-`Void` return type) |
-| 11. Boolean AND | `and` | Left | Short-circuiting conjunction (Pure-Read RHS) | `Bool and Bool -> Bool` |
-| 12. Boolean XOR | `xor` | Left | Eager exclusive OR | `Bool xor Bool -> Bool` |
-| 13. Boolean OR | `or` | Left | Short-circuiting disjunction (Pure-Read RHS) | `Bool or Bool -> Bool` |
+| 10. Forward Pipe | `\|>` | Left | Threads LHS into argument 0 of RHS call AST | Desugars to RHS call; requires explicit call `(...)` |
+| 11. Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` | Non-associative | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool`, `N [rel] N -> Bool`, or custom operator (any non-`Void` return type) |
+| 12. Boolean AND | `and` | Left | Short-circuiting conjunction (Pure-Read RHS) | `Bool and Bool -> Bool` |
+| 13. Boolean XOR | `xor` | Left | Eager exclusive OR | `Bool xor Bool -> Bool` |
+| 14. Boolean OR | `or` | Left | Short-circuiting disjunction (Pure-Read RHS) | `Bool or Bool -> Bool` |
+
+### Forward Pipe Operator (`|>`)
+
+The forward pipe operator `|>` desugars directly into standard call AST nodes during parsing, inserting the left-hand expression as the **first argument** of the right-hand call. It is not overloadable via `operator` and automatically inherits type checking, generics, `@lifetime(...)` provenance, borrow locks, effect/purity checking, pure-read condition rules, and `comptime` evaluation.
+
+```lila
+let result := 3
+    |> double()          // double(3) -> 6
+    |> add(1)            // add(6, 1) -> 7
+
+let valid := items |> count() > 0           // count(items) > 0
+let sum := 0..<5 |> sumRange()              // sumRange(0..<5)
+let moved := take ptr |> consume(1)         // consume(take ptr, 1)
+let both := 2 |> combine(take owned)        // combine(2, take owned)
+```
+
+* **Explicit call-form RHS required:** Bare references (`x |> f`, `x |> Mod.f`), literals (`x |> 42`), and parenthesized whole-RHS calls (`x |> (f())`) are parse errors. Indirect calls (`x |> getHandler()(a)`) and chained postfix calls (`x |> makeHelper().run(a)` → `makeHelper().run(x, a)`) are supported.
+* **RHS parsed at Level 9 (Range):** Forms like `x |> f() + 1`, `x |> not f()`, and `x |> -f()` are rejected with a diagnostic instructing you to parenthesize the pipe (`(x |> f()) + 1`).
+* **Ownership:** `take` is allowed on the starting LHS (`take p |> consume(1)`, `take self.slot |> idOpt()`) and inside RHS arguments (`x |> combine(take p)`). `mut` is disallowed on the LHS (`mut x |> transform()` is a parse error) but allowed inside RHS arguments (`x |> addInto(mut total)`).
+
+See [docs/language/FORWARD_PIPE.md](language/FORWARD_PIPE.md) for formal rules, evaluation order, contextual `take` disambiguation, and diagnostics.
 
 ### Parsing & Precedence Notes
 
