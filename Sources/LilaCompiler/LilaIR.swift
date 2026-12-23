@@ -1120,6 +1120,8 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case channelRendezvous = "__channelRendezvous"
     case channelMpscBounded = "__channelMpscBounded"
     case channelMpscRendezvous = "__channelMpscRendezvous"
+    case channelMpmcBounded = "__channelMpmcBounded"
+    case channelMpmcRendezvous = "__channelMpmcRendezvous"
     case channelOneShotSend = "__channelOneShotSend"
     case channelOneShotRecv = "__channelOneShotRecv"
     case channelSend = "__channelSend"
@@ -1131,6 +1133,8 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case channelSenderIsClosed = "__channelSenderIsClosed"
     case channelReceiverIsClosed = "__channelReceiverIsClosed"
     case channelMpscCloneSender = "__channelMpscCloneSender"
+    case channelMpmcCloneSender = "__channelMpmcCloneSender"
+    case channelMpmcCloneReceiver = "__channelMpmcCloneReceiver"
 
     var channelKind: IRChannelIntrinsic? {
         IRChannelIntrinsic(rawValue: rawValue)
@@ -1148,6 +1152,8 @@ public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Senda
     case channelRendezvous = "__channelRendezvous"
     case channelMpscBounded = "__channelMpscBounded"
     case channelMpscRendezvous = "__channelMpscRendezvous"
+    case channelMpmcBounded = "__channelMpmcBounded"
+    case channelMpmcRendezvous = "__channelMpmcRendezvous"
     case channelOneShotSend = "__channelOneShotSend"
     case channelOneShotRecv = "__channelOneShotRecv"
     case channelSend = "__channelSend"
@@ -1159,6 +1165,8 @@ public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Senda
     case channelSenderIsClosed = "__channelSenderIsClosed"
     case channelReceiverIsClosed = "__channelReceiverIsClosed"
     case channelMpscCloneSender = "__channelMpscCloneSender"
+    case channelMpmcCloneSender = "__channelMpmcCloneSender"
+    case channelMpmcCloneReceiver = "__channelMpmcCloneReceiver"
 }
 
 // MARK: - Function & CFG Representation

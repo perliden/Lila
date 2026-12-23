@@ -1351,4 +1351,178 @@ final class LilaCBackendTests: XCTestCase {
         """
         try await assertMatchesVM(source)
     }
+
+    func testMpmcChannelsBoundedRendezvousDrainAndReentrancy() async throws {
+        let source = """
+        open std.threads { launch, join }
+        open std.convert { toString }
+        open std.channels { SendResult, TrySendResult, RecvResult, TryRecvResult }
+        open std.channels.mpmc as mpmc
+
+        struct Item {
+            id: Int
+            deinit {
+                println("item-drop:" ++ toString(self.id))
+            }
+        }
+
+        struct SelfHolder {
+            id: Int
+            tx: single mut ptr mpmc.MpmcSender<single mut ptr SelfHolder>
+            deinit {
+                println("self-drop:" ++ toString(self.id))
+            }
+        }
+
+        struct Signal {}
+        struct DropSignal {
+            deinit {
+                println("zst-drop")
+            }
+        }
+
+        @sideEffects(Channels.Send, Blocking)
+        fn mpmcProducer(take tx: single mut ptr mpmc.MpmcSender<Int>, start: Int, count: Int) -> Int {
+            var i := 0
+            while i < count {
+                match tx.send(start + i) {
+                    SendResult.Sent => {}
+                    SendResult.Disconnected(_) => { return -1 }
+                }
+                i := i + 1
+            }
+            return count
+        }
+
+        @sideEffects(Channels.Recv, Blocking)
+        fn mpmcConsumer(take rx: single mut ptr mpmc.MpmcReceiver<Int>) -> Int {
+            var sum := 0
+            while true {
+                match rx.recv() {
+                    RecvResult.Value(v) => { sum := sum + v }
+                    RecvResult.Closed => { return sum }
+                }
+            }
+            return sum
+        }
+
+        @sideEffects(Channels.Recv, Blocking)
+        fn recvOnceAndDrop(take rx: single mut ptr mpmc.MpmcReceiver<Int>) -> Int {
+            match rx.recv() {
+                RecvResult.Value(v) => { return v }
+                RecvResult.Closed => { return -1 }
+            }
+        }
+
+        @sideEffects(Channels.Send, Blocking)
+        fn sendParked(take tx: single mut ptr mpmc.MpmcSender<Int>, val: Int) -> Int {
+            match tx.send(val) {
+                SendResult.Sent => { return -1 }
+                SendResult.Disconnected(v) => { return v }
+            }
+        }
+
+        @sideEffects(IO.Console, Channels, Threads, Blocking)
+        fn main() {
+            // 1. N:M fan-out / fan-in (3 producers, 4 consumers)
+            let (tx, rx) := mpmc.bounded<Int>(4)
+            var txs := mpmc.splitSender(take tx, 3)
+            var rxs := mpmc.splitReceiver(take rx, 4)
+            let t0 := txs.remove(0)
+            let t1 := txs.remove(0)
+            let t2 := txs.remove(0)
+            let p0 := launch(invocation mpmcProducer(take t0, 1, 10))
+            let p1 := launch(invocation mpmcProducer(take t1, 11, 10))
+            let p2 := launch(invocation mpmcProducer(take t2, 21, 10))
+            let r0 := rxs.remove(0)
+            let r1 := rxs.remove(0)
+            let r2 := rxs.remove(0)
+            let r3 := rxs.remove(0)
+            let c0 := launch(invocation mpmcConsumer(take r0))
+            let c1 := launch(invocation mpmcConsumer(take r1))
+            let c2 := launch(invocation mpmcConsumer(take r2))
+            let c3 := launch(invocation mpmcConsumer(take r3))
+            let _ := join(take p0)
+            let _ := join(take p1)
+            let _ := join(take p2)
+            let total := join(take c0) + join(take c1) + join(take c2) + join(take c3)
+            println("fan:" ++ toString(total))
+
+            // 2. Partial receiver drop & rx.isClosed() while buffered
+            let (ptx, prx1) := mpmc.bounded<Int>(4)
+            let prx2 := prx1.clone()
+            let _ := ptx.trySend(1)
+            let _ := ptx.trySend(2)
+            mpmc.closeReceiver(take prx1)
+            println("txClosed:" ++ toString(ptx.isClosed()))
+            mpmc.closeSender(take ptx)
+            println("rxClosedBeforeDrain:" ++ toString(prx2.isClosed()))
+            match prx2.recv() {
+                RecvResult.Value(v) => { println("drain1:" ++ toString(v)) }
+                RecvResult.Closed => { println("drain1:closed") }
+            }
+            match prx2.recv() {
+                RecvResult.Value(v) => { println("drain2:" ++ toString(v)) }
+                RecvResult.Closed => { println("drain2:closed") }
+            }
+            println("rxClosedAfterDrain:" ++ toString(prx2.isClosed()))
+
+            // 3. Last receiver drop FIFO deinit
+            {
+                let (dtx, drx1) := mpmc.bounded<single mut ptr Item>(3)
+                let drx2 := drx1.clone()
+                let a: single mut ptr Item := Item(id: 1)
+                let b: single mut ptr Item := Item(id: 2)
+                let _ := dtx.trySend(take a)
+                let _ := dtx.trySend(take b)
+                mpmc.closeSender(take dtx)
+                mpmc.closeReceiver(take drx1)
+                println("after-first-drop")
+                mpmc.closeReceiver(take drx2)
+            }
+
+            // 4. Drop-outside-lock self-referential sender reentrancy
+            {
+                let (htx, hrx) := mpmc.bounded<single mut ptr SelfHolder>(2)
+                let nested := htx.clone()
+                let h: single mut ptr SelfHolder := SelfHolder(id: 42, tx: take nested)
+                let _ := htx.trySend(take h)
+                mpmc.closeSender(take htx)
+                mpmc.closeReceiver(take hrx)
+                println("after-reentrant")
+            }
+
+            // 5. Rendezvous completed precedence & parked sender close
+            let (rtx, rrx) := mpmc.rendezvous<Int>()
+            let hr := launch(invocation recvOnceAndDrop(take rrx))
+            match rtx.send(77) {
+                SendResult.Sent => { println("rv:sent") }
+                SendResult.Disconnected(_) => { println("rv:disc") }
+            }
+            println("rv:got:" ++ toString(join(take hr)))
+
+            let (stx, srx) := mpmc.rendezvous<Int>()
+            let hs := launch(invocation sendParked(take stx, 19))
+            mpmc.closeReceiver(take srx)
+            println("parked:" ++ toString(join(take hs)))
+
+            // 6. Zero-sized empty structs
+            let (ztx, zrx) := mpmc.bounded<Signal>(2)
+            let _ := ztx.trySend(Signal())
+            match zrx.tryRecv() {
+                TryRecvResult.Value(_) => { println("zst:ok") }
+                _ => { println("zst:bad") }
+            }
+            mpmc.closeSender(take ztx)
+            mpmc.closeReceiver(take zrx)
+
+            let (dztx, dzrx) := mpmc.bounded<DropSignal>(2)
+            let _ := dztx.trySend(DropSignal())
+            let _ := dztx.trySend(DropSignal())
+            mpmc.closeSender(take dztx)
+            mpmc.closeReceiver(take dzrx)
+        }
+        """
+        try await assertMatchesVM(source)
+    }
 }

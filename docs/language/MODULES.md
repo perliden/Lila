@@ -121,7 +121,7 @@ A declaration's **effective visibility** is the intersection of its own visibili
 
 Implemented modules under `LilaStandardLibrary/std/`:
 
-`std.prelude`, `std.assert`, `std.channels` (`std.channels.oneshot`, `std.channels.channel`, `std.channels.mpsc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
+`std.prelude`, `std.assert`, `std.channels` (`std.channels.oneshot`, `std.channels.channel`, `std.channels.mpsc`, `std.channels.mpmc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
 
 See [STANDARD_LIBRARY.md](STANDARD_LIBRARY.md) for API summaries.
 

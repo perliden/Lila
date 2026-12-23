@@ -784,11 +784,12 @@ LilaThreadHandle* lila_thread_spawn(LilaInvocation* inv);
 void lila_thread_join(LilaThreadHandle* handle, void* out_result);
 void lila_thread_handle_drop(LilaThreadHandle* handle);
 
-/* Channels (std.channels: OneShot, SPSC, MPSC). */
+/* Channels (std.channels: OneShot, SPSC, MPSC, MPMC). */
 typedef enum {
     LILA_CHAN_FAMILY_ONESHOT = 0,
     LILA_CHAN_FAMILY_SPSC = 1,
-    LILA_CHAN_FAMILY_MPSC = 2
+    LILA_CHAN_FAMILY_MPSC = 2,
+    LILA_CHAN_FAMILY_MPMC = 3
 } LilaChanFamily;
 
 typedef enum {
@@ -829,6 +830,8 @@ LilaChannelPair lila_channel_create_pair(
 LilaChannelEndpoint* lila_channel_endpoint_retain(LilaChannelEndpoint* ep);
 void lila_channel_endpoint_release(LilaChannelEndpoint* ep);
 LilaChannelEndpoint* lila_channel_mpsc_clone_sender(LilaChannelEndpoint* ep);
+LilaChannelEndpoint* lila_channel_mpmc_clone_sender(LilaChannelEndpoint* ep);
+LilaChannelEndpoint* lila_channel_mpmc_clone_receiver(LilaChannelEndpoint* ep);
 
 LilaChanSendStatus lila_channel_oneshot_send(LilaChannelEndpoint* ep, const void* elem_ptr);
 LilaChanSendStatus lila_channel_send(LilaChannelEndpoint* ep, const void* elem_ptr);

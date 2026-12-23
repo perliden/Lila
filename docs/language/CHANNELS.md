@@ -8,10 +8,11 @@
 
 | Module | Endpoint Types | Purpose |
 | :--- | :--- | :--- |
-| `std.channels` | Re-exports all 6 endpoint types + defines the 4 result unions | Umbrella module |
+| `std.channels` | Re-exports all 8 endpoint types + defines the 4 result unions | Umbrella module |
 | `std.channels.oneshot` | `OneShotSender<T>`, `OneShotReceiver<T>` | Single-value 1:1 handoff |
 | `std.channels.channel` | `Sender<T>`, `Receiver<T>` | Bounded or rendezvous 1:1 SPSC queue |
 | `std.channels.mpsc` | `MpscSender<T>`, `MpscReceiver<T>` | Bounded or rendezvous N:1 MPSC queue |
+| `std.channels.mpmc` | `MpmcSender<T>`, `MpmcReceiver<T>` | Bounded or rendezvous N:M MPMC queue |
 
 ---
 
@@ -25,7 +26,7 @@
 | `oneshot.send<T>(take tx: single mut ptr OneShotSender<T>, value: T) -> SendResult<T>` | `Channels.Send` |
 | `oneshot.recv<T>(take rx: single mut ptr OneShotReceiver<T>) -> RecvResult<T>` | `Channels.Recv, Blocking` |
 | `OneShotReceiver<T>.mutating fn tryRecv() -> TryRecvResult<T>` | `Channels.Recv` |
-| `OneShotSender<T>` / `OneShotReceiver<T>` `deinit` | `Channels.Send` / `Channels.Recv` |
+| `OneShotSender<T>` / `OneShotReceiver<T>` `deinit` | `Channels.Send` / `Channels.Recv ∪ effectiveDeinitEffects(T)` |
 
 *(Note: `OneShotSender` and `OneShotReceiver` do **not** expose `isClosed()`.)*
 
@@ -42,8 +43,8 @@
 | `Receiver<T>.mutating fn tryRecv() -> TryRecvResult<T>` | `Channels.Recv` |
 | `Receiver<T>.fn isClosed() -> Bool` | `Channels.Recv` |
 | `channel.closeSender<T>(take tx: single mut ptr Sender<T>)` | `Channels.Send` |
-| `channel.closeReceiver<T>(take rx: single mut ptr Receiver<T>)` | `Channels.Recv` |
-| `Sender<T>` / `Receiver<T>` `deinit` | `Channels.Send` / `Channels.Recv` |
+| `channel.closeReceiver<T>(take rx: single mut ptr Receiver<T>)` | `Channels.Recv ∪ effectiveDeinitEffects(T)` |
+| `Sender<T>` / `Receiver<T>` `deinit` | `Channels.Send` / `Channels.Recv ∪ effectiveDeinitEffects(T)` |
 
 ### N:1 MPSC (`std.channels.mpsc`)
 
@@ -56,9 +57,28 @@ Same methods and effects as `Sender<T>` / `Receiver<T>`, plus:
 | `MpscSender<T>.fn clone() -> single mut ptr MpscSender<T>` | `Channels.Send` |
 | `mpsc.split<T>(take tx: single mut ptr MpscSender<T>, count: Int) -> Array<single mut ptr MpscSender<T>>` | `Channels.Send` |
 | `mpsc.closeSender<T>(take tx: single mut ptr MpscSender<T>)` | `Channels.Send` |
-| `mpsc.closeReceiver<T>(take rx: single mut ptr MpscReceiver<T>)` | `Channels.Recv` |
+| `mpsc.closeReceiver<T>(take rx: single mut ptr MpscReceiver<T>)` | `Channels.Recv ∪ effectiveDeinitEffects(T)` |
 
 *(For `bounded`, `capacity == 0` creates a rendezvous channel and `< 0` traps. For `mpsc.split`, `count == 0` drops `tx` and returns an empty array, closing the sender side; `< 0` traps.)*
+
+### N:M MPMC (`std.channels.mpmc`)
+
+Same `send`/`trySend`/`recv`/`tryRecv`/`isClosed` methods as `Sender<T>` / `Receiver<T>`, with cloneable endpoints on **both** sides and dual endpoint reference counts (`senderCount`, `receiverCount`):
+
+| Signature | Effective Effects |
+| :--- | :--- |
+| `mpmc.bounded<T>(capacity: Int) -> (single mut ptr MpmcSender<T>, single mut ptr MpmcReceiver<T>)` | `Channels` |
+| `mpmc.rendezvous<T>() -> (single mut ptr MpmcSender<T>, single mut ptr MpmcReceiver<T>)` | `Channels` |
+| `MpmcSender<T>.fn clone() -> single mut ptr MpmcSender<T>` | `Channels.Send` |
+| `MpmcReceiver<T>.fn clone() -> single mut ptr MpmcReceiver<T>` | `Channels.Recv` |
+| `mpmc.splitSender<T>(take tx: single mut ptr MpmcSender<T>, count: Int) -> Array<single mut ptr MpmcSender<T>>` | `Channels.Send` |
+| `mpmc.splitReceiver<T>(take rx: single mut ptr MpmcReceiver<T>, count: Int) -> Array<single mut ptr MpmcReceiver<T>>` | `Channels.Recv ∪ effectiveDeinitEffects(T)` |
+| `mpmc.closeSender<T>(take tx: single mut ptr MpmcSender<T>)` | `Channels.Send` |
+| `mpmc.closeReceiver<T>(take rx: single mut ptr MpmcReceiver<T>)` | `Channels.Recv ∪ effectiveDeinitEffects(T)` |
+| `MpmcSender<T>` `deinit` | `Channels.Send` |
+| `MpmcReceiver<T>` `deinit` | `Channels.Recv ∪ effectiveDeinitEffects(T)` |
+
+*(For `mpmc.bounded`, `capacity == 0` is equivalent to `mpmc.rendezvous<T>()` and `< 0` traps. For `splitSender` / `splitReceiver`, `count >= 1` clones `count - 1` handles before returning so the endpoint count never transiently reaches `0`; `count == 0` drops the consumed handle and returns `[]`; `count < 0` traps.)*
 
 ---
 
@@ -79,10 +99,13 @@ All four unions live in `std.channels` with pure predicate methods:
 - **No silent drops on failure:** Failed `send`/`trySend`/`oneshot.send` return the unsent payload inside `Disconnected(value)` or `Full(value)` so callers can recover or drop it cleanly.
 - **Fresh payload ownership transfer:** Passing a fresh non-copyable rvalue as the payload of `send`/`trySend`/`oneshot.send` (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once; callers must not separately drop the temporary.
 - **Closing behavior:**
-  - Closing all senders lets receivers drain remaining buffered items before observing `Closed`.
-  - Closing or dropping a receiver drains unread items deterministically in FIFO order (running payload `deinit`) and wakes blocked senders with `Disconnected(value)`.
-- **Freezing to `single const ptr`:** A `single mut ptr Sender<T>` / `MpscSender<T>` / `Receiver<T>` may be frozen one-way to `single const ptr` via `take`; non-mutating methods (`isClosed()`, `MpscSender.clone()`) and `deinit` remain usable.
+  - Closing all senders lets receivers drain remaining buffered items before observing `Closed`. On `MpmcReceiver<T>`, `isClosed()` returns `true` iff `senderCount == 0` and no unread buffered items remain (while unread items remain after the last sender drops, `rx.isClosed()` stays `false`).
+  - Closing or dropping a receiver on 1:1/`mpsc` (or the **last** receiver on `mpmc`) detaches unread items under the channel lock, wakes parked senders with `Disconnected(value)`, unlocks, and runs payload `deinit` in FIFO order **outside** the lock (safe even if a buffered item holds the last `MpmcSender` referencing the same channel). Dropping a non-last `MpmcReceiver` leaves the channel open and buffered items intact.
+  - **Zero-sized types (`elem_size == 0`):** Ring buffers and rendezvous handoffs track occupancy purely via `head`/`len`/`capacity` without allocating zero-byte buffers or calling `memcpy`; ZSTs declaring `deinit` still execute `deinit` once per unread detached item on last-receiver close.
+- **Rendezvous invariants (`capacity == 0`):** Unbuffered handoffs use explicit FIFO waiter queues with per-waiter condition variables signaled while holding the channel lock. Woken waiters loop against spurious wakeups and check `completed`/`resolved` precedence before close state so a matched peer always observes `Sent` / `Value(v)` even if the opposite endpoint immediately drops.
+- **Receiver `T.deinit` effect propagation:** Because receiver teardown runs `T.deinit` on unread buffered items, static drop checks on all four receiver types (`OneShotReceiver<T>`, `Receiver<T>`, `MpscReceiver<T>`, `MpmcReceiver<T>`) and on `channel.closeReceiver<T>`, `mpsc.closeReceiver<T>`, `mpmc.closeReceiver<T>`, and `mpmc.splitReceiver<T>` require transitive `Channels.Recv ∪ effectiveDeinitEffects(T)` (with cycle-breaking for recursive types), while shallow `reflect.deinitSideEffects` remains `[ChannelsRecv]`. `oneshot.recv(take rx)` moves the single payload out into `RecvResult<T>` before `rx` exits scope, so callers that forward the result require only `Channels.Recv, Blocking`.
+- **Freezing to `single const ptr` & `view` `clone()`:** A `single mut ptr` endpoint may be frozen one-way to `single const ptr` via `take`; non-mutating methods (`isClosed()`, `MpscSender.clone()`, `MpmcSender.clone()`, `MpmcReceiver.clone()`) and `deinit` remain usable. Outside Pure-Read Conditions, `clone()` is also callable through `view` borrows (and 2-level `view (single (const | mut) ptr ...)`) and returns an independent `single mut ptr` with no `@lifetime(self)` borrow lock.
 - **Transferability check:** Every constructor runs the shared compile-time check (`std.internal.checkTypeTransferable`) used by `std.threads.launch`—rejecting `!Escapable` views/locals, `Invocation<R>`, `LiThreadHandle<R>`, bare `isolated object`, standalone `link T`, capturing closures, functions permitting `Globals`, and types whose `deinit` (via `reflect.deinitSideEffects`) uses `Globals`.
 - **Restrictions:** Endpoints are `!Copyable`, `!NoDeinit`, and `!Frozen`. They reject `==`/`!=`, `print`/`println`, `multiple const ptr`, `link T`, `synchronized object` fields, and v1 closure captures.
-- **Pure-Read Conditions:** Endpoint `mutating` methods and `take`-consuming free functions are rejected; `isClosed()` and pure result-union predicates are permitted.
-- **Debug self-deadlock detection:** In debug builds (`--debug`, default), blocking on a 1:1 or one-shot endpoint checks whether the paired opposite endpoint is live on the same `LiThread` and raises an immediate self-deadlock error. For `mpsc`, a receive traps only when at least one sender is live and **all** live senders belong to the blocking receiver's thread (so holding a spare `MpscSender` on `main` while receiving from worker clones is valid). Transferring an endpoint through `std.threads.launch` or channel send clears its owner thread ID. Disabled in release builds (`-O` / `--release`).
+- **Pure-Read Conditions:** Endpoint `mutating` methods, `take`-consuming free functions, and `MpmcSender.clone()` / `MpmcReceiver.clone()` / `MpscSender.clone()` are rejected; `isClosed()` and pure result-union predicates are permitted.
+- **Debug self-deadlock detection:** In debug builds (`--debug`, default), blocking on a 1:1 or one-shot endpoint checks whether the paired opposite endpoint is live on the same `LiThread` and raises an immediate self-deadlock error. For `mpsc`, a receive traps only when at least one sender is live and **all** live senders belong to the blocking receiver's thread (so holding a spare `MpscSender` on `main` while receiving from worker clones is valid). Transferring an endpoint through `std.threads.launch` or channel send clears its owner thread ID. Disabled on `mpmc` and in release builds (`-O` / `--release`).

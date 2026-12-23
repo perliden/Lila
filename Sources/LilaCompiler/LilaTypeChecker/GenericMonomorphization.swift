@@ -2417,7 +2417,12 @@ extension LilaTypeChecker {
                 isTransferred: p.isTake
             )
         }
-        let fnEff = effectiveEffects(for: sig)
+        var fnEff = effectiveEffects(for: sig)
+        if LilaStdlibNames.channelReceiverTeardownFunctions.contains(sig.canonicalName),
+           let firstParamType = resolvedParams.first?.type,
+           let elemType = channelReceiverElementType(of: firstParamType, env: ctx.program.env) {
+            fnEff.formUnion(deinitEffects(of: elemType, ctx: ctx))
+        }
         let desc = InvocationDescriptor(
             targetCanonicalName: targetCanonical,
             targetDisplayName: fnName,

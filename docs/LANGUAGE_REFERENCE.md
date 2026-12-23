@@ -73,7 +73,7 @@ In interactive REPL mode (`lila`), statements and expressions execute directly l
 
 ### Modules, `open` & `std.prelude`
 
-LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
+LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
 
 * **Implicit Prelude (`std.prelude`):** Primitive types, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`, and core standard-library types and helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `StringSlice`, `emptyStringSlice`, `Range`, `ClosedRange`, `assert`, `assertEq`, `panic`, `print`, `println`) are automatically available without explicit `open` directives.
 * **Modules & `open`:** LILA has no `import` keyword—the compiler discovers `.lila` files from the provided inputs and standard library, merges files sharing the same `module` header, and uses `[public] open Module[.Submodule...] [as Alias | { item [as alias], ... }]` solely to bring exported symbols into unqualified scope (also permitted without `public` inside `where` blocks). Non-prelude modules such as `std.channels`, `std.fs`, and `std.time` are accessed via qualified paths or opened explicitly. See [docs/language/MODULES.md](language/MODULES.md).
@@ -275,7 +275,7 @@ To prevent subtle partial-move, conditional-mutation, and lock-ordering / TOCTOU
 **Forbidden in Pure-Read Conditions** (equivalent forbidden-effect mask `@forbidSideEffects(Globals.Write, Sync)`):
 * `take` moves or destructive extractions (including closure `[take x]` captures and channel functions taking `take`).
 * `mut` borrow arguments and passing borrow-only mutable locals (`mut U`, `local MutSlice<T>`, `MutSliceIter<T>`) by value under Exclusive reborrow.
-* `mutating fn` method calls (including on `sync mut ptr T`, `Iterator.next()`, channel `send`/`recv`, and generic typespec requirements).
+* `mutating fn` method calls (including on `sync mut ptr T`, `Iterator.next()`, channel `send`/`recv`, and generic typespec requirements), plus `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` (which mutate endpoint reference counts and allocate a fresh `single mut ptr`).
 * Calls whose effective effects include `Globals.Write` or `Globals`.
 * **Snapshot-First for `synchronized object`:** All monitor-locking calls on external `sync (const | mut) ptr T` handles—**both** mutating and non-mutating `fn` calls on bindings or rvalues—as well as passing `sync (const | mut) ptr T` (or built-in containers holding it) as an argument or closure capture initializer, and calling higher-order callback methods on containers holding `sync (const | mut) ptr T` (e.g., `optCounter.filter(...)`).
 
@@ -284,7 +284,7 @@ To prevent subtle partial-move, conditional-mutation, and lock-ordering / TOCTOU
 * Lock-free `public let` (`Frozen`) field reads on `sync (const | mut) ptr T` (e.g., `counter.limit > 10`).
 * Non-callback container metadata reads (`counters.count()`, `counters.isEmpty()`, `optCounter.isSome()`, `optCounter.isNone()`, `res.isOk()`, `res.isErr()`).
 * Non-mutating `self.<method>()` calls inside a `synchronized object`'s own method (where `self`'s monitor is already held).
-* Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.).
+* Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.). (Note: `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are rejected.)
 * **Channel, `Blocking` & `Threads` interaction:** The mask forbids `Globals.Write` and `Sync`—non-mutating, non-`take` `Blocking`, `Outside`, or `Threads` calls (such as `std.io.readLine()` and `std.time.sleep(...)`) are permitted by the effect mask; channel `send`/`trySend`/`recv`/`tryRecv` are rejected because they are `mutating fn` methods; `std.threads.join(take handle)` and `oneshot.send(take tx, ...)`/`oneshot.recv(take rx)` are rejected because of `take`.
 * `@sideEffects(Globals.Read)` helpers, `Debug.println(...)`, and local `var` mutations strictly inside a closure literal body defined within the condition.
 
@@ -958,7 +958,7 @@ fn ownershipDemo() {
 | `isolated object` | Yes | Yes | No (`!Frozen`) | No (nested `isolated object` behind `link` banned) | No |
 | Built-in containers holding `sync (const \| mut) ptr C` | Yes | No (no reachable `sync` behind `single const ptr`; checked at monomorphization for generic `T`) | No (`!Frozen`) | No (`sync` forbidden behind `link`) | No |
 | `Invocation<R>`, `LiThreadHandle<R>` | Type-valid (language constructs only produce `single const ptr`) | Yes (canonical handle form) | No | No (`!NoDeinit`) | No |
-| Channel endpoints (`OneShot*`, `Sender`, `Receiver`, `Mpsc*`) | Yes (canonical handle form) | Yes (via one-way `take` freeze; permits `isClosed()`, `MpscSender.clone()`, `deinit`) | No | No (`!NoDeinit`) | No |
+| Channel endpoints (`OneShot*`, `Sender`, `Receiver`, `Mpsc*`, `Mpmc*`) | Yes (canonical handle form) | Yes (via one-way `take` freeze; permits `isClosed()`, `MpscSender.clone()`, `MpmcSender.clone()`, `MpmcReceiver.clone()`, `deinit`; `clone()` is also callable on `view` borrows and returns an independent `single mut ptr` with no `@lifetime(self)` lock) | No | No (`!NoDeinit`) | No |
 | `synchronized object` | No | No | No | No | Yes (exclusive handle form) |
 | `!Escapable` (`view`, `mut`, `local`) or `Void` | No | No | No | No | No |
 
@@ -1384,7 +1384,7 @@ See [docs/language/SYNCHRONIZED_OBJECTS.md](language/SYNCHRONIZED_OBJECTS.md).
 
 ### Channels (`std.channels`)
 
-`std.channels` (submodules `std.channels.oneshot`, `std.channels.channel`, `std.channels.mpsc`; not auto-exported by `std.prelude`) provides split-endpoint, ownership-safe message passing via unique `single mut ptr` endpoint handles:
+`std.channels` (submodules `std.channels.oneshot`, `std.channels.channel`, `std.channels.mpsc`, `std.channels.mpmc`; not auto-exported by `std.prelude`) provides split-endpoint, ownership-safe message passing via unique `single mut ptr` endpoint handles:
 
 ```lila
 open std.channels
@@ -1402,21 +1402,63 @@ fn channelDemo() {
     }
     std.threads.join(take handle)
 }
+
+// N:M dynamic worker pool via std.channels.mpmc
+fn poolProducer(take tx: single mut ptr MpmcSender<Int>, start: Int, count: Int) {
+    var i := 0
+    while i < count {
+        match tx.send(start + i) {
+            SendResult.Sent => {}
+            SendResult.Disconnected(_) => { return }
+        }
+        i := i + 1
+    }
+}
+
+fn poolConsumer(take rx: single mut ptr MpmcReceiver<Int>) -> Int {
+    var sum := 0
+    while true {
+        match rx.recv() {
+            RecvResult.Value(v) => { sum := sum + v }
+            RecvResult.Closed => { return sum }
+        }
+    }
+    return sum
+}
+
+fn poolDemo() {
+    let (tx, rx) := std.channels.mpmc.bounded<Int>(8)
+    var txs := std.channels.mpmc.splitSender(take tx, 2)
+    var rxs := std.channels.mpmc.splitReceiver(take rx, 2)
+    let t0 := txs.remove(0)
+    let t1 := txs.remove(0)
+    let r0 := rxs.remove(0)
+    let r1 := rxs.remove(0)
+    let p1 := std.threads.launch(invocation poolProducer(take t0, 1, 5))
+    let p2 := std.threads.launch(invocation poolProducer(take t1, 6, 5))
+    let c1 := std.threads.launch(invocation poolConsumer(take r0))
+    let c2 := std.threads.launch(invocation poolConsumer(take r1))
+    std.threads.join(take p1)
+    std.threads.join(take p2)
+    println(std.threads.join(take c1) + std.threads.join(take c2))
+}
 ```
 
 * **Topologies & Constructors (`@sideEffects(Channels)`):**
   * **One-shot:** `oneshot.create<T>() -> (single mut ptr OneShotSender<T>, single mut ptr OneShotReceiver<T>)`; consuming `oneshot.send(take tx, value)` (`Channels.Send`, non-blocking) and `oneshot.recv(take rx)` (`Channels.Recv, Blocking`), plus `mutating fn tryRecv()` (`Channels.Recv`). (`OneShotSender` and `OneShotReceiver` do not have `isClosed()`.)
-  * **1:1 SPSC:** `channel.bounded<T>(capacity)` / `channel.rendezvous<T>()` (`capacity == 0` is rendezvous; `< 0` traps) → `(single mut ptr Sender<T>, single mut ptr Receiver<T>)`; `channel.closeSender(take tx)` (`Channels.Send`), `channel.closeReceiver(take rx)` (`Channels.Recv`).
-  * **N:1 MPSC:** `mpsc.bounded<T>(capacity)` / `mpsc.rendezvous<T>()` → `(single mut ptr MpscSender<T>, single mut ptr MpscReceiver<T>)`; `mpsc.split(take tx, count) -> Array<single mut ptr MpscSender<T>>` (`Channels.Send`; `count == 0` closes; `< 0` traps), `MpscSender.clone()` (`Channels.Send`), `mpsc.closeSender(take tx)` (`Channels.Send`), `mpsc.closeReceiver(take rx)` (`Channels.Recv`).
+  * **1:1 SPSC:** `channel.bounded<T>(capacity)` / `channel.rendezvous<T>()` (`capacity == 0` is rendezvous; `< 0` traps) → `(single mut ptr Sender<T>, single mut ptr Receiver<T>)`; `channel.closeSender(take tx)` (`Channels.Send`), `channel.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
+  * **N:1 MPSC:** `mpsc.bounded<T>(capacity)` / `mpsc.rendezvous<T>()` → `(single mut ptr MpscSender<T>, single mut ptr MpscReceiver<T>)`; `mpsc.split(take tx, count) -> Array<single mut ptr MpscSender<T>>` (`Channels.Send`; `count == 0` closes; `< 0` traps), `MpscSender.clone()` (`Channels.Send`), `mpsc.closeSender(take tx)` (`Channels.Send`), `mpsc.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
+  * **N:M MPMC:** `mpmc.bounded<T>(capacity)` / `mpmc.rendezvous<T>()` (`capacity == 0` is rendezvous; `< 0` traps) → `(single mut ptr MpmcSender<T>, single mut ptr MpmcReceiver<T>)`; `mpmc.splitSender(take tx, count) -> Array<single mut ptr MpmcSender<T>>` (`Channels.Send`), `mpmc.splitReceiver(take rx, count) -> Array<single mut ptr MpmcReceiver<T>>` (`Channels.Recv ∪ effectiveDeinitEffects(T)`), `MpmcSender<T>.clone()` (`Channels.Send`), `MpmcReceiver<T>.clone()` (`Channels.Recv`), `mpmc.closeSender(take tx)` (`Channels.Send`), `mpmc.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
 * **Endpoint Methods & Result Unions (`@sideEffects(Pure)`):**
   * `mutating send(value)` (`Channels.Send, Blocking`) → `SendResult<T>` (`Sent | Disconnected(value: T)`); `mutating trySend(value)` (`Channels.Send`) → `TrySendResult<T>` (`Sent | Full(value: T) | Disconnected(value: T)`).
   * `mutating recv()` (`Channels.Recv, Blocking`) → `RecvResult<T>` (`Value(value: T) | Closed`); `mutating tryRecv()` (`Channels.Recv`) → `TryRecvResult<T>` (`Value(value: T) | Empty | Closed`).
-  * `isClosed()` on `Sender`/`MpscSender` (`Channels.Send`) and `Receiver`/`MpscReceiver` (`Channels.Recv`); permitted in Pure-Read Conditions alongside pure result predicates (`isSent`, `isFull`, `isDisconnected`, `isValue`, `isEmpty`, `isClosed`). Endpoint `deinit` uses `Channels.Send` / `Channels.Recv`.
+  * `isClosed()` on `Sender`/`MpscSender`/`MpmcSender` (`Channels.Send`) and `Receiver`/`MpscReceiver`/`MpmcReceiver` (`Channels.Recv`); permitted in Pure-Read Conditions alongside pure result predicates (`isSent`, `isFull`, `isDisconnected`, `isValue`, `isEmpty`, `isClosed`). On `MpmcReceiver<T>`, `isClosed()` returns `true` iff `senderCount == 0` and no unread buffered items remain. `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are rejected in Pure-Read Conditions.
+  * Endpoint `deinit` uses `Channels.Send` on all senders. On all four receiver types (`OneShotReceiver<T>`, `Receiver<T>`, `MpscReceiver<T>`, `MpmcReceiver<T>`), static drop checks (`deinit`, `channel.closeReceiver`, `mpsc.closeReceiver`, `mpmc.closeReceiver`, `mpmc.splitReceiver`) require transitive `Channels.Recv ∪ effectiveDeinitEffects(T)` (with cycle-breaking for recursive types), while shallow `reflect.deinitSideEffects` remains `[ChannelsRecv]`. `oneshot.recv(take rx)` moves the single payload out into `RecvResult<T>` before `rx` exits scope, so callers that forward the result require only `Channels.Recv, Blocking`.
 * **Delivery, Cleanup & Safety:**
-  * FIFO buffering; failed sends return the unsent payload cleanly for recovery. Closing all senders lets receivers drain buffered items before observing `Closed`; dropping/closing a receiver drains unread items deterministically in FIFO order via `deinit` and wakes blocked senders with `Disconnected(value)`.
+  * FIFO buffering; failed sends return the unsent payload cleanly for recovery. Closing all senders lets receivers drain buffered items before observing `Closed`; dropping/closing the last receiver detaches unread items under the lock, wakes blocked senders with `Disconnected(value)`, unlocks, and destroys detached items deterministically in FIFO order outside the channel lock (including zero-sized types that declare `deinit`).
   * **Fresh payload ownership transfer:** Passing a fresh non-copyable rvalue as the payload of `send`/`trySend`/`oneshot.send` (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once; callers do not separately drop the temporary. Fresh non-copyable rvalues passed to other by-value value parameters (e.g., `Array.add(Res(...))`, user helpers) follow the same ownership-transfer rule.
   * Element types pass the shared compile-time transferability check (also rejecting functions permitting `Globals` and types whose effective `deinit` requires `Globals`).
-  * **Debug Self-Deadlock Detection:** In debug builds (`--debug`, default), blocking on a 1:1 or one-shot endpoint checks whether the paired opposite endpoint is live on the same `LiThread` and raises an immediate self-deadlock error (disabled in `-O`/`--release`).
+  * **Debug Self-Deadlock Detection:** In debug builds (`--debug`, default), blocking on a 1:1, one-shot, or `mpsc` endpoint checks whether the paired opposite endpoint(s) are live on the same `LiThread` and raises an immediate self-deadlock error (disabled in `-O`/`--release`). Debug self-deadlock detection is not enabled on `mpmc`.
 
 See [docs/language/CHANNELS.md](language/CHANNELS.md).
 
@@ -1528,4 +1570,4 @@ The following features remain outside the current language version:
 
 1. **Future `isolated object` Extensions:** Returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
 2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, `@allocator(arena)`, and `@threadlocal`.
-3. **Additional Standard Library & Language Features:** `select` channel multiplexing / `MpmcChannel<T>` / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.
+3. **Additional Standard Library & Language Features:** `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.

@@ -173,10 +173,12 @@ extension IRIntrinsic {
              .executeInvocation, .spawnUnchecked, .joinThread,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return nil
         }
     }
@@ -234,10 +236,12 @@ extension IRIntrinsic {
              .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return nil
         }
     }
@@ -274,10 +278,12 @@ extension IRIntrinsic {
              .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return true
         }
     }
@@ -381,9 +387,10 @@ extension IRIntrinsic {
         case .timeNowUnixNanos, .timeMonotonicNanos:
             return IntrinsicDescriptor(result: .int64, bufferArgumentMode: nil)
         case .channelOneShotCreate, .channelBounded, .channelRendezvous,
-             .channelMpscBounded, .channelMpscRendezvous:
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous:
             return IntrinsicDescriptor(result: .channelHandlePair, bufferArgumentMode: nil)
-        case .channelMpscCloneSender:
+        case .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return IntrinsicDescriptor(result: .channelHandle, bufferArgumentMode: nil)
         case .channelOneShotSend, .channelSend:
             return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsSendResult), bufferArgumentMode: nil)

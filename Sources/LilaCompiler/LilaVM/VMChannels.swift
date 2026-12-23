@@ -15,6 +15,7 @@ enum VMChannelFamily: Sendable {
     case oneShot
     case spsc
     case mpsc
+    case mpmc
 }
 
 enum VMChannelRole: Sendable {
@@ -129,8 +130,9 @@ final class VMChannelState: @unchecked Sendable {
     private let lock = NSLock()
 
     private var senderEndpoints: [VMChannelEndpoint] = []
-    private var receiverEndpoint: VMChannelEndpoint?
+    private var receiverEndpoints: [VMChannelEndpoint] = []
     private var senderCount: Int = 0
+    private var receiverCount: Int = 0
     private var senderClosed: Bool = false
     private var receiverClosed: Bool = false
 
@@ -154,7 +156,8 @@ final class VMChannelState: @unchecked Sendable {
     init(family: VMChannelFamily, capacity: Int, debugOwnerTracking: Bool) {
         self.family = family
         self.capacity = capacity
-        self.debugOwnerTracking = debugOwnerTracking
+        // Debug self-deadlock tracking is intentionally disabled on `mpmc`.
+        self.debugOwnerTracking = debugOwnerTracking && family != .mpmc
         if family != .oneShot && capacity > 0 {
             ring = Array(repeating: nil, count: capacity)
         }
@@ -177,19 +180,32 @@ final class VMChannelState: @unchecked Sendable {
             senderEndpoints.append(endpoint)
             senderCount += 1
         case .receiver:
-            receiverEndpoint = endpoint
+            receiverEndpoints.append(endpoint)
+            receiverCount += 1
         }
         return endpoint
     }
 
     func cloneSenderEndpoint(from endpoint: VMChannelEndpoint, thread: String) throws -> VMChannelEndpoint {
         lock.lock()
-        guard endpoint.family == .mpsc, endpoint.role == .sender, endpoint.isAlive else {
+        guard (endpoint.family == .mpsc || endpoint.family == .mpmc), endpoint.role == .sender, endpoint.isAlive else {
             lock.unlock()
-            throw LilaRuntimeError.invalidControlFlow("cannot clone a closed or non-MPSC sender endpoint")
+            throw LilaRuntimeError.invalidControlFlow("cannot clone a closed or non-MPSC/MPMC sender endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
         let cloned = registerEndpointLocked(role: .sender, ownerThread: thread)
+        lock.unlock()
+        return cloned
+    }
+
+    func cloneReceiverEndpoint(from endpoint: VMChannelEndpoint, thread: String) throws -> VMChannelEndpoint {
+        lock.lock()
+        guard endpoint.family == .mpmc, endpoint.role == .receiver, endpoint.isAlive else {
+            lock.unlock()
+            throw LilaRuntimeError.invalidControlFlow("cannot clone a closed or non-MPMC receiver endpoint")
+        }
+        bindOwnerLocked(endpoint, thread: thread)
+        let cloned = registerEndpointLocked(role: .receiver, ownerThread: thread)
         lock.unlock()
         return cloned
     }
@@ -305,7 +321,7 @@ final class VMChannelState: @unchecked Sendable {
         case .oneShot:
             lock.unlock()
             throw LilaRuntimeError.invalidControlFlow("one-shot channels use one-shot send")
-        case .spsc, .mpsc:
+        case .spsc, .mpsc, .mpmc:
             if capacity == 0 {
                 if let waiter = popFirstReceiverWaiterLocked() {
                     pending.append(contentsOf: makeRecvResume(waiter, outcome: .value(value)))
@@ -555,9 +571,13 @@ final class VMChannelState: @unchecked Sendable {
             return []
         }
         endpoint.isAlive = false
-        if receiverEndpoint === endpoint {
-            receiverEndpoint = nil
+        receiverEndpoints.removeAll { $0 === endpoint }
+        receiverCount -= 1
+        if family == .mpmc && receiverCount > 0 {
+            lock.unlock()
+            return []
         }
+        receiverCount = 0
         receiverClosed = true
         if family == .oneShot {
             if case .full(let value) = oneShotPhase {
@@ -599,7 +619,7 @@ final class VMChannelState: @unchecked Sendable {
             throw LilaRuntimeError.invalidControlFlow("invalid channel receiver endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
-        let closed = senderClosed
+        let closed = (family == .mpmc) ? (senderClosed && bufferedCount == 0) : senderClosed
         lock.unlock()
         return closed
     }
@@ -707,7 +727,7 @@ final class VMChannelState: @unchecked Sendable {
 
     private func sendSelfDeadlockMessageLocked(thread: String) -> String? {
         guard debugOwnerTracking,
-              let receiver = receiverEndpoint,
+              let receiver = receiverEndpoints.first,
               receiver.isAlive,
               receiver.ownerThread == thread else {
             return nil

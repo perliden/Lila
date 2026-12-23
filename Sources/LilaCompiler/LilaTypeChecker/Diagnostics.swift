@@ -908,6 +908,10 @@ public enum DiagnosticBuilder {
         .pureReadConditionViolation("cannot call mutating method '\(methodName)' inside \(context); \(fixHint)")
     }
 
+    public static func pureReadConditionChannelClone(receiverType: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot call 'clone' on channel endpoint '\(receiverType)' inside \(context); \(fixHint)")
+    }
+
     public static func pureReadConditionGlobalsWrite(operation: String, required: String, context: String, fixHint: String) -> LilaCompileError {
         .pureReadConditionViolation("cannot perform \(operation) (requires '@sideEffects(\(required))') inside \(context); \(fixHint)")
     }

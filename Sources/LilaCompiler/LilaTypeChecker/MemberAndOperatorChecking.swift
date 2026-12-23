@@ -631,6 +631,11 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
+        try PureReadConditionValidator.forbidChannelEndpointClone(
+            receiverType: targetType,
+            methodName: methodName,
+            ctx: ctx
+        )
         let reqEffects: LilaEffectSet
         if let constraint = method.annotations.typespecEffectConstraint {
             reqEffects = constraint.effects
@@ -748,6 +753,11 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
+        try PureReadConditionValidator.forbidChannelEndpointClone(
+            receiverType: targetType,
+            methodName: methodName,
+            ctx: ctx
+        )
         try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: targetType,
             methodName: methodName,
@@ -938,6 +948,11 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
+        try PureReadConditionValidator.forbidChannelEndpointClone(
+            receiverType: targetType,
+            methodName: methodName,
+            ctx: ctx
+        )
         try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: targetType,
             methodName: methodName,

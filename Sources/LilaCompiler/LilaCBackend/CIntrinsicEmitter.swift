@@ -537,6 +537,10 @@ final class CIntrinsicEmitter {
             try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPSC", capExpr: unwrapIfLocalPtr(reg: args[0], in: fn).expr, into: &lines)
         case .channelMpscRendezvous:
             try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPSC", capExpr: "0", into: &lines)
+        case .channelMpmcBounded:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPMC", capExpr: unwrapIfLocalPtr(reg: args[0], in: fn).expr, into: &lines)
+        case .channelMpmcRendezvous:
+            try emitChannelCreate(dst: dst, dstType: dstType, family: "LILA_CHAN_FAMILY_MPMC", capExpr: "0", into: &lines)
         case .channelOneShotSend:
             try emitChannelSend(dst: dst, dstType: dstType, epReg: args[0], valReg: args[1], cFn: "lila_channel_oneshot_send", fn: fn, into: &lines)
         case .channelSend:
@@ -562,6 +566,12 @@ final class CIntrinsicEmitter {
         case .channelMpscCloneSender:
             let ep = try channelEndpointExpr(reg: args[0], in: fn)
             emitAssign(dst, "lila_channel_mpsc_clone_sender(\(ep))", dstType, false, &lines)
+        case .channelMpmcCloneSender:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            emitAssign(dst, "lila_channel_mpmc_clone_sender(\(ep))", dstType, false, &lines)
+        case .channelMpmcCloneReceiver:
+            let ep = try channelEndpointExpr(reg: args[0], in: fn)
+            emitAssign(dst, "lila_channel_mpmc_clone_receiver(\(ep))", dstType, false, &lines)
         }
     }
 

@@ -168,6 +168,7 @@ enum IRLayoutSpecialClassifier {
             LilaStdlibNames.oneShotSender, LilaStdlibNames.oneShotReceiver,
             LilaStdlibNames.channelSender, LilaStdlibNames.channelReceiver,
             LilaStdlibNames.mpscSender, LilaStdlibNames.mpscReceiver,
+            LilaStdlibNames.mpmcSender, LilaStdlibNames.mpmcReceiver,
         ]
         return bases.contains { matchesGenericName(name, base: $0) }
     }

@@ -729,6 +729,9 @@ extension LilaTypeChecker {
                 for field in obj.fields {
                     effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
                 }
+                if let elemType = channelReceiverElementType(of: type, env: ctx.program.env) {
+                    effects.formUnion(deinitEffectsInner(elemType, visited: &visited, ctx: ctx))
+                }
                 return effects
             }
             if let u = ctx.program.env.lookupUnion(name) {
@@ -779,6 +782,9 @@ extension LilaTypeChecker {
                 for field in obj.fields {
                     effects.formUnion(deinitEffectsInner(field.type, visited: &visited, ctx: ctx))
                 }
+                if LilaStdlibNames.channelReceiverTypeNames.contains(baseName), args.count == 1 {
+                    effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
+                }
                 return effects
             }
             if let obj = ctx.program.env.lookupObject(baseName) {
@@ -791,6 +797,9 @@ extension LilaTypeChecker {
                 for field in obj.fields {
                     let sub = substituteTypeRaw(field.type, map: map, selfType: type)
                     effects.formUnion(deinitEffectsInner(sub, visited: &visited, ctx: ctx))
+                }
+                if LilaStdlibNames.channelReceiverTypeNames.contains(baseName), args.count == 1 {
+                    effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
                 }
                 return effects
             }
@@ -818,6 +827,39 @@ extension LilaTypeChecker {
                 result.formUnion(deinitEffectsInner(arg, visited: &visited, ctx: ctx))
             }
         }
+    }
+
+    /// Transitive `T.deinit` effects propagated at call sites of channel receiver
+    /// teardown functions (`closeReceiver` / `mpmc.splitReceiver`), which may drop
+    /// the last receiver handle and destroy unread buffered payloads.
+    static func channelReceiverTeardownExtraEffects(
+        canonicalName: String,
+        elementType: LilaType?,
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard LilaStdlibNames.channelReceiverTeardownFunctions.contains(canonicalName),
+              let elementType else {
+            return .pure
+        }
+        return deinitEffects(of: elementType, ctx: ctx)
+    }
+
+    /// Transitive `T.deinit` effects widening the monomorphized body of stdlib
+    /// receiver teardown helpers and `oneshot.recv`. `oneshot.recv` moves the
+    /// single payload out into `RecvResult<T>` before `rx` exits scope (so callers
+    /// pay `T.deinit` only if they drop the result), but `checkCallableBody` still
+    /// checks `take rx`'s scope-exit drop inside `oneshot.lila`.
+    static func channelReceiverBodyExtraEffects(
+        canonicalName: String,
+        elementType: LilaType?,
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard (LilaStdlibNames.channelReceiverTeardownFunctions.contains(canonicalName)
+                || canonicalName == LilaStdlibNames.oneShotRecv),
+              let elementType else {
+            return .pure
+        }
+        return deinitEffects(of: elementType, ctx: ctx)
     }
 
     static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: CheckContext) throws {

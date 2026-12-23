@@ -129,6 +129,23 @@ extension LilaVM {
                 elementType: elementType
             )
 
+        case .channelMpmcBounded:
+            try requireArgCount(args, 1, op: op)
+            let capacity = try requireInt64Arg(args, at: 0, op: op)
+            frame.registers[dstReg] = try createChannelPair(
+                family: .mpmc,
+                capacity: try checkedCapacity(capacity),
+                elementType: elementType
+            )
+
+        case .channelMpmcRendezvous:
+            try requireArgCount(args, 0, op: op)
+            frame.registers[dstReg] = try createChannelPair(
+                family: .mpmc,
+                capacity: 0,
+                elementType: elementType
+            )
+
         case .channelOneShotSend:
             try requireArgCount(args, 2, op: op)
             let endpoint = try extractChannelEndpoint(from: args[0])
@@ -205,10 +222,21 @@ extension LilaVM {
                 thread: LilaTaskContext.threadName
             ))
 
-        case .channelMpscCloneSender:
+        case .channelMpscCloneSender, .channelMpmcCloneSender:
             try requireArgCount(args, 1, op: op)
             let endpoint = try extractChannelEndpoint(from: args[0])
             let cloned = try endpoint.state.cloneSenderEndpoint(
+                from: endpoint,
+                thread: LilaTaskContext.threadName
+            )
+            frame.registers[dstReg] = .channelHandle(
+                VMChannelHandleBox(endpoint: cloned, elementType: elementType)
+            )
+
+        case .channelMpmcCloneReceiver:
+            try requireArgCount(args, 1, op: op)
+            let endpoint = try extractChannelEndpoint(from: args[0])
+            let cloned = try endpoint.state.cloneReceiverEndpoint(
                 from: endpoint,
                 thread: LilaTaskContext.threadName
             )

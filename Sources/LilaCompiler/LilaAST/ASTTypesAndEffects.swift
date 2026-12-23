@@ -34,10 +34,23 @@ public enum LilaStdlibNames {
     ]
     public static let oneShotSender = "std.channels.oneshot.OneShotSender"
     public static let oneShotReceiver = "std.channels.oneshot.OneShotReceiver"
+    public static let oneShotRecv = "std.channels.oneshot.recv"
     public static let channelSender = "std.channels.channel.Sender"
     public static let channelReceiver = "std.channels.channel.Receiver"
+    public static let channelCloseReceiver = "std.channels.channel.closeReceiver"
     public static let mpscSender = "std.channels.mpsc.MpscSender"
     public static let mpscReceiver = "std.channels.mpsc.MpscReceiver"
+    public static let mpscCloseReceiver = "std.channels.mpsc.closeReceiver"
+    public static let mpmcSender = "std.channels.mpmc.MpmcSender"
+    public static let mpmcReceiver = "std.channels.mpmc.MpmcReceiver"
+    public static let mpmcSplitReceiver = "std.channels.mpmc.splitReceiver"
+    public static let mpmcCloseReceiver = "std.channels.mpmc.closeReceiver"
+    public static let channelReceiverTypeNames: Set<String> = [
+        oneShotReceiver, channelReceiver, mpscReceiver, mpmcReceiver,
+    ]
+    public static let channelReceiverTeardownFunctions: Set<String> = [
+        channelCloseReceiver, mpscCloseReceiver, mpmcCloseReceiver, mpmcSplitReceiver,
+    ]
 }
 
 /// Built-in compile-time ambient side-effect categories in hierarchical order.

@@ -41,6 +41,21 @@ extension LilaTypeChecker {
             )
         }
 
+        static func forbidChannelEndpointClone(receiverType: LilaType, methodName: String, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext, methodName == "clone" else { return }
+            guard let base = LilaTypeChecker.channelEndpointBaseName(of: receiverType),
+                  base == LilaStdlibNames.mpscSender
+                    || base == LilaStdlibNames.mpmcSender
+                    || base == LilaStdlibNames.mpmcReceiver else {
+                return
+            }
+            throw DiagnosticBuilder.pureReadConditionChannelClone(
+                receiverType: receiverType.descriptionName,
+                context: condCtx.description,
+                fixHint: condCtx.fixHint
+            )
+        }
+
         static func forbidEffectsInCondition(
             operation: String,
             required: LilaEffectSet,

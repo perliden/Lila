@@ -3,6 +3,7 @@ module std.channels
 public open std.channels.oneshot { OneShotSender, OneShotReceiver }
 public open std.channels.channel { Sender, Receiver }
 public open std.channels.mpsc { MpscSender, MpscReceiver }
+public open std.channels.mpmc { MpmcSender, MpmcReceiver }
 
 @sideEffects(Pure)
 public union SendResult<T> =

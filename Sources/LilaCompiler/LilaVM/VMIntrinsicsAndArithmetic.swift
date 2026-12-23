@@ -296,10 +296,12 @@ extension LilaVM {
 
         case .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             // Channel-family intrinsics are dispatched above via `op.channelKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled channel intrinsic '\(op.rawValue)'")
 
@@ -683,10 +685,12 @@ extension LilaVM {
                  .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
                  .channelOneShotCreate, .channelBounded, .channelRendezvous,
                  .channelMpscBounded, .channelMpscRendezvous,
+                 .channelMpmcBounded, .channelMpmcRendezvous,
                  .channelOneShotSend, .channelOneShotRecv,
                  .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
                  .channelCloseSender, .channelCloseReceiver,
-                 .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+                 .channelSenderIsClosed, .channelReceiverIsClosed,
+                 .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

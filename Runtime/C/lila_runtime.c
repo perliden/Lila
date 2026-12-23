@@ -2370,6 +2370,7 @@ typedef struct LilaChannelState {
     void (*drop_elem_fn)(void* elem_ptr);
 
     int64_t sender_count;
+    int64_t receiver_count;
     bool sender_closed;
     bool receiver_closed;
 
@@ -2410,8 +2411,11 @@ static void lila_channel_state_release(LilaChannelState* st) {
                     st->drop_elem_fn(st->oneshot_buf);
                 }
             } else {
+                uint8_t dummy = 0;
                 while (st->buffered_count > 0) {
-                    uint8_t* slot = st->ring + (size_t)st->head * st->elem_size;
+                    void* slot = (st->elem_size > 0 && st->ring)
+                        ? (void*)(st->ring + (size_t)st->head * st->elem_size)
+                        : (void*)&dummy;
                     st->drop_elem_fn(slot);
                     st->head = (st->head + 1) % st->capacity;
                     st->buffered_count--;
@@ -2433,12 +2437,16 @@ static void lila_chan_copy_elem(size_t elem_size, void* dst, const void* src) {
 
 static void lila_chan_push_ring(LilaChannelState* st, const void* src) {
     int64_t idx = (st->head + st->buffered_count) % st->capacity;
-    lila_chan_copy_elem(st->elem_size, st->ring + (size_t)idx * st->elem_size, src);
+    if (st->elem_size > 0 && st->ring) {
+        lila_chan_copy_elem(st->elem_size, st->ring + (size_t)idx * st->elem_size, src);
+    }
     st->buffered_count++;
 }
 
 static void lila_chan_pop_ring(LilaChannelState* st, void* dst) {
-    lila_chan_copy_elem(st->elem_size, dst, st->ring + (size_t)st->head * st->elem_size);
+    if (st->elem_size > 0 && st->ring) {
+        lila_chan_copy_elem(st->elem_size, dst, st->ring + (size_t)st->head * st->elem_size);
+    }
     st->head = (st->head + 1) % st->capacity;
     st->buffered_count--;
 }
@@ -2491,6 +2499,8 @@ static LilaChannelEndpoint* lila_chan_new_endpoint(LilaChannelState* st, LilaCha
     lila_channel_state_retain(st);
     if (role == LILA_CHAN_ROLE_SENDER) {
         st->sender_count++;
+    } else {
+        st->receiver_count++;
     }
     return ep;
 }
@@ -2515,8 +2525,8 @@ LilaChannelPair lila_channel_create_pair(
     st->drop_elem_fn = drop_elem_fn;
     if (family == LILA_CHAN_FAMILY_ONESHOT) {
         st->oneshot_buf = (uint8_t*)lila_xcalloc(1, elem_size == 0 ? 1 : elem_size);
-    } else if (capacity > 0) {
-        st->ring = (uint8_t*)lila_xcalloc((size_t)capacity, elem_size == 0 ? 1 : elem_size);
+    } else if (capacity > 0 && elem_size > 0) {
+        st->ring = (uint8_t*)lila_xcalloc((size_t)capacity, elem_size);
     }
     LilaChannelPair pair;
     pair.sender = lila_chan_new_endpoint(st, LILA_CHAN_ROLE_SENDER);
@@ -2549,6 +2559,32 @@ LilaChannelEndpoint* lila_channel_mpsc_clone_sender(LilaChannelEndpoint* ep) {
         lila_panic("cannot clone a closed or non-MPSC sender endpoint");
     }
     LilaChannelEndpoint* cloned = lila_chan_new_endpoint(st, LILA_CHAN_ROLE_SENDER);
+    pthread_mutex_unlock(&st->lock);
+    return cloned;
+}
+
+LilaChannelEndpoint* lila_channel_mpmc_clone_sender(LilaChannelEndpoint* ep) {
+    if (!ep || !ep->state) lila_panic("cannot clone null channel sender endpoint");
+    LilaChannelState* st = ep->state;
+    pthread_mutex_lock(&st->lock);
+    if (ep->family != LILA_CHAN_FAMILY_MPMC || ep->role != LILA_CHAN_ROLE_SENDER || !ep->is_alive) {
+        pthread_mutex_unlock(&st->lock);
+        lila_panic("cannot clone a closed or non-MPMC sender endpoint");
+    }
+    LilaChannelEndpoint* cloned = lila_chan_new_endpoint(st, LILA_CHAN_ROLE_SENDER);
+    pthread_mutex_unlock(&st->lock);
+    return cloned;
+}
+
+LilaChannelEndpoint* lila_channel_mpmc_clone_receiver(LilaChannelEndpoint* ep) {
+    if (!ep || !ep->state) lila_panic("cannot clone null channel receiver endpoint");
+    LilaChannelState* st = ep->state;
+    pthread_mutex_lock(&st->lock);
+    if (ep->family != LILA_CHAN_FAMILY_MPMC || ep->role != LILA_CHAN_ROLE_RECEIVER || !ep->is_alive) {
+        pthread_mutex_unlock(&st->lock);
+        lila_panic("cannot clone a closed or non-MPMC receiver endpoint");
+    }
+    LilaChannelEndpoint* cloned = lila_chan_new_endpoint(st, LILA_CHAN_ROLE_RECEIVER);
     pthread_mutex_unlock(&st->lock);
     return cloned;
 }
@@ -2830,9 +2866,13 @@ void lila_channel_close_sender(LilaChannelEndpoint* ep) {
 void lila_channel_close_receiver(LilaChannelEndpoint* ep) {
     if (!ep || !ep->state) return;
     LilaChannelState* st = ep->state;
-    uint8_t* drained = NULL;
+    uint8_t* detached_ring = NULL;
+    uint8_t* oneshot_drained = NULL;
+    int64_t detached_head = 0;
+    int64_t detached_cap = 0;
     int64_t drained_count = 0;
-    size_t es = st->elem_size;
+    size_t es = 0;
+    void (*drop_fn)(void*) = NULL;
 
     pthread_mutex_lock(&st->lock);
     if (ep->role != LILA_CHAN_ROLE_RECEIVER || !ep->is_alive) {
@@ -2840,39 +2880,63 @@ void lila_channel_close_receiver(LilaChannelEndpoint* ep) {
         return;
     }
     ep->is_alive = false;
+    st->receiver_count -= 1;
+    if (st->family == LILA_CHAN_FAMILY_MPMC && st->receiver_count > 0) {
+        pthread_mutex_unlock(&st->lock);
+        return;
+    }
+    st->receiver_count = 0;
     st->receiver_closed = true;
+    es = st->elem_size;
+    drop_fn = st->drop_elem_fn;
     if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
-        if (st->oneshot_phase == LILA_ONESHOT_FULL && st->drop_elem_fn) {
+        if (st->oneshot_phase == LILA_ONESHOT_FULL && drop_fn) {
             drained_count = 1;
-            drained = (uint8_t*)lila_xmalloc(es == 0 ? 1 : es);
-            lila_chan_copy_elem(es, drained, st->oneshot_buf);
+            oneshot_drained = (uint8_t*)lila_xmalloc(es == 0 ? 1 : es);
+            lila_chan_copy_elem(es, oneshot_drained, st->oneshot_buf);
         }
         st->oneshot_phase = LILA_ONESHOT_CLOSED;
         lila_chan_wake_receivers_closed_locked(st);
         lila_chan_wake_senders_disconnected_locked(st);
     } else {
-        if (st->buffered_count > 0 && st->drop_elem_fn) {
+        if (st->buffered_count > 0 && drop_fn) {
             drained_count = st->buffered_count;
-            drained = (uint8_t*)lila_xmalloc((size_t)drained_count * (es == 0 ? 1 : es));
-            for (int64_t i = 0; i < drained_count; i++) {
-                lila_chan_pop_ring(st, drained + (size_t)i * es);
+            if (es > 0) {
+                /* Zero-allocation detach: steal the ring buffer under lock so no malloc can fail
+                   and unread items are destroyed deterministically after releasing st->lock. */
+                detached_ring = st->ring;
+                detached_head = st->head;
+                detached_cap = st->capacity;
+                st->ring = NULL;
             }
-        } else {
-            st->buffered_count = 0;
-            st->head = 0;
         }
+        st->buffered_count = 0;
+        st->head = 0;
+        /* Signal all parked waiters while still holding st->lock. */
         lila_chan_wake_senders_disconnected_locked(st);
         lila_chan_wake_receivers_closed_locked(st);
     }
     pthread_mutex_unlock(&st->lock);
+    /* Do not dereference `st` after unlocking: dropping a detached item may drop the last
+       sender referencing this channel and free `st` inside `drop_fn`. */
 
-    /* Drop unread payloads in strict FIFO arrival order outside the channel lock. */
-    if (drained && st->drop_elem_fn) {
-        for (int64_t i = 0; i < drained_count; i++) {
-            st->drop_elem_fn(drained + (size_t)i * es);
+    if (drop_fn && drained_count > 0) {
+        if (oneshot_drained) {
+            drop_fn(oneshot_drained);
+        } else if (es == 0) {
+            uint8_t dummy = 0;
+            for (int64_t i = 0; i < drained_count; i++) {
+                drop_fn(&dummy);
+            }
+        } else if (detached_ring) {
+            for (int64_t i = 0; i < drained_count; i++) {
+                int64_t idx = (detached_head + i) % detached_cap;
+                drop_fn(detached_ring + (size_t)idx * es);
+            }
         }
     }
-    free(drained);
+    free(oneshot_drained);
+    free(detached_ring);
 }
 
 bool lila_channel_sender_is_closed(LilaChannelEndpoint* ep) {
@@ -2896,7 +2960,9 @@ bool lila_channel_receiver_is_closed(LilaChannelEndpoint* ep) {
         pthread_mutex_unlock(&st->lock);
         lila_panic("invalid channel receiver endpoint");
     }
-    bool closed = st->sender_closed;
+    bool closed = (st->family == LILA_CHAN_FAMILY_MPMC)
+        ? (st->sender_closed && st->buffered_count == 0)
+        : st->sender_closed;
     pthread_mutex_unlock(&st->lock);
     return closed;
 }

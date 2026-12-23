@@ -817,10 +817,12 @@ public enum LilaStdlibIntrinsics {
              .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return nil
         }
     }
@@ -927,10 +929,12 @@ public enum LilaStdlibIntrinsics {
              .rngNext, .rngMix, .rngToUnitFloat,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
              .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
              .channelOneShotSend, .channelOneShotRecv,
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
-             .channelSenderIsClosed, .channelReceiverIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             return nil
         }
     }

@@ -1446,6 +1446,25 @@ extension LilaTypeChecker {
             typeArgs.append(bound)
         }
         try validateGenericTypeArguments(sig: sig, typeArgs: typeArgs, ctx: &ctx)
+        if checkEffectsAtCallSite {
+            let extra = channelReceiverTeardownExtraEffects(
+                canonicalName: sig.canonicalName,
+                elementType: typeArgs.first,
+                ctx: ctx
+            )
+            if !extra.isPure {
+                try requireEffects(
+                    LilaEffectSet.channelsRecv.union(extra),
+                    operation: "calling '\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+                try requirePureCall(
+                    calleeIsPure: false,
+                    operation: "'\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+            }
+        }
 
         let subParams = try sig.params.map {
             LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -1739,9 +1758,15 @@ extension LilaTypeChecker {
             ctx.callable.isInStructDeinit = false
             ctx.callable.associatedTypes = [:]
             ctx.callable.isInComptimeContext = sig.isComptime
-            ctx.callable.allowedEffects = sig.isComptime
+            let baseAllowed = sig.isComptime
                 ? sig.annotations.effectiveEffects(default: .contained)
                 : sig.annotations.effectiveEffects(default: .unannotatedDefault)
+            let extraTeardown = channelReceiverBodyExtraEffects(
+                canonicalName: sig.canonicalName,
+                elementType: typeArgs.count == 1 ? typeArgs[0] : nil,
+                ctx: ctx
+            )
+            ctx.callable.allowedEffects = baseAllowed.union(extraTeardown)
             ctx.callable.isCheckingAbstractComptimeFunction = false
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true

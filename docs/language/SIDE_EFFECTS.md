@@ -148,7 +148,7 @@ To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, 
 
 - `take` moves or destructive extractions (including closure `[take x]` captures, `std.threads.join(take h)`, `oneshot.send(take tx, ...)`, `oneshot.recv(take rx)`).
 - `mut` borrow arguments and passing borrow-only mutable locals (`mut U`, `local MutSlice<T>`, `MutSliceIter<T>`) by value under Exclusive reborrow.
-- `mutating fn` calls (including `sync mut ptr T`, `Iterator.next()`, channel `send`/`trySend`/`recv`/`tryRecv`, and generic typespec requirements).
+- `mutating fn` calls (including `sync mut ptr T`, `Iterator.next()`, channel `send`/`trySend`/`recv`/`tryRecv`, and generic typespec requirements), plus `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` (which mutate endpoint refcounts and allocate a fresh `single mut ptr`).
 - Calls whose effective effects include `Globals.Write` or `Globals`.
 - **Snapshot-First for `synchronized object`:** All monitor-locking calls on external `sync (const | mut) ptr T` handles (both mutating and non-mutating), passing `sync (const | mut) ptr T` (or built-in containers holding it) as an argument or closure capture initializer, and calling higher-order callback methods on built-in containers holding `sync (const | mut) ptr T` (e.g., `optCounter.filter(...)`).
 
@@ -158,7 +158,7 @@ To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, 
 - Lock-free `public let` (`Frozen`) field reads on `sync (const | mut) ptr T`.
 - Non-callback container metadata reads (`count()`, `isEmpty()`, `isSome()`, `isNone()`, `isOk()`, `isErr()`).
 - Non-mutating `self.<method>()` calls inside a `synchronized object`'s own method (where `self`'s monitor is already held).
-- Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.).
+- Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.). (`MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are forbidden.)
 - `@sideEffects(Globals.Read)` helpers, non-mutating/non-`take` `Outside`, `Threads`, and `Blocking` calls (for example, `std.io.readLine()` and `std.time.sleep(...)` are allowed by the effect mask because neither `Blocking`, `Outside`, nor `Threads` is in `@forbidSideEffects(Globals.Write, Sync)`).
 - `Debug.println(...)`, and local `var` mutations strictly inside a closure literal defined within the condition.
 

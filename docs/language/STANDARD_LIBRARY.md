@@ -12,7 +12,7 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
   - `std.ranges`: `Range`, `ClosedRange`
   - `std.assert`: `assert`, `assertEq`, `panic`
   - `std.io`: `print`, `println`
-- **All other modules** (use qualified paths or explicit `open`): `std.assert`, `std.channels` (`oneshot`, `channel`, `mpsc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
+- **All other modules** (use qualified paths or explicit `open`): `std.assert`, `std.channels` (`oneshot`, `channel`, `mpsc`, `mpmc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
 
 ---
 

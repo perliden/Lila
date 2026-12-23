@@ -14,9 +14,11 @@ extension LilaTypeChecker {
         LilaStdlibNames.channelReceiver,
         LilaStdlibNames.mpscSender,
         LilaStdlibNames.mpscReceiver,
+        LilaStdlibNames.mpmcSender,
+        LilaStdlibNames.mpmcReceiver,
     ]
 
-    private static func channelEndpointBaseName(of type: LilaType) -> String? {
+    static func channelEndpointBaseName(of type: LilaType) -> String? {
         let rawName: String
         switch type {
         case .generic(let name, _):
@@ -164,18 +166,51 @@ extension LilaTypeChecker {
     private static func channelIntrinsicEffects(_ op: IRChannelIntrinsic) -> LilaEffectSet {
         switch op {
         case .channelOneShotCreate, .channelBounded, .channelRendezvous,
-             .channelMpscBounded, .channelMpscRendezvous:
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous:
             return .channels
         case .channelOneShotSend, .channelTrySend, .channelCloseSender,
-             .channelSenderIsClosed, .channelMpscCloneSender:
+             .channelSenderIsClosed, .channelMpscCloneSender, .channelMpmcCloneSender:
             return .channelsSend
         case .channelOneShotRecv, .channelTryRecv, .channelCloseReceiver,
-             .channelReceiverIsClosed:
+             .channelReceiverIsClosed, .channelMpmcCloneReceiver:
             return .channelsRecv
         case .channelSend:
             return [.channelsSend, .blocking]
         case .channelRecv:
             return [.channelsRecv, .blocking]
+        }
+    }
+
+    static func channelReceiverElementType(of type: LilaType, env: LilaTypeEnv) -> LilaType? {
+        let base = unwrapPointerPointee(type)
+        switch base {
+        case .generic(let name, let args):
+            if LilaStdlibNames.channelReceiverTypeNames.contains(name), args.count == 1 {
+                return args[0]
+            }
+            return nil
+        case .custom(let name):
+            guard LilaStdlibNames.channelReceiverTypeNames.contains(where: {
+                IRLayoutSpecialClassifier.matchesGenericName(name, base: $0)
+            }) else {
+                return nil
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                for field in obj.fields {
+                    if case .channelHandle(let elem) = field.type {
+                        return elem
+                    }
+                }
+            }
+            return nil
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .buffer, .channelHandle, .pointer, .associated,
+             .tuple, .function, .invocation, .threadHandle,
+             .constant, .reflectDescriptor, .localComposite, .inferred:
+            return nil
         }
     }
 
@@ -268,12 +303,12 @@ extension LilaTypeChecker {
         let expr: LilaExpr
         let resultType: LilaType
         switch op {
-        case .channelOneShotCreate, .channelRendezvous, .channelMpscRendezvous:
+        case .channelOneShotCreate, .channelRendezvous, .channelMpscRendezvous, .channelMpmcRendezvous:
             try requireCount(0)
             expr = .intrinsicCall(name: op.rawValue, typeArgs: typeArgs, args: [])
             resultType = .tuple([handleType, handleType])
 
-        case .channelBounded, .channelMpscBounded:
+        case .channelBounded, .channelMpscBounded, .channelMpmcBounded:
             try requireCount(1)
             let cap = try checkCapacity(0)
             expr = .intrinsicCall(name: op.rawValue, typeArgs: typeArgs, args: [cap])
@@ -324,7 +359,7 @@ extension LilaTypeChecker {
             expr = .intrinsicCall(name: op.rawValue, typeArgs: typeArgs, args: [handle])
             resultType = (op == .channelSenderIsClosed || op == .channelReceiverIsClosed) ? .bool : .void
 
-        case .channelMpscCloneSender:
+        case .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             try requireCount(1)
             let handle = try checkHandle(0)
             expr = .intrinsicCall(name: op.rawValue, typeArgs: typeArgs, args: [handle])

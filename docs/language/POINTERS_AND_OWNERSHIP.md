@@ -87,7 +87,7 @@ After `take p`, `p` is statically moved-from until reassigned (if `var`). Moving
 | `isolated object` | Yes | Yes | No (`!Frozen`) | No (nested `isolated object` behind `link` banned) | No |
 | Built-in containers holding `sync (const \| mut) ptr C` | Yes | No (no reachable `sync` behind `single const ptr`) | No (`!Frozen`) | No (`sync` forbidden behind `link`) | No |
 | `Invocation<R>`, `LiThreadHandle<R>` | Type-valid (language constructs only produce `single const ptr`) | Yes (canonical handle form) | No | No (`!NoDeinit`) | No |
-| Channel endpoints (`OneShot*`, `Sender`, `Receiver`, `Mpsc*`) | Yes (canonical handle form) | Yes (via one-way `take` freeze; permits `isClosed()`, `MpscSender.clone()`, and `deinit`) | No | No (`!NoDeinit`) | No |
+| Channel endpoints (`OneShot*`, `Sender`, `Receiver`, `Mpsc*`, `Mpmc*`) | Yes (canonical handle form) | Yes (via one-way `take` freeze; permits `isClosed()`, `MpscSender.clone()`, `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `deinit`; `clone()` is also callable on `view` borrows and returns an independent `single mut ptr` with no `@lifetime(self)` lock) | No | No (`!NoDeinit`) | No |
 | `synchronized object` | No | No | No | No | Yes (exclusive handle form) |
 | `!Escapable` (`view`, `mut`, `local`) or `Void` | No | No | No | No | No |
 
