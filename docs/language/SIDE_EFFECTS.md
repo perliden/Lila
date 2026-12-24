@@ -133,6 +133,12 @@ Canonical order: `Pure` or `Contained`; otherwise **`Outside` → `Concurrency` 
 
 Members declaring effects outside their enclosing object/union bound fail with `[methodExceedsObjectEffects]`.
 
+### Default Parameter Expressions
+
+- Every parameter default expression (`name: Type := defaultExpr`) is checked at declaration time against the callee's effective declared side-effect bound (`@sideEffects(...)`, `@sideEffects(Pure)`, enclosing type `@forbidSideEffects(...)`, or unannotated default `@forbidSideEffects(Globals)`).
+- A `@sideEffects(Pure)` callable's defaults must be `Pure`; a `@sideEffects(Contained)` callable's defaults must satisfy `Contained`; a `@sideEffects(Time)` callable may default `atMs: Int := std.time.unixTimestampMs()`.
+- At each call site omitting a defaulted parameter, the default expression's effects are also checked against the caller's permitted effects.
+
 ---
 
 ## 6. Pure-Read Conditions & Short-Circuit RHS (Snapshot-First)
@@ -161,6 +167,7 @@ To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, 
 - Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.). (`MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are forbidden.)
 - `@sideEffects(Globals.Read)` helpers, non-mutating/non-`take` `Outside`, `Threads`, and `Blocking` calls (for example, `std.io.readLine()` and `std.time.sleep(...)` are allowed by the effect mask because neither `Blocking`, `Outside`, nor `Threads` is in `@forbidSideEffects(Globals.Write, Sync)`).
 - `Debug.println(...)`, and local `var` mutations strictly inside a closure literal defined within the condition.
+- **Omitted default arguments:** When a call inside a Pure-Read Condition omits a defaulted parameter, the omitted default expression must also satisfy all Pure-Read rules (forbidding `take`, `mut`, `mutating fn`, `Globals.Write`, and `Sync`).
 
 ---
 

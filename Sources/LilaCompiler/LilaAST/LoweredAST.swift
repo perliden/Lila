@@ -90,11 +90,18 @@ public struct LoweredCallArg: Equatable, Sendable {
     public let label: String?
     public let marker: LilaArgMarker
     public let expr: LoweredExpr
+    public let isDefault: Bool
 
-    public init(label: String? = nil, marker: LilaArgMarker = .none, expr: LoweredExpr) {
+    public init(
+        label: String? = nil,
+        marker: LilaArgMarker = .none,
+        expr: LoweredExpr,
+        isDefault: Bool = false
+    ) {
         self.label = label
         self.marker = marker
         self.expr = expr
+        self.isDefault = isDefault
     }
 }
 
@@ -279,7 +286,7 @@ public indirect enum LoweredExprKind: Equatable, Sendable {
     case mutBorrow(LoweredExpr)
     case allocPointer(kind: LilaPointerKind, value: LoweredExpr)
     case convertPointer(kind: LilaPointerKind, expr: LoweredExpr)
-    case createInvocation(functionName: String, args: [LoweredExpr], movedVars: [LilaMovedArgInfo])
+    case createInvocation(functionName: String, args: [LoweredExpr], movedVars: [LilaMovedArgInfo], defaultArgIndices: [Int])
     case tryExpr(LoweredExpr, targetResultType: String?)
     case loweredClosure(
         name: String,
@@ -531,7 +538,7 @@ extension LoweredExpr {
             }
         case .intrinsicCall(_, _, let args),
              .reflectCall(_, _, let args),
-             .createInvocation(_, let args, _):
+             .createInvocation(_, let args, _, _):
             for arg in args {
                 try visitor.walk(arg)
             }

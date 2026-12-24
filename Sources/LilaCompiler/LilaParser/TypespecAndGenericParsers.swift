@@ -381,7 +381,7 @@ private struct TypespecBodyParser: Parser {
         )
         let headerStart = kwProbe.startIndex
         let headerMark = recorder?.mark() ?? 0
-        let params = try ParamListParser().parse(&input)
+        let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
         let returnType = try parseOptionalReturnType(&input)
         recorder?.recordDeclarationHeader(
             kind: "method",
@@ -420,7 +420,7 @@ private struct TypespecBodyParser: Parser {
             from: opStart,
             to: input.startIndex
         )
-        let params = try ParamListParser().parse(&input)
+        let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
         try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
         let key = ParserOperatorKey(op: op, arity: params.count)
         guard seenOperators.insert(key).inserted else {

@@ -1050,6 +1050,8 @@ public enum LilaVMComptimeEvaluator {
                 return try stmt.mapChildren(&self)
             case .documented, .stmtWithWhere:
                 return try stmt.mapChildrenRemovable(&self)
+            case .comptimeIf, .comptimeMatch:
+                throw LilaCompileError.comptimeError("internal error: unelaborated 'comptime if'/'comptime match' reached comptime evaluation pass")
             }
         }
 
@@ -1237,7 +1239,7 @@ public enum LilaVMComptimeEvaluator {
         return result
     }
 
-    private static func vmValueToExpr(
+    static func vmValueToExpr(
         _ value: VMValue,
         module: BytecodeModule
     ) throws -> LilaExpr {

@@ -1258,7 +1258,8 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let invExpr = gen.expr(.createInvocation(
             functionName: "addX",
             args: [gen.expr(.int64(37))],
-            movedVars: []
+            movedVars: [],
+            defaultArgIndices: []
         ))
         let invokeExpr = gen.expr(.intrinsicCall(
             name: "__executeInvocation",

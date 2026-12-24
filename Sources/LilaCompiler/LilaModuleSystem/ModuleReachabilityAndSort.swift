@@ -38,6 +38,8 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             collectType(returnType)
         case .matchStmt(_, let arms):
             for arm in arms { collectPattern(arm.pattern) }
+        case .comptimeIf, .comptimeMatch:
+            return false
         case .structDecl(_, _, _, let typeParams, let conformances, let fields, _):
             collectTypeParams(typeParams)
             collectConformances(conformances)
@@ -130,7 +132,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
         case .reflectCall(_, let targetType, _):
             refs.insert(LilaStdlibNames.array)
             if let targetType { collectType(targetType) }
-        case .createInvocation(let functionName, _, _):
+        case .createInvocation(let functionName, _, _, _):
             refs.insert(functionName)
         case .closureExpr(_, _, let params, let returnType, _, _):
             collectParams(params)
@@ -313,7 +315,12 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             collectStatements(body)
             return false
 
-        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
+        case .funcDecl(_, _, _, _, _, let params, _, _, let body, let whereDecls):
+            for param in params {
+                if let defaultValue = param.defaultValue {
+                    walkExpression(defaultValue)
+                }
+            }
             collectStatements(body)
             collectStatements(whereDecls)
             return false
@@ -328,6 +335,8 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
                 if let guardExpr = arm.guardExpr { walkExpression(guardExpr) }
                 collectStatements(arm.body)
             }
+            return false
+        case .comptimeIf, .comptimeMatch:
             return false
 
         case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
@@ -362,7 +371,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             calls.insert(name)
         case .call(let name, _), .genericCall(let name, _, _):
             calls.insert(name)
-        case .createInvocation(let functionName, _, _):
+        case .createInvocation(let functionName, _, _, _):
             calls.insert(functionName)
         case .qualifiedVariant(let typeName, _, _, _):
             vars.insert(typeName)
@@ -557,11 +566,24 @@ extension LilaModuleSystem {
         refs.calls = visitor.calls
     }
 
+    private static func collectParamDefaultReferences(
+        _ params: [LilaParam],
+        into refs: inout (vars: Set<String>, calls: Set<String>)
+    ) {
+        for param in params {
+            if let defaultValue = param.defaultValue {
+                collectExpressionReferences(defaultValue, into: &refs)
+            }
+        }
+    }
+
     private static func collectCallableBodyReferences(
+        params: [LilaParam] = [],
         body: [LilaStmt],
         whereDecls: [LilaStmt],
         into refs: inout (vars: Set<String>, calls: Set<String>)
     ) {
+        collectParamDefaultReferences(params, into: &refs)
         collectExprReferences(in: body, into: &refs)
         collectExprReferences(in: whereDecls, into: &refs)
     }
@@ -582,7 +604,7 @@ extension LilaModuleSystem {
         case .unionDecl(_, _, let declName, _, _, _, _, let methods, let operators):
             name = declName
             for m in methods {
-                collectCallableBodyReferences(body: m.body, whereDecls: m.whereDecls, into: &refs)
+                collectCallableBodyReferences(params: m.params, body: m.body, whereDecls: m.whereDecls, into: &refs)
             }
             for op in operators {
                 collectCallableBodyReferences(body: op.body, whereDecls: op.whereDecls, into: &refs)
@@ -596,13 +618,13 @@ extension LilaModuleSystem {
                 }
             }
             if let initializer {
-                collectCallableBodyReferences(body: initializer.body, whereDecls: initializer.whereDecls, into: &refs)
+                collectCallableBodyReferences(params: initializer.params, body: initializer.body, whereDecls: initializer.whereDecls, into: &refs)
             }
             if let deinitDecl {
                 collectCallableBodyReferences(body: deinitDecl.body, whereDecls: deinitDecl.whereDecls, into: &refs)
             }
             for m in methods {
-                collectCallableBodyReferences(body: m.body, whereDecls: m.whereDecls, into: &refs)
+                collectCallableBodyReferences(params: m.params, body: m.body, whereDecls: m.whereDecls, into: &refs)
             }
             for op in operators {
                 collectCallableBodyReferences(body: op.body, whereDecls: op.whereDecls, into: &refs)
@@ -611,7 +633,7 @@ extension LilaModuleSystem {
         case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
              .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .returnStmt,
              .matchStmt, .funcDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
-             .genericAliasDecl, .typespecDecl, .comptimeBlock, .block, .closureDecl,
+             .genericAliasDecl, .typespecDecl, .comptimeBlock, .comptimeIf, .comptimeMatch, .block, .closureDecl,
              .stmtWithWhere, .moduleDecl, .expr, .strictnessDirective, .moduleHeader,
              .openDecl, .breakStmt, .continueStmt, .documented:
             return nil

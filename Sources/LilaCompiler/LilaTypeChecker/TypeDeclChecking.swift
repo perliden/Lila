@@ -84,7 +84,11 @@ extension LilaTypeChecker {
                 }
             }
 
-            if !originalMethods.isEmpty || !originalOperators.isEmpty {
+            let hasDeferredComptimeMembers = !def.typeParams.isEmpty && (
+                originalMethods.contains { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) } ||
+                originalOperators.contains { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) }
+            )
+            if (!originalMethods.isEmpty || !originalOperators.isEmpty) && !hasDeferredComptimeMembers {
                 checkTypeDeclEffectContract(
                     name: name,
                     annotations: annotations,
@@ -105,7 +109,7 @@ extension LilaTypeChecker {
                     fields: variant.fields.map { LilaStructField(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type)) }
                 )
             }
-            return .unionDecl(
+            let loweredDecl: LilaStmt = .unionDecl(
                 visibility: vis,
                 annotations: annotations,
                 name: name,
@@ -116,6 +120,10 @@ extension LilaTypeChecker {
                 methods: loweredMethods + loweredOpMethods,
                 operators: []
             )
+            if scopeIdx == 0 {
+                ctx.program.loweredTypeDeclsByCanonical[name] = loweredDecl
+            }
+            return loweredDecl
         }
     }
 
@@ -270,7 +278,13 @@ extension LilaTypeChecker {
             }
 
             let hasExecutableMembers = (def.initializer != nil) || (def.deinitDecl != nil) || !originalMethods.isEmpty || !originalOperators.isEmpty
-            if hasExecutableMembers {
+            let hasDeferredComptimeMembers = !def.typeParams.isEmpty && (
+                (def.initializer.map { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) } ?? false) ||
+                (def.deinitDecl.map { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) } ?? false) ||
+                originalMethods.contains { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) } ||
+                originalOperators.contains { containsComptimeControlFlow($0.body) || containsComptimeControlFlow($0.whereDecls) }
+            )
+            if hasExecutableMembers && !hasDeferredComptimeMembers {
                 checkTypeDeclEffectContract(
                     name: name,
                     annotations: annotations,
@@ -285,7 +299,7 @@ extension LilaTypeChecker {
             if !def.typeParams.isEmpty {
                 return nil
             }
-            return .objectDecl(
+            let loweredDecl: LilaStmt = .objectDecl(
                 visibility: vis,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
@@ -302,6 +316,10 @@ extension LilaTypeChecker {
                 operators: [],
                 whereDecls: []
             )
+            if scopeIdx == 0 {
+                ctx.program.loweredTypeDeclsByCanonical[name] = loweredDecl
+            }
+            return loweredDecl
         }
     }
 
@@ -419,12 +437,23 @@ extension LilaTypeChecker {
         )
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
         try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-        ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        ctx.callable.abstractTypespecMethodCalls = []
+        try checkCallableParamDefaults(
+            params: methodDef.params,
+            displayName: displayName,
+            ctx: &ctx
+        )
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+            return nil
+        }
+        ctx.callable.methodMutatedSelf = false
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -435,6 +464,14 @@ extension LilaTypeChecker {
             discardEmittedWhereDecls: !def.typeParams.isEmpty,
             ctx: &ctx
         )
+        if !def.typeParams.isEmpty && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+            try sanitizeGenericUnionMethodTemplate(
+                unionName: name,
+                methodName: methodDef.name,
+                targetCalls: ctx.callable.abstractTypespecMethodCalls,
+                ctx: &ctx
+            )
+        }
         recordMemberEffectsAndCheckStrictness(
             displayName: displayName,
             annotations: methodDef.annotations,
@@ -486,8 +523,13 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
         try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(opDef.body) || containsComptimeControlFlow(opDef.whereDecls)) {
+            return nil
+        }
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
@@ -596,11 +638,22 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : initDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
         try validatePureSignature(params: initDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        ctx.callable.abstractTypespecMethodCalls = []
+        try checkCallableParamDefaults(
+            params: initDef.params,
+            displayName: displayName,
+            ctx: &ctx
+        )
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(initDef.body) || containsComptimeControlFlow(initDef.whereDecls)) {
+            return nil
+        }
         let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
         let initStateVal = InitDefiniteState(
             objectName: name,
@@ -620,6 +673,13 @@ extension LilaTypeChecker {
             enforceReturn: false,
             ctx: &ctx
         )
+        if !def.typeParams.isEmpty && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+            try sanitizeGenericObjectInitTemplate(
+                objectName: name,
+                targetCalls: ctx.callable.abstractTypespecMethodCalls,
+                ctx: &ctx
+            )
+        }
         recordMemberEffectsAndCheckStrictness(
             displayName: displayName,
             annotations: initDef.annotations,
@@ -628,7 +688,7 @@ extension LilaTypeChecker {
             combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
-        if !branchAlwaysExits(initDef.body), let missing = finalInitState?.firstUninitializedField() {
+        if !branchAlwaysExits(loweredInitBody), let missing = finalInitState?.firstUninitializedField() {
             throw LilaCompileError.uninitializedField(type: name, field: missing)
         }
         return LilaObjectInit(
@@ -669,7 +729,12 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.enclosingLocalSelfContext = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : deinitDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(deinitDef.body) || containsComptimeControlFlow(deinitDef.whereDecls)) {
+            return nil
+        }
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = true
@@ -734,12 +799,24 @@ extension LilaTypeChecker {
         )
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
         try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = methodDef.isMutating || paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        ctx.callable.abstractTypespecMethodCalls = []
+        try checkCallableParamDefaults(
+            params: methodDef.params,
+            displayName: displayName,
+            allowObjectWhereScope: methodDef.visibility == .isolated ? name : nil,
+            ctx: &ctx
+        )
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+            return nil
+        }
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -750,6 +827,14 @@ extension LilaTypeChecker {
             discardEmittedWhereDecls: !def.typeParams.isEmpty,
             ctx: &ctx
         )
+        if !def.typeParams.isEmpty && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+            try sanitizeGenericObjectMethodTemplate(
+                objectName: name,
+                methodName: methodDef.name,
+                targetCalls: ctx.callable.abstractTypespecMethodCalls,
+                ctx: &ctx
+            )
+        }
         recordMemberEffectsAndCheckStrictness(
             displayName: displayName,
             annotations: methodDef.annotations,
@@ -818,8 +903,13 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
+        ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
         try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        if !def.typeParams.isEmpty && (containsComptimeControlFlow(opDef.body) || containsComptimeControlFlow(opDef.whereDecls)) {
+            return nil
+        }
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)

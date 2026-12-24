@@ -80,7 +80,7 @@ public indirect enum LilaExpr: Equatable, Sendable {
     /// `invocation f(args...)` — parsed deferred invocation expression.
     case invocation(LilaExpr)
     /// Lowered invocation creation: evaluates `args` left-to-right before committing `movedVars`.
-    case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo])
+    case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo], defaultArgIndices: [Int])
     /// Prefix error-propagation expression `try expr` (type checker sets `targetResultType` to enclosing mangled `Result` name).
     case tryExpr(LilaExpr, targetResultType: String?)
     /// Inline closure expression `[@pure] fn [captures...] (params) [-> Ret] { ... } | = expr`.
@@ -103,6 +103,301 @@ public indirect enum LilaExpr: Equatable, Sendable {
     )
     /// Lowered `Optional<T>.take()` destructive swap with `None`.
     case optionalTake(target: LilaExpr, unionType: LilaType)
+}
+
+/// A single `if` or `else if` branch inside a `comptime if` statement.
+public struct ComptimeIfBranch: Equatable, Sendable {
+    public let condition: LilaExpr
+    public let body: [LilaStmt]
+    public let conditionSpan: SourceSpan?
+
+    public init(condition: LilaExpr, body: [LilaStmt], conditionSpan: SourceSpan? = nil) {
+        self.condition = condition
+        self.body = body
+        self.conditionSpan = conditionSpan
+    }
+
+    public static func == (lhs: ComptimeIfBranch, rhs: ComptimeIfBranch) -> Bool {
+        lhs.condition == rhs.condition && lhs.body == rhs.body
+    }
+}
+
+/// A deferred `where`-prefix rewrite attached to an unelaborated `comptime if`/`comptime match`.
+public struct WherePrefixRewrite: Equatable, Sendable {
+    public let from: String
+    public let to: String
+
+    public init(from: String, to: String) {
+        self.from = from
+        self.to = to
+    }
+}
+
+/// Indirect boxed payload for a body-level `comptime if` statement.
+/// Keeping this reference-backed prevents enlarging `LilaStmt` and preserves `-Onone` stack headroom.
+public final class ComptimeIfPayload: Equatable, Sendable {
+    public let branches: [ComptimeIfBranch]
+    public let elseBranch: [LilaStmt]?
+    public let stmtSpan: SourceSpan?
+    public let resolutionContextID: Int?
+    public let typeSubstitutions: [String: LilaType]
+    public let selfTypeSubstitution: LilaType?
+    public let wherePrefixRewrites: [WherePrefixRewrite]
+    public let localNominalMonoPrefix: String?
+
+    public init(
+        branches: [ComptimeIfBranch],
+        elseBranch: [LilaStmt]? = nil,
+        stmtSpan: SourceSpan? = nil,
+        resolutionContextID: Int? = nil,
+        typeSubstitutions: [String: LilaType] = [:],
+        selfTypeSubstitution: LilaType? = nil,
+        wherePrefixRewrites: [WherePrefixRewrite] = [],
+        localNominalMonoPrefix: String? = nil
+    ) {
+        self.branches = branches
+        self.elseBranch = elseBranch
+        self.stmtSpan = stmtSpan
+        self.resolutionContextID = resolutionContextID
+        self.typeSubstitutions = typeSubstitutions
+        self.selfTypeSubstitution = selfTypeSubstitution
+        self.wherePrefixRewrites = wherePrefixRewrites
+        self.localNominalMonoPrefix = localNominalMonoPrefix
+    }
+
+    public static func == (lhs: ComptimeIfPayload, rhs: ComptimeIfPayload) -> Bool {
+        lhs.branches == rhs.branches && lhs.elseBranch == rhs.elseBranch
+    }
+
+    public func with(
+        branches: [ComptimeIfBranch]? = nil,
+        elseBranch: [LilaStmt]?? = nil
+    ) -> ComptimeIfPayload {
+        ComptimeIfPayload(
+            branches: branches ?? self.branches,
+            elseBranch: elseBranch ?? self.elseBranch,
+            stmtSpan: stmtSpan,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func withResolutionContext(_ id: Int) -> ComptimeIfPayload {
+        ComptimeIfPayload(
+            branches: branches,
+            elseBranch: elseBranch,
+            stmtSpan: stmtSpan,
+            resolutionContextID: id,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func applyingSubstitution(map: [String: LilaType], selfType: LilaType?) -> ComptimeIfPayload {
+        guard !map.isEmpty || selfType != nil else { return self }
+        var merged = composeTypeSubstitutions(existing: typeSubstitutions, incoming: map, selfType: selfType)
+        if merged.isEmpty { merged = typeSubstitutions }
+        let resolvedSelf: LilaType? = selfTypeSubstitution.map {
+            LilaTypeChecker.substituteTypeRaw($0, map: map, selfType: selfType)
+        } ?? selfType
+        return ComptimeIfPayload(
+            branches: branches,
+            elseBranch: elseBranch,
+            stmtSpan: stmtSpan,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: merged,
+            selfTypeSubstitution: resolvedSelf,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func addingWherePrefixRewrite(from: String, to: String) -> ComptimeIfPayload {
+        guard from != to else { return self }
+        var updated = wherePrefixRewrites
+        updated.append(WherePrefixRewrite(from: from, to: to))
+        return ComptimeIfPayload(
+            branches: branches,
+            elseBranch: elseBranch,
+            stmtSpan: stmtSpan,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: updated,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func withLocalNominalMonoPrefix(_ prefix: String) -> ComptimeIfPayload {
+        ComptimeIfPayload(
+            branches: branches,
+            elseBranch: elseBranch,
+            stmtSpan: stmtSpan,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: prefix
+        )
+    }
+}
+
+/// Indirect boxed payload for a body-level statement-only `comptime match` statement.
+public final class ComptimeMatchPayload: Equatable, Sendable {
+    public let subject: LilaExpr
+    public let arms: [LilaMatchArm]
+    public let stmtSpan: SourceSpan?
+    public let subjectSpan: SourceSpan?
+    public let armPatternSpans: [SourceSpan?]
+    public let armGuardSpans: [SourceSpan?]
+    public let resolutionContextID: Int?
+    public let typeSubstitutions: [String: LilaType]
+    public let selfTypeSubstitution: LilaType?
+    public let wherePrefixRewrites: [WherePrefixRewrite]
+    public let localNominalMonoPrefix: String?
+
+    public init(
+        subject: LilaExpr,
+        arms: [LilaMatchArm],
+        stmtSpan: SourceSpan? = nil,
+        subjectSpan: SourceSpan? = nil,
+        armPatternSpans: [SourceSpan?] = [],
+        armGuardSpans: [SourceSpan?] = [],
+        resolutionContextID: Int? = nil,
+        typeSubstitutions: [String: LilaType] = [:],
+        selfTypeSubstitution: LilaType? = nil,
+        wherePrefixRewrites: [WherePrefixRewrite] = [],
+        localNominalMonoPrefix: String? = nil
+    ) {
+        self.subject = subject
+        self.arms = arms
+        self.stmtSpan = stmtSpan
+        self.subjectSpan = subjectSpan
+        self.armPatternSpans = armPatternSpans
+        self.armGuardSpans = armGuardSpans
+        self.resolutionContextID = resolutionContextID
+        self.typeSubstitutions = typeSubstitutions
+        self.selfTypeSubstitution = selfTypeSubstitution
+        self.wherePrefixRewrites = wherePrefixRewrites
+        self.localNominalMonoPrefix = localNominalMonoPrefix
+    }
+
+    public static func == (lhs: ComptimeMatchPayload, rhs: ComptimeMatchPayload) -> Bool {
+        lhs.subject == rhs.subject && lhs.arms == rhs.arms
+    }
+
+    public func with(
+        subject: LilaExpr? = nil,
+        arms: [LilaMatchArm]? = nil
+    ) -> ComptimeMatchPayload {
+        ComptimeMatchPayload(
+            subject: subject ?? self.subject,
+            arms: arms ?? self.arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: armPatternSpans,
+            armGuardSpans: armGuardSpans,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func withResolutionContext(_ id: Int) -> ComptimeMatchPayload {
+        ComptimeMatchPayload(
+            subject: subject,
+            arms: arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: armPatternSpans,
+            armGuardSpans: armGuardSpans,
+            resolutionContextID: id,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func applyingSubstitution(map: [String: LilaType], selfType: LilaType?) -> ComptimeMatchPayload {
+        guard !map.isEmpty || selfType != nil else { return self }
+        var merged = composeTypeSubstitutions(existing: typeSubstitutions, incoming: map, selfType: selfType)
+        if merged.isEmpty { merged = typeSubstitutions }
+        let resolvedSelf: LilaType? = selfTypeSubstitution.map {
+            LilaTypeChecker.substituteTypeRaw($0, map: map, selfType: selfType)
+        } ?? selfType
+        return ComptimeMatchPayload(
+            subject: subject,
+            arms: arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: armPatternSpans,
+            armGuardSpans: armGuardSpans,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: merged,
+            selfTypeSubstitution: resolvedSelf,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func addingWherePrefixRewrite(from: String, to: String) -> ComptimeMatchPayload {
+        guard from != to else { return self }
+        var updated = wherePrefixRewrites
+        updated.append(WherePrefixRewrite(from: from, to: to))
+        return ComptimeMatchPayload(
+            subject: subject,
+            arms: arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: armPatternSpans,
+            armGuardSpans: armGuardSpans,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: updated,
+            localNominalMonoPrefix: localNominalMonoPrefix
+        )
+    }
+
+    public func withLocalNominalMonoPrefix(_ prefix: String) -> ComptimeMatchPayload {
+        ComptimeMatchPayload(
+            subject: subject,
+            arms: arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: armPatternSpans,
+            armGuardSpans: armGuardSpans,
+            resolutionContextID: resolutionContextID,
+            typeSubstitutions: typeSubstitutions,
+            selfTypeSubstitution: selfTypeSubstitution,
+            wherePrefixRewrites: wherePrefixRewrites,
+            localNominalMonoPrefix: prefix
+        )
+    }
+}
+
+private func composeTypeSubstitutions(
+    existing: [String: LilaType],
+    incoming: [String: LilaType],
+    selfType: LilaType?
+) -> [String: LilaType] {
+    var result: [String: LilaType] = [:]
+    result.reserveCapacity(existing.count + incoming.count)
+    for (k, v) in existing {
+        result[k] = LilaTypeChecker.substituteTypeRaw(v, map: incoming, selfType: selfType)
+    }
+    for (k, v) in incoming where result[k] == nil {
+        result[k] = v
+    }
+    return result
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -198,6 +493,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
         body: LilaTypespecExpr?
     )
     case comptimeBlock([LilaStmt])
+    case comptimeIf(ComptimeIfPayload)
+    case comptimeMatch(ComptimeMatchPayload)
     /// Named closure declaration inside a function body or statement-level `where`.
     case closureDecl(
         annotations: LilaAnnotations,
@@ -227,6 +524,11 @@ extension LilaStmt {
             return (doc, inner)
         }
         return (nil, self)
+    }
+
+    public var isComptimeIf: Bool {
+        if case .comptimeIf = self { return true }
+        return false
     }
 
     public static func letDecl(name: String, type: LilaType?, value: LilaExpr) -> LilaStmt {

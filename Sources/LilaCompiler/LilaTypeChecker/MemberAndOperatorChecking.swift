@@ -422,8 +422,16 @@ extension LilaTypeChecker {
             case "compare":
                 try requireEffects(.pure, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
+                let bypassCompare = !args.isEmpty && args.allSatisfy(\.isTypespecResolved)
+                let compareSlots = try resolveCallArguments(
+                    args: args,
+                    params: [LilaParam(name: "other", type: targetType)],
+                    callableName: "\(targetType.descriptionName).compare",
+                    bypassRulesForTypespec: bypassCompare,
+                    ctx: ctx
+                )
                 let loweredArgs = try checkCallArguments(
-                    args,
+                    compareSlots.map(\.arg),
                     params: [LilaParam(name: "other", type: targetType)],
                     ctx: &ctx,
                     stripMismatchedLabels: true
@@ -432,7 +440,13 @@ extension LilaTypeChecker {
             case "hash":
                 try requireEffects(.pure, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
-                _ = try checkCallArguments(args, params: [], ctx: &ctx)
+                let hashSlots = try resolveCallArguments(
+                    args: args,
+                    params: [],
+                    callableName: "\(targetType.descriptionName).hash",
+                    ctx: ctx
+                )
+                _ = try checkCallArguments(hashSlots.map(\.arg), params: [], ctx: &ctx)
                 return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64, nil)
             default:
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
@@ -459,13 +473,14 @@ extension LilaTypeChecker {
         guard methodName == "println" else {
             throw LilaCompileError.undefinedMember(type: "Debug", member: methodName)
         }
-        guard args.count == 1 else {
-            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-        }
-        if let label = args[0].label, label != "value" {
-            throw LilaCompileError.typeMismatch(expected: "value", actual: label)
-        }
-        switch args[0].expr {
+        let dbgSlots = try resolveCallArguments(
+            args: args,
+            params: [LilaParam(name: "value", type: .inferred)],
+            callableName: "Debug.println",
+            ctx: ctx
+        )
+        let dbgArgs = dbgSlots.map(\.arg)
+        switch dbgArgs[0].expr {
         case .take, .mutBorrow:
             throw LilaCompileError.pointerError(
                 "Debug.println borrows its argument read-only and cannot use 'take' or 'mut'"
@@ -488,7 +503,7 @@ extension LilaTypeChecker {
         }
         let param = LilaParam(name: "value", type: paramType)
         let loweredArgs = try checkPointerAwareCallArguments(
-            args,
+            dbgArgs,
             params: [param],
             preChecked: [(checkedArg, argType, argIso)],
             preCheckedProvenances: [argProv],
@@ -529,17 +544,22 @@ extension LilaTypeChecker {
         if isMut {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
-        guard args.count == 3 else {
-            throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
-        }
-        let expectedLabels = ["start", "end", "body"]
-        for (idx, arg) in args.enumerated() {
-            if let label = arg.label, label != expectedLabels[idx] {
-                throw LilaCompileError.typeMismatch(expected: expectedLabels[idx], actual: label)
-            }
+        let sliceParams = [
+            LilaParam(name: "start", type: .int64),
+            LilaParam(name: "end", type: .int64),
+            LilaParam(name: "body", type: .inferred)
+        ]
+        let sliceSlots = try resolveCallArguments(
+            args: args,
+            params: sliceParams,
+            callableName: methodName,
+            ctx: ctx
+        )
+        let sliceArgs = sliceSlots.map(\.arg)
+        for (idx, arg) in sliceArgs.enumerated() {
             if arg.marker != .none {
                 let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
-                throw LilaCompileError.pointerError("call-site marker mismatch for parameter '\(expectedLabels[idx])': expected no marker, found \(actDesc)"
+                throw LilaCompileError.pointerError("call-site marker mismatch for parameter '\(sliceParams[idx].name)': expected no marker, found \(actDesc)"
                 )
             }
         }
@@ -556,9 +576,9 @@ extension LilaTypeChecker {
                 throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: isMut)
             }
         }
-        let (loweredStart, startType, _) = try checkExprFull(args[0].expr, expectedType: .int64, ctx: &ctx)
+        let (loweredStart, startType, _) = try checkExprFull(sliceArgs[0].expr, expectedType: .int64, ctx: &ctx)
         try checkTypeAssignableOrImplicitNewtype(actual: startType, expected: .int64, ctx: &ctx)
-        let (loweredEnd, endType, _) = try checkExprFull(args[1].expr, expectedType: .int64, ctx: &ctx)
+        let (loweredEnd, endType, _) = try checkExprFull(sliceArgs[1].expr, expectedType: .int64, ctx: &ctx)
         try checkTypeAssignableOrImplicitNewtype(actual: endType, expected: .int64, ctx: &ctx)
 
         let viewName = isMut ? LilaStdlibNames.mutSlice : LilaStdlibNames.slice
@@ -583,7 +603,7 @@ extension LilaTypeChecker {
         let prevLocalClos = ctx.isCheckingLocalClosureArg
         ctx.isCheckingLocalClosureArg = true
         defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
-        let (loweredBody, rawBodyType, _) = try checkExprFull(args[2].expr, expectedType: bodyExpectedType, ctx: &ctx)
+        let (loweredBody, rawBodyType, _) = try checkExprFull(sliceArgs[2].expr, expectedType: bodyExpectedType, ctx: &ctx)
 
         let bodyFnType = rawBodyType.pointeeType ?? rawBodyType
         guard case .function(let bParams, let bRet, let bEffects) = bodyFnType else {
@@ -662,11 +682,33 @@ extension LilaTypeChecker {
            ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
             throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: true)
         }
-        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-            args,
+        let slots = try resolveCallArguments(
+            args: args,
             params: method.params,
-            preChecked: preCheckedArgs,
-            preCheckedProvenances: preCheckedArgProvenances,
+            callableName: "\(targetType.descriptionName).\(methodName)",
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
+        if let cur = ctx.currentExpression, case .methodCall = cur {
+            ctx.callable.abstractTypespecMethodCalls.append(cur)
+        }
+        let alignedPreChecked = preCheckedArgs.map { pre in
+            slots.map { slot -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)? in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < pre.count else { return nil }
+                return pre[srcIdx]
+            }
+        }
+        let alignedPreProvs = preCheckedArgProvenances.map { provs in
+            slots.map { slot -> TwoComponentProvenance in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < provs.count else { return .empty }
+                return provs[srcIdx]
+            }
+        }
+        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
+            fullArgs,
+            params: method.params,
+            preChecked: alignedPreChecked,
+            preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
             receiverIsExclusive: method.isMutating,
@@ -686,10 +728,10 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: method.params,
             targetExpr: targetExpr,
-            args: args,
+            args: fullArgs,
             ctx: ctx
         )
-        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
+        let argPaths = fullArgs.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: method.params,
@@ -700,7 +742,7 @@ extension LilaTypeChecker {
             argPaths: argPaths,
             argProvenances: argProvenances,
             targetExpr: targetExpr,
-            argExprs: args.map(\.expr),
+            argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
         return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
@@ -846,21 +888,43 @@ extension LilaTypeChecker {
            ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
             throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: true)
         }
-        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-            args,
+        let bypassRules = !args.isEmpty && args.allSatisfy(\.isTypespecResolved)
+        let slots = try resolveCallArguments(
+            args: args,
             params: method.params,
-            preChecked: preCheckedArgs,
-            preCheckedProvenances: preCheckedArgProvenances,
+            callableName: "\(targetType.descriptionName).\(methodName)",
+            bypassRulesForTypespec: bypassRules,
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
+        let alignedPreChecked = preCheckedArgs.map { pre in
+            slots.map { slot -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)? in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < pre.count else { return nil }
+                return pre[srcIdx]
+            }
+        }
+        let alignedPreProvs = preCheckedArgProvenances.map { provs in
+            slots.map { slot -> TwoComponentProvenance in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < provs.count else { return .empty }
+                return provs[srcIdx]
+            }
+        }
+        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
+            fullArgs,
+            params: method.params,
+            preChecked: alignedPreChecked,
+            preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
             receiverIsExclusive: method.isMutating,
             calleeEffects: callEffects,
+            defaultContext: .forObjectMember(objDef, visibility: method.visibility),
             ctx: &ctx,
             stripMismatchedLabels: false
         )
         if allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: method.params,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             receiverExpr: targetExpr,
             receiverProvenance: receiverProvenance,
@@ -884,10 +948,10 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: method.params,
             targetExpr: targetExpr,
-            args: args,
+            args: fullArgs,
             ctx: ctx
         )
-        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
+        let argPaths = fullArgs.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: method.params,
@@ -898,7 +962,7 @@ extension LilaTypeChecker {
             argPaths: argPaths,
             argProvenances: argProvenances,
             targetExpr: targetExpr,
-            argExprs: args.map(\.expr),
+            argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
         return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
@@ -991,21 +1055,43 @@ extension LilaTypeChecker {
         if let rPath = recvPath {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: false, ctx: ctx)
         }
-        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-            args,
+        let bypassRules = !args.isEmpty && args.allSatisfy(\.isTypespecResolved)
+        let slots = try resolveCallArguments(
+            args: args,
             params: method.params,
-            preChecked: preCheckedArgs,
-            preCheckedProvenances: preCheckedArgProvenances,
+            callableName: "\(targetType.descriptionName).\(methodName)",
+            bypassRulesForTypespec: bypassRules,
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
+        let alignedPreChecked = preCheckedArgs.map { pre in
+            slots.map { slot -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)? in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < pre.count else { return nil }
+                return pre[srcIdx]
+            }
+        }
+        let alignedPreProvs = preCheckedArgProvenances.map { provs in
+            slots.map { slot -> TwoComponentProvenance in
+                guard let srcIdx = slot.sourceArgIndex, srcIdx < provs.count else { return .empty }
+                return provs[srcIdx]
+            }
+        }
+        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
+            fullArgs,
+            params: method.params,
+            preChecked: alignedPreChecked,
+            preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
             receiverIsExclusive: false,
             calleeEffects: mEffects,
+            defaultContext: .forUnionMember(unionDef),
             ctx: &ctx,
             stripMismatchedLabels: false
         )
         if allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: method.params,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             receiverExpr: targetExpr,
             receiverProvenance: receiverProvenance,
@@ -1029,10 +1115,10 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: method.params,
             targetExpr: targetExpr,
-            args: args,
+            args: fullArgs,
             ctx: ctx
         )
-        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
+        let argPaths = fullArgs.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: method.params,
@@ -1043,7 +1129,7 @@ extension LilaTypeChecker {
             argPaths: argPaths,
             argProvenances: argProvenances,
             targetExpr: targetExpr,
-            argExprs: args.map(\.expr),
+            argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
         return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)

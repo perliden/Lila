@@ -45,7 +45,7 @@ extension LilaTypeChecker {
              .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
              .funcDecl, .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
              .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-             .typespecDecl, .closureDecl:
+             .typespecDecl, .closureDecl, .comptimeIf, .comptimeMatch:
             return false
         }
     }
@@ -111,7 +111,7 @@ extension LilaTypeChecker {
                  .forEachLoop, .forEachPatternLoop, .continueStmt, .funcDecl, .returnStmt,
                  .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .closureDecl, .expr:
+                 .typespecDecl, .closureDecl, .comptimeIf, .comptimeMatch, .expr:
                 // Do not descend into nested loops, declarations, or closures.
                 return false
             }
@@ -137,9 +137,25 @@ extension LilaTypeChecker {
             tree: LilaModuleTree,
             env: LilaTypeEnv,
             canonicalAliasTargets: [String: String],
-            strictness: inout LilaStrictnessTracker
+            strictness: inout LilaStrictnessTracker,
+            program: ProgramCheckState? = nil
         ) throws {
             strictness.finalizeScopes(atOrAbove: 0, suppress: false)
+            if let program {
+                LilaTypeChecker.finalizeTemplateStrictnessAggregates(program: program, strictness: &strictness)
+                if let tracker = program.deferredOpenTracker {
+                    for entry in tracker.entries where !entry.isUsed {
+                        switch entry.strictness {
+                        case .easy:
+                            break
+                        case .moderate:
+                            strictness.recordWarning(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+                        case .laborious:
+                            throw LilaCompileError.strictnessUnusedOpen(description: entry.description)
+                        }
+                    }
+                }
+            }
             try verifyPublicSignatures(
                 tree: tree,
                 env: env,

@@ -110,6 +110,10 @@ public struct CheckedVarBinding: Equatable, Sendable {
     public let derivedThroughLink: Bool
     public let isAbstractComptimeInvocation: Bool
     public let isTakeParam: Bool
+    public let isWhereComptimeConst: Bool
+    public let comptimeMatchConstExpr: LilaExpr?
+    public let comptimeMatchReflectType: LilaType?
+    public let comptimeMatchVMValueID: Int?
 
     public init(
         type: LilaType,
@@ -121,7 +125,11 @@ public struct CheckedVarBinding: Equatable, Sendable {
         containsLocalAccess: Bool = false,
         derivedThroughLink: Bool = false,
         isAbstractComptimeInvocation: Bool = false,
-        isTakeParam: Bool = false
+        isTakeParam: Bool = false,
+        isWhereComptimeConst: Bool = false,
+        comptimeMatchConstExpr: LilaExpr? = nil,
+        comptimeMatchReflectType: LilaType? = nil,
+        comptimeMatchVMValueID: Int? = nil
     ) {
         self.type = type
         self.isMutable = isMutable
@@ -133,6 +141,10 @@ public struct CheckedVarBinding: Equatable, Sendable {
         self.derivedThroughLink = derivedThroughLink
         self.isAbstractComptimeInvocation = isAbstractComptimeInvocation
         self.isTakeParam = isTakeParam
+        self.isWhereComptimeConst = isWhereComptimeConst
+        self.comptimeMatchConstExpr = comptimeMatchConstExpr
+        self.comptimeMatchReflectType = comptimeMatchReflectType
+        self.comptimeMatchVMValueID = comptimeMatchVMValueID
     }
 
     public func withLocalProvenance(_ provenance: LilaTypeChecker.TwoComponentProvenance) -> CheckedVarBinding {
@@ -146,7 +158,11 @@ public struct CheckedVarBinding: Equatable, Sendable {
             containsLocalAccess: containsLocalAccess,
             derivedThroughLink: derivedThroughLink,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
-            isTakeParam: isTakeParam
+            isTakeParam: isTakeParam,
+            isWhereComptimeConst: isWhereComptimeConst,
+            comptimeMatchConstExpr: comptimeMatchConstExpr,
+            comptimeMatchReflectType: comptimeMatchReflectType,
+            comptimeMatchVMValueID: comptimeMatchVMValueID
         )
     }
 
@@ -164,7 +180,11 @@ public struct CheckedVarBinding: Equatable, Sendable {
             containsLocalAccess: containsLocal,
             derivedThroughLink: derivedThroughLink,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
-            isTakeParam: isTakeParam
+            isTakeParam: isTakeParam,
+            isWhereComptimeConst: isWhereComptimeConst,
+            comptimeMatchConstExpr: comptimeMatchConstExpr,
+            comptimeMatchReflectType: comptimeMatchReflectType,
+            comptimeMatchVMValueID: comptimeMatchVMValueID
         )
     }
 
@@ -198,8 +218,8 @@ public struct CheckedFunctionSig: Equatable, Sendable {
     public let returnType: LilaType
     public let isSingleExprBody: Bool
     public let isUnannotatedWhereHelper: Bool
-    public let rawBody: [LilaStmt]?
-    public let rawWhereDecls: [LilaStmt]?
+    public var rawBody: [LilaStmt]?
+    public var rawWhereDecls: [LilaStmt]?
     public let comptimeBody: [LilaStmt]?
     public let definingScopeDepth: Int
 
@@ -281,9 +301,9 @@ public struct CheckedUnionDef: Equatable, Sendable {
     public let conformances: [LilaTypespecRef]
     public let associatedTypes: [String: LilaType]
     public let variants: [LilaUnionVariant]
-    public let methods: [String: LilaObjectMethod]
+    public var methods: [String: LilaObjectMethod]
     public let operators: [OperatorKey: LilaOperatorDecl]
-    public let rawMethods: [LilaObjectMethod]
+    public var rawMethods: [LilaObjectMethod]
     public let rawOperators: [LilaOperatorDecl]
     public let definingScopeDepth: Int
     public let isBuiltIn: Bool
@@ -333,11 +353,11 @@ public struct CheckedObjectDef: Equatable, Sendable {
     public let conformances: [LilaTypespecRef]
     public let associatedTypes: [String: LilaType]
     public let fields: [LilaObjectField]
-    public let initializer: LilaObjectInit?
+    public var initializer: LilaObjectInit?
     public let deinitDecl: LilaObjectDeinit?
-    public let methods: [String: LilaObjectMethod]
+    public var methods: [String: LilaObjectMethod]
     public let operators: [OperatorKey: LilaOperatorDecl]
-    public let rawMethods: [LilaObjectMethod]
+    public var rawMethods: [LilaObjectMethod]
     public let rawOperators: [LilaOperatorDecl]
     public let whereDecls: [LilaStmt]
     public let definingScopeDepth: Int

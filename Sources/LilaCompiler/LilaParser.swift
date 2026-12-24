@@ -114,7 +114,7 @@ private func validateModuleHeaderPlacement(
              .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
              .block, .structDecl, .unionDecl, .matchStmt, .objectDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-             .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+             .typespecDecl, .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
             break
         }
     }

@@ -424,7 +424,7 @@ final class LilaStdlibTests: XCTestCase {
             a.remove(wrongLabel: 0)
         }
         """) { err in
-            XCTAssertEqual(err, .typeMismatch(expected: "at", actual: "wrongLabel"))
+            XCTAssertEqual(err.kind, .unknownArgumentLabel(callable: "std.collections.Array<Int64>.remove", label: "wrongLabel"))
         }
 
         await assertCompileError("""

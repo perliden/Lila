@@ -80,6 +80,9 @@ final class FunctionLowerer {
     private var stmtTempStack: [[IRReg]] = []
     var activePartialTemps: [IRReg] = []
     var callArgTempCollector: [IRReg]? = nil
+    /// Set while lowering a callee-scoped default argument expression so caller
+    /// local variables never shadow callee-scope globals or functions.
+    var isLoweringDefaultArg: Bool = false
     /// Registers whose values point into a materialized temporary-buffer ref;
     /// they must not escape the statement that owns the materialized temp.
     var tempBufferBackedRegs: Set<IRReg> = []
@@ -579,6 +582,21 @@ final class FunctionLowerer {
             if let v = frame.vars.last(where: { $0.name == name }) {
                 return .variable(v)
             }
+            if let fn = frame.nestedFuncs[name] {
+                return .nestedFunc(fn)
+            }
+        }
+        return nil
+    }
+
+    /// Variant of `lookupBinding` used while lowering expressions that may be
+    /// callee-scoped default arguments; skips caller local variables so module
+    /// globals and functions resolve cleanly.
+    func lookupBindingForCurrentExpr(_ name: String) -> LexicalBinding? {
+        guard isLoweringDefaultArg else {
+            return lookupBinding(name)
+        }
+        for frame in scopeStack.reversed() {
             if let fn = frame.nestedFuncs[name] {
                 return .nestedFunc(fn)
             }

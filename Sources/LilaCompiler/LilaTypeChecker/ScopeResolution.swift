@@ -153,7 +153,7 @@ extension LilaTypeChecker {
                      .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                      .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
                      .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
-                     .returnStmt, .block, .matchStmt, .comptimeBlock, .closureDecl,
+                     .returnStmt, .block, .matchStmt, .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl,
                      .stmtWithWhere, .expr:
                     return false
                 }
@@ -681,7 +681,7 @@ extension LilaTypeChecker {
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
                  .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
             } catch let error as LilaCompileError {
@@ -719,7 +719,8 @@ extension LilaTypeChecker {
             type: t,
             isTake: param.isTake,
             isComptime: param.isComptime,
-            isMutable: includeMutable && param.isMutable
+            isMutable: includeMutable && param.isMutable,
+            defaultValue: param.defaultValue
         )
     }
 
@@ -1820,6 +1821,7 @@ extension LilaTypeChecker {
         }
         for m in u.rawMethods {
             for p in m.params {
+                try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
                 try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
@@ -1945,6 +1947,7 @@ extension LilaTypeChecker {
         }
         if let initDef = obj.initializer {
             for p in initDef.params {
+                try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
                 try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTake: p.isTake, ctx: ctx)
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
@@ -1954,6 +1957,7 @@ extension LilaTypeChecker {
             ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
             defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
             for p in m.params {
+                try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
                 try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
@@ -2069,7 +2073,16 @@ extension LilaTypeChecker {
                             }
                             seenParams.insert(param.name)
                             if param.type == .inferred && allowInferredHere {
-                                return LilaParam(name: param.name, type: .inferred, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                                let resolvedParam = LilaParam(
+                                    name: param.name,
+                                    type: .inferred,
+                                    isTake: param.isTake,
+                                    isComptime: param.isComptime,
+                                    isMutable: param.isMutable,
+                                    defaultValue: param.defaultValue
+                                )
+                                try validateDefaultParamPosition(resolvedParam, isTopLevelEntryMain: isTopLevelEntryMain)
+                                return resolvedParam
                             }
                             let t = try resolveSelfTypeIfValid(
                                 try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: allowWhereSelf, ctx: ctx),
@@ -2081,7 +2094,16 @@ extension LilaTypeChecker {
                             try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
                             try validatePointerType(t, position: .param(callable: funcName, name: param.name), isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable, ctx: ctx)
                             try ensureTypeReady(t, ctx: &ctx)
-                            return LilaParam(name: param.name, type: t, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
+                            let resolvedParam = LilaParam(
+                                name: param.name,
+                                type: t,
+                                isTake: param.isTake,
+                                isComptime: param.isComptime,
+                                isMutable: param.isMutable,
+                                defaultValue: param.defaultValue
+                            )
+                            try validateDefaultParamPosition(resolvedParam, isTopLevelEntryMain: isTopLevelEntryMain)
+                            return resolvedParam
                         }
                     }
                     let ret: LilaType
@@ -2399,7 +2421,7 @@ extension LilaTypeChecker {
                  .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
                  .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
                  .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .closureDecl,
-                 .stmtWithWhere, .expr:
+                 .stmtWithWhere, .comptimeIf, .comptimeMatch, .expr:
                 buckets.typesAndFuncs.append(m)
             }
         }
@@ -2421,6 +2443,23 @@ extension LilaTypeChecker {
             ctx.callable.strictness = savedTopStrictness
             ctx.currentRegionSpan = savedRegion
             ctx.diagnosticSearchStartOffset = savedSearchStart
+        }
+        // Pre-populate raw top-level callable and type declarations so on-demand
+        // comptime elaboration can check forward-declared helpers before their loop turn.
+        for (stmtIdx, stmt) in statements.enumerated() {
+            let span = statementSpans.indices.contains(stmtIdx) ? statementSpans[stmtIdx] : nil
+            switch stmt {
+            case .funcDecl(_, _, _, let name, _, _, _, _, _, _):
+                ctx.program.rawTopLevelFuncStmts[name] = (stmt: stmt, span: span)
+            case .structDecl(_, _, let name, _, _, _, _):
+                ctx.program.rawTopLevelTypeStmts[name] = (stmt: stmt, span: span)
+            case .unionDecl(_, _, let name, _, _, _, _, _, _):
+                ctx.program.rawTopLevelTypeStmts[name] = (stmt: stmt, span: span)
+            case .objectDecl(_, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
+                ctx.program.rawTopLevelTypeStmts[name] = (stmt: stmt, span: span)
+            default:
+                break
+            }
         }
         for (stmtIdx, stmt) in statements.enumerated() {
             if statementSpans.indices.contains(stmtIdx) {
@@ -2476,7 +2515,7 @@ extension LilaTypeChecker {
                  .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
                  .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
                  .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeBlock,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -2495,7 +2534,13 @@ extension LilaTypeChecker {
                     ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
                 }
             }
-            if let lowered = try checkStatement(stmt, ctx: &ctx) {
+            if case .structDecl(_, _, let name, _, _, _, _) = stmt,
+               let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
+                loweredDecls.append(cached)
+            } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                if case .structDecl(_, _, let name, _, _, _, _) = stmt {
+                    ctx.program.loweredTypeDeclsByCanonical[name] = lowered
+                }
                 loweredDecls.append(lowered)
             }
         }
@@ -2518,13 +2563,34 @@ extension LilaTypeChecker {
                 if let lowered = try checkStatement(stmt, ctx: &ctx) {
                     loweredComptimeBlocks.append(lowered)
                 }
+            case .funcDecl(_, _, let isComptime, let name, _, _, _, _, _, _):
+                if isComptime && ctx.program.env.comptimeFunctions[name]?.comptimeBody != nil {
+                    continue
+                }
+                if let cached = ctx.program.loweredFuncDeclsByCanonical[name] {
+                    loweredDecls.append(cached)
+                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredDecls.append(lowered)
+                }
+            case .unionDecl(_, _, let name, _, _, _, _, _, _):
+                if let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
+                    loweredDecls.append(cached)
+                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredDecls.append(lowered)
+                }
+            case .objectDecl(_, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
+                if let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
+                    loweredDecls.append(cached)
+                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredDecls.append(lowered)
+                }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
-                 .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block,
-                 .unionDecl, .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl,
-                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .closureDecl,
-                 .stmtWithWhere, .expr:
+                 .breakStmt, .continueStmt, .returnStmt, .block,
+                 .matchStmt, .newtypeDecl, .aliasDecl,
+                 .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeIf, .comptimeMatch,
+                 .closureDecl, .stmtWithWhere, .expr:
                 if let lowered = try checkStatement(stmt, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }

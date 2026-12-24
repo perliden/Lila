@@ -678,7 +678,37 @@ public struct LilaStrictnessTracker: Sendable {
 
     // MARK: - Scope Finalization (`popScope`)
 
-    public mutating func finalizeScopes(atOrAbove minDepth: Int, suppress: Bool) {
+    mutating func emitAggregatedUnusedParameter(name: String, callable: String, level: LilaStrictnessLevel) {
+        emit(
+            severity: Self.unusedParameterSeverity(for: level),
+            suppress: false,
+            warningMessage: { "[unusedParameter] Unused parameter '\(name)' in '\(callable)'" },
+            error: { .strictnessUnusedParameter(name: name, callable: callable) }
+        )
+    }
+
+    func wasVariableRead(key: LilaTypeChecker.VarKey) -> Bool {
+        trackedVariables[key]?.wasRead ?? false
+    }
+
+    func wasVariableMutated(key: LilaTypeChecker.VarKey) -> Bool {
+        trackedVariables[key]?.wasMutated ?? false
+    }
+
+    mutating func recordWarning(_ warning: LilaCompileWarning) {
+        warnings.append(warning)
+    }
+
+    mutating func mergeDiagnostics(from other: LilaStrictnessTracker) {
+        warnings.append(contentsOf: other.warnings)
+        errors.append(contentsOf: other.errors)
+    }
+
+    public mutating func finalizeScopes(
+        atOrAbove minDepth: Int,
+        suppress: Bool,
+        suppressUnusedParameters: Bool = false
+    ) {
         let keysToFinalize = Self.orderedKeys(
             trackedVariables.keys.filter { $0.scopeDepth >= minDepth }
         )
@@ -701,7 +731,8 @@ public struct LilaStrictnessTracker: Sendable {
                 key: key,
                 entry: entry,
                 unexamined: unexamined,
-                suppress: suppress
+                suppress: suppress,
+                suppressUnusedParameters: suppressUnusedParameters
             )
         }
 
@@ -715,13 +746,15 @@ public struct LilaStrictnessTracker: Sendable {
         key: LilaTypeChecker.VarKey,
         entry: TrackedVariable,
         unexamined: Bool,
-        suppress: Bool
+        suppress: Bool,
+        suppressUnusedParameters: Bool = false
     ) {
         // `_` and `_prefix` are the language's explicit "intentionally ignored" convention.
         guard !key.name.hasPrefix("_") else { return }
 
         switch entry.kind {
         case .parameter(let callable):
+            guard !suppressUnusedParameters else { return }
             emitUnusedParameterDiagnosticIfNeeded(
                 key: key,
                 entry: entry,

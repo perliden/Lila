@@ -102,7 +102,7 @@ private func parseClosureExpr(
     if input.first == "[" {
         captures = try CaptureListParser().parse(&input)
     }
-    let params = try ParamListParser(allowInferredTypes: true).parse(&input)
+    let params = try ParamListParser(allowInferredTypes: true, defaultDisallowedContext: "closures").parse(&input)
     let (retType, hasExplicitRet) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: true)
     let returnType: LilaType? = hasExplicitRet ? retType : nil
     var bodyProbe = input
@@ -300,7 +300,9 @@ private func matchesContextualTakePrefix(in input: inout Substring) -> Bool {
 /// Call arguments inside `( ... )`. Supports both labeled `name: expr` and positional `expr`.
 private struct CallArgsParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaCallArg] {
-        try parseDelimitedList(
+        let recorder = ParserSyntaxRecording.current
+        var argIndex = 0
+        return try parseDelimitedList(
             &input,
             open: "(",
             close: ")",
@@ -308,6 +310,10 @@ private struct CallArgsParser: Parser {
             allowTrailingComma: true,
             missingSeparatorError: "expected ',' or ')' in argument list"
         ) { cursor in
+            let argStart = cursor.startIndex
+            let argMark = recorder?.mark() ?? 0
+            let currentIndex = argIndex
+            argIndex += 1
             var label: String? = nil
             if let (nameSlice, afterWord) = LilaLexicon.peekWord(cursor) {
                 let name = String(nameSlice)
@@ -346,6 +352,13 @@ private struct CallArgsParser: Parser {
                 }
             }
             let expr = try ExpressionParser(multiline: true).parse(&cursor)
+            recorder?.recordCallArgument(
+                index: currentIndex,
+                label: label,
+                from: argStart,
+                to: cursor.startIndex,
+                childrenFrom: argMark
+            )
             return LilaCallArg(label: label, marker: marker, expr: expr)
         }
     }
@@ -704,6 +717,22 @@ private struct UnaryParser: Parser {
                 let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
                 return recordParsedExpr(.unary(op: .bitNot, expr: operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "comptime":
+                var afterComptime = afterWord
+                try Spaces(includesLineBreaks: multiline).parse(&afterComptime)
+                if let (nextWord, _) = LilaLexicon.peekWord(afterComptime) {
+                    if nextWord == "match" {
+                        throw LilaSyntaxError(
+                            "'comptime match' is a statement in LILA and cannot be used as an expression; place 'return' inside each arm, assign to an outer 'var', or extract a 'where' helper",
+                            at: probe
+                        )
+                    }
+                    if nextWord == "if" {
+                        throw LilaSyntaxError(
+                            "'comptime if' is a statement in LILA and cannot be used as an expression; place 'return' inside each branch, assign to an outer 'var', or extract a 'where' helper",
+                            at: probe
+                        )
+                    }
+                }
                 let operand = try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
                 return recordParsedExpr(.comptimeExpr(operand), start: nodeStart, end: input.startIndex, mark: nodeMark)
             case "try":

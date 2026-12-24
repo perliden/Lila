@@ -571,6 +571,10 @@ extension LilaModuleSystem {
 
             case .comptimeBlock:
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+            case .comptimeIf:
+                try recordInteractiveStatement(stmt, label: "comptime if", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+            case .comptimeMatch:
+                try recordInteractiveStatement(stmt, label: "comptime match", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
 
             case .ifElse:
                 try recordInteractiveStatement(stmt, label: "if", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
@@ -638,13 +642,15 @@ extension LilaModuleSystem {
     private static func recordInteractiveStatement(
         _ stmt: LilaStmt,
         label: String,
+        stmtSpan: SourceSpan? = nil,
         isInteractiveRoot: Bool,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
         tree: inout LilaModuleTree
     ) throws {
         guard isInteractiveRoot else {
-            throw LilaCompileError.invalidTopLevelStatement(label)
+            let err = LilaCompileError.invalidTopLevelStatement(label)
+            throw stmtSpan.map { err.withSpan($0) } ?? err
         }
         tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
     }
@@ -1322,8 +1328,9 @@ extension LilaModuleSystem {
 
     // MARK: - Lexical & Opened Name Lookup
 
-    final class OpenUsageTracker {
-        struct Entry {
+    // Single-threaded compilation state; never shared across concurrent tasks.
+    final class OpenUsageTracker: @unchecked Sendable {
+        struct Entry: Equatable, Sendable {
             let description: String
             let strictness: LilaStrictnessLevel
             var isUsed: Bool = false
@@ -1386,7 +1393,7 @@ extension LilaModuleSystem {
         }
     }
 
-    struct LocalScope {
+    struct LocalScope: Equatable, Sendable {
         var valueLocals: Set<String> = []
         var typeLocals: Set<String> = []
         var bindings: OpenBindings<Int> = OpenBindings()
@@ -1394,6 +1401,19 @@ extension LilaModuleSystem {
         /// Pattern identifiers that may either bind a local or name a zero-arity union variant;
         /// expression resolution keeps the candidate union names so type checking can decide.
         var patternCandidateLocals: [String: [String]] = [:]
+
+        var strippedOfLocals: LocalScope? {
+            let hasBindings = !bindings.openedAll.isEmpty || !bindings.openedItems.isEmpty ||
+                !bindings.openedUnionVariants.isEmpty || !bindings.moduleAliases.isEmpty
+            guard hasBindings || !whereDecls.isEmpty else { return nil }
+            return LocalScope(
+                valueLocals: [],
+                typeLocals: [],
+                bindings: bindings,
+                whereDecls: whereDecls,
+                patternCandidateLocals: [:]
+            )
+        }
     }
 
     private enum ResolvedEntity: Equatable {

@@ -701,7 +701,7 @@ func isDocumentableStatement(_ stmt: LilaStmt) -> Bool {
          .assignment, .memberAssignment, .subscriptAssignment,
          .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
          .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-         .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+         .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
         return false
     }
 }
@@ -1675,10 +1675,50 @@ extension TypeAnnotation {
         if input.first == ")" {
             input = input.dropFirst()
         } else {
+            let recorder = ParserSyntaxRecording.current
             while true {
                 try Spaces(includesLineBreaks: true).parse(&input)
+                let paramStart = input.startIndex
+                var paramName = ""
+                var nameProbe = input
+                if let (word, afterWord) = LilaLexicon.peekWord(nameProbe),
+                   !LilaLexicon.keywords.contains(String(word)) {
+                    var afterName = afterWord
+                    if LilaLexicon.skipSpacesNonThrowing(&afterName, includesLineBreaks: true),
+                       afterName.first == ":" && !afterName.hasPrefix(":=") {
+                        paramName = String(word)
+                        nameProbe = afterName.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&nameProbe)
+                        if (try? TypeAnnotation().parse(&nameProbe)) != nil {
+                            try Spaces(includesLineBreaks: true).parse(&nameProbe)
+                            if nameProbe.hasPrefix(":=") {
+                                nameProbe = nameProbe.dropFirst(2)
+                                try Spaces(includesLineBreaks: true).parse(&nameProbe)
+                                _ = try? ExpressionParser(multiline: true).parse(&nameProbe)
+                                let err = LilaCompileError.disallowedDefaultParameter(
+                                    context: "function types",
+                                    param: paramName
+                                )
+                                let span = recorder?.spanForIndices(from: paramStart, to: nameProbe.startIndex)
+                                throw span.map { err.withSpan($0) } ?? err
+                            }
+                        }
+                    }
+                }
                 params.append(try TypeAnnotation().parse(&input))
                 try Spaces(includesLineBreaks: true).parse(&input)
+                if input.hasPrefix(":=") {
+                    let defaultStart = input.startIndex
+                    input = input.dropFirst(2)
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    _ = try? ExpressionParser(multiline: true).parse(&input)
+                    let err = LilaCompileError.disallowedDefaultParameter(
+                        context: "function types",
+                        param: paramName
+                    )
+                    let span = recorder?.spanForIndices(from: defaultStart, to: input.startIndex)
+                    throw span.map { err.withSpan($0) } ?? err
+                }
                 if input.first == "," {
                     input = input.dropFirst()
                 } else if input.first == ")" {

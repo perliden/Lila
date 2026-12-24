@@ -10,7 +10,7 @@ This document specifies deferred call invocations (`invocation`, `Invocation<R>`
 
 ### Evaluation & Semantics
 
-- Arguments evaluate **eagerly left-to-right** when the `invocation` expression runs (before execution begins). For `Optional<single (const | mut) ptr T>`, destructive `take opt` writes `None` back immediately during argument evaluation.
+- Arguments evaluate **eagerly left-to-right** when the `invocation` expression runs (before execution begins). Labeled arguments and omitted default parameter expressions are supported on `invocation f(...)`; explicit arguments evaluate left-to-right first, followed by omitted defaults left-to-right in declaration order. For `Optional<single (const | mut) ptr T>`, destructive `take opt` writes `None` back immediately during argument evaluation.
 - Calling a closure, function-valued variable, `comptime fn`, or a nested local function captured by another nested function is rejected.
 - Passing `isolated` fields/state, `link T`, or unwrapped `isolated object` values is rejected.
 - **Local captures (`view`, `mut`, local composites):** `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and lexical borrow locks so it cannot escape local scope or cross threads.

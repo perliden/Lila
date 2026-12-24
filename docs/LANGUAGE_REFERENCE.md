@@ -247,9 +247,11 @@ let valid := items |> count() > 0           // count(items) > 0
 let sum := 0..<5 |> sumRange()              // sumRange(0..<5)
 let moved := take ptr |> consume(1)         // consume(take ptr, 1)
 let both := 2 |> combine(take owned)        // combine(2, take owned)
+let fields := rawLine |> splitText(",", maxParts: 4)  // splitText(rawLine, ",", maxParts: 4)
 ```
 
 * **Explicit call-form RHS required:** Bare references (`x |> f`, `x |> Mod.f`), literals (`x |> 42`), and parenthesized whole-RHS calls (`x |> (f())`) are parse errors. Indirect calls (`x |> getHandler()(a)`) and chained postfix calls (`x |> makeHelper().run(a)` → `makeHelper().run(x, a)`) are supported.
+* **Labeled trailing arguments & defaults:** The RHS may mix leading positional arguments with trailing labeled arguments (`x |> pipe.stage(validateRecord, workers: 4)` → `pipe.stage(x, validateRecord, workers: 4)`). Piping into a function whose **first** parameter has a default value (e.g., `"Alice" |> greet()` where `fn greet(name: String := "world")`) desugars to `greet("Alice")` and fails with the defaulted-parameter-passed-positionally diagnostic. Piping into labeled struct, auto-generated object, or union variant constructors remains rejected.
 * **RHS parsed at Level 9 (Range):** Forms like `x |> f() + 1`, `x |> not f()`, and `x |> -f()` are rejected with a diagnostic instructing you to parenthesize the pipe (`(x |> f()) + 1`).
 * **Ownership:** `take` is allowed on the starting LHS (`take p |> consume(1)`, `take self.slot |> idOpt()`) and inside RHS arguments (`x |> combine(take p)`). `mut` is disallowed on the LHS (`mut x |> transform()` is a parse error) but allowed inside RHS arguments (`x |> addInto(mut total)`).
 
@@ -366,6 +368,7 @@ if score >= 90 {
 
 * Conditions must evaluate to `Bool` and satisfy [Pure-Read Conditions](#pure-read-conditions-snapshot-first).
 * **Same-line `else` rule:** `else` must appear on the same line as the preceding `}` (`} else {` or `} else if ... {`), and `if` must appear on the same line as `else`, because a newline after `}` closes the `if` statement.
+* For compile-time dead-branch pruning inside callable bodies and `comptime { ... }` blocks, see [`comptime if` and `comptime match`](#body-level-comptime-if-and-comptime-match), which shares the exact same-line `else` / `else if` rule and strict block scoping.
 
 ### Loops & Loop Control (`while`, `for`, `break`, `continue`)
 
@@ -515,6 +518,45 @@ fn printHello() -> Void = println("Hello!")
 * **Return Type & Definite Return:** Omitting `-> ReturnType` defaults to `Void`. Bare `return` exits a `Void` function early. Every non-`Void` callable undergoes compile-time definite-return analysis: every control-flow path must end in `return` or diverge (`__trap`, `std.assert.panic`, `compileError`, or an unconditional `while true` loop with no reachable `break`).
 * **Single-Expression Functions (`= expr`):** Valid on `fn`, `comptime fn`, object/union methods, and operators. Must declare an explicit `-> ReturnType` (including `-> Void`). Identical in semantics to `{ return expr }`.
 * **Recursion:** Functions (including generic functions) may call themselves recursively via lexical scoping.
+
+#### Labeled Arguments & Default Parameters
+
+LILA uses **C#-style optional parameter labels** and **label-gated default parameter values** (there is no Swift-style `_` label suppression, no argument reordering, and no overloading):
+
+```lila
+@sideEffects(Pure)
+fn splitText(
+    text: String,
+    delimiter: String,
+    maxParts: Int := -1,
+    keepEmpty: Bool := false
+) -> Array<String> { ... }
+
+// Positional, labeled, and positional-then-labeled calls
+let a := splitText(rawLine, ",")
+let b := splitText(rawLine, ",", keepEmpty: true)
+let c := splitText(text: rawLine, delimiter: ",", maxParts: 4)
+let d := rawLine |> splitText(",", maxParts: 4)
+
+// Ownership markers remain on the value side; contextual keywords work as labels
+fn copySlice(
+    dst: mut Array<Int>,
+    src: view Array<Int>,
+    count: Int,
+    dstOffset: Int := 0,
+    srcOffset: Int := 0
+) { ... }
+
+copySlice(mut out, input, count: 16, srcOffset: 4)
+// f(take: 2, view: 1) parses as labeled args; f(take p) remains ownership transfer
+```
+
+* **Positional-then-labeled & strict declaration order:** A call may pass zero or more leading positional arguments followed by labeled arguments. Passing a positional argument after a labeled argument, passing labels out of declaration order, or repeating a label are all compile-time errors.
+* **Default parameters require labeled passing:** Parameter syntax is `name: Type := defaultExpr`. An omitted default is evaluated fresh at the call site; passing a defaulted parameter positionally (including via `|>`) is a compile-time error. If a required parameter follows a defaulted parameter, it must be passed by label whenever the earlier default is omitted.
+* **Evaluation order:** At every call site (and `invocation`), explicit arguments evaluate strictly left-to-right first, followed by omitted default expressions left-to-right in parameter declaration order.
+* **Scoping & lifetimes:** `defaultExpr` resolves in the callee's enclosing module scope (not the caller's), so public functions may reference module-private `let` constants or helpers safely and caller locals never shadow callee globals. `defaultExpr` cannot reference other parameters of the same callable or `self`. Inside `where` blocks, helpers see sibling `where` items and outer module scope; a function's header defaults do **not** see its own trailing `where` block; object `where` items are in scope only for `isolated` method defaults (not `public`, `private`, or `init`). Local / `<local? T>` defaults must carry `@lifetime(immortal)` provenance (e.g., `opt: Optional<view Int> := None`).
+* **Allowed vs. forbidden default positions:** Defaults are allowed on top-level `fn`, `comptime fn`, generic `fn`, object/union methods, explicit `fn init`, and typed `where` helpers (and preserved transparently through function aliases `alias calc = f`). They are forbidden on closures, function types, `typespec` requirements, custom `operator`, `deinit`, entry `fn main()`, `mut T` parameters (including aliases resolving to `mut`), `take comptime` parameters, and untyped inferred `where` parameters.
+* **First-class function values:** Labels are not part of `(P1, P2) -> R`. Referencing a function with defaults as a value (`let f := splitText`) yields its full-arity type (`(String, String, Int, Bool) -> Array<String>`); calling through a function variable, parameter, or closure is positional-only.
 
 ### First-Class Function Types & Closures
 
@@ -864,6 +906,7 @@ fn matchOwnershipAndBorrows(
 | `Optional<link T>` inside `isolated object` | Direct `self.<field>` or `node.<field>` in `mutating fn`/`init`/`deinit` binds `link T` by value (no Read lock); read-only `self`/`view`/`mut`/read-only `link` binds `view` under Read lock | Follows `isolated object` confinement rules (see [Section 8](#isolated-fields--isolated-object)) |
 
 * Matching a temporary (`match arr.tryAtMut(0) { ... }`) locks its root strictly for the `match` statement and releases locks unconditionally at the closing `}` (upward transfer occurs only via explicit `return`).
+* For compile-time statement-only matching with dead-arm pruning, see [`comptime if` and `comptime match`](#body-level-comptime-if-and-comptime-match). `comptime match` supports unions, tuples, `Bool`, fixed-width integers, and `String` (not `ReflectType`), forbids `var` pattern bindings, and evaluates arm guards lazily.
 
 ---
 
@@ -1182,6 +1225,7 @@ fn maxVal<T: Comparable>(a: T, b: T) -> T {
 ```
 
 * **Type Inference & Monomorphization:** Type arguments can be passed explicitly or inferred from arguments, expected types, and constrained type parameters. Generic bodies are checked parametrically at declaration time and monomorphized statically at compile time. Calls to **effect-agnostic** typespec requirements are deferred parametrically and effect-checked at monomorphization against the concrete implementation; generic `isolated` fields of unconstrained `T` are likewise finalized at monomorphization.
+* **Typespec Requirement Labels & Default Parameters:** Behavioral `typespec` method requirements may not declare default parameter values. Conforming methods must match exact parameter arity (extra defaulted parameters do **not** satisfy a shorter requirement), though matching-arity conforming methods may declare defaults on requirement-matching parameters. Calls through a constrained generic parameter (`fn run<P: Parser>(p: P)`) resolve argument labels against the **`typespec` requirement's** parameter names, while concrete calls resolve against the concrete method's parameter names and defaults.
 * **Locality-Polymorphic Generics (`<local? T>`):**
   * Unannotated `<T>` implicitly requires `T: Escapable`.
   * `<local? T>` (preceding any `comptime` parameters) suppresses implicit `Escapable`, accepting both escapable and `!Escapable` types (including `view U`, `mut U`, local composites, `view (...) -> R` closures, and conditionally local types).
@@ -1235,6 +1279,8 @@ An explicit `@sideEffects(...)` annotation replaces the default completely (it n
 | `synchronized object` | `@sideEffects(Contained)` | Hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure`, `Globals`, `Blocking`, `Threads`, `Sync` |
 | Top-level `fn main()` & REPL | All effects (`Outside, Concurrency, Blocking, Globals`) | Explicit `@sideEffects(...)` or `@forbidSideEffects(...)` restricts `main()` |
 | `comptime` functions / blocks / expressions | `@sideEffects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
+
+* **Default Parameter Expressions & Pure-Read Conditions:** Every `defaultExpr` is checked at declaration time against the callee's effective declared side-effect bound (so a `@sideEffects(Pure)` function's defaults must be `Pure`, while a `@sideEffects(Time)` function may default `atMs: Int := unixTimestampMs()`). Default-expression effects also contribute to the callee's `usedEffects` for `@strictness` diagnostics (`[missingSideEffects]` / `[broadSideEffects]`). At call sites, every omitted default is checked against the caller's permitted effects, and inside Pure-Read Conditions (`if` / `else if`, `match` guards, `and` / `or` RHS) every omitted default must also satisfy Pure-Read rules.
 
 ### Forbidden-Effect Ceilings (`@forbidSideEffects(...)`)
 
@@ -1305,6 +1351,7 @@ module my.app.core
 | Overly broad explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` (`broadSideEffects`) | Silent | Silent | Warning (suppressed on generics calling effect-agnostic typespecs, `@forbidSideEffects` headers, and `fn main()`) |
 
 * Explicit `@forbidSideEffects(...)` on a type header satisfies `[missingSideEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis. Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
+* **Generic Callables with `comptime if` / `comptime match`:** Template-level lints (`unusedParameter`, `unnecessaryMutability` on `mutating fn`, `missingSideEffects`, `broadSideEffects`) are aggregated across all instantiated specializations so a parameter, mutating receiver, or effect used in one specialization is not falsely flagged because another pruned that branch; body-local lints (`unusedLocal`, `discardedResult`, `unexaminedResult`, `tryForbidden`, `debugPrintInRelease`) run per specialization strictly on the elaborated winning body.
 
 See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language/STRICTNESS_LEVELS.md](language/STRICTNESS_LEVELS.md).
 
@@ -1314,7 +1361,7 @@ See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language
 
 ### Deferred Invocations (`invocation`, `Invocation<R>`, `execute`)
 
-* `invocation f(args...)` evaluates `args...` eagerly left-to-right (before any `take` commits) and produces a unique, single-use `single const ptr Invocation<R>`.
+* `invocation f(args...)` evaluates `args...` (including labeled arguments and omitted default parameter expressions) eagerly left-to-right — explicit arguments first, then omitted defaults in declaration order, before any `take` commits — and produces a unique, single-use `single const ptr Invocation<R>`.
 * Passing `isolated` fields/state or targeting a nested local function captured by another nested function is rejected. `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and borrow locks so it cannot escape local scope or cross threads (in reflection, `reflect.isLocal(arg.type())` is `true` for captured local arguments, while `reflect.isLocal(single const ptr Invocation<R>)` is `false` because the handle type erases captured arg types; `std.threads.launch` inspects `reflect.args(inv)`). Dropping an unexecuted `Invocation<R>` runs deterministic `deinit` on captured owned arguments in reverse order.
 * **Effect Annotations:** Attach directly to `Invocation<R>` (`single const ptr @sideEffects(Pure) Invocation<Int>`, `single const ptr @forbidSideEffects(Globals) Invocation<Int>`), defaulting to `@forbidSideEffects(Globals)`. Narrower-effect invocations subtype wider ones.
 * **`execute(take inv) -> R`:** Runs the bound call on the current thread after verifying the caller's permitted effects cover the invocation's effects.
@@ -1516,8 +1563,17 @@ Compile-time evaluation runs after static type checking and generic monomorphiza
 * **`take comptime` Parameters:** Runtime or generic functions may declare `take comptime job: single const ptr Invocation<R>`, specializing each statically unique call site so `comptime` blocks/expressions can inspect the invocation via `reflect.*`.
 * **`comptime <expr>`:** Evaluates `<expr>` at compile time and folds the result into a constant (primitives, `struct`, `object` without custom `fn init`, `union`, tuples, `Array`/`FixedArray`, or non-`comptime` function references).
 * **`comptime { ... }`:** Compile-time statement block at top level or inside functions/objects, stripped before runtime.
-* **`compileError(msg)`:** Valid only in `comptime`; halts compilation with `msg`.
+* **`compileError(msg)`:** Valid only in `comptime`; halts compilation with `msg` (inside an elaborated winning branch of `comptime if` / `comptime match`, aborts checking of the enclosing specialization immediately without emitting cascading secondary diagnostics).
 * **Restrictions & Limits:** Runtime ambient effects (`IO`, `Blocking`, `Concurrency`, `Globals`) are rejected inside `comptime` (reading `Frozen` `let` globals, effect-free functions, and `Debug.println(...)` are permitted). Enforces a 100,000-step limit and a 128-frame recursion depth limit. Reflection descriptor handles (`ReflectType`, `ReflectFieldInfo`, `ReflectVariantInfo`, `ReflectParamInfo`) cannot escape `comptime` into runtime code.
+
+### Body-Level `comptime if` and `comptime match`
+
+`comptime if` and `comptime match` are strictly block-scoped statements inside callable bodies (top-level `fn` / `comptime fn`, methods, `init`, `deinit`, operators, `where` helpers, closures) and `comptime { ... }` blocks. Dead branches are still lexed and parsed as valid LILA syntax, then pruned before name resolution, type/ownership/borrow/effect checking, strictness lints, generic monomorphization, nested `comptime`/`compileError(...)` evaluation, and IR/VM lowering:
+
+* **`comptime if`:** `comptime if cond { ... } else if cond2 { ... } else { ... }`. Shares the same-line `} else {` / `} else if` rule with runtime `if`; every `else if` is implicitly compile-time (writing `else comptime if` is a parse error). Conditions must have type `Bool` and evaluate under `@sideEffects(Contained)` without depending on runtime variables, local `let` bindings (even those initialized from `comptime <expr>`), ordinary `comptime fn` parameters, mutable or non-`Frozen` globals, or ambient effects. Omitting `else` makes a false condition a no-op.
+* **`comptime match`:** Statement-only (`comptime match expr { pattern [if guard] => body }`); expression position is a parse error. Supports unions, tuples, `Bool`, fixed-width integers (`Int*`/`UInt*`), and `String` (`ReflectType` is rejected — use `comptime if` or `comptime match reflect.kind(t)`). All arm patterns are validated against the scrutinee's type (variants, subpattern types, exhaustiveness, reachability, duplicate bindings, and a ban on `var` pattern bindings); guards and arm bodies are checked lazily in source order. Payload bindings in the winning arm are immutable compile-time constants (and usable at runtime when representable; reflection descriptors remain confined to `comptime`).
+* **Scoping & Flow State:** Both constructs execute their winner in a fresh lexical block scope (no bindings leak past `}`), perform no branch join across pruned branches (moves, borrows, definite `self` initialization, and definite return reflect only the winning branch), and reject statement-level `where` clauses attached directly to the `comptime if` / `comptime match`.
+* **Disallowed at Top Level:** Neither construct is valid directly at file/module top level outside `comptime { ... }`. For mutual recursion cycles across `comptime if` conditions / `comptime fn`, the compiler reports a circular dependency diagnostic naming the cycle chain.
 
 ```lila
 struct Config {
@@ -1570,4 +1626,4 @@ The following features remain outside the current language version:
 
 1. **Future `isolated object` Extensions:** Returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
 2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, `@allocator(arena)`, and `@threadlocal`.
-3. **Additional Standard Library & Language Features:** `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.
+3. **Additional Standard Library & Language Features:** Top-level conditional compilation (`#if` / `#match` for gating `[public] open` directives and module declarations — separate from body-level `comptime if` / `comptime match`; `@` annotations remain strictly non-transforming), `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.

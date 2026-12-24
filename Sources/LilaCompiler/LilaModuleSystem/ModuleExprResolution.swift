@@ -240,11 +240,12 @@ extension ModuleResolutionContext {
         case .invocation(let inner):
             return .invocation(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
-        case .createInvocation(let fnName, let args, let movedVars):
+        case .createInvocation(let fnName, let args, let movedVars, let defaultArgIndices):
             return .createInvocation(
                 functionName: fnName,
                 args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
-                movedVars: movedVars
+                movedVars: movedVars,
+                defaultArgIndices: defaultArgIndices
             )
 
         case .tryExpr(let inner, let targetResultType):

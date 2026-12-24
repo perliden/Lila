@@ -384,7 +384,7 @@ extension LilaTypeChecker {
                 loweredBody = try checkStatementList(body, ctx: &ctx)
             }
         }
-        try ctx.flow.exitLoop(savedLoop, body: body, program: ctx.program)
+        try ctx.flow.exitLoop(savedLoop, body: loweredBody, program: ctx.program)
         return loweredBody
     }
 
@@ -495,6 +495,9 @@ extension LilaTypeChecker {
         case .whileLoop(let condExpr, let body):
             let (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)
             try checkTypeAssignableOrImplicitNewtype(actual: condType, expected: .bool, ctx: &ctx)
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             let loweredBody = try checkLoopBody(body: body, ctx: &ctx)
             return .whileLoop(cond: loweredCond, body: loweredBody)
 
@@ -506,6 +509,9 @@ extension LilaTypeChecker {
             guard startType == endType else {
                 throw LilaCompileError.typeMismatch(expected: startType.descriptionName, actual: endType.descriptionName)
             }
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             let loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, scopeIdx in
                 ctx.program.env.scopes[scopeIdx].variables[varName] = CheckedVarBinding(type: startType, isMutable: false)
                 ctx.program.strictness.registerLocal(
@@ -521,6 +527,9 @@ extension LilaTypeChecker {
             return .forLoop(varName: varName, start: loweredStart, end: loweredEnd, body: loweredBody)
 
         case .forRangeLoop(let varName, let startExpr, let endExpr, let isInclusive, let body):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             return try checkForRangeLoopStatement(
                 varName: varName,
                 startExpr: startExpr,
@@ -531,6 +540,9 @@ extension LilaTypeChecker {
             )
 
         case .forEachLoop(let varName, let mode, let collectionExpr, let body):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             return try RangeAndLoopDesugarer.desugarForEachLoop(
                 varName: varName,
                 mode: mode,
@@ -540,6 +552,9 @@ extension LilaTypeChecker {
             )
 
         case .forEachPatternLoop(let pattern, let mode, let collectionExpr, let body):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             return try checkForEachPatternLoop(
                 pattern: pattern,
                 mode: mode,
@@ -613,7 +628,16 @@ extension LilaTypeChecker {
             )
 
         case .matchStmt(let subjectExpr, let arms):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             return try checkMatchStatement(subjectExpr: subjectExpr, arms: arms, ctx: &ctx)
+
+        case .comptimeIf(let payload):
+            return try elaborateComptimeIf(payload, ctx: &ctx)
+
+        case .comptimeMatch(let payload):
+            return try elaborateComptimeMatch(payload, ctx: &ctx)
 
         case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, _, let name, _, _, _, _, _, _, let originalMethods, let originalOperators, _):
             return try checkObjectDeclStmt(
@@ -652,6 +676,9 @@ extension LilaTypeChecker {
             }
             return .comptimeBlock(loweredBody)
 
+        case .expr(.compileError(let msgExpr)) where ctx.callable.allowImmediateCompileError:
+            try evaluateImmediateCompileError(msgExpr, ctx: &ctx)
+
         case .expr(let expr):
             let (loweredExpr, exprType) = try checkExpr(expr, expectedType: nil, ctx: &ctx)
             if LilaStrictnessTracker.isResultType(exprType) {
@@ -668,6 +695,9 @@ extension LilaTypeChecker {
             return .expr(loweredExpr)
 
         case .closureDecl(let annotations, let name, let captures, let params, let returnType, let isSingleExprBody, let body, let whereDecls):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             return try checkClosureDeclStmt(
                 annotations: annotations,
                 name: name,
@@ -1252,6 +1282,9 @@ extension LilaTypeChecker {
             (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)
         }
         try checkTypeAssignableOrImplicitNewtype(actual: condType, expected: .bool, ctx: &ctx)
+        let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+        ctx.callable.allowImmediateCompileError = false
+        defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
         let baseline = ctx.flow.branch(program: ctx.program)
         ctx.program.env.pushScope()
         let loweredThen: [LilaStmt]
@@ -1260,7 +1293,7 @@ extension LilaTypeChecker {
             loweredThen = try checkStatementList(thenBranch, ctx: &ctx)
         }
         let thenState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
-        let thenExits = branchAlwaysExits(thenBranch)
+        let thenExits = branchAlwaysExits(loweredThen)
 
         var loweredElse: [LilaStmt]? = nil
         // When there is no `else`, `elseState` equals the baseline filtered below current scope depth.
@@ -1274,7 +1307,7 @@ extension LilaTypeChecker {
                 loweredElse = try checkStatementList(elseBranch, ctx: &ctx)
             }
             elseState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
-            elseExits = branchAlwaysExits(elseBranch)
+            elseExits = branchAlwaysExits(loweredElse ?? elseBranch)
         }
         ctx.flow.joinArms(
             baseline: baseline,
@@ -1585,9 +1618,12 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             ctx.callable.isInComptimeContext = isComptime
             ctx.callable.isInComptimeBlockOrExpr = false
+            ctx.callable.isCheckingComptimeFn = isComptime
+            ctx.callable.allowImmediateCompileError = false
             ctx.callable.allowedEffects = isComptime
                 ? sig.annotations.effectiveEffects(default: .contained)
                 : sig.annotations.effectiveEffects(default: defaultEffects)
+            ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
             try validatePureSignature(params: sig.params, context: sig.canonicalName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
@@ -1600,6 +1636,7 @@ extension LilaTypeChecker {
                 ctx.callable.isInsideStdThreadsModule = true
             }
 
+            ctx.callable.abstractTypespecMethodCalls = []
             let isAbstractComptimeCallable = !sig.typeParams.isEmpty || sig.params.contains(where: \.isComptime)
             if isAbstractComptimeCallable {
                 ctx.bindTypeParams(sig.typeParams)
@@ -1613,7 +1650,15 @@ extension LilaTypeChecker {
                 activeTypeParams: ctx.callable.activeTypeParams,
                 localTypeParams: ctx.callable.localTypeParams
             )
+            try checkCallableParamDefaults(
+                params: sig.params,
+                displayName: name,
+                ctx: &ctx
+            )
             if isAbstractComptimeCallable {
+                if containsComptimeControlFlow(body) || containsComptimeControlFlow(whereDecls) {
+                    return nil
+                }
                 ctx.callable.isCheckingAbstractComptimeFunction = sig.params.contains(where: \.isComptime)
                 _ = try checkCallableBody(
                     body: body,
@@ -1626,6 +1671,14 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: true,
                     ctx: &ctx
                 )
+                if !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+                    try sanitizeGenericFunctionTemplate(
+                        canonicalName: sig.canonicalName,
+                        scopeIdx: scopeIdx,
+                        targetCalls: ctx.callable.abstractTypespecMethodCalls,
+                        ctx: &ctx
+                    )
+                }
                 finalizeCallableStrictness(
                     name: name,
                     sig: sig,
@@ -1673,7 +1726,7 @@ extension LilaTypeChecker {
                 LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let erasedRet = ctx.program.env.eraseToRuntimeType(sig.returnType)
-            return .funcDecl(
+            let loweredDecl: LilaStmt = .funcDecl(
                 visibility: vis,
                 annotations: sig.annotations,
                 isComptime: false,
@@ -1685,6 +1738,10 @@ extension LilaTypeChecker {
                 body: loweredBody,
                 whereDecls: []
             )
+            if scopeIdx == 0 {
+                ctx.program.loweredFuncDeclsByCanonical[sig.canonicalName] = loweredDecl
+            }
+            return loweredDecl
         }
     }
 
@@ -2297,24 +2354,45 @@ extension LilaTypeChecker {
             }
         }
 
+        let trackTopLevelLet = (scopeIdx == 0 && !isMutable)
+        let savedUsedEffects = ctx.callable.usedEffects
+        let savedSawNonFrozen = ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal
+        if trackTopLevelLet {
+            ctx.callable.usedEffects = .pure
+            ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal = false
+        }
         let bindingInit: VarBindingInitialization
-        if case .mutBorrow(let innerExpr) = valueExpr {
-            bindingInit = try checkMutBorrowBinding(
-                name: name,
-                innerExpr: innerExpr,
-                resolvedAnnotation: resolvedAnnotation,
-                scopeIdx: scopeIdx,
-                ctx: &ctx
-            )
-        } else {
-            bindingInit = try checkInitializedVarBinding(
-                name: name,
-                valueExpr: valueExpr,
-                resolvedAnnotation: resolvedAnnotation,
-                isMutable: isMutable,
-                scopeIdx: scopeIdx,
-                ctx: &ctx
-            )
+        do {
+            if case .mutBorrow(let innerExpr) = valueExpr {
+                bindingInit = try checkMutBorrowBinding(
+                    name: name,
+                    innerExpr: innerExpr,
+                    resolvedAnnotation: resolvedAnnotation,
+                    scopeIdx: scopeIdx,
+                    ctx: &ctx
+                )
+            } else {
+                bindingInit = try checkInitializedVarBinding(
+                    name: name,
+                    valueExpr: valueExpr,
+                    resolvedAnnotation: resolvedAnnotation,
+                    isMutable: isMutable,
+                    scopeIdx: scopeIdx,
+                    ctx: &ctx
+                )
+            }
+        } catch {
+            if trackTopLevelLet {
+                ctx.callable.usedEffects = savedUsedEffects
+                ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal = savedSawNonFrozen
+            }
+            throw error
+        }
+        let topLevelLetUsedEffects = ctx.callable.usedEffects
+        let topLevelLetSawNonFrozen = ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal
+        if trackTopLevelLet {
+            ctx.callable.usedEffects = savedUsedEffects.union(topLevelLetUsedEffects)
+            ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal = savedSawNonFrozen
         }
         let loweredVal = bindingInit.loweredValue
         let finalType = bindingInit.finalType
@@ -2349,6 +2427,7 @@ extension LilaTypeChecker {
                 )
             }
         } else {
+            let isWhereComptimeConst = (ctx.whereCheckContext != nil && !isMutable)
             ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
                 type: finalType,
                 isMutable: isMutable,
@@ -2358,7 +2437,8 @@ extension LilaTypeChecker {
                 invocationOrigin: storedInvOrigin,
                 containsLocalAccess: valContainsLocal,
                 derivedThroughLink: valDerivedThroughLink,
-                isAbstractComptimeInvocation: valIsAbstractComptime
+                isAbstractComptimeInvocation: valIsAbstractComptime,
+                isWhereComptimeConst: isWhereComptimeConst
             )
             BorrowLockValidator.recordLock(
                 ownerScopeDepth: scopeIdx,
@@ -2393,9 +2473,24 @@ extension LilaTypeChecker {
             }
         }
         let erasedType = ctx.program.env.eraseToRuntimeType(finalType)
-        return isMutable
+        let loweredDecl: LilaStmt = isMutable
             ? .varDecl(name: name, type: erasedType, value: loweredVal)
             : .letDecl(name: name, type: erasedType, value: loweredVal)
+        if name != "_" {
+            if trackTopLevelLet {
+                let isFrozen = isFrozenType(finalType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams, localTypeParams: ctx.callable.localTypeParams)
+                let disallowed = topLevelLetUsedEffects.ambientOnly
+                let evaluable = isFrozen && !topLevelLetSawNonFrozen && !disallowed.hasAmbientEffects
+                ctx.program.topLevelLetComptimeInfo[name] = TopLevelLetComptimeInfo(
+                    isComptimeEvaluable: evaluable,
+                    disallowedEffects: disallowed,
+                    loweredDecl: evaluable ? loweredDecl : nil
+                )
+            } else if ctx.whereCheckContext != nil && !isMutable {
+                ctx.program.whereLetComptimeDecls[name] = loweredDecl
+            }
+        }
+        return loweredDecl
     }
 
     // MARK: Mutability Verification

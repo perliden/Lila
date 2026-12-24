@@ -101,7 +101,8 @@ typespec Addable = object {
 ```
 
 - Inside `= object { ... }`, `Self` denotes the conforming type.
-- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies, no `:=` default parameter values), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- **Conformance arity & requirement labels:** Conforming methods must match exact parameter arity (extra defaulted parameters do **not** satisfy a shorter requirement), though matching-arity conforming methods may declare defaults on requirement-matching parameters. Generic calls through a typespec-constrained type parameter (`fn run<P: Parser>(p: P)`) resolve argument labels against the **typespec requirement's** parameter names, while concrete calls resolve against the concrete method's parameter names and defaults.
 - A `let` field requirement is satisfied by either `let` or `var`; a `var` requirement requires `var`.
 - A `mutating fn` requirement is satisfied by either `mutating fn` or non-mutating `fn`; a non-mutating requirement requires a non-mutating `fn`.
 - All requirements must be satisfied by `public` members (`isolated` methods cannot satisfy typespec requirements).

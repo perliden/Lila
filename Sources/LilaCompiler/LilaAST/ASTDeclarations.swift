@@ -9,15 +9,31 @@ public enum LilaArgMarker: Equatable, Hashable, Sendable {
     case take
 }
 
+public enum LilaCallArgOrigin: Equatable, Hashable, Sendable {
+    case source
+    case defaultArg
+    case typespecResolved
+}
+
 public struct LilaCallArg: Equatable, Sendable {
     public let label: String?
     public let marker: LilaArgMarker
     public let expr: LilaExpr
+    public let origin: LilaCallArgOrigin
 
-    public init(label: String? = nil, marker: LilaArgMarker = .none, expr: LilaExpr) {
+    public var isDefault: Bool { origin == .defaultArg }
+    public var isTypespecResolved: Bool { origin == .typespecResolved }
+
+    public init(
+        label: String? = nil,
+        marker: LilaArgMarker = .none,
+        expr: LilaExpr,
+        origin: LilaCallArgOrigin = .source
+    ) {
         self.label = label
         self.marker = marker
         self.expr = expr
+        self.origin = origin
     }
 }
 
@@ -27,19 +43,53 @@ public struct LilaParam: Equatable, Hashable, Sendable {
     public let isTake: Bool
     public let isComptime: Bool
     public let isMutable: Bool
+    public let defaultValue: LilaExpr?
 
     public init(
         name: String,
         type: LilaType,
         isTake: Bool = false,
         isComptime: Bool = false,
-        isMutable: Bool = false
+        isMutable: Bool = false,
+        defaultValue: LilaExpr? = nil
     ) {
         self.name = name
         self.type = type
         self.isTake = isTake
         self.isComptime = isComptime
         self.isMutable = isMutable
+        self.defaultValue = defaultValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(type)
+        hasher.combine(isTake)
+        hasher.combine(isComptime)
+        hasher.combine(isMutable)
+        hasher.combine(defaultValue != nil)
+    }
+
+    public func withType(_ newType: LilaType) -> LilaParam {
+        LilaParam(
+            name: name,
+            type: newType,
+            isTake: isTake,
+            isComptime: isComptime,
+            isMutable: isMutable,
+            defaultValue: defaultValue
+        )
+    }
+
+    public func strippingDefault() -> LilaParam {
+        LilaParam(
+            name: name,
+            type: type,
+            isTake: isTake,
+            isComptime: isComptime,
+            isMutable: isMutable,
+            defaultValue: nil
+        )
     }
 }
 

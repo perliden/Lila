@@ -749,6 +749,8 @@ extension ModuleResolutionContext {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "mutable 'var' declaration")
             case .moduleDecl, .moduleHeader, .strictnessDirective:
                 throw LilaCompileError.whereDeclNotAllowed(kind: "'module' declaration")
+            case .comptimeIf, .comptimeMatch:
+                throw LilaCompileError.whereDeclNotAllowed(kind: "compile-time conditional statement")
             case .documented, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
@@ -961,7 +963,7 @@ extension ModuleResolutionContext {
                  .documented, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
-                 .matchStmt, .closureDecl, .stmtWithWhere, .expr:
+                 .matchStmt, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }

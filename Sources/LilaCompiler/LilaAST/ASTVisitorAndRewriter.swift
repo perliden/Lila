@@ -97,7 +97,8 @@ extension LilaASTRewriter {
             type: try rewriteType(param.type),
             isTake: param.isTake,
             isComptime: param.isComptime,
-            isMutable: param.isMutable
+            isMutable: param.isMutable,
+            defaultValue: try param.defaultValue.map { try rewriteExpr($0) }
         )
     }
 
@@ -116,7 +117,7 @@ extension LilaASTRewriter {
     }
 
     public mutating func rewriteCallArg(_ arg: LilaCallArg) throws -> LilaCallArg {
-        LilaCallArg(label: arg.label, marker: arg.marker, expr: try rewriteExpr(arg.expr))
+        LilaCallArg(label: arg.label, marker: arg.marker, expr: try rewriteExpr(arg.expr), origin: arg.origin)
     }
 
     public mutating func rewriteObjectField(_ field: LilaObjectField) throws -> LilaObjectField {
@@ -324,7 +325,8 @@ extension LilaStmt {
             try visitor.walk(collection)
             try visitor.walk(body)
 
-        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
+        case .funcDecl(_, _, _, _, _, let params, _, _, let body, let whereDecls):
+            try walkParamDefaults(&visitor, params: params)
             try visitor.walk(body)
             try visitor.walk(whereDecls)
 
@@ -335,6 +337,24 @@ extension LilaStmt {
 
         case .block(let body), .comptimeBlock(let body):
             try visitor.walk(body)
+
+        case .comptimeIf(let payload):
+            for branch in payload.branches {
+                try visitor.walk(branch.condition)
+                try visitor.walk(branch.body)
+            }
+            if let elseBranch = payload.elseBranch {
+                try visitor.walk(elseBranch)
+            }
+
+        case .comptimeMatch(let payload):
+            try visitor.walk(payload.subject)
+            for arm in payload.arms {
+                if let guardExpr = arm.guardExpr {
+                    try visitor.walk(guardExpr)
+                }
+                try visitor.walk(arm.body)
+            }
 
         case .structDecl(_, _, _, _, _, _, let deinitBody):
             if let deinitBody {
@@ -509,6 +529,29 @@ extension LilaStmt {
         case .comptimeBlock(let body):
             return .comptimeBlock(try rewriter.rewriteStmts(body))
 
+        case .comptimeIf(let payload):
+            let mappedBranches = try payload.branches.map { branch in
+                ComptimeIfBranch(
+                    condition: try rewriter.rewriteExpr(branch.condition),
+                    body: try rewriter.rewriteStmts(branch.body),
+                    conditionSpan: branch.conditionSpan
+                )
+            }
+            let mappedElse = try payload.elseBranch.map { try rewriter.rewriteStmts($0) }
+            return .comptimeIf(payload.with(branches: mappedBranches, elseBranch: .some(mappedElse)))
+
+        case .comptimeMatch(let payload):
+            let mappedSubject = try rewriter.rewriteExpr(payload.subject)
+            let mappedArms = try payload.arms.map { arm in
+                LilaMatchArm(
+                    pattern: try rewriter.rewritePattern(arm.pattern),
+                    guardExpr: try arm.guardExpr.map { try rewriter.rewriteExpr($0) },
+                    body: try rewriter.rewriteStmts(arm.body),
+                    borrowedBindings: arm.borrowedBindings
+                )
+            }
+            return .comptimeMatch(payload.with(subject: mappedSubject, arms: mappedArms))
+
         case .structDecl(let visibility, let isLocal, let name, let typeParams, let conformances, let fields, let deinitBody):
             return .structDecl(
                 visibility: visibility,
@@ -644,6 +687,18 @@ extension LilaStmt {
         }
     }
 
+    /// Walks default expressions on callable parameters without enlarging parent frames.
+    private func walkParamDefaults(
+        _ visitor: inout some LilaASTVisitor,
+        params: [LilaParam]
+    ) throws {
+        for param in params {
+            if let defaultValue = param.defaultValue {
+                try visitor.walk(defaultValue)
+            }
+        }
+    }
+
     /// Walks the member bodies shared by union and object declarations.
     private func walkMethodsAndOperators(
         _ visitor: inout some LilaASTVisitor,
@@ -651,6 +706,7 @@ extension LilaStmt {
         operators: [LilaOperatorDecl]
     ) throws {
         for method in methods {
+            try walkParamDefaults(&visitor, params: method.params)
             try visitor.walk(method.body)
             try visitor.walk(method.whereDecls)
         }
@@ -677,6 +733,7 @@ extension LilaStmt {
             }
         }
         if let initializer {
+            try walkParamDefaults(&visitor, params: initializer.params)
             try visitor.walk(initializer.body)
             try visitor.walk(initializer.whereDecls)
         }
@@ -765,7 +822,7 @@ extension LilaExpr {
              .constructBuffer(let elems, _),
              .intrinsicCall(_, _, let elems),
              .reflectCall(_, _, let elems),
-             .createInvocation(_, let elems, _):
+             .createInvocation(_, let elems, _, _):
             for elem in elems {
                 try visitor.walk(elem)
             }
@@ -921,11 +978,12 @@ extension LilaExpr {
         case .invocation(let inner):
             return .invocation(try rewriter.rewriteExpr(inner))
 
-        case .createInvocation(let functionName, let args, let movedVars):
+        case .createInvocation(let functionName, let args, let movedVars, let defaultArgIndices):
             return .createInvocation(
                 functionName: functionName,
                 args: try rewriter.rewriteExprs(args),
-                movedVars: movedVars
+                movedVars: movedVars,
+                defaultArgIndices: defaultArgIndices
             )
 
         case .tryExpr(let inner, let targetResultType):

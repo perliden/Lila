@@ -103,6 +103,139 @@ private struct VarDeclaration: Parser {
     }
 }
 
+/// `comptime if expr block ('else' 'if' expr block)* ('else' block)?`
+private struct ComptimeIfStatementParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        let stmtStart = input.startIndex
+        try Keyword("comptime").parse(&input)
+        try Spaces().parse(&input)
+        try Keyword("if").parse(&input)
+
+        var branches: [ComptimeIfBranch] = []
+        var elseBranch: [LilaStmt]? = nil
+        let recorder = ParserSyntaxRecording.current
+
+        try Spaces().parse(&input)
+        let firstCondStart = input.startIndex
+        let firstCond = try ExpressionParser().parse(&input)
+        let firstCondSpan = recorder?.spanForIndices(from: firstCondStart, to: input.startIndex)
+        let firstBody = try BlockParser().parse(&input)
+        branches.append(ComptimeIfBranch(condition: firstCond, body: firstBody, conditionSpan: firstCondSpan))
+
+        while true {
+            var lookahead = input
+            try Spaces().parse(&lookahead)
+            guard let (elseWord, restAfterElse) = LilaLexicon.peekWord(lookahead), elseWord == "else" else {
+                break
+            }
+
+            var afterElse = restAfterElse
+            try Spaces().parse(&afterElse)
+            if let (nextWord, _) = LilaLexicon.peekWord(afterElse) {
+                if nextWord == "comptime" {
+                    throw LilaSyntaxError(
+                        "Unexpected 'comptime' after 'else'; write 'else if <cond> { ... }' (which is implicitly compile-time inside 'comptime if')",
+                        at: afterElse
+                    )
+                }
+                if nextWord == "if" {
+                    try Keyword("if").parse(&afterElse)
+                    try Spaces().parse(&afterElse)
+                    let condStart = afterElse.startIndex
+                    let cond = try ExpressionParser().parse(&afterElse)
+                    let condSpan = recorder?.spanForIndices(from: condStart, to: afterElse.startIndex)
+                    let body = try BlockParser().parse(&afterElse)
+                    branches.append(ComptimeIfBranch(condition: cond, body: body, conditionSpan: condSpan))
+                    input = afterElse
+                    continue
+                }
+            }
+
+            var newlineProbe = restAfterElse
+            try Spaces(includesLineBreaks: true).parse(&newlineProbe)
+            if afterElse.first != LilaLexicon.blockOpen,
+               let (nextWord, _) = LilaLexicon.peekWord(newlineProbe),
+               nextWord == "if" {
+                throw LilaSyntaxError("'if' must appear on the same line as 'else'", at: newlineProbe)
+            }
+
+            var elseCursor = restAfterElse
+            elseBranch = try BlockParser().parse(&elseCursor)
+            input = elseCursor
+            break
+        }
+
+        let stmtSpan = recorder?.spanForIndices(from: stmtStart, to: input.startIndex)
+        return .comptimeIf(ComptimeIfPayload(branches: branches, elseBranch: elseBranch, stmtSpan: stmtSpan))
+    }
+}
+
+/// `comptime match expr { Pattern [if guard] => { stmt* } | stmt ... }`
+private struct ComptimeMatchStatementParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        let stmtStart = input.startIndex
+        try Keyword("comptime").parse(&input)
+        try Spaces().parse(&input)
+        try Keyword("match").parse(&input)
+        try Spaces().parse(&input)
+        let recorder = ParserSyntaxRecording.current
+        let subjectStart = input.startIndex
+        let subject = try ExpressionParser().parse(&input)
+        let subjectSpan = recorder?.spanForIndices(from: subjectStart, to: input.startIndex)
+        try BlockOpen().parse(&input)
+
+        var arms: [LilaMatchArm] = []
+        var patternSpans: [SourceSpan?] = []
+        var guardSpans: [SourceSpan?] = []
+        _ = try StatementSeparators().parse(&input)
+        while !isAtBlockClose(input) {
+            try Spaces().parse(&input)
+            let patStart = input.startIndex
+            let pattern = try PatternParser(multiline: false, allowVarBinding: true).parse(&input)
+            let patSpan = recorder?.spanForIndices(from: patStart, to: input.startIndex)
+
+            var guardSpan: SourceSpan? = nil
+            try Spaces().parse(&input)
+            var guardExpr: LilaExpr? = nil
+            if let (word, afterIf) = LilaLexicon.peekWord(input), word == "if" {
+                var guardCursor = afterIf
+                try Spaces().parse(&guardCursor)
+                let gStart = guardCursor.startIndex
+                guardExpr = try ExpressionParser(multiline: false).parse(&guardCursor)
+                guardSpan = recorder?.spanForIndices(from: gStart, to: guardCursor.startIndex)
+                try Spaces().parse(&guardCursor)
+                input = guardCursor
+            }
+
+            try Symbol("=>").parse(&input)
+            try Spaces().parse(&input)
+            let body: [LilaStmt]
+            if input.first == LilaLexicon.blockOpen {
+                body = try BlockParser().parse(&input)
+            } else {
+                body = [try StatementParser(allowStatementWhere: true).parse(&input)]
+            }
+            arms.append(LilaMatchArm(pattern: pattern, guardExpr: guardExpr, body: body))
+            patternSpans.append(patSpan)
+            guardSpans.append(guardSpan)
+            if try !consumeMatchArmSeparator(&input) { break }
+        }
+
+        try BlockClose().parse(&input)
+        let stmtSpan = recorder?.spanForIndices(from: stmtStart, to: input.startIndex)
+        return .comptimeMatch(ComptimeMatchPayload(
+            subject: subject,
+            arms: arms,
+            stmtSpan: stmtSpan,
+            subjectSpan: subjectSpan,
+            armPatternSpans: patternSpans,
+            armGuardSpans: guardSpans
+        ))
+    }
+}
+
 /// `if expr block`, `if expr block else block`, and `if expr block else if ...`.
 private struct IfStatementParser: Parser {
     let isElseIf: Bool
@@ -509,9 +642,10 @@ private struct ContinueStatementParser: Parser {
     }
 }
 
-/// `(p1: T1, p2: T2)` parameter list shared by free functions, methods, operators, and `init`.
+/// `(p1: T1, p2: T2 := default)` parameter list shared by free functions, methods, operators, and `init`.
 struct ParamListParser: Parser {
     var allowInferredTypes: Bool = false
+    var defaultDisallowedContext: String? = nil
 
     func parse(_ input: inout Substring) throws -> [LilaParam] {
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -565,7 +699,7 @@ struct ParamListParser: Parser {
             seenParams.insert(pName)
             try Spaces(includesLineBreaks: true).parse(&cursor)
             let pType: LilaType
-            if cursor.first == ":" {
+            if cursor.first == ":" && !cursor.hasPrefix(":=") {
                 cursor = cursor.dropFirst()
                 try Spaces(includesLineBreaks: true).parse(&cursor)
                 if LilaLexicon.matchContextualKeyword(
@@ -586,6 +720,34 @@ struct ParamListParser: Parser {
             } else {
                 throw LilaSyntaxError("expected ':'", at: cursor)
             }
+            var defaultValue: LilaExpr? = nil
+            var defaultProbe = cursor
+            try Spaces(includesLineBreaks: true).parse(&defaultProbe)
+            if defaultProbe.hasPrefix(":=") {
+                cursor = defaultProbe.dropFirst(2)
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                let parsedDefault = try ExpressionParser(multiline: true).parse(&cursor)
+                let span = recorder?.spanForIndices(from: paramStart, to: cursor.startIndex)
+                let disallowedReason: String?
+                if let defaultDisallowedContext {
+                    disallowedReason = defaultDisallowedContext
+                } else if pType == .inferred {
+                    disallowedReason = "untyped where parameters"
+                } else if isTake && isComptime {
+                    disallowedReason = "take comptime parameters"
+                } else if isVar {
+                    disallowedReason = "mut parameters"
+                } else if case .pointer(.local(isMutable: true), _) = pType {
+                    disallowedReason = "mut parameters"
+                } else {
+                    disallowedReason = nil
+                }
+                if let disallowedReason {
+                    let err = LilaCompileError.disallowedDefaultParameter(context: disallowedReason, param: pName)
+                    throw span.map { err.withSpan($0) } ?? err
+                }
+                defaultValue = parsedDefault
+            }
             recorder?.recordParameter(
                 index: currentIndex,
                 name: pName,
@@ -593,7 +755,14 @@ struct ParamListParser: Parser {
                 to: cursor.startIndex,
                 childrenFrom: paramMark
             )
-            return LilaParam(name: pName, type: pType, isTake: isTake, isComptime: isComptime, isMutable: isVar)
+            return LilaParam(
+                name: pName,
+                type: pType,
+                isTake: isTake,
+                isComptime: isComptime,
+                isMutable: isVar,
+                defaultValue: defaultValue
+            )
         }
     }
 }
@@ -851,7 +1020,7 @@ private struct FuncDeclarationParser: Parser {
             if !typeParams.isEmpty {
                 throw LilaSyntaxError("closures in statement-level 'where' cannot declare generic type parameters in v1", at: input)
             }
-            let params = try ParamListParser(allowInferredTypes: true).parse(&input)
+            let params = try ParamListParser(allowInferredTypes: true, defaultDisallowedContext: "closures").parse(&input)
             let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: true)
             recorder?.recordDeclarationHeader(
                 kind: "func",
@@ -1109,7 +1278,7 @@ private func parseOperatorDeclarationMember(
         from: opStart,
         to: input.startIndex
     )
-    let params = try ParamListParser().parse(&input)
+    let params = try ParamListParser(defaultDisallowedContext: "operators").parse(&input)
     try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
     let key = ParserOperatorKey(op: op, arity: params.count)
     guard !seenOperators.contains(key) else {
@@ -2505,7 +2674,7 @@ private func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
          .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
          .breakStmt, .continueStmt, .funcDecl, .block, .structDecl, .unionDecl,
          .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
-         .genericAliasDecl, .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere:
+         .genericAliasDecl, .typespecDecl, .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere:
         return false
     }
 }
@@ -2580,6 +2749,20 @@ struct StatementParser: Parser {
             if !whereDecls.isEmpty {
                 return .stmtWithWhere(stmt: parsed, whereDecls: whereDecls)
             }
+        }
+        switch parsed {
+        case .comptimeIf, .comptimeMatch:
+            var whereProbe = input
+            try Spaces(includesLineBreaks: true).parse(&whereProbe)
+            if let (nextWord, _) = LilaLexicon.peekWord(whereProbe), nextWord == "where" {
+                let kind = (parsed.isComptimeIf) ? "comptime if" : "comptime match"
+                throw LilaSyntaxError(
+                    "'where' cannot be attached directly to '\(kind)'; attach 'where' to the enclosing declaration or to a statement inside a branch",
+                    at: whereProbe
+                )
+            }
+        default:
+            break
         }
         return parsed
     }
@@ -2772,8 +2955,13 @@ struct StatementParser: Parser {
         case "comptime":
             var afterComptime = targetProbe
             try Spaces().parse(&afterComptime)
-            if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
-                return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
+            if let nextWord = LilaLexicon.peekWord(afterComptime)?.word {
+                if nextWord == "fn" {
+                    return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
+                }
+                if nextWord == "if" || nextWord == "match" {
+                    throw LilaSyntaxError("'\(word)' cannot modify 'comptime \(nextWord)'; only 'comptime fn' may have a visibility modifier", at: input)
+                }
             }
             throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime fn' may have a visibility modifier", at: input)
         case "struct":
@@ -2823,8 +3011,16 @@ struct StatementParser: Parser {
         case "comptime":
             var afterComptime = wordProbe
             try Spaces().parse(&afterComptime)
-            if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
-                return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
+            if let nextWord = LilaLexicon.peekWord(afterComptime)?.word {
+                if nextWord == "fn" {
+                    return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
+                }
+                if nextWord == "if" {
+                    return try ComptimeIfStatementParser().parse(&input)
+                }
+                if nextWord == "match" {
+                    return try ComptimeMatchStatementParser().parse(&input)
+                }
             }
             if afterComptime.first == LilaLexicon.blockOpen {
                 input = afterComptime

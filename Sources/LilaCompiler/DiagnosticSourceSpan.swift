@@ -458,7 +458,7 @@ final class DiagnosticSourceIndex: Sendable {
             return anchors(for: inner)
         case .invocation(let inner):
             return [DiagnosticAnchor(.word("invocation"))] + anchors(for: inner)
-        case .createInvocation(_, let args, _):
+        case .createInvocation(_, let args, _, _):
             return args.flatMap { anchors(for: $0) }
         case .tryExpr(let inner, _):
             return [DiagnosticAnchor(.word("try"))] + anchors(for: inner)
@@ -523,6 +523,10 @@ final class DiagnosticSourceIndex: Sendable {
             return [DiagnosticAnchor(.word(name))]
         case .matchStmt(let subject, _):
             return anchors(for: subject)
+        case .comptimeIf(let payload):
+            return payload.branches.first.map { anchors(for: $0.condition) } ?? []
+        case .comptimeMatch(let payload):
+            return anchors(for: payload.subject)
         case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl, .breakStmt, .continueStmt,
              .structDecl, .unionDecl, .objectDecl, .newtypeDecl, .aliasDecl,
              .aliasTypeDecl, .genericAliasDecl, .typespecDecl:

@@ -413,7 +413,7 @@ extension LilaTypeChecker {
         case .invocation(let inner):
             return try checkInvocationExpr(inner, expectedType: expectedType, ctx: &ctx)
 
-        case .createInvocation(let fnName, let args, let movedVars):
+        case .createInvocation(let fnName, let args, let movedVars, let defaultArgIndices):
             guard let fn = ctx.program.env.lookupFunctionByCanonical(fnName) else {
                 throw LilaCompileError.undefinedFunction(fnName)
             }
@@ -433,9 +433,12 @@ extension LilaTypeChecker {
                 .single(isMutable: false),
                 .invocation(returnType: fn.returnType, effects: fnEff)
             )
-            return (.createInvocation(functionName: fnName, args: checkedArgs, movedVars: movedVars), invType, nil)
+            return (.createInvocation(functionName: fnName, args: checkedArgs, movedVars: movedVars, defaultArgIndices: defaultArgIndices), invType, nil)
 
         case .closureExpr(let annotations, let captures, let params, let returnType, let isSingleExprBody, let body):
+            let savedAllowCompileError = ctx.callable.allowImmediateCompileError
+            ctx.callable.allowImmediateCompileError = false
+            defer { ctx.callable.allowImmediateCompileError = savedAllowCompileError }
             let (loweredClosure, closureType) = try checkClosureExpr(
                 annotations: annotations,
                 captures: captures,
@@ -595,6 +598,75 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("nested function cannot capture field '\(name)' of 'self' from 'deinit'"
                     )
                 }
+            }
+            if let selector = ctx.callable.comptimeSelectorKind {
+                if let constExpr = binding.comptimeMatchConstExpr {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                    return (constExpr, binding.type, nil)
+                }
+                if let reflectType = binding.comptimeMatchReflectType {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                    return (.reflectCall(method: "typeOf", targetType: reflectType, args: []), binding.type, nil)
+                }
+                if binding.comptimeMatchVMValueID != nil {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                    return (.variable(name), binding.type, nil)
+                }
+                let isComptimeInvocationParam = (depth == ctx.callable.paramScopeDepth)
+                    && (ctx.callable.activeComptimeParamDescriptors[name] != nil)
+                if !isComptimeInvocationParam && !binding.isWhereComptimeConst {
+                    if depth == 0 {
+                        if binding.isMutable {
+                            throw LilaCompileError.comptimeUnsupportedOperation(
+                                "comptime \(selector.label) cannot depend on mutable global '\(name)'."
+                            )
+                        }
+                        if !isFrozenType(
+                            binding.type,
+                            env: ctx.program.env,
+                            activeTypeParams: ctx.callable.activeTypeParams,
+                            localTypeParams: ctx.callable.localTypeParams
+                        ) {
+                            throw LilaCompileError.comptimeUnsupportedOperation(
+                                "comptime \(selector.label) cannot depend on non-Frozen global '\(name)'."
+                            )
+                        }
+                        if let info = ctx.program.topLevelLetComptimeInfo[name], !info.isComptimeEvaluable {
+                            throw LilaCompileError.comptimeUnsupportedOperation(
+                                "comptime \(selector.label) cannot depend on side effect '\(info.disallowedEffects.description)' in global '\(name)'."
+                            )
+                        }
+                    } else if ctx.callable.isCheckingComptimeFn && depth == ctx.callable.paramScopeDepth {
+                        throw LilaCompileError.comptimeUnsupportedOperation(
+                            "comptime \(selector.label) cannot depend on comptime fn parameter '\(name)'."
+                        )
+                    } else {
+                        throw LilaCompileError.comptimeUnsupportedOperation(
+                            "comptime \(selector.label) cannot depend on runtime variable '\(name)'."
+                        )
+                    }
+                }
+            } else if ctx.callable.isInComptimeContext {
+                if let constExpr = binding.comptimeMatchConstExpr {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                    return (constExpr, binding.type, nil)
+                }
+                if let reflectType = binding.comptimeMatchReflectType {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                    return (.reflectCall(method: "typeOf", targetType: reflectType, args: []), binding.type, nil)
+                }
+            } else if binding.comptimeMatchReflectType != nil || binding.comptimeMatchVMValueID != nil {
+                throw LilaCompileError.comptimeOnlyTypeUsedAtRuntime(
+                    "compile-time reflection descriptor '\(binding.type.descriptionName)' cannot escape 'comptime' context"
+                )
+            }
+            if depth == 0 && (binding.isMutable || !isFrozenType(
+                binding.type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            )) {
+                ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal = true
             }
             let varKey = VarKey(scopeDepth: depth, name: name)
             if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(name) {
@@ -762,8 +834,13 @@ extension LilaTypeChecker {
         // Indirect function-value invocation remains strict in Pure (future: investigate relaxing).
         try requireEffects(effects, operation: "calling function value", ctx: &ctx)
         try requirePureCall(calleeIsPure: effects.isPure, operation: "function value", ctx: &ctx)
-        if let label = args.first(where: { $0.label != nil })?.label {
-            throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
+        if let idx = args.firstIndex(where: { $0.label != nil }), let label = args[idx].label {
+            throw attachCallArgSpan(
+                .labeledArgumentOnFunctionValue(functionType: calleeType.descriptionName, label: label),
+                argIndex: idx,
+                arg: args[idx],
+                ctx: ctx
+            )
         }
         let params = paramTypes.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element) }
         let loweredArgs = try checkCallArguments(args, params: params, calleeEffects: effects, ctx: &ctx)
@@ -779,6 +856,11 @@ extension LilaTypeChecker {
         tryErrHint: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        if let selector = ctx.callable.comptimeSelectorKind {
+            throw LilaCompileError.comptimeUnsupportedOperation(
+                "comptime \(selector.label) cannot depend on runtime variable 'self'."
+            )
+        }
         if ctx.callable.selfMode == nil {
             if let synName = ctx.closureCapturedPaths[["self"]] {
                 return try checkVariableExpr(

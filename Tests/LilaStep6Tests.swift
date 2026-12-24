@@ -161,7 +161,7 @@ final class LilaStep6Tests: XCTestCase {
         await assertCompileError("""
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn main() { var f := add; println(f(a: 1, b: 2)) }
-        """, expected: .typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: "a"))
+        """, expected: .labeledArgumentOnFunctionValue(functionType: "(Int64, Int64) -> Int64", label: "a"))
         await assertCompileError("""
         fn main() { var n := 5; println(n(1)) }
         """, expected: .undefinedFunction("n"))

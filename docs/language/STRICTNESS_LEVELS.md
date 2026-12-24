@@ -81,7 +81,7 @@ Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debu
 
 ## 3. Notes on Specific Rules
 
-- **`missingSideEffects` & `@forbidSideEffects`:** An explicit `@forbidSideEffects(...)` on a type header counts as an explicit annotation, satisfying `[missingSideEffects]` for the header and its unannotated members.
+- **`missingSideEffects` & `@forbidSideEffects`:** An explicit `@forbidSideEffects(...)` on a type header counts as an explicit annotation, satisfying `[missingSideEffects]` for the header and its unannotated members. Side effects inside parameter default expressions (`name: Type := defaultExpr`) contribute to the callee's `usedEffects` for `[missingSideEffects]` suggestions and `[broadSideEffects]` checks.
 - **Effect-agnostic typespecs:** During parametric strictness analysis, calls to effect-agnostic typespec requirements contribute `Pure` to `usedEffects`.
 - **Unexamined `Result`:** In `laborious`, every `Result<T, E>` value must be consumed by `match`, `return`, assignment/argument forwarding, or a consuming method before exiting scope or being overwritten; discarding with `_` is an error.
 - **Doc comments:** `///` line comments and `/** ... */` block comments attach to the immediately following declaration and always precede `@...` annotations and visibility modifiers.

@@ -1079,11 +1079,12 @@ extension LilaTypeChecker {
         throw LilaCompileError.undefinedType(qualifier)
     }
 
-    private static func checkPattern(
+    static func checkPattern(
         _ pattern: LilaPattern,
         expectedType: LilaType,
         isTopLevel: Bool,
         seenBindings: inout Set<String>,
+        allowLiteralTopLevel: Bool = false,
         ctx: inout CheckContext
     ) throws -> (LilaPattern, [(name: String, type: LilaType, isMutable: Bool)]) {
         switch pattern {
@@ -1091,7 +1092,7 @@ extension LilaTypeChecker {
             return (.wildcard, [])
 
         case .intLiteral(let v):
-            if isTopLevel {
+            if isTopLevel && !allowLiteralTopLevel {
                 let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx)
                 throw LilaCompileError.invalidMatchVariant(union: info?.baseName ?? expectedType.descriptionName, variant: String(v))
             }
@@ -1104,7 +1105,7 @@ extension LilaTypeChecker {
             return (.intLiteral(v), [])
 
         case .boolLiteral(let b):
-            if isTopLevel {
+            if isTopLevel && !allowLiteralTopLevel {
                 let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx)
                 throw LilaCompileError.invalidMatchVariant(union: info?.baseName ?? expectedType.descriptionName, variant: b ? "true" : "false")
             }
@@ -1114,7 +1115,7 @@ extension LilaTypeChecker {
             return (.boolLiteral(b), [])
 
         case .stringLiteral(let s):
-            if isTopLevel {
+            if isTopLevel && !allowLiteralTopLevel {
                 let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx)
                 throw LilaCompileError.invalidMatchVariant(union: info?.baseName ?? expectedType.descriptionName, variant: "\"\(s)\"")
             }
@@ -1145,20 +1146,27 @@ extension LilaTypeChecker {
 
         case .identifier(let name):
             if isTopLevel {
-                guard let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx) else {
-                    throw LilaCompileError.invalidMatchTarget(expectedType.descriptionName)
+                if let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx) {
+                    guard let variant = info.def.variants.first(where: { $0.name == name }) else {
+                        throw LilaCompileError.invalidMatchVariant(union: info.baseName, variant: name)
+                    }
+                    guard variant.fields.isEmpty else {
+                        throw LilaCompileError.matchVariantArityMismatch(
+                            variant: name,
+                            expected: variant.fields.count,
+                            actual: 0
+                        )
+                    }
+                    return (.variant(typeName: info.runtimeName, name: name, subpatterns: []), [])
                 }
-                guard let variant = info.def.variants.first(where: { $0.name == name }) else {
-                    throw LilaCompileError.invalidMatchVariant(union: info.baseName, variant: name)
+                if allowLiteralTopLevel {
+                    if seenBindings.contains(name) {
+                        throw LilaCompileError.duplicateVariable(name)
+                    }
+                    seenBindings.insert(name)
+                    return (.binding(name), [(name: name, type: expectedType, isMutable: false)])
                 }
-                guard variant.fields.isEmpty else {
-                    throw LilaCompileError.matchVariantArityMismatch(
-                        variant: name,
-                        expected: variant.fields.count,
-                        actual: 0
-                    )
-                }
-                return (.variant(typeName: info.runtimeName, name: name, subpatterns: []), [])
+                throw LilaCompileError.invalidMatchTarget(expectedType.descriptionName)
             } else {
                 if let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx),
                    let variant = info.def.variants.first(where: { $0.name == name }) {
@@ -1258,7 +1266,7 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func isPatternUseful(
+    static func isPatternUseful(
         row: [LilaPattern],
         against matrix: [[LilaPattern]],
         types: [LilaType],
@@ -1441,11 +1449,26 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func missingMatchPatterns(
+    static func missingMatchPatterns(
         against matrix: [[LilaPattern]],
         type: LilaType,
         ctx: inout CheckContext
     ) throws -> [String] {
+        if type == .bool {
+            var hasTrue = false
+            var hasFalse = false
+            for row in matrix {
+                if case .boolLiteral(let b) = row[0] {
+                    if b { hasTrue = true } else { hasFalse = true }
+                } else if isIrrefutable(row[0]) {
+                    return []
+                }
+            }
+            var missing: [String] = []
+            if !hasTrue { missing.append("true") }
+            if !hasFalse { missing.append("false") }
+            return missing
+        }
         if case .tuple(let elementTypes) = type {
             let specMatrix = specializeMatrixForTuple(matrix, arity: elementTypes.count)
             var columnAlternatives: [[String]] = []
@@ -1573,7 +1596,7 @@ extension LilaTypeChecker {
         return substituteTypeRaw(type, map: [:], selfType: selfType)
     }
 
-    private static func patternDescription(_ pattern: LilaPattern) -> String {
+    static func patternDescription(_ pattern: LilaPattern) -> String {
         switch pattern {
         case .wildcard:
             return "_"

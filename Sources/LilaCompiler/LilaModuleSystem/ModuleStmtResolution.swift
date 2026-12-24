@@ -12,6 +12,7 @@ private struct BlockResolutionContext {
     let activeTypeParams: Set<String>
     let activeAssocNames: Set<String>
     let strictness: LilaStrictnessLevel
+    let inTopLevelComptimeBlock: Bool
 
     func withActiveTypeParams(_ activeTypeParams: Set<String>) -> BlockResolutionContext {
         BlockResolutionContext(
@@ -19,7 +20,8 @@ private struct BlockResolutionContext {
             openScopeID: openScopeID,
             activeTypeParams: activeTypeParams,
             activeAssocNames: activeAssocNames,
-            strictness: strictness
+            strictness: strictness,
+            inTopLevelComptimeBlock: inTopLevelComptimeBlock
         )
     }
 }
@@ -38,16 +40,125 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope],
         activeTypeParams: Set<String>,
         activeAssocNames: Set<String> = [],
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        inTopLevelComptimeBlock: Bool = false
     ) throws -> [LilaStmt] {
         let context = BlockResolutionContext(
             moduleID: moduleID,
             openScopeID: openScopeID,
             activeTypeParams: activeTypeParams,
             activeAssocNames: activeAssocNames,
-            strictness: strictness
+            strictness: strictness,
+            inTopLevelComptimeBlock: inTopLevelComptimeBlock
         )
         return try resolveBlock(stmts, in: context, localScopes: localScopes)
+    }
+
+    private func captureDeferredContext(
+        in context: BlockResolutionContext,
+        scopes: [LocalScope]
+    ) -> Int {
+        let stripped = scopes.compactMap(\.strippedOfLocals)
+        let id = nextDeferredContextID
+        nextDeferredContextID += 1
+        deferredResolutionContexts[id] = DeferredResolutionContext(
+            moduleID: context.moduleID,
+            openScopeID: context.openScopeID,
+            activeTypeParams: context.activeTypeParams,
+            activeAssocNames: context.activeAssocNames,
+            strictness: context.strictness,
+            lookupScopes: stripped,
+            inTopLevelComptimeBlock: context.inTopLevelComptimeBlock
+        )
+        hasDeferredComptimeControlFlow = true
+        return id
+    }
+
+    private func buildDeferredScopes(
+        from deferred: DeferredResolutionContext,
+        liveValueLocals: Set<String>,
+        liveTypeLocals: Set<String>,
+        extraPatternCandidates: [String: [String]] = [:]
+    ) -> [LocalScope] {
+        var scopes = deferred.lookupScopes
+        if !liveValueLocals.isEmpty || !liveTypeLocals.isEmpty || !extraPatternCandidates.isEmpty {
+            scopes.append(LocalScope(
+                valueLocals: liveValueLocals,
+                typeLocals: liveTypeLocals,
+                patternCandidateLocals: extraPatternCandidates
+            ))
+        }
+        return scopes
+    }
+
+    func resolveDeferredExpr(
+        _ expr: LilaExpr,
+        context deferred: DeferredResolutionContext,
+        liveValueLocals: Set<String>,
+        liveTypeLocals: Set<String>
+    ) throws -> LilaExpr {
+        let scopes = buildDeferredScopes(
+            from: deferred,
+            liveValueLocals: liveValueLocals,
+            liveTypeLocals: liveTypeLocals
+        )
+        return try resolveExpr(
+            expr,
+            in: deferred.moduleID,
+            openScopeID: deferred.openScopeID,
+            localScopes: scopes,
+            activeTypeParams: deferred.activeTypeParams,
+            assocNames: deferred.activeAssocNames
+        )
+    }
+
+    func resolveDeferredPattern(
+        _ pattern: LilaPattern,
+        context deferred: DeferredResolutionContext,
+        liveValueLocals: Set<String>,
+        liveTypeLocals: Set<String>
+    ) throws -> (pattern: LilaPattern, boundNames: Set<String>, patternCandidates: [String: [String]]) {
+        let scopes = buildDeferredScopes(
+            from: deferred,
+            liveValueLocals: liveValueLocals,
+            liveTypeLocals: liveTypeLocals
+        )
+        var bound = Set<String>()
+        var candidates: [String: [String]] = [:]
+        let resolved = try resolvePattern(
+            pattern,
+            in: deferred.moduleID,
+            openScopeID: deferred.openScopeID,
+            localScopes: scopes,
+            isTopLevel: true,
+            boundNames: &bound,
+            patternCandidates: &candidates
+        )
+        return (resolved, bound, candidates)
+    }
+
+    func resolveDeferredBlock(
+        _ stmts: [LilaStmt],
+        context deferred: DeferredResolutionContext,
+        liveValueLocals: Set<String>,
+        liveTypeLocals: Set<String>,
+        extraPatternCandidates: [String: [String]] = [:]
+    ) throws -> [LilaStmt] {
+        let scopes = buildDeferredScopes(
+            from: deferred,
+            liveValueLocals: liveValueLocals,
+            liveTypeLocals: liveTypeLocals,
+            extraPatternCandidates: extraPatternCandidates
+        )
+        let blockCtx = BlockResolutionContext(
+            moduleID: deferred.moduleID,
+            openScopeID: deferred.openScopeID,
+            activeTypeParams: deferred.activeTypeParams,
+            activeAssocNames: deferred.activeAssocNames,
+            strictness: deferred.strictness,
+            inTopLevelComptimeBlock: deferred.inTopLevelComptimeBlock
+        )
+        return try resolveBlock(stmts, in: blockCtx, localScopes: scopes)
     }
 
     private func resolveBlock(
@@ -205,6 +316,12 @@ extension ModuleResolutionContext {
 
         case .comptimeBlock(let body):
             try resolveLocalComptimeBlock(body, in: context, state: &state)
+        case .comptimeIf(let payload):
+            let ctxID = captureDeferredContext(in: context, scopes: state.scopes)
+            state.out.append(.comptimeIf(payload.withResolutionContext(ctxID)))
+        case .comptimeMatch(let payload):
+            let ctxID = captureDeferredContext(in: context, scopes: state.scopes)
+            state.out.append(.comptimeMatch(payload.withResolutionContext(ctxID)))
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingleExprBody, let body, let whereDecls):
             try resolveLocalClosureDecl(
                 annotations: ann,
@@ -247,7 +364,7 @@ extension ModuleResolutionContext {
                  .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
                  .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
-                 .matchStmt, .comptimeBlock, .stmtWithWhere, .expr:
+                 .matchStmt, .comptimeBlock, .comptimeIf, .comptimeMatch, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -276,6 +393,9 @@ extension ModuleResolutionContext {
         in context: BlockResolutionContext,
         state: inout BlockResolutionState
     ) throws {
+        if context.inTopLevelComptimeBlock {
+            throw LilaCompileError.invalidTopLevelStatement("'open' directive inside top-level 'comptime' block")
+        }
         let viewerFileID = context.openScopeID.flatMap { tree.openScopes[$0].fileID }
         let scopeIndex = state.scopes.count - 1
         try applyOpenToLocalScope(

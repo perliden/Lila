@@ -277,11 +277,248 @@ extension ModuleResolutionContext {
         assocNames: Set<String>,
         preserveInferred: Bool = false
     ) throws -> [LilaParam] {
-        try params.map { p in
+        let paramNames = Set(params.map(\.name))
+        return try params.map { p in
             let resT: LilaType = (preserveInferred && p.type == .inferred)
                 ? .inferred
                 : try resolveType(p.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-            return LilaParam(name: p.name, type: resT, isTake: p.isTake, isComptime: p.isComptime, isMutable: p.isMutable)
+            let resDefault: LilaExpr?
+            if let rawDefault = p.defaultValue {
+                try Self.validateDefaultExprNoParamOrSelfRefs(
+                    rawDefault,
+                    paramName: p.name,
+                    allParamNames: paramNames
+                )
+                resDefault = try resolveExpr(
+                    rawDefault,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    activeTypeParams: activeTypeParams,
+                    assocNames: assocNames
+                )
+            } else {
+                resDefault = nil
+            }
+            return LilaParam(
+                name: p.name,
+                type: resT,
+                isTake: p.isTake,
+                isComptime: p.isComptime,
+                isMutable: p.isMutable,
+                defaultValue: resDefault
+            )
+        }
+    }
+
+    static func validateDefaultExprNoParamOrSelfRefs(
+        _ expr: LilaExpr,
+        paramName: String,
+        allParamNames: Set<String>
+    ) throws {
+        var shadowed = Set<String>()
+        try scanDefaultExprForParamOrSelf(
+            expr,
+            paramName: paramName,
+            allParamNames: allParamNames,
+            shadowed: &shadowed
+        )
+    }
+
+    private static func scanDefaultExprForParamOrSelf(
+        _ expr: LilaExpr,
+        paramName: String,
+        allParamNames: Set<String>,
+        shadowed: inout Set<String>
+    ) throws {
+        switch expr {
+        case .selfRef:
+            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: "self")
+        case .variable(let name):
+            if !shadowed.contains(name) && allParamNames.contains(name) {
+                throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: name)
+            }
+        case .closureExpr(_, let captures, let closureParams, _, _, let body):
+            for cap in captures {
+                switch cap {
+                case .copyPath(let path):
+                    if let head = path.first {
+                        if head == "self" {
+                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: "self")
+                        }
+                        if !shadowed.contains(head) && allParamNames.contains(head) {
+                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: head)
+                        }
+                    }
+                case .moveVar(let name):
+                    if !shadowed.contains(name) && allParamNames.contains(name) {
+                        throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: name)
+                    }
+                case .aliasPath(_, let path):
+                    if let head = path.first {
+                        if head == "self" {
+                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: "self")
+                        }
+                        if !shadowed.contains(head) && allParamNames.contains(head) {
+                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: head)
+                        }
+                    }
+                }
+            }
+            var innerShadowed = shadowed
+            for cp in closureParams { innerShadowed.insert(cp.name) }
+            try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &innerShadowed)
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .boolean, .functionRef:
+            break
+        case .numericConvert(_, let inner), .unary(_, let inner), .memberAccess(let inner, _),
+             .comptimeExpr(let inner), .compileError(let inner), .take(let inner),
+             .mutBorrow(let inner), .allocPointer(_, let inner), .convertPointer(_, let inner),
+             .invocation(let inner), .tryExpr(let inner, _), .optionalTake(let inner, _):
+            try scanDefaultExprForParamOrSelf(inner, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+        case .binary(_, let lhs, let rhs), .subscriptAccess(let lhs, let rhs), .rangeExpr(let lhs, let rhs, _):
+            try scanDefaultExprForParamOrSelf(lhs, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            try scanDefaultExprForParamOrSelf(rhs, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+        case .rangeSlice(let target, let start, let end, _):
+            try scanDefaultExprForParamOrSelf(target, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            if let start { try scanDefaultExprForParamOrSelf(start, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed) }
+            if let end { try scanDefaultExprForParamOrSelf(end, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed) }
+        case .call(_, let args), .genericCall(_, _, let args), .constructUnion(_, _, let args):
+            for arg in args {
+                try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+        case .methodCall(let target, _, let args):
+            try scanDefaultExprForParamOrSelf(target, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            for arg in args {
+                try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+        case .callValue(let callee, let args):
+            try scanDefaultExprForParamOrSelf(callee, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            for arg in args {
+                try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+        case .qualifiedVariant(_, _, _, let args), .variantCandidates(_, _, let args):
+            if let args {
+                for arg in args {
+                    try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+                }
+            }
+        case .tupleLiteral(let elems), .arrayLiteral(let elems), .unopenedArrayLiteral(let elems),
+             .constructBuffer(let elems, _), .intrinsicCall(_, _, let elems),
+             .reflectCall(_, _, let elems), .createInvocation(_, let elems, _, _):
+            for el in elems {
+                try scanDefaultExprForParamOrSelf(el, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+        case .constructObjectDirect(_, let fields):
+            for field in fields {
+                try scanDefaultExprForParamOrSelf(field.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+        case .loweredClosure(_, _, let captures, let closureParams, _, let body):
+            for cap in captures {
+                try scanDefaultExprForParamOrSelf(cap.initExpr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+            }
+            var innerShadowed = shadowed
+            for cp in closureParams { innerShadowed.insert(cp.name) }
+            try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &innerShadowed)
+        }
+    }
+
+    private static func scanDefaultStmtsForParamOrSelf(
+        _ stmts: [LilaStmt],
+        paramName: String,
+        allParamNames: Set<String>,
+        shadowed: inout Set<String>
+    ) throws {
+        var blockShadowed = shadowed
+        for stmt in stmts {
+            switch stmt {
+            case .letDecl(_, let name, _, let value), .varDecl(let name, _, let value):
+                try scanDefaultExprForParamOrSelf(value, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                blockShadowed.insert(name)
+            case .letDestructure(_, let pattern, _, let value):
+                try scanDefaultExprForParamOrSelf(value, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                collectDefaultPatternBindings(pattern, into: &blockShadowed)
+            case .assignment(let name, let value):
+                if !blockShadowed.contains(name) && allParamNames.contains(name) {
+                    throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: name)
+                }
+                try scanDefaultExprForParamOrSelf(value, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .memberAssignment(let target, _, let value):
+                try scanDefaultExprForParamOrSelf(target, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                try scanDefaultExprForParamOrSelf(value, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .subscriptAssignment(let target, let index, let value):
+                try scanDefaultExprForParamOrSelf(target, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                try scanDefaultExprForParamOrSelf(index, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                try scanDefaultExprForParamOrSelf(value, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .ifElse(let cond, let thenB, let elseB, _):
+                try scanDefaultExprForParamOrSelf(cond, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var thenS = blockShadowed
+                try scanDefaultStmtsForParamOrSelf(thenB, paramName: paramName, allParamNames: allParamNames, shadowed: &thenS)
+                if let elseB {
+                    var elseS = blockShadowed
+                    try scanDefaultStmtsForParamOrSelf(elseB, paramName: paramName, allParamNames: allParamNames, shadowed: &elseS)
+                }
+            case .whileLoop(let cond, let body):
+                try scanDefaultExprForParamOrSelf(cond, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var bodyS = blockShadowed
+                try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &bodyS)
+            case .forLoop(let vn, let start, let end, let body), .forRangeLoop(let vn, let start, let end, _, let body):
+                try scanDefaultExprForParamOrSelf(start, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                try scanDefaultExprForParamOrSelf(end, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var bodyS = blockShadowed
+                bodyS.insert(vn)
+                try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &bodyS)
+            case .forEachLoop(let vn, _, let coll, let body):
+                try scanDefaultExprForParamOrSelf(coll, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var bodyS = blockShadowed
+                bodyS.insert(vn)
+                try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &bodyS)
+            case .forEachPatternLoop(let pat, _, let coll, let body):
+                try scanDefaultExprForParamOrSelf(coll, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var bodyS = blockShadowed
+                collectDefaultPatternBindings(pat, into: &bodyS)
+                try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &bodyS)
+            case .returnStmt(let expr):
+                if let expr { try scanDefaultExprForParamOrSelf(expr, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed) }
+            case .expr(let expr):
+                try scanDefaultExprForParamOrSelf(expr, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .block(let body), .comptimeBlock(let body):
+                var innerS = blockShadowed
+                try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &innerS)
+            case .matchStmt(let subject, let arms):
+                try scanDefaultExprForParamOrSelf(subject, paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                for arm in arms {
+                    var armS = blockShadowed
+                    collectDefaultPatternBindings(arm.pattern, into: &armS)
+                    if let g = arm.guardExpr { try scanDefaultExprForParamOrSelf(g, paramName: paramName, allParamNames: allParamNames, shadowed: &armS) }
+                    try scanDefaultStmtsForParamOrSelf(arm.body, paramName: paramName, allParamNames: allParamNames, shadowed: &armS)
+                }
+            case .stmtWithWhere(let inner, let whereDecls):
+                try scanDefaultStmtsForParamOrSelf([inner], paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+                var wS = blockShadowed
+                try scanDefaultStmtsForParamOrSelf(whereDecls, paramName: paramName, allParamNames: allParamNames, shadowed: &wS)
+            case .documented(_, let inner):
+                try scanDefaultStmtsForParamOrSelf([inner], paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
+                 .breakStmt, .continueStmt, .funcDecl, .structDecl, .unionDecl,
+                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .comptimeIf, .comptimeMatch, .closureDecl:
+                break
+            }
+        }
+    }
+
+    private static func collectDefaultPatternBindings(_ pattern: LilaPattern, into names: inout Set<String>) {
+        switch pattern {
+        case .identifier(let n), .binding(let n), .mutableBinding(let n):
+            names.insert(n)
+        case .tuple(let subs):
+            for s in subs { collectDefaultPatternBindings(s, into: &names) }
+        case .variant(_, _, let subs):
+            for s in subs { collectDefaultPatternBindings(s, into: &names) }
+        case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+            break
         }
     }
 

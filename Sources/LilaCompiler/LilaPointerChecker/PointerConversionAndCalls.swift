@@ -573,6 +573,7 @@ extension LilaTypeChecker {
         receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
         calleeEffects: LilaEffectSet = .pure,
+        defaultContext: DefaultArgEvalContext? = nil,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> [LilaCallArg] {
@@ -585,6 +586,7 @@ extension LilaTypeChecker {
             receiverProvenance: receiverProvenance,
             receiverIsExclusive: receiverIsExclusive,
             calleeEffects: calleeEffects,
+            defaultContext: defaultContext,
             ctx: &ctx,
             stripMismatchedLabels: stripMismatchedLabels
         ).args
@@ -599,6 +601,7 @@ extension LilaTypeChecker {
         receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
         calleeEffects: LilaEffectSet = .pure,
+        defaultContext: DefaultArgEvalContext? = nil,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> (args: [LilaCallArg], provenances: [TwoComponentProvenance]) {
@@ -606,42 +609,29 @@ extension LilaTypeChecker {
             throw LilaCompileError.argumentCountMismatch(expected: params.count, actual: args.count)
         }
 
-        var loweredArgs: [LilaCallArg] = []
-        var argAccesses: [CallAccessRecord] = []
-        var argProvenances: [TwoComponentProvenance] = []
+        // Evaluate explicit arguments left-to-right first, then omitted default
+        // arguments left-to-right in parameter declaration order (A1).
+        var evalOrder: [Int] = []
+        evalOrder.reserveCapacity(params.count)
+        for i in 0..<params.count where !args[i].isDefault {
+            evalOrder.append(i)
+        }
+        for i in 0..<params.count where args[i].isDefault {
+            evalOrder.append(i)
+        }
 
-        for (i, param) in params.enumerated() {
+        var orderedLowered: [LilaCallArg?] = Array(repeating: nil, count: params.count)
+        var orderedAccesses: [CallAccessRecord?] = Array(repeating: nil, count: params.count)
+        var orderedProvenances: [TwoComponentProvenance?] = Array(repeating: nil, count: params.count)
+
+        for i in evalOrder {
+            let param = params[i]
             let arg = args[i]
             if let label = arg.label, label != param.name {
                 throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
             }
 
             let targetMode = paramAccessMode(for: param, ctx: ctx)
-            if arg.marker == .take {
-                try PureReadConditionValidator.forbidTake(ctx: ctx)
-                if ctx.callable.isPure && LilaTypeChecker.hasExternalMutableProvenance(arg.expr, ctx: ctx) {
-                    throw LilaCompileError.pureViolation(
-                        reason: "pure function cannot transfer external 'single' pointer via 'take' argument for parameter '\(param.name)'"
-                    )
-                }
-            }
-            if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView {
-                try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
-            }
-            let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
-            let isLocalSelfRef: Bool
-            if case .selfRef = arg.expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                isLocalSelfRef = true
-            } else {
-                isLocalSelfRef = false
-            }
-
-            let expectedExprType = param.type.pointeeType ?? param.type
-            let isClosureArg: Bool = {
-                if case .closureExpr = arg.expr { return true }
-                if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
-                return false
-            }()
             let preCheckedArg = preChecked?[i]
             let preCheckedProvenance: TwoComponentProvenance
             if preCheckedArg != nil,
@@ -651,86 +641,140 @@ extension LilaTypeChecker {
             } else {
                 preCheckedProvenance = .empty
             }
-            var argState = CallArgEvaluationState(
-                arg: arg,
-                param: param,
-                expectedExprType: expectedExprType,
-                isTemp: isTemp,
-                isLocalSelfRef: isLocalSelfRef,
-                isClosureArg: isClosureArg,
-                preCheckedArg: preCheckedArg,
-                preCheckedProvenance: preCheckedProvenance
-            )
 
-            let result: CheckedCallArgument
-            switch targetMode {
-            case .takeSingleConstPtr, .takeSingleMutPtr:
-                result = try checkTakeSinglePointerArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .takeOptionalSinglePtr:
-                result = try checkTakeOptionalSinglePointerArgument(&argState, ctx: &ctx)
-            case .mut:
-                result = try checkMutArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .multipleConstPtr:
-                result = try checkMultipleConstPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .linkPtr:
-                result = try checkLinkPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .syncConstPtr, .syncMutPtr:
-                result = try checkSyncPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .localMutableView:
-                result = try checkLocalMutableViewArgument(&argState, ctx: &ctx)
-            case .view, .borrowed, .byValue:
-                result = try checkViewOrValueArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            }
-
-            let valType = result.type
-            let outExpr = result.expr
-            let takeVarKey = result.takeVarKey
-            let isBorrowOnlyReborrow = result.isBorrowOnlyReborrow
-            let capturedArgProvenance = argState.capturedProvenance
-
-            try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
-
-            if !targetMode.isLocal && !containsLocalType(param.type, ctx: ctx) {
-                recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
-            }
-
-            let isDirectSlotBorrow = targetMode.isLocal && (param.type.pointeeType?.isPointer == true)
-            let isBorrowTarget = (targetMode == .view || targetMode == .mut || targetMode == .borrowed || targetMode == .localMutableView)
-            let path = isBorrowTarget
-                ? borrowLockPath(for: arg.expr, exprType: valType, isDirectSlotBorrow: isDirectSlotBorrow, ctx: ctx)
-                : resolveAccessPath(for: arg.expr, ctx: ctx)
-            if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView || arg.marker == .take {
-                try checkGlobalWritePath(arg.expr, ctx: &ctx)
-            }
-            let cap = targetMode.borrowCapability
-            if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {
-                LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
-            }
-            ctx.program.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.program.env)
-            let isStatefulSingleClosureBorrow: Bool = {
-                guard case .pointer(let pk, .function(_, _, let effects)) = valType,
-                      pk.isSingle, !effects.isPure else {
-                    return false
+            let checkOneSlot: (inout CheckContext) throws -> (LilaCallArg, CallAccessRecord, TwoComponentProvenance) = { ctx in
+                if arg.marker == .take {
+                    try PureReadConditionValidator.forbidTake(ctx: ctx)
+                    if ctx.callable.isPure && LilaTypeChecker.hasExternalMutableProvenance(arg.expr, ctx: ctx) {
+                        throw LilaCompileError.pureViolation(
+                            reason: "pure function cannot transfer external 'single' pointer via 'take' argument for parameter '\(param.name)'"
+                        )
+                    }
                 }
-                return true
-            }()
-            let argIsExclusive = cap.isExclusive || isStatefulSingleClosureBorrow || isBorrowOnlyReborrow
-            if cap.isExclusive, case .variable(let vn) = arg.expr {
-                try noteCapturedPointerMutation(name: vn, ctx: &ctx)
-            }
-            argAccesses.append(CallAccessRecord(
-                capability: cap,
-                path: path,
-                rootKey: syntacticRootVarKey(arg.expr, env: ctx.program.env),
-                provenance: capturedArgProvenance,
-                isExclusive: argIsExclusive,
-                isTemp: isTemp,
-                takeVar: takeVarKey
-            ))
-            argProvenances.append(capturedArgProvenance)
+                if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView {
+                    try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
+                }
+                let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
+                let isLocalSelfRef: Bool
+                if case .selfRef = arg.expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    isLocalSelfRef = true
+                } else {
+                    isLocalSelfRef = false
+                }
 
-            let outLabel = stripMismatchedLabels ? nil : arg.label
-            loweredArgs.append(LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr))
+                let expectedExprType = param.type.pointeeType ?? param.type
+                let isClosureArg: Bool = {
+                    if case .closureExpr = arg.expr { return true }
+                    if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
+                    return false
+                }()
+                var argState = CallArgEvaluationState(
+                    arg: arg,
+                    param: param,
+                    expectedExprType: expectedExprType,
+                    isTemp: isTemp,
+                    isLocalSelfRef: isLocalSelfRef,
+                    isClosureArg: isClosureArg,
+                    preCheckedArg: preCheckedArg,
+                    preCheckedProvenance: preCheckedProvenance
+                )
+
+                let result: CheckedCallArgument
+                switch targetMode {
+                case .takeSingleConstPtr, .takeSingleMutPtr:
+                    result = try checkTakeSinglePointerArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                case .takeOptionalSinglePtr:
+                    result = try checkTakeOptionalSinglePointerArgument(&argState, ctx: &ctx)
+                case .mut:
+                    result = try checkMutArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                case .multipleConstPtr:
+                    result = try checkMultipleConstPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                case .linkPtr:
+                    result = try checkLinkPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                case .syncConstPtr, .syncMutPtr:
+                    result = try checkSyncPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                case .localMutableView:
+                    result = try checkLocalMutableViewArgument(&argState, ctx: &ctx)
+                case .view, .borrowed, .byValue:
+                    result = try checkViewOrValueArgument(&argState, targetMode: targetMode, ctx: &ctx)
+                }
+
+                let valType = result.type
+                let outExpr = result.expr
+                let takeVarKey = result.takeVarKey
+                let isBorrowOnlyReborrow = result.isBorrowOnlyReborrow
+                let capturedArgProvenance = argState.capturedProvenance
+
+                try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
+
+                if !targetMode.isLocal && !containsLocalType(param.type, ctx: ctx) {
+                    recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
+                }
+
+                let isDirectSlotBorrow = targetMode.isLocal && (param.type.pointeeType?.isPointer == true)
+                let isBorrowTarget = (targetMode == .view || targetMode == .mut || targetMode == .borrowed || targetMode == .localMutableView)
+                let path = isBorrowTarget
+                    ? borrowLockPath(for: arg.expr, exprType: valType, isDirectSlotBorrow: isDirectSlotBorrow, ctx: ctx)
+                    : resolveAccessPath(for: arg.expr, ctx: ctx)
+                if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView || arg.marker == .take {
+                    try checkGlobalWritePath(arg.expr, ctx: &ctx)
+                }
+                let cap = targetMode.borrowCapability
+                if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {
+                    LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
+                }
+                ctx.program.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.program.env)
+                let isStatefulSingleClosureBorrow: Bool = {
+                    guard case .pointer(let pk, .function(_, _, let effects)) = valType,
+                          pk.isSingle, !effects.isPure else {
+                        return false
+                    }
+                    return true
+                }()
+                let argIsExclusive = cap.isExclusive || isStatefulSingleClosureBorrow || isBorrowOnlyReborrow
+                if cap.isExclusive, case .variable(let vn) = arg.expr {
+                    try noteCapturedPointerMutation(name: vn, ctx: &ctx)
+                }
+                let access = CallAccessRecord(
+                    capability: cap,
+                    path: path,
+                    rootKey: syntacticRootVarKey(arg.expr, env: ctx.program.env),
+                    provenance: capturedArgProvenance,
+                    isExclusive: argIsExclusive,
+                    isTemp: isTemp,
+                    takeVar: takeVarKey
+                )
+                let outLabel = stripMismatchedLabels ? nil : arg.label
+                let loweredArg = LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr, origin: arg.origin)
+                return (loweredArg, access, capturedArgProvenance)
+            }
+
+            let (loweredArg, access, capturedArgProvenance): (LilaCallArg, CallAccessRecord, TwoComponentProvenance)
+            if arg.isDefault, let defCtx = defaultContext {
+                (loweredArg, access, capturedArgProvenance) = try withCalleeDefaultScope(defCtx, ctx: &ctx, checkOneSlot)
+            } else {
+                (loweredArg, access, capturedArgProvenance) = try checkOneSlot(&ctx)
+            }
+            orderedLowered[i] = loweredArg
+            orderedAccesses[i] = access
+            orderedProvenances[i] = capturedArgProvenance
+        }
+
+        var loweredArgs: [LilaCallArg] = []
+        var argAccesses: [CallAccessRecord] = []
+        var argProvenances: [TwoComponentProvenance] = []
+        loweredArgs.reserveCapacity(params.count)
+        argAccesses.reserveCapacity(params.count)
+        argProvenances.reserveCapacity(params.count)
+        for i in 0..<params.count {
+            guard let la = orderedLowered[i],
+                  let acc = orderedAccesses[i],
+                  let prov = orderedProvenances[i] else {
+                throw LilaCompileError.invalidControlFlow("missing checked call argument slot \(i)")
+            }
+            loweredArgs.append(la)
+            argAccesses.append(acc)
+            argProvenances.append(prov)
         }
 
         try checkCallSiteBorrowExclusivity(

@@ -42,8 +42,26 @@ final class ModuleResolutionContext {
     var hasUserItems = false
     var declStrictness: [String: LilaStrictnessLevel] = [:]
     let entryStrictness: LilaStrictnessLevel
-    let openTracker = OpenUsageTracker()
+    let openTracker: OpenUsageTracker
     var currentSyntaxContext: DiagnosticSyntaxContext? = nil
+    var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
+    var nextDeferredContextID: Int = 1
+    var hasDeferredComptimeControlFlow = false
+
+    init(
+        tree: LilaModuleTree,
+        openTracker: OpenUsageTracker,
+        deferredResolutionContexts: [Int: DeferredResolutionContext],
+        nextDeferredContextID: Int
+    ) {
+        self.tree = tree
+        self.isInteractiveRoot = false
+        self.warnings = []
+        self.entryStrictness = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .easy
+        self.openTracker = openTracker
+        self.deferredResolutionContexts = deferredResolutionContexts
+        self.nextDeferredContextID = nextDeferredContextID
+    }
 
     init(
         tree: LilaModuleTree,
@@ -53,6 +71,7 @@ final class ModuleResolutionContext {
     ) {
         self.tree = tree
         self.isInteractiveRoot = isInteractiveRoot
+        self.openTracker = OpenUsageTracker()
         // Build warnings belong to the tree itself; incremental turns only report
         // diagnostics produced while resolving the new items.
         self.warnings = (entryStartIndex == nil) ? tree.buildWarnings : []
@@ -296,7 +315,7 @@ final class ModuleResolutionContext {
 
         case .comptimeBlock(let body):
             if !context.isStdlib { hasUserItems = true }
-            let resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness)
+            let resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness, inTopLevelComptimeBlock: true)
             otherDeclStmts.append((nil, context.isStdlib, context.moduleID, context.strictness, .comptimeBlock(resBody)))
 
         case .openDecl, .moduleDecl, .moduleHeader, .strictnessDirective, .documented:
@@ -305,7 +324,7 @@ final class ModuleResolutionContext {
 
         case .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .matchStmt,
              .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
-             .breakStmt, .continueStmt,
+             .breakStmt, .continueStmt, .comptimeIf, .comptimeMatch,
              .closureDecl, .stmtWithWhere, .returnStmt, .block, .expr:
             // Executable statements are only admitted at the interactive entry root.
             guard isInteractiveRoot && context.isEntry else { return }
@@ -480,9 +499,10 @@ final class ModuleResolutionContext {
     ) throws {
         let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "function", in: context)
         let (resTp, fnTypeParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
-        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
-        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
         let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
+        let paramLocalScopes = fnComptimes.isEmpty ? [] : [LocalScope(valueLocals: fnComptimes)]
+        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: paramLocalScopes, activeTypeParams: fnTypeParams, assocNames: [])
+        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
         let fnParamNames = Set(params.map(\.name))
         let fnLocals = fnParamNames.union(fnComptimes)
         let resWhere: [LilaStmt]
@@ -762,13 +782,15 @@ final class ModuleResolutionContext {
             }
         }
 
-        try emitUnusedOpenDiagnostics()
+        if !hasDeferredComptimeControlFlow {
+            try emitUnusedOpenDiagnostics()
+        }
 
         // Prune unreachable stdlib declarations when compiling a user program (not standalone stdlib check or REPL).
         var finalConstStmts: [(canonicalName: String, stmt: LilaStmt)] = moduleConstStmts.map { ($0.canonicalName, $0.stmt) }
         var finalOtherEntries = otherDeclStmts
 
-        if !isInteractiveRoot && entryStartIndex == nil && hasUserItems {
+        if !isInteractiveRoot && entryStartIndex == nil && hasUserItems && !hasDeferredComptimeControlFlow {
             let pruned = pruneUnreachableStdlibDeclarations()
             finalConstStmts = pruned.constStmts
             finalOtherEntries = pruned.otherEntries
@@ -804,7 +826,10 @@ final class ModuleResolutionContext {
             warnings: warnings,
             declStrictness: declStrictness,
             entryStrictness: entryStrictness,
-            comptimeBlockStrictness: comptimeBlockStrictness
+            comptimeBlockStrictness: comptimeBlockStrictness,
+            deferredResolutionContexts: deferredResolutionContexts,
+            nextDeferredContextID: nextDeferredContextID,
+            deferredOpenTracker: hasDeferredComptimeControlFlow ? openTracker : nil
         )
     }
 }

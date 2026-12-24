@@ -18,6 +18,7 @@ public enum SyntaxSpanKind: String, Equatable, Sendable {
     case typeUse
     case parameter
     case parameterName
+    case callArgument
     case field
     case fieldName
     case declarationHeader
@@ -204,6 +205,10 @@ enum LilaSyntaxSignature {
         "paramName:\(shortName(name))"
     }
 
+    static func callArgumentSignature(index: Int, label: String?) -> String {
+        "callArg:\(index):\(label.map(shortName) ?? "_")"
+    }
+
     static func fieldSignature(index: Int, name: String) -> String {
         "field:\(index):\(shortName(name))"
     }
@@ -322,7 +327,7 @@ enum LilaSyntaxSignature {
             return "convertPtr(\(String(describing: kind)),\(exprSignature(inner)))"
         case .invocation(let inner):
             return "invocation(\(exprSignature(inner)))"
-        case .createInvocation(let name, let args, _):
+        case .createInvocation(let name, let args, _, _):
             return "createInv(\(shortName(name)),[\(args.map(exprSignature).joined(separator: ","))])"
         case .tryExpr(let inner, _):
             return "try(\(exprSignature(inner)))"
@@ -393,6 +398,11 @@ enum LilaSyntaxSignature {
         case .typespecDecl(let vis, let name, let isSealed, let typeParams, _, let body):
             return "typespec(\(vis.displayName),\(shortName(name)),\(isSealed),\(typeParams.count),\(body?.descriptionName ?? "_"))"
         case .comptimeBlock(let body): return "comptimeBlock([\(stmtList(body))])"
+        case .comptimeIf(let payload):
+            let branchSigs = payload.branches.map { "(\(exprSignature($0.condition)),[\(stmtList($0.body))])" }.joined(separator: ",")
+            return "comptimeIf([\(branchSigs)],[\(payload.elseBranch.map(stmtList) ?? "")])"
+        case .comptimeMatch(let payload):
+            return "comptimeMatch(\(exprSignature(payload.subject)),\(payload.arms.count))"
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
             return "closureDecl(\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(captures.count),\(params.count),\(ret?.mangledName ?? "_"),\(isSingle),[\(stmtList(body))],[\(stmtList(whereDecls))])"
         case .stmtWithWhere(let inner, let whereDecls):
@@ -533,6 +543,22 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
             signature: LilaSyntaxSignature.parameterNameSignature(name),
             from: start,
             to: end
+        )
+    }
+
+    func recordCallArgument(
+        index: Int,
+        label: String?,
+        from start: String.Index,
+        to end: String.Index,
+        childrenFrom mark: Int
+    ) {
+        recordGroup(
+            kind: .callArgument,
+            signature: LilaSyntaxSignature.callArgumentSignature(index: index, label: label),
+            from: start,
+            to: end,
+            childrenFrom: mark
         )
     }
 
@@ -951,6 +977,20 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
     func parameterSpan(index: Int, name: String, within container: SourceSpan? = nil) -> SourceSpan? {
         let sig = LilaSyntaxSignature.parameterSignature(index: index, name: name)
         return sortedNodes(kind: .parameter, within: container).first { $0.signature == sig }?.span
+    }
+
+    func callArgumentSpan(index: Int, label: String?, within container: SourceSpan? = nil) -> SourceSpan? {
+        let sig = LilaSyntaxSignature.callArgumentSignature(index: index, label: label)
+        let candidates = sortedNodes(kind: .callArgument, within: container)
+        if let container {
+            let direct = candidates.first {
+                $0.signature == sig &&
+                $0.span.utf8Offset >= container.utf8Offset &&
+                $0.span.utf8Offset + $0.span.length <= container.utf8Offset + container.length
+            }
+            if let direct { return direct.span }
+        }
+        return candidates.first { $0.signature == sig }?.span
     }
 
     func fieldSpan(index: Int, name: String, within container: SourceSpan? = nil) -> SourceSpan? {
@@ -1427,7 +1467,8 @@ func syntaxDeclarationName(in stmt: LilaStmt) -> String? {
     case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
          .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
          .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
-         .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock, .expr:
+         .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
+         .comptimeIf, .comptimeMatch, .expr:
         return nil
     }
 }

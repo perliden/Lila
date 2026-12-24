@@ -138,8 +138,14 @@ extension FunctionLowerer {
         case .intrinsicCall(let name, let typeArgs, let args):
             return try lowerIntrinsicCall(name: name, typeArgs: typeArgs, args: args, recordIfTemp: recordIfTemp)
 
-        case .createInvocation(let fnName, let argExprs, let movedVars):
-            return try lowerCreateInvocation(fnName: fnName, argExprs: argExprs, movedVars: movedVars, recordIfTemp: recordIfTemp)
+        case .createInvocation(let fnName, let argExprs, let movedVars, let defaultArgIndices):
+            return try lowerCreateInvocation(
+                fnName: fnName,
+                argExprs: argExprs,
+                movedVars: movedVars,
+                defaultArgIndices: defaultArgIndices,
+                recordIfTemp: recordIfTemp
+            )
 
         case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
             return try lowerLoweredClosure(name: name, annotations: annotations, captures: captures, params: params, returnType: ret, body: body, recordIfTemp: recordIfTemp)
@@ -167,7 +173,7 @@ extension FunctionLowerer {
         if let desc = lowerer.comptimeInvocationLiterals[name] {
             return (emitConst(.invocationInfo(IRInvocationDescriptor(desc)), type: .invocationInfo), .invocationInfo)
         }
-        switch lookupBinding(name) {
+        switch lookupBindingForCurrentExpr(name) {
         case .variable(let v):
             return (emitLoadVar(v), v.irType)
         case .nestedFunc(let nested):
@@ -302,7 +308,7 @@ extension FunctionLowerer {
         guard case .variable(let varName) = inner.kind else {
             throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
         }
-        switch lookupBinding(varName) {
+        switch lookupBindingForCurrentExpr(varName) {
         case .variable(let v):
             if v.isCaptured {
                 let dst = allocReg(type: v.irType)
@@ -934,6 +940,7 @@ extension FunctionLowerer {
         fnName: String,
         argExprs: [LoweredExpr],
         movedVars: [LilaMovedArgInfo],
+        defaultArgIndices: [Int],
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
         let fid: IRFuncID
@@ -963,10 +970,12 @@ extension FunctionLowerer {
         }
 
         let movedIndices = Set(movedVars.map(\.index))
+        let defaultSet = Set(defaultArgIndices)
         let savedPartial = activePartialTemps.count
-        var preparedRegs: [IRReg] = []
-        preparedRegs.reserveCapacity(argExprs.count)
-        for (idx, argExpr) in argExprs.enumerated() {
+        var orderedRegs: [IRReg?] = Array(repeating: nil, count: argExprs.count)
+
+        func lowerOneInvocationArg(_ idx: Int) throws -> IRReg {
+            let argExpr = argExprs[idx]
             let (valReg, valType) = try lowerExpr(argExpr)
             let finalReg: IRReg
             if idx < paramTypes.count, case .pointer(let paramKind, _) = paramTypes[idx], !paramKind.isSync {
@@ -988,7 +997,28 @@ extension FunctionLowerer {
                     pushPartialTemp(finalReg, needsDrop: true)
                 }
             }
-            preparedRegs.append(finalReg)
+            return finalReg
+        }
+
+        // Evaluate explicit arguments left-to-right first, then omitted defaults left-to-right (A1).
+        for idx in 0..<argExprs.count where !defaultSet.contains(idx) {
+            orderedRegs[idx] = try lowerOneInvocationArg(idx)
+        }
+        if !defaultArgIndices.isEmpty {
+            let savedDefault = isLoweringDefaultArg
+            isLoweringDefaultArg = true
+            defer { isLoweringDefaultArg = savedDefault }
+            for idx in defaultArgIndices.sorted() where idx >= 0 && idx < argExprs.count {
+                orderedRegs[idx] = try lowerOneInvocationArg(idx)
+            }
+        }
+        var preparedRegs: [IRReg] = []
+        preparedRegs.reserveCapacity(argExprs.count)
+        for idx in 0..<argExprs.count {
+            guard let reg = orderedRegs[idx] else {
+                throw LilaIRLowererError.unsupportedConstruct("missing lowered invocation argument slot \(idx)")
+            }
+            preparedRegs.append(reg)
         }
         popPartialTemps(downTo: savedPartial)
 
@@ -1369,19 +1399,39 @@ extension FunctionLowerer {
         defer { callArgTempCollector = savedCollector }
         var result: [IRReg] = []
         result.reserveCapacity(args.count)
-
-        for (i, arg) in args.enumerated() {
-            let paramType: LilaType?
-            if let paramTypes, i < paramTypes.count {
-                paramType = paramTypes[i]
-            } else {
-                paramType = nil
+        if args.contains(where: \.isDefault) {
+            var ordered: [IRReg?] = Array(repeating: nil, count: args.count)
+            for (i, arg) in args.enumerated() where !arg.isDefault {
+                let paramType: LilaType? = (paramTypes != nil && i < paramTypes!.count) ? paramTypes![i] : nil
+                ordered[i] = try lowerArgValue(arg, paramType: paramType, pushPartial: true)
             }
-            result.append(try lowerArgValue(
-                arg,
-                paramType: paramType,
-                pushPartial: true
-            ))
+            let savedDefault = isLoweringDefaultArg
+            isLoweringDefaultArg = true
+            defer { isLoweringDefaultArg = savedDefault }
+            for (i, arg) in args.enumerated() where arg.isDefault {
+                let paramType: LilaType? = (paramTypes != nil && i < paramTypes!.count) ? paramTypes![i] : nil
+                ordered[i] = try lowerArgValue(arg, paramType: paramType, pushPartial: true)
+            }
+            for i in 0..<args.count {
+                guard let reg = ordered[i] else {
+                    throw LilaIRLowererError.unsupportedConstruct("missing lowered call argument slot \(i)")
+                }
+                result.append(reg)
+            }
+        } else {
+            for (i, arg) in args.enumerated() {
+                let paramType: LilaType?
+                if let paramTypes, i < paramTypes.count {
+                    paramType = paramTypes[i]
+                } else {
+                    paramType = nil
+                }
+                result.append(try lowerArgValue(
+                    arg,
+                    paramType: paramType,
+                    pushPartial: true
+                ))
+            }
         }
         if let collected = callArgTempCollector {
             for reg in collected {
@@ -1640,7 +1690,7 @@ extension FunctionLowerer {
         _ name: String,
         allowShallowPointerDeref: Bool
     ) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
-        switch lookupBinding(name) {
+        switch lookupBindingForCurrentExpr(name) {
         case .variable(let v):
             if allowShallowPointerDeref, case .pointer = v.irType {
                 let ptrValReg = emitLoadVar(v)

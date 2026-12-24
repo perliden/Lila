@@ -28,6 +28,15 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
         case duplicateMember(type: String, member: String)
         case duplicateParameter(String)
         case duplicateArgumentLabel(type: String, label: String)
+        case positionalArgumentAfterLabeled(previousLabel: String, expectedParam: String?)
+        case outOfOrderArgumentLabel(label: String, expectedBefore: String)
+        case unknownArgumentLabel(callable: String, label: String)
+        case duplicateCallArgumentLabel(callable: String, label: String)
+        case defaultedParameterPassedPositionally(param: String)
+        case missingRequiredArgument(param: String, callable: String)
+        case labeledArgumentOnFunctionValue(functionType: String, label: String)
+        case disallowedDefaultParameter(context: String, param: String)
+        case defaultValueReferencesParamOrSelf(param: String, referenced: String)
         case cannotAssignToImmutableVariable(String)
         case undefinedFunction(String)
         case undefinedType(String)
@@ -103,6 +112,7 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
         case methodExceedsObjectEffects(
             object: String, member: String, memberEffects: String, objectEffects: String)
         case comptimeError(String)
+        case comptimeCircularDependency([String])
         case comptimeLimitExceeded(String)
         case comptimeUnsupportedOperation(String)
         case comptimeOnlyTypeUsedAtRuntime(String)
@@ -214,6 +224,15 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
     public static func duplicateMember(type: String, member: String) -> LilaCompileError { LilaCompileError(kind: .duplicateMember(type: type, member: member)) }
     public static func duplicateParameter(_ value: String) -> LilaCompileError { LilaCompileError(kind: .duplicateParameter(value)) }
     public static func duplicateArgumentLabel(type: String, label: String) -> LilaCompileError { LilaCompileError(kind: .duplicateArgumentLabel(type: type, label: label)) }
+    public static func positionalArgumentAfterLabeled(previousLabel: String, expectedParam: String?) -> LilaCompileError { LilaCompileError(kind: .positionalArgumentAfterLabeled(previousLabel: previousLabel, expectedParam: expectedParam)) }
+    public static func outOfOrderArgumentLabel(label: String, expectedBefore: String) -> LilaCompileError { LilaCompileError(kind: .outOfOrderArgumentLabel(label: label, expectedBefore: expectedBefore)) }
+    public static func unknownArgumentLabel(callable: String, label: String) -> LilaCompileError { LilaCompileError(kind: .unknownArgumentLabel(callable: callable, label: label)) }
+    public static func duplicateCallArgumentLabel(callable: String, label: String) -> LilaCompileError { LilaCompileError(kind: .duplicateCallArgumentLabel(callable: callable, label: label)) }
+    public static func defaultedParameterPassedPositionally(param: String) -> LilaCompileError { LilaCompileError(kind: .defaultedParameterPassedPositionally(param: param)) }
+    public static func missingRequiredArgument(param: String, callable: String) -> LilaCompileError { LilaCompileError(kind: .missingRequiredArgument(param: param, callable: callable)) }
+    public static func labeledArgumentOnFunctionValue(functionType: String, label: String) -> LilaCompileError { LilaCompileError(kind: .labeledArgumentOnFunctionValue(functionType: functionType, label: label)) }
+    public static func disallowedDefaultParameter(context: String, param: String) -> LilaCompileError { LilaCompileError(kind: .disallowedDefaultParameter(context: context, param: param)) }
+    public static func defaultValueReferencesParamOrSelf(param: String, referenced: String) -> LilaCompileError { LilaCompileError(kind: .defaultValueReferencesParamOrSelf(param: param, referenced: referenced)) }
     public static func cannotAssignToImmutableVariable(_ value: String) -> LilaCompileError { LilaCompileError(kind: .cannotAssignToImmutableVariable(value)) }
     public static func undefinedFunction(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedFunction(value)) }
     public static func undefinedType(_ value: String) -> LilaCompileError { LilaCompileError(kind: .undefinedType(value)) }
@@ -282,6 +301,7 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
     public static func pureViolation(reason: String) -> LilaCompileError { LilaCompileError(kind: .pureViolation(reason: reason)) }
     public static func methodExceedsObjectEffects(object: String, member: String, memberEffects: String, objectEffects: String) -> LilaCompileError { LilaCompileError(kind: .methodExceedsObjectEffects(object: object, member: member, memberEffects: memberEffects, objectEffects: objectEffects)) }
     public static func comptimeError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeError(value)) }
+    public static func comptimeCircularDependency(_ cycle: [String]) -> LilaCompileError { LilaCompileError(kind: .comptimeCircularDependency(cycle)) }
     public static func comptimeLimitExceeded(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeLimitExceeded(value)) }
     public static func comptimeUnsupportedOperation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeUnsupportedOperation(value)) }
     public static func comptimeOnlyTypeUsedAtRuntime(_ value: String) -> LilaCompileError { LilaCompileError(kind: .comptimeOnlyTypeUsedAtRuntime(value)) }
@@ -361,6 +381,30 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
             return "compile error: duplicate parameter name '\(name)'"
         case .duplicateArgumentLabel(let type, let label):
             return "compile error: duplicate argument label '\(label)' in constructor for '\(type)'"
+        case .positionalArgumentAfterLabeled(let previousLabel, let expectedParam):
+            if let expectedParam {
+                return "compile error: Positional argument cannot follow labeled argument '\(previousLabel)'; label this argument as '\(expectedParam): ...'."
+            }
+            return "compile error: Positional argument cannot follow labeled argument '\(previousLabel)'."
+        case .outOfOrderArgumentLabel(let label, let expectedBefore):
+            return "compile error: Labeled argument '\(label)' is out of order; expected declaration order ('\(label)' before '\(expectedBefore)')."
+        case .unknownArgumentLabel(let callable, let label):
+            return "compile error: Function '\(LilaDiagnosticFormatting.callableDisplayName(callable))' has no parameter named '\(label)'."
+        case .duplicateCallArgumentLabel(_, let label):
+            return "compile error: Duplicate labeled argument '\(label)'."
+        case .defaultedParameterPassedPositionally(let param):
+            return "compile error: Parameter '\(param)' has a default value and must be passed with its label ('\(param): <expr>') or omitted."
+        case .missingRequiredArgument(let param, let callable):
+            return "compile error: Missing required argument for parameter '\(param)' of '\(LilaDiagnosticFormatting.callableDisplayName(callable))'."
+        case .labeledArgumentOnFunctionValue(let functionType, _):
+            return "compile error: Labeled arguments are not supported when calling a function value of type '\(functionType)'."
+        case .disallowedDefaultParameter(let context, _):
+            return "compile error: Default parameter values are not allowed on \(context)."
+        case .defaultValueReferencesParamOrSelf(let param, let referenced):
+            if referenced == "self" {
+                return "compile error: Default value for parameter '\(param)' cannot reference 'self'."
+            }
+            return "compile error: Default value for parameter '\(param)' cannot reference parameter '\(referenced)' or 'self'."
         case .cannotAssignToImmutableVariable(let name):
             return "compile error: cannot assign to immutable variable '\(LilaDiagnosticFormatting.displayName(name))'"
         case .undefinedFunction(let name):
@@ -524,6 +568,8 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
                 "compile error: '\(object).\(member)' declares '@sideEffects(\(memberEffects))', exceeding object's '@sideEffects(\(objectEffects))'"
         case .comptimeError(let msg):
             return "compile error: \(msg)"
+        case .comptimeCircularDependency(let cycle):
+            return "compile error: Circular dependency while evaluating comptime condition: \(cycle.joined(separator: " -> "))"
         case .comptimeLimitExceeded(let msg):
             return "compile error: compile-time execution limit exceeded: \(msg)"
         case .comptimeUnsupportedOperation(let msg):

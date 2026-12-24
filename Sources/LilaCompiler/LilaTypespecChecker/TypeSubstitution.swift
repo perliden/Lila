@@ -365,7 +365,8 @@ extension LilaTypeChecker {
                 type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
-                isMutable: $0.isMutable
+                isMutable: $0.isMutable,
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
             )
         }
     }
@@ -433,7 +434,8 @@ extension LilaTypeChecker {
                 name: $0.name,
                 type: try substituteType($0.type, map: map, selfType: nil, ctx: ctx),
                 isTake: $0.isTake,
-                isMutable: $0.isMutable
+                isMutable: $0.isMutable,
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: nil, ctx: ctx) }
             )
         }
         let body = try substituteStmts(initDef.body, map: map, selfType: nil, ctx: ctx)
@@ -640,6 +642,12 @@ extension LilaTypeChecker {
                     body: body,
                     whereDecls: whereDecls
                 )
+
+            case .comptimeIf(let payload):
+                return .comptimeIf(payload.applyingSubstitution(map: map, selfType: selfType))
+
+            case .comptimeMatch(let payload):
+                return .comptimeMatch(payload.applyingSubstitution(map: map, selfType: selfType))
 
             case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
@@ -990,6 +998,33 @@ extension LilaTypeChecker {
     ) throws -> LilaExpr {
         var rewriter = TypeSubstitutionRewriter(map: map, selfType: selfType, ctx: ctx)
         return try rewriter.rewriteExpr(expr)
+    }
+
+    static func substitutePattern(
+        _ pattern: LilaPattern,
+        map: [String: LilaType],
+        selfType: LilaType?,
+        ctx: CheckContext
+    ) throws -> LilaPattern {
+        switch pattern {
+        case .wildcard, .identifier, .binding, .mutableBinding,
+             .intLiteral, .boolLiteral, .stringLiteral:
+            return pattern
+        case .tuple(let subs):
+            return .tuple(try subs.map { try substitutePattern($0, map: map, selfType: selfType, ctx: ctx) })
+        case .variant(let typeName, let name, let subs):
+            let resolvedTypeName: String?
+            if let tn = typeName, let sub = map[tn] {
+                resolvedTypeName = mangleType(sub)
+            } else {
+                resolvedTypeName = typeName
+            }
+            return .variant(
+                typeName: resolvedTypeName,
+                name: name,
+                subpatterns: try subs.map { try substitutePattern($0, map: map, selfType: selfType, ctx: ctx) }
+            )
+        }
     }
 
     /// Expression that stands for a substituted compile-time parameter inside a monomorphized body.

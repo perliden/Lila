@@ -58,6 +58,8 @@ fn formatRange(lo: Int, hi: Int) -> String {
 ## 4. Type Inference & Effect Inheritance
 
 - Non-generic `where` helpers on callables may omit parameter types and return types when unambiguously determinable by monomorphic inference.
+- Typed `where` helper parameters (`x: Int := 0`) may declare default parameter values and accept labeled arguments; untyped inferred `where` parameters (`fn clamp(a, b)`) forbid defaults.
+- **Scoping of default expressions:** `where` helpers see sibling `where` items and outer module scope. A function's header parameter defaults do **not** see its own trailing `where` block. Object `where` items are in scope only for `isolated` method defaults (not `public`, `private`, or `init`).
 - `where` items inherit the enclosing declaration's effective effect bound (they may explicitly narrow via `@sideEffects(...)`, never widen).
 - `where` helpers are exempt from `[missingSideEffects]` under `moderate` and `laborious` and inherit the enclosing declaration's `@strictness(...)` level.
 

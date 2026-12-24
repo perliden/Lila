@@ -127,6 +127,20 @@ public enum LilaTypeChecker {
         var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
         var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
         var topLevelStatementSpans: [SourceSpan?] = []
+        var runtimeHost: LilaRuntimeHost? = nil
+        var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
+        var nextDeferredResolutionContextID: Int = 1
+        var deferredOpenTracker: LilaModuleSystem.OpenUsageTracker? = nil
+        var rawTopLevelFuncStmts: [String: (stmt: LilaStmt, span: SourceSpan?)] = [:]
+        var rawTopLevelTypeStmts: [String: (stmt: LilaStmt, span: SourceSpan?)] = [:]
+        var loweredFuncDeclsByCanonical: [String: LilaStmt] = [:]
+        var loweredTypeDeclsByCanonical: [String: LilaStmt] = [:]
+        var topLevelLetComptimeInfo: [String: TopLevelLetComptimeInfo] = [:]
+        var whereLetComptimeDecls: [String: LilaStmt] = [:]
+        var activeComptimeEvalStack: [String] = []
+        var comptimeMatchVMValues: [(name: String, type: LilaType, value: VMValue)] = []
+        var templateStrictnessAggregates: [String: TemplateStrictnessAggregate] = [:]
+        var templateStrictnessOrder: [String] = []
 
         init(env: LilaTypeEnv) {
             self.env = env
@@ -170,6 +184,15 @@ public enum LilaTypeChecker {
         var strictness: LilaStrictnessLevel = .easy
         var methodMutatedSelf: Bool = false
         var isCheckingMonomorphizedCopy: Bool = false
+        var isDeferredComptimeTemplateSpecialization: Bool = false
+        var comptimeSelectorKind: ComptimeSelectorKind? = nil
+        var callerEffectsForReflect: LilaEffectSet = .contained
+        var activeComptimeParamDescriptors: [String: InvocationDescriptor] = [:]
+        var allowImmediateCompileError: Bool = false
+        var isCheckingComptimeFn: Bool = false
+        var lastSpecializationParamUsage: [String: (read: Bool, mutated: Bool)] = [:]
+        var topLevelLetSawNonFrozenOrMutableGlobal: Bool = false
+        var abstractTypespecMethodCalls: [LilaExpr] = []
     }
 
     struct FlowState {
@@ -275,7 +298,11 @@ public enum LilaTypeChecker {
         mutating func popScope() {
             let poppedDepth = program.env.scopes.count - 1
             if !callable.isCheckingMonomorphizedCopy {
-                program.strictness.finalizeScopes(atOrAbove: poppedDepth, suppress: false)
+                program.strictness.finalizeScopes(
+                    atOrAbove: poppedDepth,
+                    suppress: false,
+                    suppressUnusedParameters: callable.isDeferredComptimeTemplateSpecialization
+                )
             }
             program.env.popScope()
             flow.popScope(remainingScopeCount: program.env.scopes.count)
@@ -329,14 +356,27 @@ public enum LilaTypeChecker {
             program.unannotatedWhereHelperUsage = snapshot.unannotatedWhereHelperUsage
         }
 
-        mutating func withMonomorphizedBody<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
+        mutating func withMonomorphizedBody<R>(
+            isDeferredComptimeTemplate: Bool = false,
+            _ body: (inout CheckContext) throws -> R
+        ) rethrows -> R {
             // `program` is a reference shared with saved contexts, so isolate the strictness
             // tracker while checking the generated body and restore it afterward.
             let savedStrictness = program.strictness
             program.strictness = LilaStrictnessTracker()
-            defer { program.strictness = savedStrictness }
+            defer {
+                let finished = program.strictness
+                program.strictness = savedStrictness
+                if isDeferredComptimeTemplate {
+                    program.strictness.mergeDiagnostics(from: finished)
+                }
+            }
             return try withSavedState { ctx in
-                ctx.callable.isCheckingMonomorphizedCopy = true
+                ctx.callable.isCheckingMonomorphizedCopy = !isDeferredComptimeTemplate
+                ctx.callable.isDeferredComptimeTemplateSpecialization = isDeferredComptimeTemplate
+                ctx.callable.comptimeSelectorKind = nil
+                ctx.callable.allowImmediateCompileError = false
+                ctx.callable.lastSpecializationParamUsage = [:]
                 ctx.resetStatementWhereState()
                 ctx.whereCaptureGuard = nil
                 ctx.whereCheckContext = nil
@@ -679,7 +719,7 @@ public enum LilaTypeChecker {
              .genericAliasDecl(_, let name, _, _),
              .typespecDecl(_, let name, _, _, _, _):
             return lookup(name)
-        case .comptimeBlock, .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
+        case .comptimeBlock, .comptimeIf, .comptimeMatch, .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
              .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
              .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
              .continueStmt, .returnStmt, .block, .matchStmt, .closureDecl,
@@ -851,6 +891,10 @@ public enum LilaTypeChecker {
         ctx.program.declStrictness = resolved.declStrictness
         ctx.program.entryStrictness = resolved.entryStrictness
         ctx.program.buildMode = buildMode
+        ctx.program.runtimeHost = runtimeHost
+        ctx.program.deferredResolutionContexts = resolved.deferredResolutionContexts
+        ctx.program.nextDeferredResolutionContextID = resolved.nextDeferredContextID
+        ctx.program.deferredOpenTracker = resolved.deferredOpenTracker
         ctx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
             sources: resolved.moduleTree.fileSources,
             tokens: resolved.moduleTree.fileTokens
@@ -906,7 +950,8 @@ public enum LilaTypeChecker {
                 tree: resolved.moduleTree,
                 env: ctx.program.env,
                 canonicalAliasTargets: resolved.canonicalAliasTargets,
-                strictness: &ctx.program.strictness
+                strictness: &ctx.program.strictness,
+                program: ctx.program
             )
         } catch let error as LilaCompileError {
             var located = attachParserDiagnosticSpanIfAvailable(error, tree: resolved.moduleTree)
@@ -1037,6 +1082,11 @@ public enum LilaTypeChecker {
         ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan
         ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
         ctx.program.entryStrictness = program.entryStrictness
+        ctx.program.deferredResolutionContexts.merge(program.deferredResolutionContexts) { _, new in new }
+        ctx.program.nextDeferredResolutionContextID = max(ctx.program.nextDeferredResolutionContextID, program.nextDeferredContextID)
+        if let tracker = program.deferredOpenTracker {
+            ctx.program.deferredOpenTracker = tracker
+        }
         ctx.callable.strictness = program.entryStrictness
         let comptimeOffset = program.moduleConstStmts.count + program.entryGlobalStmts.count
         ctx.program.topLevelComptimeStrictness = Dictionary(
@@ -1085,6 +1135,7 @@ public enum LilaTypeChecker {
 
         var ctx = CheckContext(env: typeEnv)
         ctx.program.buildMode = buildMode
+        ctx.program.runtimeHost = runtimeHost
         var warnings: [LilaCompileWarning] = []
         var preludeLowered: [LilaStmt] = []
         if let preludeProg {

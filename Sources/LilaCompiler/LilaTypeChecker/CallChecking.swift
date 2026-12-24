@@ -48,7 +48,9 @@ extension LilaTypeChecker {
                 name: $0.name,
                 type: try substituteType($0.type, map: map, selfType: nil, ctx: ctx),
                 isTake: $0.isTake,
-                isComptime: $0.isComptime
+                isComptime: $0.isComptime,
+                isMutable: $0.isMutable,
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: nil, ctx: ctx) }
             )
         }
         let subRet = try substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx)
@@ -126,7 +128,14 @@ extension LilaTypeChecker {
         try validateGenericTypeArguments(sig: sig, typeArgs: typeArgs, ctx: &ctx)
         let bindings = Dictionary(uniqueKeysWithValues: zip(sig.typeParams.map(\.name), typeArgs))
         let subParams = try sig.params.map {
-            LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime)
+            LilaParam(
+                name: $0.name,
+                type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx),
+                isTake: $0.isTake,
+                isComptime: $0.isComptime,
+                isMutable: $0.isMutable,
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) }
+            )
         }
         let subRet = try substituteType(sig.returnType, map: bindings, selfType: nil, ctx: ctx)
         let (callExpr, _) = try specializeAndEmitFunctionCall(
@@ -271,8 +280,13 @@ extension LilaTypeChecker {
             // Indirect function-value invocation remains strict in Pure (future: investigate relaxing).
             try requireEffects(effects, operation: "calling function value", ctx: &ctx)
             try requirePureCall(calleeIsPure: effects.isPure, operation: "function value", ctx: &ctx)
-            if let label = args.first(where: { $0.label != nil })?.label {
-                throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
+            if let idx = args.firstIndex(where: { $0.label != nil }), let label = args[idx].label {
+                throw attachCallArgSpan(
+                    .labeledArgumentOnFunctionValue(functionType: calleeType.descriptionName, label: label),
+                    argIndex: idx,
+                    arg: args[idx],
+                    ctx: ctx
+                )
             }
             let params = paramTypes.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element) }
             let loweredArgs = try checkCallArguments(args, params: params, calleeEffects: effects, ctx: &ctx)
@@ -348,12 +362,13 @@ extension LilaTypeChecker {
             try requireEffects(LilaEffectSet(effects: [.threads]), operation: "calling '__spawnUnchecked'", ctx: &ctx)
             try requirePureCall(calleeIsPure: false, operation: "__spawnUnchecked", ctx: &ctx)
         }
-        guard args.count == 1 else {
-            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-        }
-        if let label = args[0].label, label != "function" {
-            throw LilaCompileError.typeMismatch(expected: "function", actual: label)
-        }
+        let execSlots = try resolveCallArguments(
+            args: args,
+            params: [LilaParam(name: "function", type: .inferred, isTake: true)],
+            callableName: name,
+            ctx: ctx
+        )
+        let execArgs = execSlots.map(\.arg)
         if let ta = explicitTypeArgs, ta.count != 1 {
             throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
         }
@@ -362,7 +377,7 @@ extension LilaTypeChecker {
         } ?? expectedType.map {
             .invocation(returnType: $0, effects: .all)
         }
-        let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedInvHint, ctx: &ctx)
+        let (checkedArg, argType, argIso) = try checkExprFull(execArgs[0].expr, expectedType: expectedInvHint, ctx: &ctx)
         guard case .pointer(_, .invocation(let invRet, let invEff)) = argType else {
             throw LilaCompileError.typeMismatch(expected: "single ptr Invocation<R>", actual: argType.descriptionName)
         }
@@ -380,7 +395,7 @@ extension LilaTypeChecker {
             isTake: true
         )
         let loweredArgs = try checkPointerAwareCallArguments(
-            args,
+            execArgs,
             params: [expectedParam],
             preChecked: [(checkedArg, argType, argIso)],
             ctx: &ctx
@@ -1137,11 +1152,25 @@ extension LilaTypeChecker {
             allowContainedLocalCallInPure: allowContainedLocal,
             ctx: &ctx
         )
+        let defaultCtx = DefaultArgEvalContext.forFunction(sig)
+        let slots = try resolveCallArguments(
+            args: args,
+            params: sig.params,
+            callableName: callName,
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
         if !sig.params.contains(where: \.isComptime) {
-            let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(args, params: sig.params, calleeEffects: fnEff, ctx: &ctx)
+            let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
+                fullArgs,
+                params: sig.params,
+                calleeEffects: fnEff,
+                defaultContext: defaultCtx,
+                ctx: &ctx
+            )
             if allowContainedLocal && !isContainedDirectCallLocalSafe(
                 params: sig.params,
-                args: args,
+                args: fullArgs,
                 argProvenances: argProvenances,
                 ctx: ctx
             ) {
@@ -1154,50 +1183,78 @@ extension LilaTypeChecker {
                 lifetimeSources: lifetimeSources,
                 params: sig.params,
                 targetExpr: nil,
-                args: args,
+                args: fullArgs,
                 ctx: ctx
             )
             applyNonMethodCallProvenance(
                 params: sig.params,
                 returnType: sig.returnType,
-                args: args,
+                args: fullArgs,
                 argProvenances: argProvenances,
                 lifetimeSources: lifetimeSources,
                 ctx: &ctx
             )
             return (.call(name: sig.canonicalName, args: loweredArgs), sig.returnType)
         }
-        guard args.count == sig.params.count else {
-            throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
-        }
-        var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = []
-        var preCheckedProvenances: [TwoComponentProvenance] = []
-        var invMeta: [ArgInvocationMeta] = []
-        for (i, arg) in args.enumerated() {
+        var evalOrder: [Int] = []
+        evalOrder.reserveCapacity(fullArgs.count)
+        for i in 0..<fullArgs.count where !fullArgs[i].isDefault { evalOrder.append(i) }
+        for i in 0..<fullArgs.count where fullArgs[i].isDefault { evalOrder.append(i) }
+        var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: fullArgs.count)
+        var preCheckedProvenances: [TwoComponentProvenance] = Array(repeating: .empty, count: fullArgs.count)
+        var invMeta: [ArgInvocationMeta] = Array(
+            repeating: ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false),
+            count: fullArgs.count
+        )
+        for i in evalOrder {
+            let arg = fullArgs[i]
             let expectedExprType = sig.params[i].type.pointeeType ?? sig.params[i].type
-            ctx.lastExprProvenance = .empty
-            let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
-            preChecked.append((cExpr, cType, cIso))
-            let argProv = ctx.lastExprProvenance
-            preCheckedProvenances.append(argProv)
-            invMeta.append(ArgInvocationMeta(
-                origin: ctx.lastExprInvocationOrigin,
-                isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
-                containsLocal: ctx.lastExprContainsLocalAccess,
-                provenance: argProv
-            ))
+            let checked: (LilaExpr, LilaType, IsolationOrigin?, TwoComponentProvenance, ArgInvocationMeta)
+            if arg.isDefault {
+                checked = try withCalleeDefaultScope(defaultCtx, ctx: &ctx) { ctx in
+                    ctx.lastExprProvenance = .empty
+                    let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
+                    let argProv = ctx.lastExprProvenance
+                    return (
+                        cExpr, cType, cIso, argProv,
+                        ArgInvocationMeta(
+                            origin: ctx.lastExprInvocationOrigin,
+                            isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
+                            containsLocal: ctx.lastExprContainsLocalAccess,
+                            provenance: argProv
+                        )
+                    )
+                }
+            } else {
+                ctx.lastExprProvenance = .empty
+                let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
+                let argProv = ctx.lastExprProvenance
+                checked = (
+                    cExpr, cType, cIso, argProv,
+                    ArgInvocationMeta(
+                        origin: ctx.lastExprInvocationOrigin,
+                        isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
+                        containsLocal: ctx.lastExprContainsLocalAccess,
+                        provenance: argProv
+                    )
+                )
+            }
+            preChecked[i] = (checked.0, checked.1, checked.2)
+            preCheckedProvenances[i] = checked.3
+            invMeta[i] = checked.4
         }
         let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-            args,
+            fullArgs,
             params: sig.params,
             preChecked: preChecked,
             preCheckedProvenances: preCheckedProvenances,
             calleeEffects: fnEff,
+            defaultContext: defaultCtx,
             ctx: &ctx
         )
         if allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: sig.params,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             ctx: ctx
         ) {
@@ -1220,13 +1277,13 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: sig.params,
             targetExpr: nil,
-            args: args,
+            args: fullArgs,
             ctx: ctx
         )
         applyNonMethodCallProvenance(
             params: sig.params,
             returnType: specializedRet,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             lifetimeSources: lifetimeSources,
             ctx: &ctx
@@ -1314,28 +1371,39 @@ extension LilaTypeChecker {
             try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
         }
         let synSig = try makeSyntheticSig(for: gfa, ctx: ctx)
-        guard args.count == synSig.params.count else {
-            throw LilaCompileError.argumentCountMismatch(expected: synSig.params.count, actual: args.count)
-        }
-        try checkArgumentLabels(args: args, params: synSig.params)
-        let paramTypes = synSig.params.map(\.type)
+        let aliasSlots = try resolveCallArguments(
+            args: args,
+            params: synSig.params,
+            callableName: callName,
+            ctx: ctx
+        )
+        let explicitAliasSlots = aliasSlots.filter { $0.sourceArgIndex != nil }
         let initialBindings = initialTypeBindingsFromTryHint(
             typeParams: synSig.typeParams,
             returnType: synSig.returnType,
             expectedType: expectedType,
             tryErrorHint: tryErrorHint
         )
-        let (aliasBindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
+        let (aliasBindings, explicitPreChecked, explicitInvMeta) = try inferTypeArgumentsWithMeta(
             targetName: callName,
             typeParams: synSig.typeParams,
             explicitTypeArgs: nil,
-            paramTypes: paramTypes,
-            argExprs: args.map(\.expr),
+            paramTypes: explicitAliasSlots.map { $0.param.type },
+            argExprs: explicitAliasSlots.map { $0.arg.expr },
             returnPattern: synSig.returnType,
             expectedReturnType: expectedType,
             initialBindings: initialBindings,
             ctx: &ctx
         )
+        var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: synSig.params.count)
+        var invMeta: [ArgInvocationMeta] = Array(
+            repeating: ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false),
+            count: synSig.params.count
+        )
+        for (pos, slot) in explicitAliasSlots.enumerated() {
+            preChecked[slot.paramIndex] = explicitPreChecked[pos]
+            invMeta[slot.paramIndex] = explicitInvMeta[pos]
+        }
         let mappedArgs = try gfa.targetTypeArgs.map {
             try substituteType($0, map: aliasBindings, selfType: nil, ctx: ctx)
         }
@@ -1382,12 +1450,13 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
-        guard args.count == sig.params.count else {
-            throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
-        }
-        try checkArgumentLabels(args: args, params: sig.params)
-
-        let paramTypes = sig.params.map(\.type)
+        let slots = try resolveCallArguments(
+            args: args,
+            params: sig.params,
+            callableName: sig.canonicalName,
+            ctx: ctx
+        )
+        let explicitSlots = slots.filter { $0.sourceArgIndex != nil }
         let bindings: [String: LilaType]
         let preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]
         let invMeta: [ArgInvocationMeta]
@@ -1411,17 +1480,29 @@ extension LilaTypeChecker {
                 expectedType: expectedType,
                 tryErrorHint: tryErrorHint
             )
-            (bindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
+            let (inferredBindings, explicitPreChecked, explicitInvMeta) = try inferTypeArgumentsWithMeta(
                 targetName: sig.canonicalName,
                 typeParams: sig.typeParams,
                 explicitTypeArgs: explicitTypeArgs,
-                paramTypes: paramTypes,
-                argExprs: args.map(\.expr),
+                paramTypes: explicitSlots.map { $0.param.type },
+                argExprs: explicitSlots.map { $0.arg.expr },
                 returnPattern: sig.returnType,
                 expectedReturnType: expectedType,
                 initialBindings: initialBindings,
                 ctx: &ctx
             )
+            bindings = inferredBindings
+            var fullPre: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: sig.params.count)
+            var fullMeta: [ArgInvocationMeta] = Array(
+                repeating: ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false),
+                count: sig.params.count
+            )
+            for (pos, slot) in explicitSlots.enumerated() {
+                fullPre[slot.paramIndex] = explicitPreChecked[pos]
+                fullMeta[slot.paramIndex] = explicitInvMeta[pos]
+            }
+            preChecked = fullPre
+            invMeta = fullMeta
         }
 
         if rejectAllIsolation {
@@ -1467,21 +1548,35 @@ extension LilaTypeChecker {
         }
 
         let subParams = try sig.params.map {
-            LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+            LilaParam(
+                name: $0.name,
+                type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx),
+                isTake: $0.isTake,
+                isComptime: $0.isComptime,
+                isMutable: $0.isMutable,
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) }
+            )
         }
         let subRet = try substituteType(sig.returnType, map: bindings, selfType: nil, ctx: ctx)
+        let fullArgs = slots.map { slot -> LilaCallArg in
+            if slot.sourceArgIndex == nil, let subDefault = subParams[slot.paramIndex].defaultValue {
+                return LilaCallArg(label: nil, marker: .none, expr: subDefault, origin: .defaultArg)
+            }
+            return slot.arg
+        }
 
         let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-            args,
+            fullArgs,
             params: subParams,
             preChecked: preChecked,
             preCheckedProvenances: invMeta.map(\.provenance),
             calleeEffects: genEff,
+            defaultContext: .forFunction(sig),
             ctx: &ctx
         )
         if checkEffectsAtCallSite && allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: subParams,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             ctx: ctx
         ) {
@@ -1505,13 +1600,13 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: subParams,
             targetExpr: nil,
-            args: args,
+            args: fullArgs,
             ctx: ctx
         )
         applyNonMethodCallProvenance(
             params: subParams,
             returnType: finalRet,
-            args: args,
+            args: fullArgs,
             argProvenances: argProvenances,
             lifetimeSources: lifetimeSources,
             ctx: &ctx
@@ -1736,7 +1831,11 @@ extension LilaTypeChecker {
             ctx.program.env.scopes.append(contentsOf: savedScopes)
         }
 
-        let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
+        let rawBody = sig.rawBody ?? []
+        let rawWhere = sig.rawWhereDecls ?? []
+        let isDeferredTemplate = containsComptimeControlFlow(rawBody) || containsComptimeControlFlow(rawWhere)
+
+        let loweredBody = try ctx.withMonomorphizedBody(isDeferredComptimeTemplate: isDeferredTemplate) { ctx -> [LilaStmt] in
             ctx.flow.resetForCallable()
             ctx.callable.key = monoKey
             ctx.callable.syncObjectName = nil
@@ -1758,6 +1857,9 @@ extension LilaTypeChecker {
             ctx.callable.isInStructDeinit = false
             ctx.callable.associatedTypes = [:]
             ctx.callable.isInComptimeContext = sig.isComptime
+            ctx.callable.isCheckingComptimeFn = sig.isComptime
+            ctx.callable.activeComptimeParamDescriptors = comptimeParamDescriptors
+            ctx.callable.strictness = ctx.program.declStrictness[sig.canonicalName] ?? ctx.program.entryStrictness
             let baseAllowed = sig.isComptime
                 ? sig.annotations.effectiveEffects(default: .contained)
                 : sig.annotations.effectiveEffects(default: .unannotatedDefault)
@@ -1767,6 +1869,10 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             ctx.callable.allowedEffects = baseAllowed.union(extraTeardown)
+            ctx.callable.callerEffectsForReflect = !comptimeParamDescriptors.isEmpty ? callerAllowedEffects : ctx.callable.allowedEffects
+            ctx.callable.usedEffects = .pure
+            ctx.callable.invokedEffectAgnosticRequirement = false
+            ctx.callable.violatesPurity = paramsHavePurityViolation(subParams, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             ctx.callable.isCheckingAbstractComptimeFunction = false
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true
@@ -1775,10 +1881,8 @@ extension LilaTypeChecker {
                 ctx.callable.isInsideStdThreadsModule = true
             }
 
-            let rawBody = sig.rawBody ?? []
             let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
             let subBodyRaw = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
-            let rawWhere = sig.rawWhereDecls ?? []
             let oldWherePrefix = "\(sig.canonicalName).where"
             let newWherePrefix = "\(monoName).where"
             var subWhere: [LilaStmt]
@@ -1802,16 +1906,34 @@ extension LilaTypeChecker {
                 ? baseCallableDisplay
                 : "\(baseCallableDisplay)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
             let (checkedMonoBody, _) = try withSyntaxContext(forDeclaration: sig.canonicalName, ctx: &ctx) { ctx in
-                try checkCallableBody(
+                try checkCallableParamDefaults(
+                    params: subParams,
+                    displayName: callableDisplay,
+                    ctx: &ctx
+                )
+                return try checkCallableBody(
                     body: subBody,
                     whereDecls: subWhere,
                     displayName: callableDisplay,
                     params: subParams,
                     returnType: subRet,
                     comptimeParamDescriptors: comptimeParamDescriptors,
-                    registerStrictnessParams: false,
+                    registerStrictnessParams: isDeferredTemplate,
                     enforceReturn: false,
                     ctx: &ctx
+                )
+            }
+            if isDeferredTemplate {
+                recordTemplateSpecializationStrictness(
+                    templateKey: "func:\(sig.canonicalName)",
+                    displayName: baseCallableDisplay,
+                    annotations: sig.annotations,
+                    level: ctx.callable.strictness,
+                    isSingleExprBody: sig.isSingleExprBody,
+                    isExempt: sig.isComptime || sig.canonicalName.contains(".where."),
+                    params: subParams,
+                    paramUsage: ctx.callable.lastSpecializationParamUsage,
+                    ctx: ctx
                 )
             }
             return checkedMonoBody
@@ -1864,11 +1986,13 @@ extension LilaTypeChecker {
 
 // MARK: - Local nominal declaration renaming for generic monomorphizations
 
-private struct LocalNominalCollector: LilaASTVisitor {
+struct LocalNominalCollector: LilaASTVisitor {
     var names = Set<String>()
 
     mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
         switch stmt {
+        case .comptimeIf, .comptimeMatch:
+            return false
         case .structDecl(_, _, let name, let typeParams, _, _, _),
              .unionDecl(_, _, let name, let typeParams, _, _, _, _, _),
              .objectDecl(_, _, _, _, _, let name, let typeParams, _, _, _, _, _, _, _, _):
@@ -1882,17 +2006,19 @@ private struct LocalNominalCollector: LilaASTVisitor {
     }
 }
 
-private func collectLocalNominalNames(in stmts: [LilaStmt]) -> Set<String> {
+func collectLocalNominalNames(in stmts: [LilaStmt]) -> Set<String> {
     var collector = LocalNominalCollector()
     // Invariant: collector never throws.
     try! collector.walk(stmts)
     return collector.names
 }
 
-private struct LocalNominalRenamer: LilaASTRewriter {
+struct LocalNominalRenamer: LilaASTRewriter {
+    let prefix: String
     let map: [String: String]
 
     init(prefix: String, localNames: Set<String>) {
+        self.prefix = prefix
         var map: [String: String] = [:]
         for name in localNames {
             map[name] = "\(prefix).\(name)"
@@ -1946,6 +2072,12 @@ private struct LocalNominalRenamer: LilaASTRewriter {
     }
 
     mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
+        if case .comptimeIf(let payload) = stmt {
+            return .comptimeIf(payload.withLocalNominalMonoPrefix(prefix))
+        }
+        if case .comptimeMatch(let payload) = stmt {
+            return .comptimeMatch(payload.withLocalNominalMonoPrefix(prefix))
+        }
         let mapped = try stmt.mapChildren(&self)
         switch mapped {
         case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):

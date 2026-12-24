@@ -65,8 +65,15 @@ extension LilaTypeChecker {
         }
 
         mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
-            let mapped = try stmt.mapChildren(&self)
-            return renameDecl(mapped)
+            switch stmt {
+            case .comptimeIf(let payload):
+                return .comptimeIf(payload.addingWherePrefixRewrite(from: oldPrefix, to: newPrefix))
+            case .comptimeMatch(let payload):
+                return .comptimeMatch(payload.addingWherePrefixRewrite(from: oldPrefix, to: newPrefix))
+            default:
+                let mapped = try stmt.mapChildren(&self)
+                return renameDecl(mapped)
+            }
         }
 
         /// Renames declaration names after children have been rewritten. Only
@@ -101,7 +108,7 @@ extension LilaTypeChecker {
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop,
                  .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
                  .returnStmt, .block, .matchStmt, .comptimeBlock,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
                 return stmt
             }
         }
@@ -132,8 +139,13 @@ extension LilaTypeChecker {
                 return .constructUnion(typeName: rename(tn), variant: v, args: args)
             case .constructObjectDirect(let tn, let fields):
                 return .constructObjectDirect(typeName: rename(tn), fields: fields)
-            case .createInvocation(let fnName, let args, let moved):
-                return .createInvocation(functionName: rename(fnName), args: args, movedVars: moved)
+            case .createInvocation(let fnName, let args, let moved, let defaultArgIndices):
+                return .createInvocation(
+                    functionName: rename(fnName),
+                    args: args,
+                    movedVars: moved,
+                    defaultArgIndices: defaultArgIndices
+                )
             case .tryExpr(let inner, let target):
                 return .tryExpr(inner, targetResultType: target.map(rename))
             // All other expressions carry no `where`-prefixed name of their

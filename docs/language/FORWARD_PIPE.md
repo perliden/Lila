@@ -114,9 +114,17 @@ x |> combine(take owned)           // combine(x, take owned)
 x |> addInto(mut total)            // addInto(x, mut total)
 ```
 
-### Labeled Constructor Calls
+### Labeled Arguments, Default Parameters & Constructors
 
-Struct/union constructors accepting all-labeled arguments (e.g., `Point(x: 1, y: 2)`) reject piping (`1 |> Point(y: 2)`), because `|>` inserts a positional first argument.
+The RHS of `|>` may mix leading positional arguments with trailing labeled arguments and omit defaulted parameters:
+
+```lila
+let fields := rawLine |> splitText(",", maxParts: 4)
+// desugars to: splitText(rawLine, ",", maxParts: 4)
+```
+
+* Piping into a function whose **first** parameter has a default value (e.g., `"Alice" |> greet()` where `fn greet(name: String := "world")`) desugars to `greet("Alice")` and fails with the defaulted-parameter-passed-positionally diagnostic.
+* Struct, auto-generated object, and union variant constructors accepting all-labeled arguments (e.g., `Point(x: 1, y: 2)`) continue to reject piping (`1 |> Point(y: 2)`), because `|>` inserts a positional first argument.
 
 ---
 

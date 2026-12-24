@@ -13,6 +13,8 @@ A first-class function type is written:
 ```
 
 - Parameter names are not part of the type; `->` is right-associative (`() -> (Int) -> Int`).
+- Default parameter values (`:= expr`) are **not** allowed in function types or closure parameter lists. Calling through a function variable, parameter, or closure is positional-only (passing a labeled argument is a compile-time error).
+- Referencing a named function with default parameters as a value (`let f := createWindow`) yields its full-arity function type (`(String, Int, Int, Bool, Bool) -> Window`); defaults do not synthesize partial-application wrappers or overloads.
 - Unannotated function types default to `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`).
 - **`Frozen` rule:** Plain function types satisfy `Frozen` iff they carry **no ambient effects** (`@sideEffects(Pure)` or `@sideEffects(Contained)`). Ambient-effectful function types, owned closure pointers (`single const ptr (...) -> R`), and local closure pointers (`view (...) -> R`) do **not** satisfy `Frozen`.
 - Named functions and copyable closures are value-typed references. Built-in `==`/`!=`, `print`/`println`, and uninstantiated generic function values are unsupported.

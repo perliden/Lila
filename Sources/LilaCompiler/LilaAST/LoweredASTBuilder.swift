@@ -261,7 +261,7 @@ public enum LoweredASTBuilder {
                  .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
                  .returnStmt, .block, .matchStmt, .newtypeDecl, .aliasDecl,
                  .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeBlock,
-                 .closureDecl, .stmtWithWhere, .expr:
+                 .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
@@ -639,7 +639,7 @@ public enum LoweredASTBuilder {
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .subscriptAssignment, .forEachLoop, .forEachPatternLoop, .newtypeDecl,
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .closureDecl, .stmtWithWhere:
+                 .closureDecl, .stmtWithWhere, .comptimeIf, .comptimeMatch:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered statement '\(stmt)'")
             }
         }
@@ -1137,14 +1137,19 @@ public enum LoweredASTBuilder {
                     type: .pointer(kind, innerType.pointeeType ?? innerType)
                 )
 
-            case .createInvocation(let fnName, let args, let movedVars):
+            case .createInvocation(let fnName, let args, let movedVars, let defaultArgIndices):
                 let loweredArgs = try args.map { try convertExpr($0) }
                 guard case .function(_, let ret, let eff) = (lookupVar(fnName) ?? functions[fnName]) else {
                     throw LilaIRLowererError.invalidState("undefined invocation target '\(fnName)'")
                 }
                 let resType: LilaType = .invocation(returnType: ret, effects: eff)
                 return allocExpr(
-                    .createInvocation(functionName: fnName, args: loweredArgs, movedVars: movedVars),
+                    .createInvocation(
+                        functionName: fnName,
+                        args: loweredArgs,
+                        movedVars: movedVars,
+                        defaultArgIndices: defaultArgIndices
+                    ),
                     type: resType
                 )
 
@@ -1219,7 +1224,12 @@ public enum LoweredASTBuilder {
         /// so allocated `LoweredExprID`s stay deterministic.
         private mutating func convertCallArgs(_ args: [LilaCallArg]) throws -> [LoweredCallArg] {
             try args.map {
-                LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
+                LoweredCallArg(
+                    label: $0.label,
+                    marker: $0.marker,
+                    expr: try convertExpr($0.expr),
+                    isDefault: $0.isDefault
+                )
             }
         }
 

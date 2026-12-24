@@ -90,11 +90,26 @@ extension LilaTypeChecker {
         ) {
             return conversion
         }
-        let paramTypes = try matchObjectArgTypes(objDef: objDef, args: args)
+        let initSlots: [ResolvedCallArgSlot]?
+        let paramTypes: [LilaType]
+        let inferArgExprs: [LilaExpr]
+        if let initDef = objDef.initializer {
+            let slots = try resolveCallArguments(
+                args: args,
+                params: initDef.params,
+                callableName: "\(name).init",
+                ctx: ctx
+            )
+            initSlots = slots
+            let explicitSlots = slots.filter { $0.sourceArgIndex != nil }
+            paramTypes = explicitSlots.map { $0.param.type }
+            inferArgExprs = explicitSlots.map { $0.arg.expr }
+        } else {
+            initSlots = nil
+            paramTypes = try matchObjectArgTypes(objDef: objDef, args: args)
+            inferArgExprs = args.map { $0.marker == .take ? .take($0.expr) : $0.expr }
+        }
         let selfPattern = LilaType.generic(name: name, args: objDef.typeParams.map { .custom($0.name) })
-        let inferArgExprs: [LilaExpr] = (objDef.initializer != nil)
-            ? args.map(\.expr)
-            : args.map { $0.marker == .take ? .take($0.expr) : $0.expr }
         let (bindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
             targetName: name,
             typeParams: objDef.typeParams,
@@ -129,7 +144,13 @@ extension LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try objDef.initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx), isTake: $0.isTake, isMutable: $0.isMutable)
+                    LilaParam(
+                        name: $0.name,
+                        type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx),
+                        isTake: $0.isTake,
+                        isMutable: $0.isMutable,
+                        defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: instantiatedType, ctx: ctx) }
+                    )
                 }
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: initDef.body)
             }
@@ -150,7 +171,38 @@ extension LilaTypeChecker {
                 operators: objDef.operators,
                 definingScopeDepth: objDef.definingScopeDepth
             )
-            let loweredArgs = try checkObjectConstructor(objDef: abstractObj, args: args, preChecked: preChecked, preCheckedProvenances: invMeta.map(\.provenance), ctx: &ctx)
+            let alignedPre: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]
+            let alignedProvs: [TwoComponentProvenance]
+            let ctorArgs: [LilaCallArg]
+            if let slots = initSlots, let subInitDef = subInit {
+                let explicitSlots = slots.filter { $0.sourceArgIndex != nil }
+                var fp: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: subInitDef.params.count)
+                var fprov: [TwoComponentProvenance] = Array(repeating: .empty, count: subInitDef.params.count)
+                for (pos, slot) in explicitSlots.enumerated() {
+                    fp[slot.paramIndex] = preChecked[pos]
+                    fprov[slot.paramIndex] = invMeta[pos].provenance
+                }
+                alignedPre = fp
+                alignedProvs = fprov
+                ctorArgs = slots.map { slot in
+                    if slot.sourceArgIndex == nil, let subDef = subInitDef.params[slot.paramIndex].defaultValue {
+                        return LilaCallArg(label: nil, marker: .none, expr: subDef, origin: .defaultArg)
+                    }
+                    return slot.arg
+                }
+            } else {
+                alignedPre = preChecked
+                alignedProvs = invMeta.map(\.provenance)
+                ctorArgs = args
+            }
+            let loweredArgs = try checkObjectConstructor(
+                objDef: abstractObj,
+                args: ctorArgs,
+                preChecked: alignedPre,
+                preCheckedProvenances: alignedProvs,
+                alreadyResolvedInitArgs: initSlots != nil,
+                ctx: &ctx
+            )
             let ctorResultType: LilaType = abstractObj.isSynchronized ? .pointer(.sync(isMutable: true), instantiatedType) : instantiatedType
             return (.genericCall(name: name, typeArgs: typeArgs, args: loweredArgs), ctorResultType)
         }
@@ -160,7 +212,38 @@ extension LilaTypeChecker {
         guard let monoDef = ctx.program.env.instantiatedObjects[mangled] else {
             throw LilaCompileError.undefinedType(mangled)
         }
-        let loweredArgs = try checkObjectConstructor(objDef: monoDef, args: args, preChecked: preChecked, preCheckedProvenances: invMeta.map(\.provenance), ctx: &ctx)
+        let alignedPre: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]
+        let alignedProvs: [TwoComponentProvenance]
+        let ctorArgs: [LilaCallArg]
+        if let slots = initSlots, let monoInitDef = monoDef.initializer {
+            let explicitSlots = slots.filter { $0.sourceArgIndex != nil }
+            var fp: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: monoInitDef.params.count)
+            var fprov: [TwoComponentProvenance] = Array(repeating: .empty, count: monoInitDef.params.count)
+            for (pos, slot) in explicitSlots.enumerated() {
+                fp[slot.paramIndex] = preChecked[pos]
+                fprov[slot.paramIndex] = invMeta[pos].provenance
+            }
+            alignedPre = fp
+            alignedProvs = fprov
+            ctorArgs = slots.map { slot in
+                if slot.sourceArgIndex == nil, let subDef = monoInitDef.params[slot.paramIndex].defaultValue {
+                    return LilaCallArg(label: nil, marker: .none, expr: subDef, origin: .defaultArg)
+                }
+                return slot.arg
+            }
+        } else {
+            alignedPre = preChecked
+            alignedProvs = invMeta.map(\.provenance)
+            ctorArgs = args
+        }
+        let loweredArgs = try checkObjectConstructor(
+            objDef: monoDef,
+            args: ctorArgs,
+            preChecked: alignedPre,
+            preCheckedProvenances: alignedProvs,
+            alreadyResolvedInitArgs: initSlots != nil,
+            ctx: &ctx
+        )
         let ctorResultType: LilaType = monoDef.isSynchronized ? .pointer(.sync(isMutable: true), instantiatedType) : instantiatedType
         return (.call(name: mangled, args: loweredArgs), ctorResultType)
     }
@@ -956,6 +1039,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
         preCheckedProvenances: [TwoComponentProvenance]? = nil,
+        alreadyResolvedInitArgs: Bool = false,
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
@@ -994,17 +1078,30 @@ extension LilaTypeChecker {
             if !allowContainedLocal {
                 try requirePureCall(calleeIsPure: initEffects.isPure, operation: "initializer of '\(name)'", ctx: &ctx)
             }
+            let fullArgs: [LilaCallArg]
+            if alreadyResolvedInitArgs {
+                fullArgs = args
+            } else {
+                let slots = try resolveCallArguments(
+                    args: args,
+                    params: initDef.params,
+                    callableName: "\(name).init",
+                    ctx: ctx
+                )
+                fullArgs = slots.map(\.arg)
+            }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
-                args,
+                fullArgs,
                 params: initDef.params,
                 preChecked: preChecked,
                 preCheckedProvenances: preCheckedProvenances,
                 calleeEffects: initEffects,
+                defaultContext: .forObjectMember(objDef, visibility: initDef.visibility),
                 ctx: &ctx
             )
             if allowContainedLocal && !isContainedDirectCallLocalSafe(
                 params: initDef.params,
-                args: args,
+                args: fullArgs,
                 argProvenances: argProvenances,
                 ctx: ctx
             ) {
@@ -1018,7 +1115,7 @@ extension LilaTypeChecker {
             if objHasLocalFields {
                 ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
                     params: initDef.params,
-                    argExprs: args.map(\.expr),
+                    argExprs: fullArgs.map(\.expr),
                     argProvenances: argProvenances,
                     ctx: ctx
                 )

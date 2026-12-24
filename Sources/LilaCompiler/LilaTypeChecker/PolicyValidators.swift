@@ -355,6 +355,11 @@ extension LilaTypeChecker {
             )
             if ctx.callable.isInComptimeContext {
                 if required.hasAmbientEffects {
+                    if let selector = ctx.callable.comptimeSelectorKind {
+                        throw LilaCompileError.comptimeUnsupportedOperation(
+                            "comptime \(selector.label) cannot depend on side effect '\(required.description)'."
+                        )
+                    }
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "\(operation) performs '\(required.description)' which is not allowed at compile time"
                     )

@@ -322,6 +322,20 @@ public struct LilaModuleTree: Equatable, Sendable {
     }
 }
 
+/// Captured module/open/`where` lookup context attached to an unelaborated
+/// `comptime if` or `comptime match` node during Pass 2 module resolution.
+/// Local variable and local type bindings are intentionally omitted and supplied
+/// live by the type checker during elaboration.
+struct DeferredResolutionContext: Equatable, Sendable {
+    let moduleID: ModuleID
+    let openScopeID: OpenScopeID?
+    let activeTypeParams: Set<String>
+    let activeAssocNames: Set<String>
+    let strictness: LilaStrictnessLevel
+    let lookupScopes: [LilaModuleSystem.LocalScope]
+    let inTopLevelComptimeBlock: Bool
+}
+
 public struct ResolvedProgram: Sendable {
     public let moduleConstStmts: [LilaStmt]
     public let entryGlobalStmts: [LilaStmt]
@@ -334,6 +348,9 @@ public struct ResolvedProgram: Sendable {
     public let declStrictness: [String: LilaStrictnessLevel]
     public let entryStrictness: LilaStrictnessLevel
     public let comptimeBlockStrictness: [Int: LilaStrictnessLevel]
+    let deferredResolutionContexts: [Int: DeferredResolutionContext]
+    let nextDeferredContextID: Int
+    let deferredOpenTracker: LilaModuleSystem.OpenUsageTracker?
 
     public init(
         moduleConstStmts: [LilaStmt],
@@ -359,6 +376,41 @@ public struct ResolvedProgram: Sendable {
         self.declStrictness = declStrictness
         self.entryStrictness = entryStrictness
         self.comptimeBlockStrictness = comptimeBlockStrictness
+        self.deferredResolutionContexts = [:]
+        self.nextDeferredContextID = 1
+        self.deferredOpenTracker = nil
+    }
+
+    init(
+        moduleConstStmts: [LilaStmt],
+        entryGlobalStmts: [LilaStmt],
+        otherDeclStmts: [LilaStmt],
+        moduleTree: LilaModuleTree,
+        symbolIndex: ProgramSymbolIndex? = nil,
+        canonicalAliasTargets: [String: String],
+        stdlibCanonicalNames: Set<String> = [],
+        warnings: [LilaCompileWarning] = [],
+        declStrictness: [String: LilaStrictnessLevel] = [:],
+        entryStrictness: LilaStrictnessLevel = .easy,
+        comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:],
+        deferredResolutionContexts: [Int: DeferredResolutionContext],
+        nextDeferredContextID: Int,
+        deferredOpenTracker: LilaModuleSystem.OpenUsageTracker?
+    ) {
+        self.moduleConstStmts = moduleConstStmts
+        self.entryGlobalStmts = entryGlobalStmts
+        self.otherDeclStmts = otherDeclStmts
+        self.moduleTree = moduleTree
+        self.symbolIndex = symbolIndex ?? ProgramSymbolIndex(tree: moduleTree)
+        self.canonicalAliasTargets = canonicalAliasTargets
+        self.stdlibCanonicalNames = stdlibCanonicalNames
+        self.warnings = warnings
+        self.declStrictness = declStrictness
+        self.entryStrictness = entryStrictness
+        self.comptimeBlockStrictness = comptimeBlockStrictness
+        self.deferredResolutionContexts = deferredResolutionContexts
+        self.nextDeferredContextID = nextDeferredContextID
+        self.deferredOpenTracker = deferredOpenTracker
     }
 }
 

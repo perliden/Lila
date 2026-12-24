@@ -31,6 +31,7 @@ extension LilaTypeChecker {
         let displayName: String
         let paramNames: [String]
         let paramTakes: [Bool]
+        let paramDefaults: [LilaExpr?]
         var paramSlots: [WhereSlotState]
         var returnSlot: WhereSlotState
         let body: [LilaStmt]
@@ -235,6 +236,17 @@ extension LilaTypeChecker {
         let pendingDeinitStart = ctx.program.pendingLocalDeinitChecks.count
         let loweredBody = try checkStatementList(enclosingBody, ctx: &ctx)
         try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
+        if ctx.callable.isDeferredComptimeTemplateSpecialization {
+            var usage: [String: (read: Bool, mutated: Bool)] = [:]
+            for param in enclosingParams {
+                let key = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
+                usage[param.name] = (
+                    read: ctx.program.strictness.wasVariableRead(key: key),
+                    mutated: ctx.program.strictness.wasVariableMutated(key: key)
+                )
+            }
+            ctx.callable.lastSpecializationParamUsage = usage
+        }
         let resultingInitState = ctx.flow.initState
 
         // Drain any generic instantiations of `where`-declared generics triggered from `enclosingBody`.
@@ -397,6 +409,17 @@ extension LilaTypeChecker {
                     }
                 }
             }
+            if ctx.callable.isDeferredComptimeTemplateSpecialization {
+                var usage: [String: (read: Bool, mutated: Bool)] = [:]
+                for param in params {
+                    let key = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
+                    usage[param.name] = (
+                        read: ctx.program.strictness.wasVariableRead(key: key),
+                        mutated: ctx.program.strictness.wasVariableMutated(key: key)
+                    )
+                }
+                ctx.callable.lastSpecializationParamUsage = usage
+            }
             finalInitState = ctx.flow.initState
         }
         if enforceReturn {
@@ -545,6 +568,7 @@ extension LilaTypeChecker {
                             displayName: shortName,
                             paramNames: effectiveParams.map(\.name),
                             paramTakes: effectiveParams.map(\.isTake),
+                            paramDefaults: effectiveParams.map(\.defaultValue),
                             paramSlots: paramSlots,
                             returnSlot: retSlot,
                             body: body,
@@ -559,7 +583,7 @@ extension LilaTypeChecker {
                  .forEachPatternLoop, .returnStmt, .block, .comptimeBlock,
                  .structDecl, .unionDecl, .matchStmt, .objectDecl, .newtypeDecl,
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .closureDecl, .stmtWithWhere, .expr, .moduleHeader, .moduleDecl,
+                 .closureDecl, .stmtWithWhere, .comptimeIf, .comptimeMatch, .expr, .moduleHeader, .moduleDecl,
                  .openDecl, .breakStmt, .continueStmt, .strictnessDirective, .documented:
                 break
             }
@@ -621,7 +645,13 @@ extension LilaTypeChecker {
                 try forbidComptimeOnlyTypeAtRuntime(pType, contextDesc: "function '\(entry.displayName)'", allowComptimeOnly: entry.isComptime)
                 try validatePointerType(pType, position: .param(callable: entry.displayName, name: pName), isTake: entry.paramTakes[i], isComptime: false, ctx: ctx)
                 try ensureTypeReady(pType, ctx: &ctx)
-                resolvedParams.append(LilaParam(name: pName, type: pType, isTake: entry.paramTakes[i], isComptime: false))
+                resolvedParams.append(LilaParam(
+                    name: pName,
+                    type: pType,
+                    isTake: entry.paramTakes[i],
+                    isComptime: false,
+                    defaultValue: entry.paramDefaults[i]
+                ))
             }
             guard let retType = entry.returnSlot.concreteType else {
                 throw LilaCompileError.cannotInferWhereReturnType(funcName: entry.displayName)
@@ -1171,6 +1201,9 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
 
+            case .comptimeIf, .comptimeMatch:
+                break
+
             case .stmtWithWhere(let innerStmt, let whereDecls):
                 let outerLocals = localVars
                 try inferWalkStatements([innerStmt], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -1604,17 +1637,45 @@ extension LilaTypeChecker {
         return fieldType.map { .concrete($0.pointeeType ?? $0) } ?? .unknown
     }
 
+    private static func mapCallArgIndices(
+        _ args: [LilaCallArg],
+        paramNames: [String]
+    ) -> [Int?] {
+        var nextPos = 0
+        var lastIdx = -1
+        return args.map { arg in
+            if let label = arg.label {
+                guard let idx = paramNames.firstIndex(of: label) else { return nil }
+                lastIdx = idx
+                return idx
+            }
+            if lastIdx >= 0 && nextPos == 0 {
+                return nil
+            }
+            guard nextPos < paramNames.count else { return nil }
+            let idx = nextPos
+            lastIdx = idx
+            nextPos += 1
+            return idx
+        }
+    }
+
     private static func inferWalkPositionalArgs(
         _ args: [LilaCallArg],
         paramTypes: [LilaType],
+        paramNames: [String]? = nil,
         localVars: [String: WhereSlotState],
         currentFnName: String?,
         inferredFuncs: inout [String: InferredWhereFunc],
         changed: inout Bool,
         ctx: inout CheckContext
     ) throws {
+        let mappedIndices = paramNames.map { mapCallArgIndices(args, paramNames: $0) }
         for (i, arg) in args.enumerated() {
-            let pExp: WhereSlotState = i < paramTypes.count ? .concrete(paramTypes[i].pointeeType ?? paramTypes[i]) : .unknown
+            let paramIdx = mappedIndices?[i] ?? i
+            let pExp: WhereSlotState = (paramIdx < paramTypes.count)
+                ? .concrete(paramTypes[paramIdx].pointeeType ?? paramTypes[paramIdx])
+                : .unknown
             _ = try inferWalkExpr(arg.expr, expected: pExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         }
     }
@@ -1952,7 +2013,14 @@ extension LilaTypeChecker {
             let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
             let subParams = gfa.targetFunction.params.compactMap { p -> LilaParam? in
                 guard let st = try? substituteType(p.type, map: map, selfType: nil, ctx: ctx) else { return nil }
-                return LilaParam(name: p.name, type: st, isTake: p.isTake, isComptime: p.isComptime, isMutable: p.isMutable)
+                return LilaParam(
+                    name: p.name,
+                    type: st,
+                    isTake: p.isTake,
+                    isComptime: p.isComptime,
+                    isMutable: p.isMutable,
+                    defaultValue: p.defaultValue
+                )
             }
             if subParams.count == gfa.targetFunction.params.count,
                let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
@@ -2001,7 +2069,8 @@ extension LilaTypeChecker {
         changed: inout Bool,
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
-        if let calleeEntry = inferredFuncs[calleeName], args.count == calleeEntry.paramSlots.count {
+        if let calleeEntry = inferredFuncs[calleeName],
+           args.count == calleeEntry.paramSlots.count || (args.count < calleeEntry.paramSlots.count && calleeEntry.paramDefaults.contains(where: { $0 != nil })) {
             return try inferWalkWhereFunctionCall(
                 calleeName: calleeName,
                 args: args,
@@ -2015,14 +2084,24 @@ extension LilaTypeChecker {
         }
         if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName) {
             if fn.typeParams.isEmpty {
-                try inferWalkPositionalArgs(args, paramTypes: fn.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkPositionalArgs(
+                    args,
+                    paramTypes: fn.params.map(\.type),
+                    paramNames: fn.params.map(\.name),
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
                 return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
             }
             let typeParamNames = Set(fn.typeParams.map(\.name))
+            let mappedIndices = mapCallArgIndices(args, paramNames: fn.params.map(\.name))
             for (i, arg) in args.enumerated() {
                 let argExp: WhereSlotState
-                if i < fn.params.count, !containsAnyTypeParam(fn.params[i].type, typeParamNames) {
-                    argExp = .concrete(fn.params[i].type.pointeeType ?? fn.params[i].type)
+                if let paramIdx = mappedIndices[i], paramIdx < fn.params.count, !containsAnyTypeParam(fn.params[paramIdx].type, typeParamNames) {
+                    argExp = .concrete(fn.params[paramIdx].type.pointeeType ?? fn.params[paramIdx].type)
                 } else {
                     argExp = .unknown
                 }
@@ -2056,7 +2135,16 @@ extension LilaTypeChecker {
         }
         if let objDef = ctx.program.env.lookupObject(calleeName), objDef.typeParams.isEmpty {
             if let initDef = objDef.initializer {
-                try inferWalkPositionalArgs(args, paramTypes: initDef.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkPositionalArgs(
+                    args,
+                    paramTypes: initDef.params.map(\.type),
+                    paramNames: initDef.params.map(\.name),
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
             } else {
                 for (i, arg) in args.enumerated() {
                     let exp = expectedFieldSlot(for: arg, at: i, in: objDef.fields, name: \.name, type: \.type)
@@ -2094,8 +2182,14 @@ extension LilaTypeChecker {
         changed: inout Bool,
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
+        let paramNames = inferredFuncs[calleeName]?.paramNames ?? []
+        let mappedIndices = mapCallArgIndices(args, paramNames: paramNames)
         for i in args.indices {
-            let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[i] ?? .unknown
+            guard let paramIdx = mappedIndices[i] else {
+                _ = try inferWalkExpr(args[i].expr, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                continue
+            }
+            let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[paramIdx] ?? .unknown
             let argExp: WhereSlotState
             let wasConcrete: Bool
             if case .concrete(let pt) = currentParamSlot {
@@ -2107,9 +2201,9 @@ extension LilaTypeChecker {
             }
             let argSlot = try inferWalkExpr(args[i].expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             if argSlot != .unknown {
-                try unifyFunctionParam(fnName: calleeName, paramIndex: i, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
+                try unifyFunctionParam(fnName: calleeName, paramIndex: paramIdx, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
             }
-            if !wasConcrete, let updatedType = inferredFuncs[calleeName]?.paramSlots[i].concreteType {
+            if !wasConcrete, let updatedType = inferredFuncs[calleeName]?.paramSlots[paramIdx].concreteType {
                 let rewalkExpected: WhereSlotState = .concrete(updatedType.pointeeType ?? updatedType)
                 _ = try inferWalkExpr(args[i].expr, expected: rewalkExpected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             }
@@ -2237,18 +2331,45 @@ extension LilaTypeChecker {
             if isAbstractType(deref, ctx: ctx) {
                 let caps = capabilities(for: deref, ctx: ctx)
                 if let m = caps.methods[method]?.first(where: { $0.params.count == args.count }) ?? caps.methods[method]?.first {
-                    try inferWalkPositionalArgs(args, paramTypes: m.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                    try inferWalkPositionalArgs(
+                        args,
+                        paramTypes: m.params.map(\.type),
+                        paramNames: m.params.map(\.name),
+                        localVars: localVars,
+                        currentFnName: currentFnName,
+                        inferredFuncs: &inferredFuncs,
+                        changed: &changed,
+                        ctx: &ctx
+                    )
                     return .concrete(m.returnType)
                 }
             }
             if let obj = try? lookupCheckedObject(for: deref, ctx: &ctx),
                let m = obj.methods[method] {
-                try inferWalkPositionalArgs(args, paramTypes: m.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkPositionalArgs(
+                    args,
+                    paramTypes: m.params.map(\.type),
+                    paramNames: m.params.map(\.name),
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
                 return .concrete(m.returnType)
             }
             if let uInfo = try? lookupCheckedUnionInfo(for: deref, ctx: &ctx),
                let m = uInfo.def.methods[method] {
-                try inferWalkPositionalArgs(args, paramTypes: m.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkPositionalArgs(
+                    args,
+                    paramTypes: m.params.map(\.type),
+                    paramNames: m.params.map(\.name),
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
                 return .concrete(m.returnType)
             }
         }
