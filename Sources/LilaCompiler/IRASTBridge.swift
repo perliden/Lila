@@ -285,6 +285,7 @@ public extension IRTypeDescriptor {
             self = .generic(name: name, args: args.map(IRTypeDescriptor.init))
         case .buffer(let element): self = .buffer(IRTypeDescriptor(element))
         case .channelHandle(let element): self = .channelHandle(IRTypeDescriptor(element))
+        case .pipeControlHandle: self = .pipeControlHandle
         case .pointer(let kind, let pointee):
             self = .pointer(IRPointerKind(kind), IRTypeDescriptor(pointee))
         case .associated(let base, let member):
@@ -328,6 +329,7 @@ public extension IRTypeDescriptor {
             return .generic(name: name, args: args.map { $0.toLilaType() })
         case .buffer(let element): return .buffer(element.toLilaType())
         case .channelHandle(let element): return .channelHandle(element.toLilaType())
+        case .pipeControlHandle: return .pipeControlHandle
         case .pointer(let kind, let pointee): return .pointer(kind.lilaPointerKind, pointee.toLilaType())
         case .associated(let base, let member): return .associated(base: base.toLilaType(), member: member)
         case .tuple(let elements): return .tuple(elements.map { $0.toLilaType() })

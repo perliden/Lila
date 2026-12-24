@@ -105,7 +105,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .constant, .reflectDescriptor, .inferred:
+             .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             return true
         case .tuple(let elements):
             return elements.allSatisfy { isConcreteReflectType($0) }
@@ -183,7 +183,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .void, .uninitialized, .structVal, .objectVal,
-             .syncObject, .unionVal, .buffer, .channelHandle, .pointer,
+             .syncObject, .unionVal, .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .invocation, .threadHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType:
@@ -1288,7 +1288,7 @@ public enum LilaVMComptimeEvaluator {
         case .unionVal(let tid, let vIdx, let fieldValues):
             return try unionValueToExpr(typeID: tid, variantIndex: vIdx, fields: fieldValues, module: module)
 
-        case .pointer, .invocation, .threadHandle, .syncObject, .channelHandle, .ref, .captureCell:
+        case .pointer, .invocation, .threadHandle, .syncObject, .channelHandle, .pipeControlHandle, .ref, .captureCell:
             throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }

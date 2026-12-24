@@ -280,6 +280,8 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_sync_retain(v);")
         case .channelHandle:
             lines.append("    lila_channel_endpoint_retain(v);")
+        case .pipeControlHandle:
+            lines.append("    lila_pipe_control_retain(v);")
         case .pointer(let kind, _):
             if kind == .multiple(isMutable: false) {
                 lines.append("    if (v) atomic_fetch_add_explicit(&v->header.rc, 1u, memory_order_relaxed);")
@@ -329,6 +331,8 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_sync_release(*v); *v = NULL;")
         case .channelHandle:
             lines.append("    lila_channel_endpoint_release(*v); *v = NULL;")
+        case .pipeControlHandle:
+            lines.append("    lila_pipe_control_release(*v); *v = NULL;")
         case .pointer(let kind, let pointee):
             if kind == .multiple(isMutable: false) {
                 let pKey = ctx.typeKey(for: pointee)
@@ -471,6 +475,8 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_sync_release(*v); *v = NULL;")
         case .channelHandle:
             lines.append("    lila_channel_endpoint_release(*v); *v = NULL;")
+        case .pipeControlHandle:
+            lines.append("    lila_pipe_control_release(*v); *v = NULL;")
         case .invocation:
             lines.append("    if (*v) { lila_invocation_drop((LilaInvocation*)*v); *v = NULL; }")
         case .threadHandle:
@@ -574,7 +580,7 @@ final class CTypeAndHelperEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .syncObjectType, .channelHandle, .invocation, .threadHandle,
+             .syncObjectType, .channelHandle, .pipeControlHandle, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo:
             break
         }
@@ -681,7 +687,7 @@ final class CTypeAndHelperEmitter {
             }
             lines.append("    default: return false;")
             lines.append("    }")
-        case .buffer, .channelHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell:
+        case .buffer, .channelHandle, .pipeControlHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell:
             lines.append("    return a == b;")
         case .function:
             lines.append("    return a.fn == b.fn && a.env == b.env;")
@@ -697,7 +703,7 @@ final class CTypeAndHelperEmitter {
              .float32, .float64, .bool:
             return true
         case .string, .void, .structType, .objectType, .syncObjectType,
-             .unionType, .buffer, .channelHandle, .pointer, .function,
+             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -867,6 +873,8 @@ final class CTypeAndHelperEmitter {
             lines.append("    char _buf[64]; snprintf(_buf, sizeof(_buf), \"<buffer capacity=%\" PRId64 \">\", v ? v->capacity : (int64_t)0); return lila_string_from_cstr(_buf);")
         case .channelHandle:
             lines.append("    (void)v; return lila_string_from_cstr(\"<channel handle>\");")
+        case .pipeControlHandle:
+            lines.append("    (void)v; return lila_string_from_cstr(\"<pipe control handle>\");")
         case .syncObjectType:
             lines.append("    (void)v; return lila_string_from_cstr(\"<synchronized>\");")
         case .function:

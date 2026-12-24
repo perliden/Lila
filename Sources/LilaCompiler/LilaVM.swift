@@ -110,6 +110,9 @@ public final class LilaVM {
         case joinThread(VMThreadHandleBox, IRReg)
         case channelSend(endpoint: VMChannelEndpoint, value: VMValue, typeArgs: [LilaType], dstReg: IRReg)
         case channelRecv(endpoint: VMChannelEndpoint, typeArgs: [LilaType], dstReg: IRReg)
+        case pipeRecvAbortable(control: VMPipeControlBox, endpoint: VMChannelEndpoint, typeArgs: [LilaType], dstReg: IRReg)
+        case pipeRecvAbortablePush(control: VMPipeControlBox, endpoint: VMChannelEndpoint, arrayArg: VMValue, typeArgs: [LilaType], dstReg: IRReg)
+        case pipeCallSink(control: VMPipeControlBox, sink: VMValue, item: VMValue, dstReg: IRReg)
     }
 
     enum StepResult {
@@ -222,6 +225,34 @@ public final class LilaVM {
             let result = try await executeChannelRecvSuspension(
                 endpoint: endpoint,
                 typeArgs: typeArgs
+            )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .pipeRecvAbortable(let control, let endpoint, let typeArgs, let dstReg):
+            let result = try await executePipeRecvAbortableSuspension(
+                control: control,
+                endpoint: endpoint,
+                typeArgs: typeArgs
+            )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .pipeRecvAbortablePush(let control, let endpoint, let arrayArg, let typeArgs, let dstReg):
+            let result = try await executePipeRecvAbortablePushSuspension(
+                control: control,
+                endpoint: endpoint,
+                arrayArg: arrayArg,
+                typeArgs: typeArgs
+            )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .pipeCallSink(let control, let sink, let item, let dstReg):
+            let result = try await executePipeCallSinkSuspension(
+                control: control,
+                sink: sink,
+                item: item
             )
             if let frame = callStack.last {
                 frame.registers[dstReg] = result

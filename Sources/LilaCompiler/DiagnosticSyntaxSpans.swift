@@ -136,6 +136,8 @@ enum LilaSyntaxSignature {
             return "buffer(\(typeSignature(elem)))"
         case .channelHandle(let elem):
             return "channelHandle(\(typeSignature(elem)))"
+        case .pipeControlHandle:
+            return "pipeControlHandle"
         case .pointer(let kind, let pointee):
             let kindTag: String
             switch kind {
@@ -1053,7 +1055,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pointer,
+             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .associated, .tuple, .function, .invocation,
              .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
@@ -1080,7 +1082,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             return []
         }
     }

@@ -256,7 +256,7 @@ public enum IRVerifier {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo:
+             .reflectDescriptor, .invocationInfo, .pipeControlHandle:
             break
         case .buffer, .channelHandle, .pointer, .function, .invocation, .threadHandle, .ref, .captureCell:
             var children: [IRType] = []

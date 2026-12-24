@@ -1,0 +1,1582 @@
+module std.parallel.pipe
+
+open std.collections { Array }
+open std.channels { RecvResult, SendResult }
+open std.channels.mpmc as mpmc
+open std.channels.mpmc { MpmcSender, MpmcReceiver }
+open std.internal { checkTypeTransferableNoSync }
+
+// ============================================================================
+// Internal Transport, Control & Handle Types
+// ============================================================================
+
+fileprivate union PipeEnvelope<T> =
+    | Single(seq: UInt64, value: T)
+    | Batch(seq: UInt64, items: single mut ptr Array<T>)
+    | Empty(seq: UInt64)
+
+fileprivate object PipeControl {
+    private let handle: __PipeControlHandle
+
+    @sideEffects(Pure)
+    public fn init(handle: __PipeControlHandle) {
+        self.handle := handle
+    }
+
+    @sideEffects(Pure)
+    public fn rawHandle() -> __PipeControlHandle {
+        return self.handle
+    }
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public object Pipe<T> {
+    private var rx: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>
+    private var workers: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>
+    private var control: Optional<single mut ptr PipeControl>
+
+    @sideEffects(Contained)
+    private fn init(
+        take rx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
+        take workers: single mut ptr Array<single const ptr LiThreadHandle<Void>>,
+        take control: single mut ptr PipeControl
+    ) {
+        self.rx := Some(take rx)
+        self.workers := Some(take workers)
+        self.control := Some(take control)
+    }
+
+    @sideEffects(Contained)
+    private mutating fn takeRx() -> Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>> {
+        return take self.rx
+    }
+
+    @sideEffects(Contained)
+    private mutating fn takeWorkers() -> Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>> {
+        return take self.workers
+    }
+
+    @sideEffects(Contained)
+    private mutating fn takeControl() -> Optional<single mut ptr PipeControl> {
+        return take self.control
+    }
+
+    @sideEffects(Channels, Threads, Blocking)
+    deinit {
+        match take self.control {
+            Some(ctrl) => {
+                let rawCtrl := ctrl.rawHandle()
+                __pipeControlCancel(rawCtrl)
+                dropRxOpt<T>(take self.rx)
+                joinAllWorkers(take self.workers)
+                __pipeControlDrainAborted(rawCtrl)
+            }
+            None => {
+                dropRxOpt<T>(take self.rx)
+                joinAllWorkers(take self.workers)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+@sideEffects(Pure)
+fileprivate fn validateBuffer(buffer: Int, name: String) -> Void {
+    if buffer < 0 {
+        __trap(name ++ " buffer must be non-negative")
+    }
+}
+
+@sideEffects(Pure)
+fileprivate fn validateBatchSize(batchSize: Int, name: String) -> Void {
+    if batchSize < 0 {
+        __trap(name ++ " batchSize must be non-negative")
+    }
+}
+
+@sideEffects(Pure)
+fileprivate fn validateWorkers(workers: Int, name: String) -> Void {
+    if workers <= 0 {
+        __trap(name ++ " workers must be positive")
+    }
+}
+
+@sideEffects(Pure)
+fileprivate fn resolveBatchSize<T>(batchSize: Int) -> Int {
+    if batchSize > 0 {
+        return batchSize
+    }
+    comptime if reflect.isCopyable(T) and reflect.kind(T) == "primitive" and reflect.name(T) != "String" {
+        return 512
+    } else {
+        return 1
+    }
+}
+
+@sideEffects(Pure)
+fileprivate fn orderedWindow(buffer: Int, workers: Int) -> Int {
+    let minWin := workers * 2
+    if buffer > minWin {
+        return buffer
+    }
+    return minWin
+}
+
+@sideEffects(Channels.Recv)
+fileprivate fn dropRxOpt<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>) -> Void {
+    match take rxOpt {
+        Some(rx) => {
+            mpmc.closeReceiver<PipeEnvelope<T>>(take rx)
+        }
+        None => {}
+    }
+}
+
+@sideEffects(Threads, Blocking)
+fileprivate fn joinAllWorkers(take workersOpt: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>) -> Void {
+    match take workersOpt {
+        Some(ws) => {
+            let n := ws.count()
+            var i := 0
+            while i < n {
+                let h := __pipeArrayTakeAt<single const ptr LiThreadHandle<Void>>(mut ws, i)
+                std.threads.join<Void>(take h)
+                i := i + 1
+            }
+        }
+        None => {}
+    }
+}
+
+@sideEffects(Channels)
+fileprivate fn unwrapControl(take ctrlOpt: Optional<single mut ptr PipeControl>) -> single mut ptr PipeControl {
+    match take ctrlOpt {
+        Some(ctrl) => {
+            return take ctrl
+        }
+        None => {
+            __trap("pipeline handle already consumed")
+        }
+    }
+}
+
+@sideEffects(Channels)
+fileprivate fn unwrapRx<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>) -> single mut ptr MpmcReceiver<PipeEnvelope<T>> {
+    match take rxOpt {
+        Some(rx) => {
+            return take rx
+        }
+        None => {
+            __trap("pipeline handle already consumed")
+        }
+    }
+}
+
+@sideEffects(Channels)
+fileprivate fn unwrapWorkers(take workersOpt: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>) -> single mut ptr Array<single const ptr LiThreadHandle<Void>> {
+    match take workersOpt {
+        Some(ws) => {
+            return take ws
+        }
+        None => {
+            __trap("pipeline handle already consumed")
+        }
+    }
+}
+
+@sideEffects(Channels)
+fileprivate fn makeRegisteredChannel<T>(
+    ctrl: __PipeControlHandle,
+    capacity: Int
+) -> (single mut ptr MpmcSender<T>, single mut ptr MpmcReceiver<T>) {
+    let (tx, rx) := mpmc.bounded<T>(capacity)
+    __pipeControlRegisterChannel<T>(ctrl, rx)
+    return (take tx, take rx)
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sendSingleOrBatch<Out>(
+    tx: mut MpmcSender<PipeEnvelope<Out>>,
+    seq: UInt64,
+    value: Out
+) -> Bool {
+    comptime if reflect.isCopyable(Out) {
+        match tx.send(PipeEnvelope<Out>.Single(seq, value)) {
+            SendResult.Sent => { return true }
+            SendResult.Disconnected(_) => { return false }
+        }
+    } else if reflect.pointerAccess(Out) == ReflectPointerAccess.Single {
+        match tx.send(PipeEnvelope<Out>.Single(seq, take value)) {
+            SendResult.Sent => { return true }
+            SendResult.Disconnected(_) => { return false }
+        }
+    } else {
+        var outBatch: single mut ptr Array<Out> := Array<Out>()
+        outBatch.add(value)
+        match tx.send(PipeEnvelope<Out>.Batch(seq, take outBatch)) {
+            SendResult.Sent => { return true }
+            SendResult.Disconnected(_) => { return false }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sendBatch<T>(
+    tx: mut MpmcSender<PipeEnvelope<T>>,
+    seq: UInt64,
+    take items: single mut ptr Array<T>
+) -> Bool {
+    match tx.send(PipeEnvelope<T>.Batch(seq, take items)) {
+        SendResult.Sent => { return true }
+        SendResult.Disconnected(_) => { return false }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sendEmpty<T>(
+    tx: mut MpmcSender<PipeEnvelope<T>>,
+    seq: UInt64
+) -> Bool {
+    match tx.send(PipeEnvelope<T>.Empty(seq)) {
+        SendResult.Sent => { return true }
+        SendResult.Disconnected(_) => { return false }
+    }
+}
+
+// ============================================================================
+// Worker Loops
+// ============================================================================
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sourceArrayWorker<T>(
+    ctrl: __PipeControlHandle,
+    take items: single mut ptr Array<T>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<T>>,
+    chunkSize: Int
+) -> Void {
+    let total := items.count()
+    var i := 0
+    var seq: UInt64 := 0
+    while i < total {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        if chunkSize == 1 {
+            comptime if reflect.isCopyable(T) {
+                let elem := __pipeArrayTakeAt<T>(mut items, i)
+                match tx.send(PipeEnvelope<T>.Single(seq, elem)) {
+                    SendResult.Sent => {}
+                    SendResult.Disconnected(_) => { return }
+                }
+            } else if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                let elem := __pipeArrayTakeAt<T>(mut items, i)
+                match tx.send(PipeEnvelope<T>.Single(seq, take elem)) {
+                    SendResult.Sent => {}
+                    SendResult.Disconnected(_) => { return }
+                }
+            } else {
+                var batch: single mut ptr Array<T> := Array<T>()
+                batch.add(__pipeArrayTakeAt<T>(mut items, i))
+                let sent := sendBatch<T>(mut tx, seq, take batch)
+                if not sent {
+                    return
+                }
+            }
+            i := i + 1
+            seq := seq + 1
+        } else {
+            var batch: single mut ptr Array<T> := Array<T>()
+            var taken := 0
+            while taken < chunkSize and i < total {
+                batch.add(__pipeArrayTakeAt<T>(mut items, i))
+                i := i + 1
+                taken := taken + 1
+            }
+            let sent := sendBatch<T>(mut tx, seq, take batch)
+            if not sent {
+                return
+            }
+            seq := seq + 1
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn fromReceiverWorker<T>(
+    ctrl: __PipeControlHandle,
+    take extRx: single mut ptr MpmcReceiver<T>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<T>>
+) -> Void {
+    var seq: UInt64 := 0
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        comptime if reflect.isCopyable(T) {
+            match __pipeRecvAbortable<T>(ctrl, extRx) {
+                RecvResult.Value(item) => {
+                    match tx.send(PipeEnvelope<T>.Single(seq, item)) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { return }
+                    }
+                    seq := seq + 1
+                }
+                RecvResult.Closed => {
+                    return
+                }
+            }
+        } else if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+            match __pipeRecvAbortable<T>(ctrl, extRx) {
+                RecvResult.Value(item) => {
+                    match tx.send(PipeEnvelope<T>.Single(seq, take item)) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { return }
+                    }
+                    seq := seq + 1
+                }
+                RecvResult.Closed => {
+                    return
+                }
+            }
+        } else {
+            var batch: single mut ptr Array<T> := Array<T>()
+            let ok := __pipeRecvAbortablePush<T>(ctrl, extRx, mut batch)
+            if not ok {
+                return
+            }
+            let sent := sendBatch<T>(mut tx, seq, take batch)
+            if not sent {
+                return
+            }
+            seq := seq + 1
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn stageWorker<In, Out>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
+    f: @sideEffects(Contained) (In) -> Out
+) -> Void {
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<In>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(take item))
+                    if not sent {
+                        return
+                    }
+                } else if reflect.isCopyable(In) {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(item))
+                    if not sent {
+                        return
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let n := items.count()
+                var outBatch: single mut ptr Array<Out> := Array<Out>()
+                var i := 0
+                while i < n {
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        let elem := __pipeArrayTakeAt<In>(mut items, i)
+                        outBatch.add(f(take elem))
+                    } else {
+                        outBatch.add(f(__pipeArrayTakeAt<In>(mut items, i)))
+                    }
+                    i := i + 1
+                }
+                let sent := sendBatch<Out>(mut tx, seq, take outBatch)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                let sent := sendEmpty<Out>(mut tx, seq)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn stageWithWorker<In, Out, Ctx: Frozen>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
+    f: @sideEffects(Contained) (In, Ctx) -> Out,
+    ctx: Ctx
+) -> Void {
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<In>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(take item, ctx))
+                    if not sent {
+                        return
+                    }
+                } else if reflect.isCopyable(In) {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(item, ctx))
+                    if not sent {
+                        return
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let n := items.count()
+                var outBatch: single mut ptr Array<Out> := Array<Out>()
+                var i := 0
+                while i < n {
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        let elem := __pipeArrayTakeAt<In>(mut items, i)
+                        outBatch.add(f(take elem, ctx))
+                    } else {
+                        outBatch.add(f(__pipeArrayTakeAt<In>(mut items, i), ctx))
+                    }
+                    i := i + 1
+                }
+                let sent := sendBatch<Out>(mut tx, seq, take outBatch)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                let sent := sendEmpty<Out>(mut tx, seq)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Outside, Concurrency, Blocking)
+fileprivate fn stageIOWorker<In, Out>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
+    f: @forbidSideEffects(Globals) (In) -> Out
+) -> Void {
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<In>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(take item))
+                    if not sent {
+                        return
+                    }
+                } else if reflect.isCopyable(In) {
+                    let sent := sendSingleOrBatch<Out>(mut tx, seq, f(item))
+                    if not sent {
+                        return
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let n := items.count()
+                var outBatch: single mut ptr Array<Out> := Array<Out>()
+                var i := 0
+                while i < n {
+                    if __pipeControlIsCancelled(ctrl) {
+                        return
+                    }
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        let elem := __pipeArrayTakeAt<In>(mut items, i)
+                        outBatch.add(f(take elem))
+                    } else {
+                        outBatch.add(f(__pipeArrayTakeAt<In>(mut items, i)))
+                    }
+                    i := i + 1
+                }
+                let sent := sendBatch<Out>(mut tx, seq, take outBatch)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                let sent := sendEmpty<Out>(mut tx, seq)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn filterMapWorker<In, Out>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
+    f: @sideEffects(Contained) (In) -> Optional<Out>,
+    emitTombstones: Bool
+) -> Void {
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<In>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                comptime if reflect.isCopyable(Out) {
+                    var optRes: Optional<Out> := None
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        optRes := f(take item)
+                    } else if reflect.isCopyable(In) {
+                        optRes := f(item)
+                    } else {
+                        __trap("internal error: unexpected Single packet for non-copyable value type")
+                    }
+                    match optRes {
+                        Some(out) => {
+                            match tx.send(PipeEnvelope<Out>.Single(seq, out)) {
+                                SendResult.Sent => {}
+                                SendResult.Disconnected(_) => { return }
+                            }
+                        }
+                        None => {
+                            if emitTombstones {
+                                let sent := sendEmpty<Out>(mut tx, seq)
+                                if not sent {
+                                    return
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    var outBatch: single mut ptr Array<Out> := Array<Out>()
+                    var kept := false
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        kept := __pipeOptionalPush<Out>(f(take item), mut outBatch)
+                    } else if reflect.isCopyable(In) {
+                        kept := __pipeOptionalPush<Out>(f(item), mut outBatch)
+                    } else {
+                        __trap("internal error: unexpected Single packet for non-copyable value type")
+                    }
+                    if kept {
+                        let sent := sendBatch<Out>(mut tx, seq, take outBatch)
+                        if not sent {
+                            return
+                        }
+                    } else if emitTombstones {
+                        let sent := sendEmpty<Out>(mut tx, seq)
+                        if not sent {
+                            return
+                        }
+                    }
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let n := items.count()
+                var outBatch: single mut ptr Array<Out> := Array<Out>()
+                var i := 0
+                while i < n {
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        let elem := __pipeArrayTakeAt<In>(mut items, i)
+                        let _ := __pipeOptionalPush<Out>(f(take elem), mut outBatch)
+                    } else {
+                        let _ := __pipeOptionalPush<Out>(f(__pipeArrayTakeAt<In>(mut items, i)), mut outBatch)
+                    }
+                    i := i + 1
+                }
+                if outBatch.count() > 0 {
+                    let sent := sendBatch<Out>(mut tx, seq, take outBatch)
+                    if not sent {
+                        return
+                    }
+                } else if emitTombstones {
+                    let sent := sendEmpty<Out>(mut tx, seq)
+                    if not sent {
+                        return
+                    }
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                if emitTombstones {
+                    let sent := sendEmpty<Out>(mut tx, seq)
+                    if not sent {
+                        return
+                    }
+                }
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sendFlatMapResult<Out>(
+    tx: mut MpmcSender<PipeEnvelope<Out>>,
+    seq: UInt64,
+    take produced: single mut ptr Array<Out>,
+    emitTombstones: Bool
+) -> Bool {
+    if produced.count() > 0 {
+        return sendBatch<Out>(mut tx, seq, take produced)
+    }
+    if emitTombstones {
+        return sendEmpty<Out>(mut tx, seq)
+    }
+    return true
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn flatMapWorker<In, Out>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
+    f: @sideEffects(Contained) (In) -> single mut ptr Array<Out>,
+    emitTombstones: Bool
+) -> Void {
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<In>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                    let sent := sendFlatMapResult<Out>(mut tx, seq, f(take item), emitTombstones)
+                    if not sent {
+                        return
+                    }
+                } else if reflect.isCopyable(In) {
+                    let sent := sendFlatMapResult<Out>(mut tx, seq, f(item), emitTombstones)
+                    if not sent {
+                        return
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let n := items.count()
+                var outBatch: single mut ptr Array<Out> := Array<Out>()
+                var i := 0
+                while i < n {
+                    comptime if reflect.pointerAccess(In) == ReflectPointerAccess.Single {
+                        let elem := __pipeArrayTakeAt<In>(mut items, i)
+                        var produced := f(take elem)
+                        let m := produced.count()
+                        var j := 0
+                        while j < m {
+                            outBatch.add(__pipeArrayTakeAt<Out>(mut produced, j))
+                            j := j + 1
+                        }
+                    } else {
+                        var produced := f(__pipeArrayTakeAt<In>(mut items, i))
+                        let m := produced.count()
+                        var j := 0
+                        while j < m {
+                            outBatch.add(__pipeArrayTakeAt<Out>(mut produced, j))
+                            j := j + 1
+                        }
+                    }
+                    i := i + 1
+                }
+                let sent := sendFlatMapResult<Out>(mut tx, seq, take outBatch, emitTombstones)
+                if not sent {
+                    return
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                if emitTombstones {
+                    let sent := sendEmpty<Out>(mut tx, seq)
+                    if not sent {
+                        return
+                    }
+                }
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn rebatchWorker<T>(
+    ctrl: __PipeControlHandle,
+    take rx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
+    take tx: single mut ptr MpmcSender<PipeEnvelope<T>>,
+    chunkSize: Int
+) -> Void {
+    var acc: single mut ptr Array<T> := Array<T>()
+    var outSeq: UInt64 := 0
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<T>>(ctrl, rx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                if chunkSize == 1 {
+                    comptime if reflect.isCopyable(T) {
+                        match tx.send(PipeEnvelope<T>.Single(outSeq, item)) {
+                            SendResult.Sent => {}
+                            SendResult.Disconnected(_) => { return }
+                        }
+                    } else if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                        match tx.send(PipeEnvelope<T>.Single(outSeq, take item)) {
+                            SendResult.Sent => {}
+                            SendResult.Disconnected(_) => { return }
+                        }
+                    } else {
+                        __trap("internal error: unexpected Single packet for non-copyable value type")
+                    }
+                    outSeq := outSeq + 1
+                } else {
+                    comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                        acc.add(take item)
+                    } else if reflect.isCopyable(T) {
+                        acc.add(item)
+                    } else {
+                        __trap("internal error: unexpected Single packet for non-copyable value type")
+                    }
+                    if acc.count() >= chunkSize {
+                        let flushed := take acc
+                        acc := Array<T>()
+                        let sent := sendBatch<T>(mut tx, outSeq, take flushed)
+                        if not sent {
+                            return
+                        }
+                        outSeq := outSeq + 1
+                    }
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let n := items.count()
+                var i := 0
+                while i < n {
+                    if chunkSize == 1 {
+                        comptime if reflect.isCopyable(T) {
+                            let elem := __pipeArrayTakeAt<T>(mut items, i)
+                            match tx.send(PipeEnvelope<T>.Single(outSeq, elem)) {
+                                SendResult.Sent => {}
+                                SendResult.Disconnected(_) => { return }
+                            }
+                        } else if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                            let elem := __pipeArrayTakeAt<T>(mut items, i)
+                            match tx.send(PipeEnvelope<T>.Single(outSeq, take elem)) {
+                                SendResult.Sent => {}
+                                SendResult.Disconnected(_) => { return }
+                            }
+                        } else {
+                            var singleArr: single mut ptr Array<T> := Array<T>()
+                            singleArr.add(__pipeArrayTakeAt<T>(mut items, i))
+                            let sent := sendBatch<T>(mut tx, outSeq, take singleArr)
+                            if not sent {
+                                return
+                            }
+                        }
+                        outSeq := outSeq + 1
+                    } else {
+                        acc.add(__pipeArrayTakeAt<T>(mut items, i))
+                        if acc.count() >= chunkSize {
+                            let flushed := take acc
+                            acc := Array<T>()
+                            let sent := sendBatch<T>(mut tx, outSeq, take flushed)
+                            if not sent {
+                                return
+                            }
+                            outSeq := outSeq + 1
+                        }
+                    }
+                    i := i + 1
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {}
+            RecvResult.Closed => {
+                if not __pipeControlIsCancelled(ctrl) and acc.count() > 0 {
+                    let _ := sendBatch<T>(mut tx, outSeq, take acc)
+                }
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn sequencerWorker<T>(
+    ctrl: __PipeControlHandle,
+    take upRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
+    take workTx: single mut ptr MpmcSender<PipeEnvelope<T>>,
+    take creditRx: single mut ptr MpmcReceiver<Bool>
+) -> Void {
+    var seq: UInt64 := 0
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<Bool>(ctrl, creditRx) {
+            RecvResult.Value(_) => {}
+            RecvResult.Closed => { return }
+        }
+        match __pipeRecvAbortable<PipeEnvelope<T>>(ctrl, upRx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    match workTx.send(PipeEnvelope<T>.Single(seq, take item)) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { return }
+                    }
+                } else if reflect.isCopyable(T) {
+                    match workTx.send(PipeEnvelope<T>.Single(seq, item)) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { return }
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+                seq := seq + 1
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let sent := sendBatch<T>(mut workTx, seq, take items)
+                if not sent {
+                    return
+                }
+                seq := seq + 1
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {
+                let sent := sendEmpty<T>(mut workTx, seq)
+                if not sent {
+                    return
+                }
+                seq := seq + 1
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+    }
+}
+
+@sideEffects(Channels, Blocking)
+fileprivate fn reordererWorker<T>(
+    ctrl: __PipeControlHandle,
+    take doneRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
+    take outTx: single mut ptr MpmcSender<PipeEnvelope<T>>,
+    take creditTx: single mut ptr MpmcSender<Bool>,
+    window: Int
+) -> Void {
+    var slots: single mut ptr Array<Optional<PipeEnvelope<T>>> := Array<Optional<PipeEnvelope<T>>>()
+    var present: Array<Bool> := Array<Bool>()
+    var initIdx := 0
+    while initIdx < window {
+        slots.add(None)
+        present.add(false)
+        initIdx := initIdx + 1
+    }
+    var nextExpected: UInt64 := 0
+    let winU64: UInt64 := UInt64(window)
+    while true {
+        if __pipeControlIsCancelled(ctrl) {
+            return
+        }
+        match __pipeRecvAbortable<PipeEnvelope<T>>(ctrl, doneRx) {
+            RecvResult.Value(PipeEnvelope.Single(seq, item)) => {
+                let slotIdx := Int(seq mod winU64)
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    slots.set(slotIdx, Some(PipeEnvelope<T>.Single(seq, take item)))
+                } else if reflect.isCopyable(T) {
+                    slots.set(slotIdx, Some(PipeEnvelope<T>.Single(seq, item)))
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+                present.set(slotIdx, true)
+            }
+            RecvResult.Value(PipeEnvelope.Batch(seq, items)) => {
+                let slotIdx := Int(seq mod winU64)
+                slots.set(slotIdx, Some(PipeEnvelope<T>.Batch(seq, take items)))
+                present.set(slotIdx, true)
+            }
+            RecvResult.Value(PipeEnvelope.Empty(seq)) => {
+                let slotIdx := Int(seq mod winU64)
+                slots.set(slotIdx, Some(PipeEnvelope<T>.Empty(seq)))
+                present.set(slotIdx, true)
+            }
+            RecvResult.Closed => {
+                return
+            }
+        }
+        while true {
+            let expectedIdx := Int(nextExpected mod winU64)
+            if not present.get(expectedIdx) {
+                break
+            }
+            present.set(expectedIdx, false)
+            nextExpected := nextExpected + 1
+            match __pipeArrayTakeAt<Optional<PipeEnvelope<T>>>(mut slots, expectedIdx) {
+                Some(PipeEnvelope.Single(s, v)) => {
+                    slots.set(expectedIdx, None)
+                    comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                        match outTx.send(PipeEnvelope<T>.Single(s, take v)) {
+                            SendResult.Sent => {}
+                            SendResult.Disconnected(_) => { return }
+                        }
+                    } else if reflect.isCopyable(T) {
+                        match outTx.send(PipeEnvelope<T>.Single(s, v)) {
+                            SendResult.Sent => {}
+                            SendResult.Disconnected(_) => { return }
+                        }
+                    } else {
+                        __trap("internal error: unexpected Single packet for non-copyable value type")
+                    }
+                }
+                Some(PipeEnvelope.Batch(s, arr)) => {
+                    slots.set(expectedIdx, None)
+                    let sent := sendBatch<T>(mut outTx, s, take arr)
+                    if not sent {
+                        return
+                    }
+                }
+                Some(PipeEnvelope.Empty(_)) => {
+                    slots.set(expectedIdx, None)
+                }
+                None => {
+                    slots.set(expectedIdx, None)
+                }
+            }
+            let _ := creditTx.trySend(true)
+        }
+    }
+}
+
+@sideEffects(Channels, Threads, Blocking)
+fileprivate fn toReceiverAdapterWorker<T>(
+    ctrl: __PipeControlHandle,
+    take upRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
+    take outTx: single mut ptr MpmcSender<T>,
+    take upstreamWorkers: single mut ptr Array<single const ptr LiThreadHandle<Void>>
+) -> Void {
+    var disconnected := false
+    while not disconnected {
+        if __pipeControlIsCancelled(ctrl) {
+            break
+        }
+        match __pipeRecvAbortable<PipeEnvelope<T>>(ctrl, upRx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    match outTx.send(take item) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { disconnected := true }
+                    }
+                } else if reflect.isCopyable(T) {
+                    match outTx.send(item) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { disconnected := true }
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let n := items.count()
+                var i := 0
+                while i < n and not disconnected {
+                    match outTx.send(__pipeArrayTakeAt<T>(mut items, i)) {
+                        SendResult.Sent => {}
+                        SendResult.Disconnected(_) => { disconnected := true }
+                    }
+                    i := i + 1
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {}
+            RecvResult.Closed => {
+                break
+            }
+        }
+    }
+    mpmc.closeSender<T>(take outTx)
+    mpmc.closeReceiver<PipeEnvelope<T>>(take upRx)
+    joinAllWorkers(Some(take upstreamWorkers))
+    __pipeControlDrainAborted(ctrl)
+}
+
+// ============================================================================
+// Public API: Sources
+// ============================================================================
+
+@sideEffects(Channels, Threads, Blocking)
+public fn from<T>(
+    take items: single mut ptr Array<T>,
+    buffer: Int := 64,
+    batchSize: Int := 0
+) -> single mut ptr Pipe<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    validateBuffer(buffer, "pipe.from")
+    validateBatchSize(batchSize, "pipe.from")
+    let chunkSize := resolveBatchSize<T>(batchSize)
+    let rawCtrl := __pipeControlCreate()
+    var ctrlObj: single mut ptr PipeControl := PipeControl(handle: rawCtrl)
+    let (tx, rx) := makeRegisteredChannel<PipeEnvelope<T>>(rawCtrl, buffer)
+    var ws: single mut ptr Array<single const ptr LiThreadHandle<Void>> := Array<single const ptr LiThreadHandle<Void>>()
+    let h := __pipeSpawn(rawCtrl, invocation sourceArrayWorker<T>(rawCtrl, take items, take tx, chunkSize))
+    ws.add(take h)
+    return Pipe<T>(take rx, take ws, take ctrlObj)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn fromReceiver<T>(
+    take rx: single mut ptr MpmcReceiver<T>,
+    buffer: Int := 64
+) -> single mut ptr Pipe<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    validateBuffer(buffer, "pipe.fromReceiver")
+    let rawCtrl := __pipeControlCreate()
+    var ctrlObj: single mut ptr PipeControl := PipeControl(handle: rawCtrl)
+    let (tx, outRx) := makeRegisteredChannel<PipeEnvelope<T>>(rawCtrl, buffer)
+    var ws: single mut ptr Array<single const ptr LiThreadHandle<Void>> := Array<single const ptr LiThreadHandle<Void>>()
+    let h := __pipeSpawn(rawCtrl, invocation fromReceiverWorker<T>(rawCtrl, take rx, take tx))
+    ws.add(take h)
+    return Pipe<T>(take outRx, take ws, take ctrlObj)
+}
+
+// ============================================================================
+// Public API: Middle Stages (Default @sideEffects(Contained))
+// ============================================================================
+
+@sideEffects(Channels, Threads, Blocking)
+public fn stage<In, Out>(
+    take up: single mut ptr Pipe<In>,
+    f: @sideEffects(Contained) (In) -> Out,
+    workers: Int := 1,
+    ordered: Bool := false,
+    buffer: Int := 64
+) -> single mut ptr Pipe<Out> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(In), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Out), false, Array<String>())
+    }
+    validateWorkers(workers, "pipe.stage")
+    validateBuffer(buffer, "pipe.stage")
+    var upRx := unwrapRx<In>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, buffer)
+    if workers == 1 {
+        let h := __pipeSpawn(rawCtrl, invocation stageWorker<In, Out>(rawCtrl, take upRx, take outTx, f))
+        ws.add(take h)
+    } else if not ordered {
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take upRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take outTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageWorker<In, Out>(rawCtrl, take r, take t, f))
+            ws.add(take h)
+            i := i + 1
+        }
+    } else {
+        let win := orderedWindow(buffer, workers)
+        let (creditTx, creditRx) := makeRegisteredChannel<Bool>(rawCtrl, win)
+        var tok := 0
+        while tok < win {
+            let _ := creditTx.trySend(true)
+            tok := tok + 1
+        }
+        let (workTx, workRx) := makeRegisteredChannel<PipeEnvelope<In>>(rawCtrl, win)
+        let (doneTx, doneRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, win)
+        let seqH := __pipeSpawn(rawCtrl, invocation sequencerWorker<In>(rawCtrl, take upRx, take workTx, take creditRx))
+        ws.add(take seqH)
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take workRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take doneTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageWorker<In, Out>(rawCtrl, take r, take t, f))
+            ws.add(take h)
+            i := i + 1
+        }
+        let reordH := __pipeSpawn(rawCtrl, invocation reordererWorker<Out>(rawCtrl, take doneRx, take outTx, take creditTx, win))
+        ws.add(take reordH)
+    }
+    return Pipe<Out>(take outRx, take ws, take ctrlObj)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn stageWith<In, Out, Ctx: Frozen>(
+    take up: single mut ptr Pipe<In>,
+    f: @sideEffects(Contained) (In, Ctx) -> Out,
+    ctx: Ctx,
+    workers: Int := 1,
+    ordered: Bool := false,
+    buffer: Int := 64
+) -> single mut ptr Pipe<Out> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(In), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Out), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Ctx), false, Array<String>())
+    }
+    validateWorkers(workers, "pipe.stageWith")
+    validateBuffer(buffer, "pipe.stageWith")
+    var upRx := unwrapRx<In>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, buffer)
+    if workers == 1 {
+        let h := __pipeSpawn(rawCtrl, invocation stageWithWorker<In, Out, Ctx>(rawCtrl, take upRx, take outTx, f, ctx))
+        ws.add(take h)
+    } else if not ordered {
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take upRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take outTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageWithWorker<In, Out, Ctx>(rawCtrl, take r, take t, f, ctx))
+            ws.add(take h)
+            i := i + 1
+        }
+    } else {
+        let win := orderedWindow(buffer, workers)
+        let (creditTx, creditRx) := makeRegisteredChannel<Bool>(rawCtrl, win)
+        var tok := 0
+        while tok < win {
+            let _ := creditTx.trySend(true)
+            tok := tok + 1
+        }
+        let (workTx, workRx) := makeRegisteredChannel<PipeEnvelope<In>>(rawCtrl, win)
+        let (doneTx, doneRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, win)
+        let seqH := __pipeSpawn(rawCtrl, invocation sequencerWorker<In>(rawCtrl, take upRx, take workTx, take creditRx))
+        ws.add(take seqH)
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take workRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take doneTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageWithWorker<In, Out, Ctx>(rawCtrl, take r, take t, f, ctx))
+            ws.add(take h)
+            i := i + 1
+        }
+        let reordH := __pipeSpawn(rawCtrl, invocation reordererWorker<Out>(rawCtrl, take doneRx, take outTx, take creditTx, win))
+        ws.add(take reordH)
+    }
+    return Pipe<Out>(take outRx, take ws, take ctrlObj)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn filterMap<In, Out>(
+    take up: single mut ptr Pipe<In>,
+    f: @sideEffects(Contained) (In) -> Optional<Out>,
+    workers: Int := 1,
+    ordered: Bool := false,
+    buffer: Int := 64
+) -> single mut ptr Pipe<Out> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(In), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Out), false, Array<String>())
+    }
+    validateWorkers(workers, "pipe.filterMap")
+    validateBuffer(buffer, "pipe.filterMap")
+    var upRx := unwrapRx<In>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, buffer)
+    if workers == 1 {
+        let h := __pipeSpawn(rawCtrl, invocation filterMapWorker<In, Out>(rawCtrl, take upRx, take outTx, f, false))
+        ws.add(take h)
+    } else if not ordered {
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take upRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take outTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation filterMapWorker<In, Out>(rawCtrl, take r, take t, f, false))
+            ws.add(take h)
+            i := i + 1
+        }
+    } else {
+        let win := orderedWindow(buffer, workers)
+        let (creditTx, creditRx) := makeRegisteredChannel<Bool>(rawCtrl, win)
+        var tok := 0
+        while tok < win {
+            let _ := creditTx.trySend(true)
+            tok := tok + 1
+        }
+        let (workTx, workRx) := makeRegisteredChannel<PipeEnvelope<In>>(rawCtrl, win)
+        let (doneTx, doneRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, win)
+        let seqH := __pipeSpawn(rawCtrl, invocation sequencerWorker<In>(rawCtrl, take upRx, take workTx, take creditRx))
+        ws.add(take seqH)
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take workRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take doneTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation filterMapWorker<In, Out>(rawCtrl, take r, take t, f, true))
+            ws.add(take h)
+            i := i + 1
+        }
+        let reordH := __pipeSpawn(rawCtrl, invocation reordererWorker<Out>(rawCtrl, take doneRx, take outTx, take creditTx, win))
+        ws.add(take reordH)
+    }
+    return Pipe<Out>(take outRx, take ws, take ctrlObj)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn flatMap<In, Out>(
+    take up: single mut ptr Pipe<In>,
+    f: @sideEffects(Contained) (In) -> single mut ptr Array<Out>,
+    workers: Int := 1,
+    ordered: Bool := false,
+    buffer: Int := 64
+) -> single mut ptr Pipe<Out> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(In), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Out), false, Array<String>())
+    }
+    validateWorkers(workers, "pipe.flatMap")
+    validateBuffer(buffer, "pipe.flatMap")
+    var upRx := unwrapRx<In>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, buffer)
+    if workers == 1 {
+        let h := __pipeSpawn(rawCtrl, invocation flatMapWorker<In, Out>(rawCtrl, take upRx, take outTx, f, false))
+        ws.add(take h)
+    } else if not ordered {
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take upRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take outTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation flatMapWorker<In, Out>(rawCtrl, take r, take t, f, false))
+            ws.add(take h)
+            i := i + 1
+        }
+    } else {
+        let win := orderedWindow(buffer, workers)
+        let (creditTx, creditRx) := makeRegisteredChannel<Bool>(rawCtrl, win)
+        var tok := 0
+        while tok < win {
+            let _ := creditTx.trySend(true)
+            tok := tok + 1
+        }
+        let (workTx, workRx) := makeRegisteredChannel<PipeEnvelope<In>>(rawCtrl, win)
+        let (doneTx, doneRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, win)
+        let seqH := __pipeSpawn(rawCtrl, invocation sequencerWorker<In>(rawCtrl, take upRx, take workTx, take creditRx))
+        ws.add(take seqH)
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take workRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take doneTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation flatMapWorker<In, Out>(rawCtrl, take r, take t, f, true))
+            ws.add(take h)
+            i := i + 1
+        }
+        let reordH := __pipeSpawn(rawCtrl, invocation reordererWorker<Out>(rawCtrl, take doneRx, take outTx, take creditTx, win))
+        ws.add(take reordH)
+    }
+    return Pipe<Out>(take outRx, take ws, take ctrlObj)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn rebatch<T>(
+    take up: single mut ptr Pipe<T>,
+    batchSize: Int := 512,
+    buffer: Int := 64
+) -> single mut ptr Pipe<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    validateBatchSize(batchSize, "pipe.rebatch")
+    validateBuffer(buffer, "pipe.rebatch")
+    let chunkSize := resolveBatchSize<T>(batchSize)
+    var upRx := unwrapRx<T>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<T>>(rawCtrl, buffer)
+    let h := __pipeSpawn(rawCtrl, invocation rebatchWorker<T>(rawCtrl, take upRx, take outTx, chunkSize))
+    ws.add(take h)
+    return Pipe<T>(take outRx, take ws, take ctrlObj)
+}
+
+// ============================================================================
+// Public API: Opt-In I/O Middle Stage
+// ============================================================================
+
+@sideEffects(Outside, Concurrency, Blocking)
+public fn stageIO<In, Out>(
+    take up: single mut ptr Pipe<In>,
+    f: @forbidSideEffects(Globals) (In) -> Out,
+    workers: Int := 1,
+    ordered: Bool := false,
+    buffer: Int := 64
+) -> single mut ptr Pipe<Out> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(In), false, Array<String>())
+        checkTypeTransferableNoSync(reflect.typeOf(Out), false, Array<String>())
+    }
+    validateWorkers(workers, "pipe.stageIO")
+    validateBuffer(buffer, "pipe.stageIO")
+    var upRx := unwrapRx<In>(up.takeRx())
+    var ws := unwrapWorkers(up.takeWorkers())
+    var ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, buffer)
+    if workers == 1 {
+        let h := __pipeSpawn(rawCtrl, invocation stageIOWorker<In, Out>(rawCtrl, take upRx, take outTx, f))
+        ws.add(take h)
+    } else if not ordered {
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take upRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take outTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageIOWorker<In, Out>(rawCtrl, take r, take t, f))
+            ws.add(take h)
+            i := i + 1
+        }
+    } else {
+        let win := orderedWindow(buffer, workers)
+        let (creditTx, creditRx) := makeRegisteredChannel<Bool>(rawCtrl, win)
+        var tok := 0
+        while tok < win {
+            let _ := creditTx.trySend(true)
+            tok := tok + 1
+        }
+        let (workTx, workRx) := makeRegisteredChannel<PipeEnvelope<In>>(rawCtrl, win)
+        let (doneTx, doneRx) := makeRegisteredChannel<PipeEnvelope<Out>>(rawCtrl, win)
+        let seqH := __pipeSpawn(rawCtrl, invocation sequencerWorker<In>(rawCtrl, take upRx, take workTx, take creditRx))
+        ws.add(take seqH)
+        var rxs := mpmc.splitReceiver<PipeEnvelope<In>>(take workRx, workers)
+        var txs := mpmc.splitSender<PipeEnvelope<Out>>(take doneTx, workers)
+        var i := 0
+        while i < workers {
+            let r := __pipeArrayTakeAt<single mut ptr MpmcReceiver<PipeEnvelope<In>>>(mut rxs, i)
+            let t := __pipeArrayTakeAt<single mut ptr MpmcSender<PipeEnvelope<Out>>>(mut txs, i)
+            let h := __pipeSpawn(rawCtrl, invocation stageIOWorker<In, Out>(rawCtrl, take r, take t, f))
+            ws.add(take h)
+            i := i + 1
+        }
+        let reordH := __pipeSpawn(rawCtrl, invocation reordererWorker<Out>(rawCtrl, take doneRx, take outTx, take creditTx, win))
+        ws.add(take reordH)
+    }
+    return Pipe<Out>(take outRx, take ws, take ctrlObj)
+}
+
+// ============================================================================
+// Public API: Terminals
+// ============================================================================
+
+@sideEffects(Channels, Threads, Blocking)
+public fn collect<T>(
+    take up: single mut ptr Pipe<T>
+) -> single mut ptr Array<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    var upRx := unwrapRx<T>(up.takeRx())
+    let ws := unwrapWorkers(up.takeWorkers())
+    let ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    var result: single mut ptr Array<T> := Array<T>()
+    while true {
+        match __pipeRecvAbortable<PipeEnvelope<T>>(rawCtrl, upRx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    result.add(take item)
+                } else if reflect.isCopyable(T) {
+                    result.add(item)
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let n := items.count()
+                var i := 0
+                while i < n {
+                    result.add(__pipeArrayTakeAt<T>(mut items, i))
+                    i := i + 1
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {}
+            RecvResult.Closed => {
+                break
+            }
+        }
+    }
+    mpmc.closeReceiver<PipeEnvelope<T>>(take upRx)
+    joinAllWorkers(Some(take ws))
+    __pipeControlDrainAborted(rawCtrl)
+    __pipeControlThrowIfTrapped(rawCtrl)
+    return take result
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn takeN<T>(
+    take up: single mut ptr Pipe<T>,
+    count: Int
+) -> single mut ptr Array<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    if count < 0 {
+        __trap("pipe.takeN count must be non-negative")
+    }
+    var upRx := unwrapRx<T>(up.takeRx())
+    let ws := unwrapWorkers(up.takeWorkers())
+    let ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    var result: single mut ptr Array<T> := Array<T>()
+    if count == 0 {
+        __pipeControlCancel(rawCtrl)
+        mpmc.closeReceiver<PipeEnvelope<T>>(take upRx)
+        joinAllWorkers(Some(take ws))
+        __pipeControlDrainAborted(rawCtrl)
+        return take result
+    }
+    while result.count() < count {
+        match __pipeRecvAbortable<PipeEnvelope<T>>(rawCtrl, upRx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    result.add(take item)
+                } else if reflect.isCopyable(T) {
+                    result.add(item)
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let n := items.count()
+                var i := 0
+                while i < n and result.count() < count {
+                    result.add(__pipeArrayTakeAt<T>(mut items, i))
+                    i := i + 1
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {}
+            RecvResult.Closed => {
+                break
+            }
+        }
+    }
+    __pipeControlCancel(rawCtrl)
+    mpmc.closeReceiver<PipeEnvelope<T>>(take upRx)
+    joinAllWorkers(Some(take ws))
+    __pipeControlDrainAborted(rawCtrl)
+    __pipeControlThrowIfTrapped(rawCtrl)
+    return take result
+}
+
+@sideEffects(Outside, Concurrency, Blocking)
+public fn forEach<T>(
+    take up: single mut ptr Pipe<T>,
+    sink: @forbidSideEffects(Globals) (T) -> Void
+) -> Void {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    var upRx := unwrapRx<T>(up.takeRx())
+    let ws := unwrapWorkers(up.takeWorkers())
+    let ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    var failed := false
+    while not failed {
+        match __pipeRecvAbortable<PipeEnvelope<T>>(rawCtrl, upRx) {
+            RecvResult.Value(PipeEnvelope.Single(_, item)) => {
+                comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
+                    let ok := __pipeCallSinkGuarded<T>(rawCtrl, sink, take item)
+                    if not ok {
+                        failed := true
+                    }
+                } else if reflect.isCopyable(T) {
+                    let ok := __pipeCallSinkGuarded<T>(rawCtrl, sink, item)
+                    if not ok {
+                        failed := true
+                    }
+                } else {
+                    __trap("internal error: unexpected Single packet for non-copyable value type")
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Batch(_, items)) => {
+                let n := items.count()
+                var i := 0
+                while i < n and not failed {
+                    let ok := __pipeCallSinkGuarded<T>(rawCtrl, sink, __pipeArrayTakeAt<T>(mut items, i))
+                    if not ok {
+                        failed := true
+                    }
+                    i := i + 1
+                }
+            }
+            RecvResult.Value(PipeEnvelope.Empty(_)) => {}
+            RecvResult.Closed => {
+                break
+            }
+        }
+    }
+    if failed {
+        __pipeControlCancel(rawCtrl)
+    }
+    mpmc.closeReceiver<PipeEnvelope<T>>(take upRx)
+    joinAllWorkers(Some(take ws))
+    __pipeControlDrainAborted(rawCtrl)
+    __pipeControlThrowIfTrapped(rawCtrl)
+}
+
+@sideEffects(Channels, Threads, Blocking)
+public fn toReceiver<T>(
+    take up: single mut ptr Pipe<T>,
+    buffer: Int := 64
+) -> single mut ptr MpmcReceiver<T> {
+    comptime {
+        checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
+    }
+    validateBuffer(buffer, "pipe.toReceiver")
+    var upRx := unwrapRx<T>(up.takeRx())
+    let ws := unwrapWorkers(up.takeWorkers())
+    let ctrlObj := unwrapControl(up.takeControl())
+    let rawCtrl := ctrlObj.rawHandle()
+    let (outTx, outRx) := mpmc.bounded<T>(buffer)
+    __pipeControlAttachLastReceiverCancel<T>(rawCtrl, outRx)
+    let _ := __pipeSpawn(rawCtrl, invocation toReceiverAdapterWorker<T>(rawCtrl, take upRx, take outTx, take ws))
+    return take outRx
+}

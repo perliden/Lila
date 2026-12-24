@@ -1635,6 +1635,9 @@ extension LilaTypeChecker {
             if sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                 ctx.callable.isInsideStdThreadsModule = true
             }
+            if sig.canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
+                ctx.callable.isInsideStdParallelPipeModule = true
+            }
 
             ctx.callable.abstractTypespecMethodCalls = []
             let isAbstractComptimeCallable = !sig.typeParams.isEmpty || sig.params.contains(where: \.isComptime)
@@ -2446,7 +2449,8 @@ extension LilaTypeChecker {
                 provenance: valProvenance,
                 ctx: &ctx
             )
-            if case .intrinsicCall(let intrName, _, _) = loweredVal, intrName == "__bufTake" {
+            if case .intrinsicCall(let intrName, _, _) = loweredVal,
+               (intrName == "__bufTake" || intrName == "__pipeArrayTakeAt") {
                 ctx.flow.bufTakeVariables.insert(VarKey(scopeDepth: scopeIdx, name: name))
             }
             if let origin = valIsolation {

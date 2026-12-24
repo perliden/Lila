@@ -87,6 +87,7 @@ private class VMChannelWaiter: @unchecked Sendable {
     var continuation: CheckedContinuation<VMChannelWaitOutcome, Error>?
     var resolved: Bool = false
     var cancelled: Bool = false
+    var aborted: Bool = false
 }
 
 /// Blocked sender holding its unsent payload while waiting for room/handoff.
@@ -135,6 +136,8 @@ final class VMChannelState: @unchecked Sendable {
     private var receiverCount: Int = 0
     private var senderClosed: Bool = false
     private var receiverClosed: Bool = false
+    private var aborted: Bool = false
+    private var onLastReceiverDrop: VMPipeControlBox?
 
     // Bounded/rendezvous channel storage (capacity > 0 only).
     private var ring: [VMValue?] = []
@@ -232,7 +235,7 @@ final class VMChannelState: @unchecked Sendable {
             throw LilaRuntimeError.invalidControlFlow("invalid one-shot sender endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
-        if receiverClosed {
+        if receiverClosed || aborted {
             lock.unlock()
             return .disconnected(value)
         }
@@ -312,7 +315,7 @@ final class VMChannelState: @unchecked Sendable {
             throw LilaRuntimeError.invalidControlFlow("invalid channel sender endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
-        if receiverClosed {
+        if receiverClosed || aborted {
             lock.unlock()
             return .disconnected(value)
         }
@@ -356,7 +359,7 @@ final class VMChannelState: @unchecked Sendable {
             return .invalid("invalid or closed channel sender endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
-        if receiverClosed {
+        if receiverClosed || aborted {
             return .immediate(.disconnected(value))
         }
         if capacity == 0 {
@@ -445,7 +448,9 @@ final class VMChannelState: @unchecked Sendable {
         }
         bindOwnerLocked(endpoint, thread: thread)
         let outcome: VMChannelTryRecvOutcome
-        if family == .oneShot {
+        if aborted {
+            outcome = .closed
+        } else if family == .oneShot {
             switch oneShotPhase {
             case .empty:
                 outcome = .empty
@@ -488,6 +493,9 @@ final class VMChannelState: @unchecked Sendable {
             return .invalid("invalid or closed channel receiver endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
+        if aborted {
+            return .immediate(.closed)
+        }
         if family == .oneShot {
             switch oneShotPhase {
             case .full(let value):
@@ -579,6 +587,8 @@ final class VMChannelState: @unchecked Sendable {
         }
         receiverCount = 0
         receiverClosed = true
+        let lastReceiverCtrl = onLastReceiverDrop
+        onLastReceiverDrop = nil
         if family == .oneShot {
             if case .full(let value) = oneShotPhase {
                 dropped.append(value)
@@ -597,6 +607,7 @@ final class VMChannelState: @unchecked Sendable {
         }
         lock.unlock()
         resumePending(pending)
+        lastReceiverCtrl?.cancel()
         return dropped
     }
 
@@ -619,9 +630,134 @@ final class VMChannelState: @unchecked Sendable {
             throw LilaRuntimeError.invalidControlFlow("invalid channel receiver endpoint")
         }
         bindOwnerLocked(endpoint, thread: thread)
-        let closed = (family == .mpmc) ? (senderClosed && bufferedCount == 0) : senderClosed
+        let closed = (family == .mpmc) ? ((senderClosed || aborted) && bufferedCount == 0) : (senderClosed || aborted)
         lock.unlock()
         return closed
+    }
+
+    // MARK: - Pipeline Cancellation & Abort Hooks
+
+    func abort() {
+        var pending: [VMChannelPendingResume] = []
+        lock.lock()
+        aborted = true
+        wakeSenderWaitersDisconnectedLocked(pending: &pending)
+        wakeReceiverWaitersLocked(outcome: .closed, pending: &pending)
+        lock.unlock()
+        resumePending(pending)
+    }
+
+    func drainBufferedIfAborted() -> [VMValue] {
+        var dropped: [VMValue] = []
+        lock.lock()
+        guard aborted else {
+            lock.unlock()
+            return []
+        }
+        if family == .oneShot {
+            if case .full(let value) = oneShotPhase {
+                dropped.append(value)
+            }
+            oneShotPhase = .closed
+        } else {
+            while bufferedCount > 0 {
+                dropped.append(popBufferLocked())
+            }
+        }
+        lock.unlock()
+        return dropped
+    }
+
+    func setOnLastReceiverDrop(_ control: VMPipeControlBox) {
+        lock.lock()
+        let alreadyClosed = receiverClosed
+        if !alreadyClosed {
+            onLastReceiverDrop = control
+        }
+        lock.unlock()
+        if alreadyClosed {
+            control.cancel()
+        }
+    }
+
+    func blockingRecvAbortable(
+        endpoint: VMChannelEndpoint,
+        thread: String,
+        control: VMPipeControlBox
+    ) async throws -> VMChannelRecvOutcome {
+        let waiter = VMChannelReceiverWaiter()
+        guard let tokenID = control.registerAbortWaiter({ [weak self] in
+            self?.abortReceiverWaiter(waiter)
+        }) else {
+            return .closed
+        }
+        defer { control.unregisterAbortWaiter(tokenID) }
+
+        let result: VMChannelWaitOutcome = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if waiter.aborted {
+                    waiter.resolved = true
+                    lock.unlock()
+                    continuation.resume(returning: .recv(.closed))
+                    return
+                }
+                if waiter.cancelled {
+                    waiter.resolved = true
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                var pending: [VMChannelPendingResume] = []
+                let step = recvStepLocked(
+                    endpoint: endpoint,
+                    waiter: waiter,
+                    thread: thread,
+                    pending: &pending
+                )
+                switch step {
+                case .immediate(let outcome):
+                    waiter.resolved = true
+                    lock.unlock()
+                    resumePending(pending)
+                    continuation.resume(returning: .recv(outcome))
+                case .park:
+                    waiter.continuation = continuation
+                    lock.unlock()
+                    resumePending(pending)
+                case .deadlock(let message):
+                    waiter.resolved = true
+                    lock.unlock()
+                    resumePending(pending)
+                    continuation.resume(throwing: LilaRuntimeError.trap(message))
+                case .invalid(let message):
+                    waiter.resolved = true
+                    lock.unlock()
+                    resumePending(pending)
+                    continuation.resume(throwing: LilaRuntimeError.invalidControlFlow(message))
+                }
+            }
+        } onCancel: {
+            cancel(waiter)
+        }
+        guard case .recv(let outcome) = result else {
+            throw LilaRuntimeError.invalidControlFlow("channel abortable receiver waiter received sender outcome")
+        }
+        return outcome
+    }
+
+    private func abortReceiverWaiter(_ waiter: VMChannelReceiverWaiter) {
+        var continuation: CheckedContinuation<VMChannelWaitOutcome, Error>?
+        lock.lock()
+        waiter.aborted = true
+        if !waiter.resolved, let index = receiverWaiters.firstIndex(where: { $0 === waiter }) {
+            receiverWaiters.remove(at: index)
+            waiter.resolved = true
+            continuation = waiter.continuation
+            waiter.continuation = nil
+        }
+        lock.unlock()
+        continuation?.resume(returning: .recv(.closed))
     }
 
     // MARK: - Waiter & Buffer Helpers (lock held by caller)

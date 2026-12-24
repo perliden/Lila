@@ -143,6 +143,7 @@ extension LilaTypeChecker {
         case .tuple: return nil
         case .buffer: return nil
         case .channelHandle: return nil
+        case .pipeControlHandle: return nil
         case .associated: return nil
         case .function: return nil
         case .constant: return nil
@@ -253,7 +254,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor, .channelHandle:
+                 .constant, .reflectDescriptor, .channelHandle, .pipeControlHandle:
                 return .skip
             case .invocation, .threadHandle, .inferred, .associated, .selfType:
                 return .stop(false)
@@ -330,7 +331,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor:
+                 .constant, .reflectDescriptor, .pipeControlHandle:
                 return .skip
             case .invocation, .threadHandle, .channelHandle, .inferred, .associated, .selfType:
                 return .stop(false)
@@ -403,7 +404,7 @@ extension LilaTypeChecker {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .constant:
                 return .skip
-            case .void, .invocation, .threadHandle, .channelHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+            case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
             case .function(_, _, let effects):
                 guard !effects.hasAmbientEffects else { return .stop(false) }

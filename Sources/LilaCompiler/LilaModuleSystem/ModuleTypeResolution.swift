@@ -16,7 +16,8 @@ extension ModuleResolutionContext {
     ) throws -> LilaType {
         switch type {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred:
+             .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred,
+             .pipeControlHandle:
             return type
 
         case .buffer(let elem):

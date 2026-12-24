@@ -107,7 +107,7 @@ extension LilaTypeChecker {
             return true
         case .custom, .generic:
             return try lookupCheckedUnionInfo(for: type, ctx: &ctx) != nil
-        case .float32, .float64, .void, .selfType, .buffer, .channelHandle, .pointer,
+        case .float32, .float64, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .associated, .function, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return false

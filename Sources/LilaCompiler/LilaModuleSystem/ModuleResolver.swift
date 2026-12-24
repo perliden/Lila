@@ -46,7 +46,8 @@ final class ModuleResolutionContext {
     var currentSyntaxContext: DiagnosticSyntaxContext? = nil
     var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
     var nextDeferredContextID: Int = 1
-    var hasDeferredComptimeControlFlow = false
+    var hasUserDeferredComptimeControlFlow = false
+    var deferredComptimeModules: Set<ModuleID> = []
 
     init(
         tree: LilaModuleTree,
@@ -717,7 +718,7 @@ final class ModuleResolutionContext {
     /// Drops stdlib declarations unreachable from user code and retained stdlib declarations.
     /// Stdlib comptime blocks have no canonical name and stay when any declaration in their
     /// owning module is reachable.
-    private func pruneUnreachableStdlibDeclarations() -> PrunedModuleDeclarations {
+    private func pruneUnreachableStdlibDeclarations() -> PrunedModuleDeclarations? {
         var stdlibDeclMap: [String: (moduleID: ModuleID, stmt: LilaStmt)] = [:]
         for item in moduleConstStmts where item.isStdlib {
             stdlibDeclMap[item.canonicalName] = (tree.declVisibilityMap[item.canonicalName]?.ownerModule ?? 0, item.stmt)
@@ -752,6 +753,10 @@ final class ModuleResolutionContext {
             }
         }
 
+        if !reachableModules.isDisjoint(with: deferredComptimeModules) {
+            return nil
+        }
+
         let constStmts: [(canonicalName: String, stmt: LilaStmt)] = moduleConstStmts
             .filter { !$0.isStdlib || reachableNames.contains($0.canonicalName) }
             .map { ($0.canonicalName, $0.stmt) }
@@ -782,18 +787,23 @@ final class ModuleResolutionContext {
             }
         }
 
-        if !hasDeferredComptimeControlFlow {
-            try emitUnusedOpenDiagnostics()
-        }
+        var activeDeferredComptimeCF = hasUserDeferredComptimeControlFlow
 
         // Prune unreachable stdlib declarations when compiling a user program (not standalone stdlib check or REPL).
         var finalConstStmts: [(canonicalName: String, stmt: LilaStmt)] = moduleConstStmts.map { ($0.canonicalName, $0.stmt) }
         var finalOtherEntries = otherDeclStmts
 
-        if !isInteractiveRoot && entryStartIndex == nil && hasUserItems && !hasDeferredComptimeControlFlow {
-            let pruned = pruneUnreachableStdlibDeclarations()
-            finalConstStmts = pruned.constStmts
-            finalOtherEntries = pruned.otherEntries
+        if !isInteractiveRoot && entryStartIndex == nil && hasUserItems && !hasUserDeferredComptimeControlFlow {
+            if let pruned = pruneUnreachableStdlibDeclarations() {
+                finalConstStmts = pruned.constStmts
+                finalOtherEntries = pruned.otherEntries
+            } else {
+                activeDeferredComptimeCF = true
+            }
+        }
+
+        if !activeDeferredComptimeCF {
+            try emitUnusedOpenDiagnostics()
         }
 
         var finalOtherStmts: [LilaStmt] = []
@@ -829,7 +839,7 @@ final class ModuleResolutionContext {
             comptimeBlockStrictness: comptimeBlockStrictness,
             deferredResolutionContexts: deferredResolutionContexts,
             nextDeferredContextID: nextDeferredContextID,
-            deferredOpenTracker: hasDeferredComptimeControlFlow ? openTracker : nil
+            deferredOpenTracker: activeDeferredComptimeCF ? openTracker : nil
         )
     }
 }

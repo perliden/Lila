@@ -1060,7 +1060,7 @@ extension LilaTypeChecker {
             try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: ctx)
         }
         if let initDef = objDef.initializer {
-            if initDef.visibility == .private && ctx.callable.objectType != name {
+            if initDef.visibility == .private && !canAccessPrivateMember(of: name, ctx: ctx) {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")
             }
             let initEffects = effectiveMemberEffects(initDef.annotations, on: objDef)

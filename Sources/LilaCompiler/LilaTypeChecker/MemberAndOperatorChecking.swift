@@ -787,7 +787,7 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if method.visibility == .private && ctx.callable.objectType != objDef.name {
+        if method.visibility == .private && !canAccessPrivateMember(of: objDef.name, ctx: ctx) {
             throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
         }
         let isLiteralSelf: Bool

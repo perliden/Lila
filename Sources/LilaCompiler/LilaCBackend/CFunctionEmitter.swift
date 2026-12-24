@@ -108,7 +108,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("unsupported main() return type '\(mainFn.returnIRType.displayName)'")
@@ -276,7 +276,7 @@ final class CFunctionEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .structType, .syncObjectType, .unionType, .buffer, .channelHandle,
+             .structType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle,
              .pointer, .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref:
             return nil
@@ -1000,7 +1000,7 @@ final class CFunctionEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .buffer, .channelHandle, .pointer,
+             .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("refField on unsupported base type '\(baseType.displayName)'")
@@ -1206,7 +1206,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pointer, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pointer, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             lines.append("    lila_panic(\"callIndirect on non-function value\");")
             return

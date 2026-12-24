@@ -31,6 +31,31 @@ typedef struct LilaRegionStackNode {
 
 static _Thread_local LilaRegionStackNode* tls_region_stack = NULL;
 static _Thread_local LilaGcRootFrame* tls_gc_root_stack = NULL;
+static _Thread_local LilaTrapFrame* tls_trap_frame = NULL;
+
+static char* lila_dup_cstr(const char* s) {
+    if (!s) s = "trap";
+    size_t len = strlen(s);
+    char* copy = (char*)malloc(len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, len + 1);
+    return copy;
+}
+
+void lila_trap_push(LilaTrapFrame* frame) {
+    if (!frame) return;
+    frame->message = NULL;
+    frame->prev = tls_trap_frame;
+    tls_trap_frame = frame;
+}
+
+void lila_trap_pop(LilaTrapFrame* frame) {
+    if (!frame) return;
+    if (tls_trap_frame == frame) {
+        tls_trap_frame = frame->prev;
+    }
+    frame->prev = NULL;
+}
 
 void lila_runtime_init(int argc, char** argv) {
     g_lila_argc = argc;
@@ -54,6 +79,10 @@ void lila_globals_unlock(void) {
 }
 
 _Noreturn void lila_panic(const char* msg) {
+    if (tls_trap_frame) {
+        tls_trap_frame->message = lila_dup_cstr(msg ? msg : "trap");
+        longjmp(tls_trap_frame->env, 1);
+    }
     fprintf(stderr, "runtime error: %s\n", msg ? msg : "trap");
     fflush(stderr);
     exit(1);
@@ -2357,6 +2386,8 @@ typedef struct LilaChanRecvWaiter {
     struct LilaChanRecvWaiter* next;
     pthread_cond_t cond;
     bool resolved;
+    bool aborted;
+    bool enqueued;
     LilaChanRecvStatus outcome;
     uint8_t* out_elem; /* points to caller's elem_size buffer while parked */
 } LilaChanRecvWaiter;
@@ -2373,6 +2404,8 @@ typedef struct LilaChannelState {
     int64_t receiver_count;
     bool sender_closed;
     bool receiver_closed;
+    bool aborted;
+    LilaPipeControl* on_last_receiver_drop;
 
     /* Bounded ring buffer (capacity > 0). */
     uint8_t* ring;
@@ -2424,6 +2457,10 @@ static void lila_channel_state_release(LilaChannelState* st) {
         }
         free(st->ring);
         free(st->oneshot_buf);
+        if (st->on_last_receiver_drop) {
+            lila_pipe_control_release(st->on_last_receiver_drop);
+            st->on_last_receiver_drop = NULL;
+        }
         pthread_mutex_destroy(&st->lock);
         free(st);
     }
@@ -2624,7 +2661,7 @@ LilaChanSendStatus lila_channel_send(LilaChannelEndpoint* ep, const void* elem_p
         pthread_mutex_unlock(&st->lock);
         lila_panic("invalid or closed channel sender endpoint");
     }
-    if (st->receiver_closed) {
+    if (st->receiver_closed || st->aborted) {
         pthread_mutex_unlock(&st->lock);
         return LILA_CHAN_SEND_DISCONNECTED;
     }
@@ -2677,7 +2714,7 @@ LilaChanTrySendStatus lila_channel_try_send(LilaChannelEndpoint* ep, const void*
         pthread_mutex_unlock(&st->lock);
         lila_panic("invalid channel sender endpoint");
     }
-    if (st->receiver_closed) {
+    if (st->receiver_closed || st->aborted) {
         pthread_mutex_unlock(&st->lock);
         return LILA_CHAN_TRYSEND_DISCONNECTED;
     }
@@ -2728,6 +2765,10 @@ LilaChanRecvStatus lila_channel_recv(LilaChannelEndpoint* ep, void* out_elem) {
         pthread_mutex_unlock(&st->lock);
         lila_panic("invalid or closed channel receiver endpoint");
     }
+    if (st->aborted) {
+        pthread_mutex_unlock(&st->lock);
+        return LILA_CHAN_RECV_CLOSED;
+    }
     if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
         if (st->oneshot_phase == LILA_ONESHOT_FULL) {
             st->oneshot_phase = LILA_ONESHOT_SPENT;
@@ -2767,6 +2808,8 @@ LilaChanRecvStatus lila_channel_recv(LilaChannelEndpoint* ep, void* out_elem) {
     w.next = NULL;
     pthread_cond_init(&w.cond, NULL);
     w.resolved = false;
+    w.aborted = false;
+    w.enqueued = true;
     w.outcome = LILA_CHAN_RECV_CLOSED;
     w.out_elem = (uint8_t*)out_elem;
     lila_chan_enqueue_receiver(st, &w);
@@ -2788,7 +2831,9 @@ LilaChanTryRecvStatus lila_channel_try_recv(LilaChannelEndpoint* ep, void* out_e
         lila_panic("invalid channel receiver endpoint");
     }
     LilaChanTryRecvStatus out = LILA_CHAN_TRYRECV_EMPTY;
-    if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
+    if (st->aborted) {
+        out = LILA_CHAN_TRYRECV_CLOSED;
+    } else if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
         if (st->oneshot_phase == LILA_ONESHOT_FULL) {
             st->oneshot_phase = LILA_ONESHOT_SPENT;
             lila_chan_copy_elem(st->elem_size, out_elem, st->oneshot_buf);
@@ -2887,6 +2932,8 @@ void lila_channel_close_receiver(LilaChannelEndpoint* ep) {
     }
     st->receiver_count = 0;
     st->receiver_closed = true;
+    LilaPipeControl* cancel_ctrl = st->on_last_receiver_drop;
+    st->on_last_receiver_drop = NULL;
     es = st->elem_size;
     drop_fn = st->drop_elem_fn;
     if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
@@ -2937,6 +2984,10 @@ void lila_channel_close_receiver(LilaChannelEndpoint* ep) {
     }
     free(oneshot_drained);
     free(detached_ring);
+    if (cancel_ctrl) {
+        lila_pipe_control_cancel(cancel_ctrl);
+        lila_pipe_control_release(cancel_ctrl);
+    }
 }
 
 bool lila_channel_sender_is_closed(LilaChannelEndpoint* ep) {
@@ -2961,8 +3012,442 @@ bool lila_channel_receiver_is_closed(LilaChannelEndpoint* ep) {
         lila_panic("invalid channel receiver endpoint");
     }
     bool closed = (st->family == LILA_CHAN_FAMILY_MPMC)
-        ? (st->sender_closed && st->buffered_count == 0)
-        : st->sender_closed;
+        ? ((st->sender_closed || st->aborted) && st->buffered_count == 0)
+        : (st->sender_closed || st->aborted);
     pthread_mutex_unlock(&st->lock);
     return closed;
+}
+
+/* ========================================================================= */
+/* Concurrency Runtime: Parallel Pipelines (`std.parallel.pipe`)             */
+/* ========================================================================= */
+
+typedef struct LilaPipeAbortNode {
+    struct LilaPipeAbortNode* next;
+    LilaChannelState* state;
+    LilaChanRecvWaiter* waiter;
+} LilaPipeAbortNode;
+
+struct LilaPipeControl {
+    _Atomic uint32_t rc;
+    pthread_mutex_t lock;
+    bool cancelled;
+    char* first_trap;
+    char* sink_trap;
+    LilaChannelState** channels;
+    size_t channel_count;
+    size_t channel_cap;
+    LilaPipeAbortNode* waiters_head;
+};
+
+static void lila_chan_unlink_receiver(LilaChannelState* st, LilaChanRecvWaiter* target) {
+    LilaChanRecvWaiter* prev = NULL;
+    LilaChanRecvWaiter* cur = st->recv_head;
+    while (cur) {
+        if (cur == target) {
+            if (prev) {
+                prev->next = cur->next;
+            } else {
+                st->recv_head = cur->next;
+            }
+            if (st->recv_tail == cur) {
+                st->recv_tail = prev;
+            }
+            cur->next = NULL;
+            cur->enqueued = false;
+            return;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+}
+
+static void lila_chan_abort_state(LilaChannelState* st) {
+    pthread_mutex_lock(&st->lock);
+    st->aborted = true;
+    lila_chan_wake_senders_disconnected_locked(st);
+    lila_chan_wake_receivers_closed_locked(st);
+    pthread_mutex_unlock(&st->lock);
+}
+
+LilaPipeControl* lila_pipe_control_create(void) {
+    LilaPipeControl* ctrl = (LilaPipeControl*)lila_xcalloc(1, sizeof(LilaPipeControl));
+    atomic_init(&ctrl->rc, 1u);
+    pthread_mutex_init(&ctrl->lock, NULL);
+    return ctrl;
+}
+
+LilaPipeControl* lila_pipe_control_retain(LilaPipeControl* ctrl) {
+    if (!ctrl) return NULL;
+    atomic_fetch_add_explicit(&ctrl->rc, 1u, memory_order_relaxed);
+    return ctrl;
+}
+
+void lila_pipe_control_release(LilaPipeControl* ctrl) {
+    if (!ctrl) return;
+    if (atomic_fetch_sub_explicit(&ctrl->rc, 1u, memory_order_acq_rel) == 1u) {
+        for (size_t i = 0; i < ctrl->channel_count; i++) {
+            lila_channel_state_release(ctrl->channels[i]);
+        }
+        free(ctrl->channels);
+        free(ctrl->first_trap);
+        free(ctrl->sink_trap);
+        pthread_mutex_destroy(&ctrl->lock);
+        free(ctrl);
+    }
+}
+
+void lila_pipe_control_cancel(LilaPipeControl* ctrl) {
+    if (!ctrl) return;
+    /* Strict lock hierarchy: ctrl->lock -> st->lock. */
+    pthread_mutex_lock(&ctrl->lock);
+    ctrl->cancelled = true;
+    for (size_t i = 0; i < ctrl->channel_count; i++) {
+        lila_chan_abort_state(ctrl->channels[i]);
+    }
+    LilaPipeAbortNode* node = ctrl->waiters_head;
+    while (node) {
+        LilaChannelState* st = node->state;
+        LilaChanRecvWaiter* w = node->waiter;
+        pthread_mutex_lock(&st->lock);
+        w->aborted = true;
+        if (!w->resolved && w->enqueued) {
+            lila_chan_unlink_receiver(st, w);
+            w->outcome = LILA_CHAN_RECV_CLOSED;
+            w->resolved = true;
+            pthread_cond_signal(&w->cond);
+        }
+        pthread_mutex_unlock(&st->lock);
+        node = node->next;
+    }
+    pthread_mutex_unlock(&ctrl->lock);
+}
+
+bool lila_pipe_control_is_cancelled(LilaPipeControl* ctrl) {
+    if (!ctrl) return false;
+    pthread_mutex_lock(&ctrl->lock);
+    bool c = ctrl->cancelled;
+    pthread_mutex_unlock(&ctrl->lock);
+    return c;
+}
+
+void lila_pipe_control_record_trap(LilaPipeControl* ctrl, const char* msg) {
+    if (!ctrl) return;
+    pthread_mutex_lock(&ctrl->lock);
+    if (!ctrl->first_trap) {
+        ctrl->first_trap = lila_dup_cstr(msg ? msg : "trap");
+    }
+    pthread_mutex_unlock(&ctrl->lock);
+}
+
+void lila_pipe_control_record_sink_trap(LilaPipeControl* ctrl, const char* msg) {
+    if (!ctrl) return;
+    pthread_mutex_lock(&ctrl->lock);
+    if (!ctrl->sink_trap) {
+        ctrl->sink_trap = lila_dup_cstr(msg ? msg : "trap");
+    }
+    pthread_mutex_unlock(&ctrl->lock);
+}
+
+void lila_pipe_control_throw_if_trapped(LilaPipeControl* ctrl) {
+    if (!ctrl) return;
+    pthread_mutex_lock(&ctrl->lock);
+    const char* src = ctrl->sink_trap ? ctrl->sink_trap : ctrl->first_trap;
+    char* copy = src ? lila_dup_cstr(src) : NULL;
+    pthread_mutex_unlock(&ctrl->lock);
+    if (copy) {
+        /* Copy message to a stack buffer before panicking so trap frames never dangle. */
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s", copy);
+        free(copy);
+        lila_panic(buf);
+    }
+}
+
+void lila_pipe_control_drain_aborted(LilaPipeControl* ctrl) {
+    if (!ctrl) return;
+    pthread_mutex_lock(&ctrl->lock);
+    size_t count = ctrl->channel_count;
+    LilaChannelState** snap = NULL;
+    if (count > 0) {
+        snap = (LilaChannelState**)lila_xmalloc(count * sizeof(LilaChannelState*));
+        for (size_t i = 0; i < count; i++) {
+            snap[i] = ctrl->channels[i];
+            lila_channel_state_retain(snap[i]);
+        }
+    }
+    pthread_mutex_unlock(&ctrl->lock);
+
+    for (size_t i = 0; i < count; i++) {
+        LilaChannelState* st = snap[i];
+        uint8_t* detached_ring = NULL;
+        uint8_t* oneshot_drained = NULL;
+        int64_t detached_head = 0;
+        int64_t detached_cap = 0;
+        int64_t drained_count = 0;
+        size_t es = 0;
+        void (*drop_fn)(void*) = NULL;
+
+        pthread_mutex_lock(&st->lock);
+        if (st->aborted) {
+            es = st->elem_size;
+            drop_fn = st->drop_elem_fn;
+            if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
+                if (st->oneshot_phase == LILA_ONESHOT_FULL && drop_fn) {
+                    drained_count = 1;
+                    oneshot_drained = (uint8_t*)lila_xmalloc(es == 0 ? 1 : es);
+                    lila_chan_copy_elem(es, oneshot_drained, st->oneshot_buf);
+                }
+                st->oneshot_phase = LILA_ONESHOT_CLOSED;
+            } else {
+                if (st->buffered_count > 0 && drop_fn) {
+                    drained_count = st->buffered_count;
+                    if (es > 0) {
+                        detached_ring = st->ring;
+                        detached_head = st->head;
+                        detached_cap = st->capacity;
+                        st->ring = NULL;
+                    }
+                }
+                st->buffered_count = 0;
+                st->head = 0;
+            }
+        }
+        pthread_mutex_unlock(&st->lock);
+
+        if (drop_fn && drained_count > 0) {
+            if (oneshot_drained) {
+                drop_fn(oneshot_drained);
+            } else if (es == 0) {
+                uint8_t dummy = 0;
+                for (int64_t j = 0; j < drained_count; j++) {
+                    drop_fn(&dummy);
+                }
+            } else if (detached_ring) {
+                for (int64_t j = 0; j < drained_count; j++) {
+                    int64_t idx = (detached_head + j) % detached_cap;
+                    drop_fn(detached_ring + (size_t)idx * es);
+                }
+            }
+        }
+        free(oneshot_drained);
+        free(detached_ring);
+        lila_channel_state_release(st);
+    }
+    free(snap);
+}
+
+void lila_pipe_control_register_channel(LilaPipeControl* ctrl, LilaChannelEndpoint* ep) {
+    if (!ctrl || !ep || !ep->state) return;
+    LilaChannelState* st = ep->state;
+    pthread_mutex_lock(&ctrl->lock);
+    bool exists = false;
+    for (size_t i = 0; i < ctrl->channel_count; i++) {
+        if (ctrl->channels[i] == st) {
+            exists = true;
+            break;
+        }
+    }
+    if (!exists) {
+        if (ctrl->channel_count >= ctrl->channel_cap) {
+            size_t new_cap = ctrl->channel_cap < 8 ? 8 : ctrl->channel_cap * 2;
+            ctrl->channels = (LilaChannelState**)lila_xrealloc(ctrl->channels, new_cap * sizeof(LilaChannelState*));
+            ctrl->channel_cap = new_cap;
+        }
+        lila_channel_state_retain(st);
+        ctrl->channels[ctrl->channel_count++] = st;
+    }
+    if (ctrl->cancelled) {
+        lila_chan_abort_state(st);
+    }
+    pthread_mutex_unlock(&ctrl->lock);
+}
+
+void lila_pipe_control_attach_last_receiver_cancel(LilaPipeControl* ctrl, LilaChannelEndpoint* ep) {
+    if (!ctrl || !ep || !ep->state) return;
+    LilaChannelState* st = ep->state;
+    pthread_mutex_lock(&st->lock);
+    bool already_closed = st->receiver_closed;
+    if (!already_closed) {
+        if (st->on_last_receiver_drop) {
+            lila_pipe_control_release(st->on_last_receiver_drop);
+        }
+        st->on_last_receiver_drop = lila_pipe_control_retain(ctrl);
+    }
+    pthread_mutex_unlock(&st->lock);
+    if (already_closed) {
+        lila_pipe_control_cancel(ctrl);
+    }
+}
+
+static void lila_pipe_unlink_waiter_locked(LilaPipeControl* ctrl, LilaPipeAbortNode* target) {
+    LilaPipeAbortNode* prev = NULL;
+    LilaPipeAbortNode* cur = ctrl->waiters_head;
+    while (cur) {
+        if (cur == target) {
+            if (prev) {
+                prev->next = cur->next;
+            } else {
+                ctrl->waiters_head = cur->next;
+            }
+            cur->next = NULL;
+            return;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+}
+
+LilaChanRecvStatus lila_channel_recv_abortable(
+    LilaPipeControl* ctrl,
+    LilaChannelEndpoint* ep,
+    void* out_elem
+) {
+    if (!ep || !ep->state) lila_panic("invalid channel receiver endpoint");
+    if (!ctrl) return lila_channel_recv(ep, out_elem);
+    LilaChannelState* st = ep->state;
+
+    LilaChanRecvWaiter w;
+    w.next = NULL;
+    pthread_cond_init(&w.cond, NULL);
+    w.resolved = false;
+    w.aborted = false;
+    w.enqueued = false;
+    w.outcome = LILA_CHAN_RECV_CLOSED;
+    w.out_elem = (uint8_t*)out_elem;
+
+    LilaPipeAbortNode node;
+    node.state = st;
+    node.waiter = &w;
+
+    pthread_mutex_lock(&ctrl->lock);
+    if (ctrl->cancelled) {
+        pthread_mutex_unlock(&ctrl->lock);
+        pthread_cond_destroy(&w.cond);
+        return LILA_CHAN_RECV_CLOSED;
+    }
+    node.next = ctrl->waiters_head;
+    ctrl->waiters_head = &node;
+    pthread_mutex_unlock(&ctrl->lock);
+
+    LilaChanRecvStatus out = LILA_CHAN_RECV_CLOSED;
+    bool parked = false;
+    pthread_mutex_lock(&st->lock);
+    if (ep->role != LILA_CHAN_ROLE_RECEIVER || !ep->is_alive) {
+        pthread_mutex_unlock(&st->lock);
+        pthread_mutex_lock(&ctrl->lock);
+        lila_pipe_unlink_waiter_locked(ctrl, &node);
+        pthread_mutex_unlock(&ctrl->lock);
+        pthread_cond_destroy(&w.cond);
+        lila_panic("invalid or closed channel receiver endpoint");
+    }
+    if (w.aborted || st->aborted) {
+        out = LILA_CHAN_RECV_CLOSED;
+    } else if (st->family == LILA_CHAN_FAMILY_ONESHOT) {
+        if (st->oneshot_phase == LILA_ONESHOT_FULL) {
+            st->oneshot_phase = LILA_ONESHOT_SPENT;
+            lila_chan_copy_elem(st->elem_size, out_elem, st->oneshot_buf);
+            out = LILA_CHAN_RECV_VALUE;
+        } else if (st->oneshot_phase == LILA_ONESHOT_SPENT || st->oneshot_phase == LILA_ONESHOT_CLOSED) {
+            out = LILA_CHAN_RECV_CLOSED;
+        } else {
+            parked = true;
+        }
+    } else if (st->capacity == 0) {
+        LilaChanSendWaiter* tx = lila_chan_dequeue_sender(st);
+        if (tx) {
+            lila_chan_copy_elem(st->elem_size, out_elem, tx->payload);
+            tx->outcome = LILA_CHAN_SEND_SENT;
+            tx->resolved = true;
+            pthread_cond_signal(&tx->cond);
+            out = LILA_CHAN_RECV_VALUE;
+        } else if (st->sender_closed) {
+            out = LILA_CHAN_RECV_CLOSED;
+        } else {
+            parked = true;
+        }
+    } else if (st->buffered_count > 0) {
+        lila_chan_pop_ring(st, out_elem);
+        lila_chan_admit_waiting_sender_locked(st);
+        out = LILA_CHAN_RECV_VALUE;
+    } else if (st->sender_closed) {
+        out = LILA_CHAN_RECV_CLOSED;
+    } else {
+        parked = true;
+    }
+
+    if (parked) {
+        w.enqueued = true;
+        lila_chan_enqueue_receiver(st, &w);
+        while (!w.resolved) {
+            pthread_cond_wait(&w.cond, &st->lock);
+        }
+        out = w.outcome;
+    }
+    pthread_mutex_unlock(&st->lock);
+
+    /* Unlink stack node under ctrl->lock before destroying w.cond and returning. */
+    pthread_mutex_lock(&ctrl->lock);
+    lila_pipe_unlink_waiter_locked(ctrl, &node);
+    pthread_mutex_unlock(&ctrl->lock);
+    pthread_cond_destroy(&w.cond);
+    return out;
+}
+
+typedef struct {
+    LilaPipeControl* ctrl;
+    void* inner_payload;
+    void (*inner_run)(void* payload, void* out_result);
+} LilaPipeWorkerCtx;
+
+static void lila_pipe_worker_run(void* raw_ctx, void* out_result) {
+    LilaPipeWorkerCtx* ctx = (LilaPipeWorkerCtx*)raw_ctx;
+    LilaPipeControl* ctrl = ctx->ctrl;
+    void* inner_payload = ctx->inner_payload;
+    void (*inner_run)(void*, void*) = ctx->inner_run;
+    free(ctx);
+
+    LilaTrapFrame trap;
+    lila_trap_push(&trap);
+    if (setjmp(trap.env) == 0) {
+        inner_run(inner_payload, out_result);
+        lila_trap_pop(&trap);
+    } else {
+        lila_trap_pop(&trap);
+        lila_pipe_control_record_trap(ctrl, trap.message ? trap.message : "trap");
+        free(trap.message);
+        lila_pipe_control_cancel(ctrl);
+    }
+    lila_pipe_control_release(ctrl);
+}
+
+LilaThreadHandle* lila_pipe_spawn(LilaPipeControl* ctrl, LilaInvocation* inv) {
+    void* payload = NULL;
+    void (*run_fn)(void*, void*) = NULL;
+    void (*drop_res)(void*) = NULL;
+    size_t res_size = 0;
+    lila_invocation_consume_locked(inv, &payload, &run_fn, &drop_res, &res_size);
+
+    LilaPipeWorkerCtx* wctx = (LilaPipeWorkerCtx*)lila_xcalloc(1, sizeof(LilaPipeWorkerCtx));
+    wctx->ctrl = lila_pipe_control_retain(ctrl);
+    wctx->inner_payload = payload;
+    wctx->inner_run = run_fn;
+
+    LilaThreadHandle* h = (LilaThreadHandle*)lila_xcalloc(1, sizeof(LilaThreadHandle));
+    pthread_mutex_init(&h->lock, NULL);
+    h->payload = wctx;
+    h->run_fn = lila_pipe_worker_run;
+    h->drop_result_fn = drop_res;
+    h->result_size = res_size;
+    h->result_buf = lila_xcalloc(1, res_size == 0 ? 1 : res_size);
+
+    if (pthread_create(&h->thread, NULL, lila_thread_entry, h) != 0) {
+        lila_pipe_control_release(wctx->ctrl);
+        free(wctx);
+        free(h->result_buf);
+        pthread_mutex_destroy(&h->lock);
+        free(h);
+        lila_panic("failed to spawn pipe worker OS thread");
+    }
+    return h;
 }

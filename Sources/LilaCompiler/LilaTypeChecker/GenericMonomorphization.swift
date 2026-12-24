@@ -100,6 +100,8 @@ extension LilaTypeChecker {
         case .buffer(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
+        case .pipeControlHandle:
+            return
         case .channelHandle(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
@@ -616,6 +618,9 @@ extension LilaTypeChecker {
                 if baseName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                     ctx.callable.isInsideStdThreadsModule = true
                 }
+                if baseName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
+                    ctx.callable.isInsideStdParallelPipeModule = true
+                }
                 let isLinkBearingUnion = uDef.isIsolatedWhereType || ((uDef.isBuiltIn || ctx.program.env.stdlibCanonicalNames.contains(baseName))
                     && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }))
                 ctx.callable.isInsideIsolatedObject = isLinkBearingUnion
@@ -1056,6 +1061,9 @@ extension LilaTypeChecker {
                 if baseName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                     ctx.callable.isInsideStdThreadsModule = true
                 }
+                if baseName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
+                    ctx.callable.isInsideStdParallelPipeModule = true
+                }
 
                 let isLinkBearingContainer = ctx.program.env.stdlibCanonicalNames.contains(baseName)
                     && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil })
@@ -1344,6 +1352,9 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = nil
             ctx.callable.allowedEffects = objIsPure ? .pure : deinitDef.annotations.effectiveEffects(default: objDefault)
+            if objDef.name == LilaStdlibNames.pipeType, case .generic(_, let typeArgs) = type, let elem = typeArgs.first {
+                ctx.callable.allowedEffects.formUnion(deinitEffects(of: elem, ctx: ctx))
+            }
             ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
             ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
@@ -1428,6 +1439,9 @@ extension LilaTypeChecker {
                     activeTypeParams: ctx.callable.activeTypeParams
                 )
                 ctx.callable.allowedEffects = objIsPure ? .pure : m.annotations.effectiveEffects(default: objDefault)
+                if baseName == LilaStdlibNames.pipeType, let elem = args.first {
+                    ctx.callable.allowedEffects.formUnion(deinitEffects(of: elem, ctx: ctx))
+                }
                 ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
                 ctx.callable.methodMutatedSelf = false
                 ctx.callable.usedEffects = .pure
@@ -1775,7 +1789,7 @@ extension LilaTypeChecker {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
                  .selfType, .constant(_), .reflectDescriptor(_),
-                 .localComposite(_), .inferred:
+                 .localComposite(_), .inferred, .pipeControlHandle:
                 return true
             }
         }
@@ -1808,7 +1822,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant(_), .reflectDescriptor(_), .inferred:
+                 .selfType, .constant(_), .reflectDescriptor(_), .inferred, .pipeControlHandle:
                 return true
             case .localComposite(let inner):
                 return !containsAnyTypeParam(inner, [tpName])
@@ -1904,7 +1918,7 @@ extension LilaTypeChecker {
              .custom(_), .generic(_, _), .tuple(_), .buffer(_), .channelHandle(_), .pointer(_, _),
              .associated(_, _), .function(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
-             .localComposite(_), .inferred:
+             .localComposite(_), .inferred, .pipeControlHandle:
             return false
         }
     }
@@ -2596,6 +2610,12 @@ extension LilaTypeChecker {
            let firstParamType = resolvedParams.first?.type,
            let elemType = channelReceiverElementType(of: firstParamType, env: ctx.program.env) {
             fnEff.formUnion(deinitEffects(of: elemType, ctx: ctx))
+        }
+        if LilaStdlibNames.pipeCombinatorFunctions.contains(sig.canonicalName) {
+            if let firstParamType = resolvedParams.first?.type {
+                fnEff.formUnion(deinitEffects(of: firstParamType, ctx: ctx))
+            }
+            fnEff.formUnion(deinitEffects(of: resolvedRet, ctx: ctx))
         }
         let desc = InvocationDescriptor(
             targetCanonicalName: targetCanonical,

@@ -21,6 +21,7 @@ extension LilaTypeChecker {
         let includeObjectWhereOwner: String?
         let isInsideStdlib: Bool
         let isInsideStdThreadsModule: Bool
+        let isInsideStdParallelPipeModule: Bool
 
         static func forFunction(_ sig: CheckedFunctionSig) -> DefaultArgEvalContext {
             let whereOwner: String?
@@ -34,7 +35,8 @@ extension LilaTypeChecker {
                 objectType: nil,
                 includeObjectWhereOwner: whereOwner,
                 isInsideStdlib: false,
-                isInsideStdThreadsModule: sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix)
+                isInsideStdThreadsModule: sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix),
+                isInsideStdParallelPipeModule: sig.canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix)
             )
         }
 
@@ -47,7 +49,8 @@ extension LilaTypeChecker {
                 objectType: objDef.name,
                 includeObjectWhereOwner: visibility == .isolated ? objDef.name : nil,
                 isInsideStdlib: false,
-                isInsideStdThreadsModule: objDef.name.hasPrefix(LilaStdlibNames.threadsPrefix)
+                isInsideStdThreadsModule: objDef.name.hasPrefix(LilaStdlibNames.threadsPrefix),
+                isInsideStdParallelPipeModule: objDef.name.hasPrefix(LilaStdlibNames.parallelPipePrefix)
             )
         }
 
@@ -57,7 +60,8 @@ extension LilaTypeChecker {
                 objectType: unionDef.name,
                 includeObjectWhereOwner: nil,
                 isInsideStdlib: false,
-                isInsideStdThreadsModule: false
+                isInsideStdThreadsModule: false,
+                isInsideStdParallelPipeModule: false
             )
         }
     }
@@ -245,12 +249,14 @@ extension LilaTypeChecker {
         let savedSelfMode = ctx.callable.selfMode
         let savedStdlib = ctx.callable.isInsideStdlib
         let savedThreads = ctx.callable.isInsideStdThreadsModule
+        let savedPipe = ctx.callable.isInsideStdParallelPipeModule
         var savedSyntax = ctx.syntaxContext
         let savedCallSpan = ctx.currentExpression.flatMap { savedSyntax?.resolve(expr: $0, consume: false) }
         ctx.callable.objectType = defaultContext.objectType
         ctx.callable.selfMode = nil
         ctx.callable.isInsideStdlib = defaultContext.isInsideStdlib || savedStdlib
         ctx.callable.isInsideStdThreadsModule = defaultContext.isInsideStdThreadsModule || savedThreads
+        ctx.callable.isInsideStdParallelPipeModule = defaultContext.isInsideStdParallelPipeModule || savedPipe
         ctx.syntaxContext = nil
         defer {
             if pushedWhere {
@@ -261,6 +267,7 @@ extension LilaTypeChecker {
             ctx.callable.selfMode = savedSelfMode
             ctx.callable.isInsideStdlib = savedStdlib
             ctx.callable.isInsideStdThreadsModule = savedThreads
+            ctx.callable.isInsideStdParallelPipeModule = savedPipe
             ctx.syntaxContext = savedSyntax
         }
         do {

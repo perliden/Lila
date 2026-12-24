@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -842,6 +843,33 @@ void lila_channel_close_sender(LilaChannelEndpoint* ep);
 void lila_channel_close_receiver(LilaChannelEndpoint* ep);
 bool lila_channel_sender_is_closed(LilaChannelEndpoint* ep);
 bool lila_channel_receiver_is_closed(LilaChannelEndpoint* ep);
+
+/* Thread-local trap frame (used by std.parallel.pipe worker & sink trap capture). */
+typedef struct LilaTrapFrame {
+    jmp_buf env;
+    struct LilaTrapFrame* prev;
+    char* message;
+} LilaTrapFrame;
+
+void lila_trap_push(LilaTrapFrame* frame);
+void lila_trap_pop(LilaTrapFrame* frame);
+
+/* Parallel pipeline control (std.parallel.pipe). */
+typedef struct LilaPipeControl LilaPipeControl;
+
+LilaPipeControl* lila_pipe_control_create(void);
+LilaPipeControl* lila_pipe_control_retain(LilaPipeControl* ctrl);
+void lila_pipe_control_release(LilaPipeControl* ctrl);
+void lila_pipe_control_cancel(LilaPipeControl* ctrl);
+bool lila_pipe_control_is_cancelled(LilaPipeControl* ctrl);
+void lila_pipe_control_record_trap(LilaPipeControl* ctrl, const char* msg);
+void lila_pipe_control_record_sink_trap(LilaPipeControl* ctrl, const char* msg);
+void lila_pipe_control_throw_if_trapped(LilaPipeControl* ctrl);
+void lila_pipe_control_drain_aborted(LilaPipeControl* ctrl);
+void lila_pipe_control_register_channel(LilaPipeControl* ctrl, LilaChannelEndpoint* ep);
+void lila_pipe_control_attach_last_receiver_cancel(LilaPipeControl* ctrl, LilaChannelEndpoint* ep);
+LilaChanRecvStatus lila_channel_recv_abortable(LilaPipeControl* ctrl, LilaChannelEndpoint* ep, void* out_elem);
+LilaThreadHandle* lila_pipe_spawn(LilaPipeControl* ctrl, LilaInvocation* inv);
 
 #ifdef __cplusplus
 }

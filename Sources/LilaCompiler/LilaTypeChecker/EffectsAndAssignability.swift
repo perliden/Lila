@@ -78,7 +78,7 @@ private struct PublicSignatureVisibilityChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle:
             break
         case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
@@ -589,7 +589,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .function,
-             .selfType, .associated, .inferred, .channelHandle:
+             .selfType, .associated, .inferred, .channelHandle, .pipeControlHandle:
             return true
         case .localComposite(let inner):
             return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
@@ -680,7 +680,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .function,
-             .selfType, .associated, .inferred, .channelHandle:
+             .selfType, .associated, .inferred, .channelHandle, .pipeControlHandle:
             return .pure
         case .localComposite(let inner):
             return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
@@ -860,6 +860,36 @@ extension LilaTypeChecker {
             return .pure
         }
         return deinitEffects(of: elementType, ctx: ctx)
+    }
+
+    static func pipeCombinatorTeardownExtraEffects(
+        canonicalName: String,
+        typeArgs: [LilaType],
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard LilaStdlibNames.pipeCombinatorFunctions.contains(canonicalName) else {
+            return .pure
+        }
+        var extra = LilaEffectSet.pure
+        for t in typeArgs {
+            extra.formUnion(deinitEffects(of: t, ctx: ctx))
+        }
+        return extra
+    }
+
+    static func pipeBodyExtraEffects(
+        canonicalName: String,
+        typeArgs: [LilaType],
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix) else {
+            return .pure
+        }
+        var extra = LilaEffectSet.pure
+        for t in typeArgs {
+            extra.formUnion(deinitEffects(of: t, ctx: ctx))
+        }
+        return extra
     }
 
     static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: CheckContext) throws {
@@ -1167,7 +1197,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle:
             return nil
         case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
             break
@@ -1216,7 +1246,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred, .channelHandle:
+                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred, .channelHandle, .pipeControlHandle:
                 return .skip
             }
         } ?? false

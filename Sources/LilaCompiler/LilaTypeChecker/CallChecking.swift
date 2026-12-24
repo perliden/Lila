@@ -578,7 +578,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         }
         switch type {
-        case .function, .invocation, .threadHandle:
+        case .function, .invocation, .threadHandle, .pipeControlHandle:
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         case .pointer(let kind, let pointee):
             if kind.isLink {
@@ -824,6 +824,14 @@ extension LilaTypeChecker {
         if let channelOp = IRChannelIntrinsic(rawValue: name) {
             return try checkChannelIntrinsicCall(
                 op: channelOp,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                ctx: &ctx
+            )
+        }
+        if let pipeOp = IRPipeIntrinsic(rawValue: name) {
+            return try checkPipeIntrinsicCall(
+                op: pipeOp,
                 explicitTypeArgs: explicitTypeArgs,
                 args: args,
                 ctx: &ctx
@@ -1545,6 +1553,24 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             }
+            let pipeExtra = pipeCombinatorTeardownExtraEffects(
+                canonicalName: sig.canonicalName,
+                typeArgs: typeArgs,
+                ctx: ctx
+            )
+            if !pipeExtra.isPure {
+                let requiredPipeEffects = effectiveEffects(for: sig).union(pipeExtra)
+                try requireEffects(
+                    requiredPipeEffects,
+                    operation: "calling '\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+                try requirePureCall(
+                    calleeIsPure: false,
+                    operation: "'\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+            }
         }
 
         let subParams = try sig.params.map {
@@ -1867,6 +1893,12 @@ extension LilaTypeChecker {
                 canonicalName: sig.canonicalName,
                 elementType: typeArgs.count == 1 ? typeArgs[0] : nil,
                 ctx: ctx
+            ).union(
+                pipeBodyExtraEffects(
+                    canonicalName: sig.canonicalName,
+                    typeArgs: typeArgs,
+                    ctx: ctx
+                )
             )
             ctx.callable.allowedEffects = baseAllowed.union(extraTeardown)
             ctx.callable.callerEffectsForReflect = !comptimeParamDescriptors.isEmpty ? callerAllowedEffects : ctx.callable.allowedEffects
@@ -1879,6 +1911,9 @@ extension LilaTypeChecker {
             }
             if sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                 ctx.callable.isInsideStdThreadsModule = true
+            }
+            if sig.canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
+                ctx.callable.isInsideStdParallelPipeModule = true
             }
 
             let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
@@ -2039,7 +2074,7 @@ struct LocalNominalRenamer: LilaASTRewriter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred:
+             .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             return type
         case .buffer, .channelHandle, .pointer, .function, .invocation,
              .threadHandle, .associated, .localComposite, .tuple:

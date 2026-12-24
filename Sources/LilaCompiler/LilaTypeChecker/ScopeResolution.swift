@@ -1530,7 +1530,7 @@ extension LilaTypeChecker {
                 typeArgs = args
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .selfType, .buffer,
-                 .channelHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
                 return
             }
@@ -2273,7 +2273,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType, .custom,
              .buffer, .pointer, .associated, .invocation, .threadHandle,
-             .constant, .reflectDescriptor, .localComposite, .inferred:
+             .constant, .reflectDescriptor, .localComposite, .inferred, .pipeControlHandle:
             return type
         }
     }

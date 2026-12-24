@@ -70,7 +70,10 @@ extension ModuleResolutionContext {
             lookupScopes: stripped,
             inTopLevelComptimeBlock: context.inTopLevelComptimeBlock
         )
-        hasDeferredComptimeControlFlow = true
+        deferredComptimeModules.insert(context.moduleID)
+        if !tree.nodes[context.moduleID].isStdlib {
+            hasUserDeferredComptimeControlFlow = true
+        }
         return id
     }
 

@@ -90,7 +90,7 @@ struct RegionGCMarker {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle:
+             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle:
             break
         case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
             for f in fields {
@@ -311,7 +311,7 @@ extension LilaVM {
             return module.objects.indices.contains(tid) && module.objects[tid].needsDrop
         case .unionVal(let tid, _, _):
             return module.unions.indices.contains(tid) && module.unions[tid].needsDrop
-        case .buffer, .channelHandle, .closure, .invocation, .threadHandle:
+        case .buffer, .channelHandle, .pipeControlHandle, .closure, .invocation, .threadHandle:
             return true
         case .pointer(let kind, _):
             return kind.isSingle
@@ -1195,7 +1195,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .channelHandle, .ref, .captureCell,
+             .syncObject, .channelHandle, .pipeControlHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo:
             return false
@@ -1234,7 +1234,7 @@ extension LilaVM {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle,
+             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle,
              .ref, .captureCell:
             return false
 

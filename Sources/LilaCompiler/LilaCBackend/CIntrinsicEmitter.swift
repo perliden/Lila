@@ -99,7 +99,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pointer, .function, .invocation, .threadHandle,
+             .buffer, .pipeControlHandle, .pointer, .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("expected channel endpoint handle, got '\(ty.displayName)'")
         }
@@ -110,6 +110,8 @@ final class CIntrinsicEmitter {
         switch ty {
         case .channelHandle(let elem), .pointer(_, .channelHandle(let elem)):
             return elem
+        case .pipeControlHandle:
+            return .void
         case .pointer(_, .objectType(let oid)):
             if ctx.module.objects.indices.contains(oid) {
                 let obj = ctx.module.objects[oid]
@@ -141,7 +143,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -572,7 +574,255 @@ final class CIntrinsicEmitter {
         case .channelMpmcCloneReceiver:
             let ep = try channelEndpointExpr(reg: args[0], in: fn)
             emitAssign(dst, "lila_channel_mpmc_clone_receiver(\(ep))", dstType, false, &lines)
+
+        // MARK: Parallel Pipelines (`std.parallel.pipe`)
+        case .pipeControlCreate:
+            emitAssign(dst, "lila_pipe_control_create()", dstType, false, &lines)
+        case .pipeControlCancel:
+            lines.append("    lila_pipe_control_cancel(\(ctx.regName(args[0])));")
+        case .pipeControlIsCancelled:
+            lines.append("    \(d) = lila_pipe_control_is_cancelled(\(ctx.regName(args[0])));")
+        case .pipeControlThrowIfTrapped:
+            lines.append("    lila_pipe_control_throw_if_trapped(\(ctx.regName(args[0])));")
+        case .pipeControlDrainAborted:
+            lines.append("    lila_pipe_control_drain_aborted(\(ctx.regName(args[0])));")
+        case .pipeControlRegisterChannel:
+            let ep = try channelEndpointExpr(reg: args[1], in: fn)
+            lines.append("    lila_pipe_control_register_channel(\(ctx.regName(args[0])), \(ep));")
+        case .pipeControlAttachLastReceiverCancel:
+            let ep = try channelEndpointExpr(reg: args[1], in: fn)
+            lines.append("    lila_pipe_control_attach_last_receiver_cancel(\(ctx.regName(args[0])), \(ep));")
+        case .pipeRecvAbortable:
+            try emitPipeRecvAbortable(dst: dst, dstType: dstType, ctrlReg: args[0], epReg: args[1], fn: fn, into: &lines)
+        case .pipeRecvAbortablePush:
+            try emitPipeRecvAbortablePush(dst: dst, ctrlReg: args[0], epReg: args[1], arrReg: args[2], fn: fn, into: &lines)
+        case .pipeSpawn:
+            try emitPipeSpawn(dst: dst, dstType: dstType, ctrlReg: args[0], invReg: args[1], into: &lines)
+        case .pipeCallSinkGuarded:
+            try emitPipeCallSinkGuarded(dst: dst, ctrlReg: args[0], sinkReg: args[1], itemReg: args[2], fn: fn, into: &lines)
+        case .pipeArrayTakeAt:
+            try emitPipeArrayTakeAt(dst: dst, dstType: dstType, arrReg: args[0], idxReg: args[1], fn: fn, into: &lines)
+        case .pipeOptionalPush:
+            try emitPipeOptionalPush(dst: dst, optReg: args[0], arrReg: args[1], fn: fn, into: &lines)
         }
+    }
+
+    private func emitPipeRecvAbortable(
+        dst: IRReg,
+        dstType: IRType,
+        ctrlReg: IRReg,
+        epReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        guard case .unionType(let uid) = dstType else {
+            throw LilaCBackendError.unsupportedConstruct("pipeRecvAbortable expected RecvResult union")
+        }
+        let u = ctx.module.unions[uid]
+        guard let valIdx = u.variantRoles.value, let closedIdx = u.variantRoles.closed else {
+            throw LilaCBackendError.unsupportedConstruct("RecvResult missing value/closed variant roles")
+        }
+        let ctrl = ctx.regName(ctrlReg)
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let elemType = channelElemType(fromEndpoint: epReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        let outTmp = freshTmp()
+        lines.append("    \(ctx.cTypeName(for: elemType)) \(valTmp) = \(ctx.zeroExpr(for: elemType));")
+        lines.append("    LilaChanRecvStatus \(stTmp) = lila_channel_recv_abortable(\(ctrl), \(ep), &\(valTmp));")
+        lines.append("    lila_union_\(uid) \(outTmp) = {0};")
+        lines.append("    if (\(stTmp) == LILA_CHAN_RECV_VALUE) { \(outTmp).tag = \(valIdx)u; \(outTmp).payload.v\(valIdx).f0 = \(valTmp); }")
+        lines.append("    else { \(outTmp).tag = \(closedIdx)u; }")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func pipeArrayObjAddr(reg: IRReg, in fn: IRFunction) throws -> (ptrExpr: String, obj: IRObjectLayout) {
+        let ty = localType(reg, in: fn)
+        let r = ctx.regName(reg)
+        switch ty {
+        case .pointer(.local, .objectType(let oid)), .ref(.objectType(let oid)):
+            guard ctx.module.objects.indices.contains(oid) else {
+                throw LilaCBackendError.unsupportedConstruct("invalid Array object id \(oid)")
+            }
+            return (r, ctx.module.objects[oid])
+        case .pointer(.single, .objectType(let oid)):
+            guard ctx.module.objects.indices.contains(oid) else {
+                throw LilaCBackendError.unsupportedConstruct("invalid Array object id \(oid)")
+            }
+            return ("&\(r)->value", ctx.module.objects[oid])
+        default:
+            throw LilaCBackendError.unsupportedConstruct("expected mutable Array pointer in pipe helper, got \(ty.displayName)")
+        }
+    }
+
+    private func emitPipeAppendValue(
+        arrExpr: String,
+        obj: IRObjectLayout,
+        valueExpr: String,
+        elemType: IRType,
+        into lines: inout [String]
+    ) throws {
+        guard let sIdx = obj.fieldIndex(named: "storage"),
+              let lIdx = obj.fieldIndex(named: "len"),
+              let cIdx = obj.fieldIndex(named: "cap") else {
+            throw LilaCBackendError.unsupportedConstruct("Array object '\(obj.name)' missing storage/len/cap fields")
+        }
+        let newCap = freshTmp()
+        let vTmp = freshTmp()
+        lines.append("    if ((\(arrExpr))->f\(lIdx) >= (\(arrExpr))->f\(cIdx)) {")
+        lines.append("        int64_t \(newCap) = (\(arrExpr))->f\(cIdx) < 4 ? 4 : (\(arrExpr))->f\(cIdx) * 2;")
+        lines.append("        lila_buffer_resize(&(\(arrExpr))->f\(sIdx), (\(arrExpr))->f\(lIdx), \(newCap));")
+        lines.append("        (\(arrExpr))->f\(cIdx) = \(newCap);")
+        lines.append("    }")
+        lines.append("    \(ctx.cTypeName(for: elemType)) \(vTmp) = \(valueExpr);")
+        lines.append("    lila_buffer_set_mut(&(\(arrExpr))->f\(sIdx), (\(arrExpr))->f\(lIdx), &\(vTmp), false);")
+        lines.append("    (\(arrExpr))->f\(lIdx) += 1;")
+    }
+
+    private func emitPipeRecvAbortablePush(
+        dst: IRReg,
+        ctrlReg: IRReg,
+        epReg: IRReg,
+        arrReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let ctrl = ctx.regName(ctrlReg)
+        let ep = try channelEndpointExpr(reg: epReg, in: fn)
+        let elemType = channelElemType(fromEndpoint: epReg, in: fn)
+        let (arrPtr, obj) = try pipeArrayObjAddr(reg: arrReg, in: fn)
+        let valTmp = freshTmp()
+        let stTmp = freshTmp()
+        lines.append("    \(ctx.cTypeName(for: elemType)) \(valTmp) = \(ctx.zeroExpr(for: elemType));")
+        lines.append("    LilaChanRecvStatus \(stTmp) = lila_channel_recv_abortable(\(ctrl), \(ep), &\(valTmp));")
+        lines.append("    if (\(stTmp) == LILA_CHAN_RECV_VALUE) {")
+        try emitPipeAppendValue(arrExpr: arrPtr, obj: obj, valueExpr: valTmp, elemType: elemType, into: &lines)
+        lines.append("        \(ctx.regName(dst)) = true;")
+        lines.append("    } else {")
+        lines.append("        \(ctx.regName(dst)) = false;")
+        lines.append("    }")
+    }
+
+    private func emitPipeSpawn(
+        dst: IRReg,
+        dstType: IRType,
+        ctrlReg: IRReg,
+        invReg: IRReg,
+        into lines: inout [String]
+    ) throws {
+        let ctrl = ctx.regName(ctrlReg)
+        let invBox = ctx.regName(invReg)
+        let invTmp = freshTmp()
+        let thrTmp = freshTmp()
+        let boxTmp = freshTmp()
+        lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+        lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+        lines.append("    \(invBox)->value = NULL;")
+        lines.append("    \(invBox)->header.cleaned_up = 1;")
+        lines.append("    LilaThreadHandle* \(thrTmp) = lila_pipe_spawn(\(ctrl), \(invTmp));")
+        lines.append("    lila_invocation_drop(\(invTmp));")
+        lines.append("    LilaBox_thr* \(boxTmp) = (LilaBox_thr*)calloc(1, sizeof(LilaBox_thr));")
+        lines.append("    if (!\(boxTmp)) lila_panic(\"out of memory\");")
+        lines.append("    atomic_init(&\(boxTmp)->header.rc, 1u);")
+        lines.append("    \(boxTmp)->value = \(thrTmp);")
+        emitAssign(dst, boxTmp, dstType, false, &lines)
+    }
+
+    private func emitPipeCallSinkGuarded(
+        dst: IRReg,
+        ctrlReg: IRReg,
+        sinkReg: IRReg,
+        itemReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let ctrl = ctx.regName(ctrlReg)
+        let sinkTy = localType(sinkReg, in: fn)
+        let itemTy = localType(itemReg, in: fn)
+        let closureExpr: String
+        switch sinkTy {
+        case .function:
+            closureExpr = ctx.regName(sinkReg)
+        case .pointer(.local, _):
+            closureExpr = "*\(ctx.regName(sinkReg))"
+        case .pointer(.single, _), .pointer(.multiple(isMutable: false), _):
+            closureExpr = "\(ctx.regName(sinkReg))->value"
+        default:
+            throw LilaCBackendError.unsupportedConstruct("pipeCallSinkGuarded expected function callee, got \(sinkTy.displayName)")
+        }
+        let itemCT = ctx.cTypeName(for: itemTy)
+        let trapTmp = freshTmp()
+        let clsTmp = freshTmp()
+        let okTmp = freshTmp()
+        lines.append("    LilaClosure \(clsTmp) = \(closureExpr);")
+        lines.append("    LilaTrapFrame \(trapTmp);")
+        lines.append("    volatile bool \(okTmp) = false;")
+        lines.append("    lila_trap_push(&\(trapTmp));")
+        lines.append("    if (setjmp(\(trapTmp).env) == 0) {")
+        lines.append("        ((void (*)(LilaClosureEnv*, \(itemCT)))\(clsTmp).fn)(\(clsTmp).env, \(ctx.regName(itemReg)));")
+        lines.append("        lila_trap_pop(&\(trapTmp));")
+        lines.append("        \(okTmp) = true;")
+        lines.append("    } else {")
+        lines.append("        lila_trap_pop(&\(trapTmp));")
+        lines.append("        lila_pipe_control_record_sink_trap(\(ctrl), \(trapTmp).message ? \(trapTmp).message : \"trap\");")
+        lines.append("        free(\(trapTmp).message);")
+        lines.append("        lila_pipe_control_cancel(\(ctrl));")
+        lines.append("        \(okTmp) = false;")
+        lines.append("    }")
+        lines.append("    \(ctx.regName(dst)) = \(okTmp);")
+    }
+
+    private func emitPipeArrayTakeAt(
+        dst: IRReg,
+        dstType: IRType,
+        arrReg: IRReg,
+        idxReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let (arrPtr, obj) = try pipeArrayObjAddr(reg: arrReg, in: fn)
+        guard let sIdx = obj.fieldIndex(named: "storage"),
+              let lIdx = obj.fieldIndex(named: "len") else {
+            throw LilaCBackendError.unsupportedConstruct("Array object '\(obj.name)' missing storage/len fields")
+        }
+        let idx = unwrapIfLocalPtr(reg: idxReg, in: fn).expr
+        let outTmp = freshTmp()
+        lines.append("    if (\(idx) < 0 || \(idx) >= (\(arrPtr))->f\(lIdx)) lila_panic(\"pipeArrayTakeAt index out of bounds\");")
+        lines.append("    \(ctx.cTypeName(for: dstType)) \(outTmp) = \(ctx.zeroExpr(for: dstType));")
+        lines.append("    lila_buffer_take(&(\(arrPtr))->f\(sIdx), \(idx), &\(outTmp));")
+        emitAssign(dst, outTmp, dstType, false, &lines)
+    }
+
+    private func emitPipeOptionalPush(
+        dst: IRReg,
+        optReg: IRReg,
+        arrReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let optTy = localType(optReg, in: fn)
+        guard case .unionType(let uid) = optTy else {
+            throw LilaCBackendError.unsupportedConstruct("pipeOptionalPush expected Optional union type")
+        }
+        let u = ctx.module.unions[uid]
+        guard let someIdx = u.variants.firstIndex(where: { $0.name == "Some" }),
+              let elemField = u.variants[someIdx].fields.first else {
+            throw LilaCBackendError.unsupportedConstruct("Optional union missing Some variant")
+        }
+        let (arrPtr, obj) = try pipeArrayObjAddr(reg: arrReg, in: fn)
+        let optExpr = ctx.regName(optReg)
+        lines.append("    if (\(optExpr).tag == \(someIdx)u) {")
+        try emitPipeAppendValue(
+            arrExpr: arrPtr,
+            obj: obj,
+            valueExpr: "\(optExpr).payload.v\(someIdx).f0",
+            elemType: elemField.irType,
+            into: &lines
+        )
+        lines.append("        \(ctx.regName(dst)) = true;")
+        lines.append("    } else {")
+        lines.append("        \(ctx.regName(dst)) = false;")
+        lines.append("    }")
     }
 
     // MARK: - Result Materialization Helpers

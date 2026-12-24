@@ -1525,4 +1525,363 @@ final class LilaCBackendTests: XCTestCase {
         """
         try await assertMatchesVM(source)
     }
+
+    // MARK: - Streaming Parallel Pipelines (`std.parallel.pipe`)
+
+    private var pipeImports: String {
+        """
+        open std.parallel.pipe as pipe
+        open std.channels { RecvResult, SendResult }
+        open std.channels.mpmc as mpmc
+        open std.channels.mpmc { MpmcSender, MpmcReceiver }
+        open std.collections { Array }
+        """ + "\n"
+    }
+
+    func testParallelPipeEndToEndAndStageWith() async throws {
+        let source = pipeImports + """
+        struct Schema {
+            factor: Int
+            offset: Int
+        }
+
+        @sideEffects(Contained)
+        fn expand(x: Int) -> single mut ptr Array<Int> {
+            var out: single mut ptr Array<Int> := Array<Int>()
+            out.add(x)
+            out.add(x * 10)
+            return take out
+        }
+
+        @sideEffects(Pure)
+        fn bump(x: Int) -> Int = x + 1
+
+        @sideEffects(Pure)
+        fn keepEven(x: Int) -> Optional<Int> {
+            if x mod 2 == 0 {
+                return Some(x)
+            }
+            return None
+        }
+
+        @sideEffects(Pure)
+        fn applyPtr(x: Int, s: multiple const ptr Schema) -> Int = x * s.factor + s.offset
+
+        @sideEffects(Pure)
+        fn applyVal(x: Int, s: Schema) -> Int = x * s.factor + s.offset
+
+        fn main() {
+            var raw: single mut ptr Array<Int> := Array<Int>()
+            var i := 1
+            while i <= 4 {
+                raw.add(i)
+                i := i + 1
+            }
+            let r1 := take raw
+                |> pipe.from(buffer: 8, batchSize: 1)
+                |> pipe.flatMap(expand)
+                |> pipe.stage(bump, workers: 4, ordered: true, buffer: 8)
+                |> pipe.filterMap(keepEven, workers: 2, ordered: true)
+                |> pipe.rebatch(batchSize: 2)
+                |> pipe.collect()
+            var sum1 := 0
+            i := 0
+            while i < r1.count() {
+                sum1 := sum1 + r1.get(i)
+                i := i + 1
+            }
+            println(std.convert.intToString(r1.count()) ++ ":" ++ std.convert.intToString(sum1))
+
+            // Auto micro-batching + stageWith (multiple const ptr and Frozen struct)
+            var nums: single mut ptr Array<Int> := Array<Int>()
+            i := 1
+            while i <= 600 {
+                nums.add(i)
+                i := i + 1
+            }
+            let ptrSchema: multiple const ptr Schema := Schema(factor: 2, offset: 1)
+            let r2 := take nums
+                |> pipe.from(buffer: 8, batchSize: 0)
+                |> pipe.stageWith(applyPtr, ctx: ptrSchema, workers: 4, ordered: true)
+                |> pipe.collect()
+            println(std.convert.intToString(r2.get(0)) ++ "," ++ std.convert.intToString(r2.get(599)))
+
+            var nums2: single mut ptr Array<Int> := Array<Int>()
+            nums2.add(3)
+            nums2.add(7)
+            let valSchema := Schema(factor: 3, offset: 2)
+            let r3 := take nums2
+                |> pipe.from(buffer: 4, batchSize: 1)
+                |> pipe.stageWith(applyVal, ctx: valSchema, workers: 4, ordered: true)
+                |> pipe.collect()
+            println(std.convert.intToString(r3.get(0)) ++ "," ++ std.convert.intToString(r3.get(1)))
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelPipeOrderedDropsNonCopyableAndZST() async throws {
+        let source = pipeImports + """
+        struct DropZst {
+            deinit {
+                println("zst-drop")
+            }
+        }
+        struct PlainRes {
+            id: Int
+            deinit {}
+        }
+        isolated object BoxedGraph {
+            var value: Int
+            @sideEffects(Pure)
+            public fn init(value: Int) { self.value := value }
+            @sideEffects(Pure)
+            public fn get() -> Int = self.value
+            @sideEffects(Contained)
+            public mutating fn scale(k: Int) { self.value := self.value * k }
+        }
+
+        @sideEffects(Contained)
+        fn variableStage(x: Int) -> Int {
+            var spin := 0
+            if x == 0 {
+                while spin < 20000 {
+                    spin := spin + 1
+                }
+            }
+            return x
+        }
+        @sideEffects(Pure)
+        fn keepMult3(x: Int) -> Optional<Int> {
+            if x mod 3 == 0 { return Some(x) }
+            return None
+        }
+        @sideEffects(Contained)
+        fn expandEvens(x: Int) -> single mut ptr Array<Int> {
+            var out: single mut ptr Array<Int> := Array<Int>()
+            if x mod 2 == 0 {
+                out.add(x)
+                out.add(x + 100)
+            }
+            return take out
+        }
+        @sideEffects(Contained)
+        fn bumpRes(take r: single mut ptr PlainRes) -> single mut ptr PlainRes {
+            return take r
+        }
+        @sideEffects(Contained)
+        fn readRes(take r: single mut ptr PlainRes) -> Int = r.id
+        @sideEffects(Contained)
+        fn scaleGraph(take g: single mut ptr BoxedGraph) -> Int {
+            g.scale(3)
+            return g.get()
+        }
+        @sideEffects(Pure)
+        fn mapDropZst(z: DropZst) -> Int = 1
+
+        fn main() {
+            var items: single mut ptr Array<Int> := Array<Int>()
+            var i := 0
+            while i < 24 {
+                items.add(i)
+                i := i + 1
+            }
+            let ord := take items
+                |> pipe.from(buffer: 4, batchSize: 1)
+                |> pipe.stage(variableStage, workers: 4, ordered: true, buffer: 4)
+                |> pipe.filterMap(keepMult3, workers: 4, ordered: true, buffer: 4)
+                |> pipe.flatMap(expandEvens, workers: 4, ordered: true, buffer: 4)
+                |> pipe.collect()
+            var s := ""
+            i := 0
+            while i < ord.count() {
+                if i > 0 { s := s ++ "," }
+                s := s ++ std.convert.intToString(ord.get(i))
+                i := i + 1
+            }
+            println(s)
+
+            var rs: single mut ptr Array<single mut ptr PlainRes> := Array<single mut ptr PlainRes>()
+            let r1: single mut ptr PlainRes := PlainRes(id: 5)
+            let r2: single mut ptr PlainRes := PlainRes(id: 9)
+            rs.add(take r1)
+            rs.add(take r2)
+            let rv := take rs
+                |> pipe.from(buffer: 4, batchSize: 1)
+                |> pipe.stage(bumpRes, workers: 2, ordered: true)
+                |> pipe.stage(readRes)
+                |> pipe.collect()
+            println(rv.get(0) + rv.get(1))
+
+            var gs: single mut ptr Array<single mut ptr BoxedGraph> := Array<single mut ptr BoxedGraph>()
+            let g1: single mut ptr BoxedGraph := BoxedGraph(value: 4)
+            let g2: single mut ptr BoxedGraph := BoxedGraph(value: 6)
+            gs.add(take g1)
+            gs.add(take g2)
+            let gv := take gs
+                |> pipe.from(buffer: 4)
+                |> pipe.stage(scaleGraph)
+                |> pipe.collect()
+            println(gv.get(0) + gv.get(1))
+
+            var dzs: single mut ptr Array<DropZst> := Array<DropZst>()
+            dzs.add(DropZst())
+            dzs.add(DropZst())
+            let dv := take dzs
+                |> pipe.from(buffer: 4, batchSize: 16)
+                |> pipe.stage(mapDropZst)
+                |> pipe.collect()
+            println(dv.count())
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelPipeTakeNToReceiverAndAbandonedDeinit() async throws {
+        let source = pipeImports + """
+        @sideEffects(Pure)
+        fn idInt(x: Int) -> Int = x
+        @sideEffects(Pure)
+        fn mul10(x: Int) -> Int = x * 10
+        @sideEffects(Pure)
+        fn boom(x: Int) -> Int {
+            if x == 1 { panic("abandoned-boom") }
+            return x
+        }
+
+        fn buildAndAbandon() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(0)
+            a.add(1)
+            a.add(2)
+            let _ := take a |> pipe.from(buffer: 4, batchSize: 1) |> pipe.stage(boom, workers: 2)
+        }
+
+        fn main() {
+            var many: single mut ptr Array<Int> := Array<Int>()
+            var i := 0
+            while i < 50 {
+                many.add(i)
+                i := i + 1
+            }
+            let first5 := take many
+                |> pipe.from(buffer: 4, batchSize: 1)
+                |> pipe.stage(idInt, workers: 2, ordered: true)
+                |> pipe.takeN(count: 5)
+            println(std.convert.intToString(first5.count()) ++ ":" ++ std.convert.intToString(first5.get(4)))
+
+            var z: single mut ptr Array<Int> := Array<Int>()
+            z.add(1)
+            let empty := take z |> pipe.from(buffer: 4, batchSize: 1) |> pipe.takeN(count: 0)
+            println(empty.count())
+
+            let (extTx, extRx) := mpmc.bounded<Int>(4)
+            let _ := extTx.trySend(10)
+            let _ := extTx.trySend(20)
+            let _ := extTx.trySend(30)
+            let got := take extRx
+                |> pipe.fromReceiver(buffer: 4)
+                |> pipe.stage(idInt)
+                |> pipe.takeN(count: 3)
+            println(got.get(0) + got.get(1) + got.get(2))
+            mpmc.closeSender(take extTx)
+
+            let (inTx, inRx) := mpmc.bounded<Int>(8)
+            let _ := inTx.trySend(1)
+            let _ := inTx.trySend(2)
+            let _ := inTx.trySend(3)
+            mpmc.closeSender(take inTx)
+            let outRx := take inRx
+                |> pipe.fromReceiver(buffer: 4)
+                |> pipe.stage(mul10, workers: 2, ordered: true)
+                |> pipe.toReceiver(buffer: 4)
+            var sum := 0
+            while true {
+                match outRx.recv() {
+                    RecvResult.Value(v) => { sum := sum + v }
+                    RecvResult.Closed => { break }
+                }
+            }
+            println(sum)
+
+            let (openTx, openRx) := mpmc.bounded<Int>(4)
+            let cancelRx := take openRx
+                |> pipe.fromReceiver(buffer: 4)
+                |> pipe.stage(mul10)
+                |> pipe.toReceiver(buffer: 4)
+            mpmc.closeReceiver(take cancelRx)
+            mpmc.closeSender(take openTx)
+            println("cancelled-ok")
+
+            buildAndAbandon()
+            println("survived")
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelPipeTrapPropagationAndSinkTrap() async throws {
+        let stageTrap = pipeImports + """
+        @sideEffects(Pure)
+        fn explode(x: Int) -> Int {
+            if x == 2 { panic("stage-boom") }
+            return x
+        }
+        fn main() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(1)
+            a.add(2)
+            a.add(3)
+            let _ := take a |> pipe.from(buffer: 4, batchSize: 1) |> pipe.stage(explode, workers: 2) |> pipe.collect()
+        }
+        """
+        try await assertTrapsLikeVM(stageTrap, expectedStderrContains: "stage-boom")
+
+        let flatMapTrap = pipeImports + """
+        @sideEffects(Contained)
+        fn badExpand(x: Int) -> single mut ptr Array<Int> {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(x)
+            let _ := a.get(5)
+            return take a
+        }
+        fn main() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(1)
+            let _ := take a |> pipe.from(buffer: 4, batchSize: 1) |> pipe.flatMap(badExpand) |> pipe.takeN(count: 1)
+        }
+        """
+        try await assertTrapsLikeVM(flatMapTrap, expectedStderrContains: "bounds")
+
+        let stageIOTrap = pipeImports + """
+        @sideEffects(IO.Console)
+        fn badIO(x: Int) -> Int { panic("io-boom") }
+        @sideEffects(IO.Console)
+        fn noop(x: Int) {}
+        fn main() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(1)
+            take a |> pipe.from(buffer: 4, batchSize: 1) |> pipe.stageIO(badIO) |> pipe.forEach(noop)
+        }
+        """
+        try await assertTrapsLikeVM(stageIOTrap, expectedStderrContains: "io-boom")
+
+        let sinkTrap = pipeImports + """
+        @sideEffects(Pure)
+        fn id(x: Int) -> Int = x
+        @sideEffects(IO.Console)
+        fn badSink(x: Int) {
+            if x == 2 { panic("sink-boom") }
+        }
+        fn main() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(1)
+            a.add(2)
+            a.add(3)
+            a.add(4)
+            take a |> pipe.from(buffer: 2, batchSize: 1) |> pipe.stage(id, workers: 2) |> pipe.forEach(badSink)
+        }
+        """
+        try await assertTrapsLikeVM(sinkTrap, expectedStderrContains: "sink-boom")
+    }
 }

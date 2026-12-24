@@ -51,6 +51,23 @@ public enum LilaStdlibNames {
     public static let channelReceiverTeardownFunctions: Set<String> = [
         channelCloseReceiver, mpscCloseReceiver, mpmcCloseReceiver, mpmcSplitReceiver,
     ]
+    public static let parallelPipePrefix = "std.parallel.pipe."
+    public static let pipeType = "std.parallel.pipe.Pipe"
+    public static let pipeControlType = "std.parallel.pipe.PipeControl"
+    public static let pipeCombinatorFunctions: Set<String> = [
+        parallelPipePrefix + "from",
+        parallelPipePrefix + "fromReceiver",
+        parallelPipePrefix + "stage",
+        parallelPipePrefix + "stageWith",
+        parallelPipePrefix + "filterMap",
+        parallelPipePrefix + "flatMap",
+        parallelPipePrefix + "rebatch",
+        parallelPipePrefix + "stageIO",
+        parallelPipePrefix + "collect",
+        parallelPipePrefix + "takeN",
+        parallelPipePrefix + "forEach",
+        parallelPipePrefix + "toReceiver",
+    ]
 }
 
 /// Built-in compile-time ambient side-effect categories in hierarchical order.
@@ -575,6 +592,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case buffer(LilaType)
     /// Stdlib-private opaque channel endpoint handle carrying the monomorphized element type metadata.
     case channelHandle(LilaType)
+    /// Stdlib-private opaque pipeline cancellation/trap control handle.
+    case pipeControlHandle
     case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
     /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
@@ -608,7 +627,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             return false
         case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             return try predicate(inner)
@@ -630,7 +649,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             break
         case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             try body(inner)
@@ -653,7 +672,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
             return self
         case .pointer(let kind, let pointee):
             return .pointer(kind, try transform(pointee))
@@ -758,6 +777,8 @@ extension LilaType {
             return "Array<\(elem.descriptionName)>"
         case .channelHandle(let elem):
             return "ChannelHandle<\(elem.descriptionName)>"
+        case .pipeControlHandle:
+            return "__PipeControlHandle"
         case .pointer(let kind, let pointee):
             if kind.isLocal, case .pointer = pointee {
                 return "\(kind.modifierDescription) (\(pointee.descriptionName))"
@@ -959,6 +980,8 @@ extension LilaType {
             return "__Buffer$\(elem.mangledName)"
         case .channelHandle(let elem):
             return "__ChannelHandle$\(elem.mangledName)"
+        case .pipeControlHandle:
+            return "__PipeControlHandle"
         case .pointer(let kind, let pointee):
             let kindTag: String
             switch kind {

@@ -847,7 +847,17 @@ extension FunctionLowerer {
                 let (reg, irType) = try lowerExpr(arg)
                 argRegs.append(reg)
                 argTypes.append(irType)
-                pushPartialTempIfRvalue(reg, expr: arg, irType: irType)
+                let isSinglePtr: Bool
+                if case .pointer(.single, _) = irType {
+                    isSinglePtr = true
+                } else {
+                    isSinglePtr = false
+                }
+                if op == .pipeCallSinkGuarded, idx == 2, !isSinglePtr {
+                    recordTempIfRvalue(reg, expr: arg, irType: irType)
+                } else {
+                    pushPartialTempIfRvalue(reg, expr: arg, irType: irType)
+                }
             }
         }
         popPartialTemps(downTo: savedPartial)
@@ -1930,6 +1940,7 @@ extension FunctionLowerer {
             return .custom(lowerer.module.unions.indices.contains(uid) ? lowerer.module.unions[uid].name : "Union#\(uid)")
         case .buffer(let e): return .buffer(inferLilaType(from: e))
         case .channelHandle(let e): return .channelHandle(inferLilaType(from: e))
+        case .pipeControlHandle: return .pipeControlHandle
         case .pointer(let k, let p): return .pointer(k.lilaPointerKind, inferLilaType(from: p))
         case .function(let sig):
             return .function(
@@ -1960,7 +1971,7 @@ extension FunctionLowerer {
         case .uint32: return .uint32(1)
         case .uint64: return .uint64(1)
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pointer,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
@@ -2088,7 +2099,7 @@ extension FunctionLowerer {
             let f = obj.fields[fIdx]
             return (fIdx, (f.type.toLilaType(), f.irType))
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pointer,
+             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)

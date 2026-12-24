@@ -17,7 +17,7 @@ This document describes the syntax, type system, typespecs, generics, ownership 
 9. [Scoped Borrowing, Local Views & `@lifetime`](#9-scoped-borrowing-local-views--lifetime)
 10. [Typespecs & Generics](#10-typespecs--generics)
 11. [Side Effects, Purity & `@strictness`](#11-side-effects-purity--strictness)
-12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels)
+12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel.pipe`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels-stdparallelpipe)
 13. [Standard Library & Collections](#13-standard-library--collections)
 14. [Compile-Time Execution, Read-Only Reflection & Roadmap](#14-compile-time-execution-read-only-reflection--roadmap)
 
@@ -1357,7 +1357,7 @@ See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language
 
 ---
 
-## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`)
+## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel.pipe`)
 
 ### Deferred Invocations (`invocation`, `Invocation<R>`, `execute`)
 
@@ -1508,6 +1508,68 @@ fn poolDemo() {
   * **Debug Self-Deadlock Detection:** In debug builds (`--debug`, default), blocking on a 1:1, one-shot, or `mpsc` endpoint checks whether the paired opposite endpoint(s) are live on the same `LiThread` and raises an immediate self-deadlock error (disabled in `-O`/`--release`). Debug self-deadlock detection is not enabled on `mpmc`.
 
 See [docs/language/CHANNELS.md](language/CHANNELS.md).
+
+### Streaming Parallel Pipelines (`std.parallel.pipe`)
+
+`std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines: long-lived worker threads wired together with bounded `std.channels.mpmc` queues and composed with the forward pipe operator `|>`. (Horizontal, non-ambient compute siblings—`std.parallel.batch`, `std.parallel.offload`, and `std.parallel.collect(take pending)`—are planned future modules and are not yet implemented.)
+
+```lila
+open std.parallel.pipe as pipe
+open std.collections { Array }
+
+@sideEffects(Contained)
+fn parseChunk(take chunk: single mut ptr RawChunk) -> single mut ptr Array<Record> { ... }
+
+@sideEffects(Pure)
+fn validateRecord(rec: Record) -> Record { ... }
+
+@sideEffects(Pure)
+fn keepValid(rec: Record) -> Optional<Record> { ... }
+
+@sideEffects(Pure)
+fn compressRecord(rec: Record) -> single mut ptr Compressed { ... }
+
+// 1. Classic assembly-line pipeline with default `@sideEffects(Contained)` stages
+let results := take rawChunks
+    |> pipe.from(buffer: 64)
+    |> pipe.flatMap(parseChunk)
+    |> pipe.stage(validateRecord, workers: 4)
+    |> pipe.filterMap(keepValid)
+    |> pipe.stage(compressRecord)
+    |> pipe.collect()
+
+// 2. Micro-batched primitives with explicit bounded-window ordering
+let scaled := take samples
+    |> pipe.from(buffer: 32, batchSize: 512)
+    |> pipe.stage(normalize, workers: 4, ordered: true)
+    |> pipe.stage(clampUnit)
+    |> pipe.collect()
+
+// 3. Shared read-only context (`Ctx: Frozen`) across workers without capturing closures
+let verdicts := take records
+    |> pipe.from(buffer: 64)
+    |> pipe.stageWith(checkAgainstSchema, ctx: schema, workers: 4, ordered: true)
+    |> pipe.collect()
+
+// 4. Opt-in I/O middle stage and edge sink
+take ids
+    |> pipe.from(buffer: 32, batchSize: 1)
+    |> pipe.stageIO(fetchMetadata, workers: 8, ordered: true)
+    |> pipe.stage(formatLine)
+    |> pipe.forEach(writeLine)
+```
+
+* **`Pipe<T>` handle & ownership flow:** Every combinator consumes and returns a uniquely owned `single mut ptr Pipe<T>`. Along `|>`, each stage returns a fresh rvalue `Pipe<Out>`, so only an existing variable at the start requires `take`. `Pipe<T>` is `Escapable`, `!Copyable`, `!NoDeinit`, `!Frozen`, unprintable, and rejects built-in `==`/`!=`.
+* **Combinators & effect bounds:** Defaulted parameters (`buffer`, `batchSize`, `workers`, `ordered`) must be passed with their label or omitted, and labels appear in declaration order.
+  * **Sources (`@sideEffects(Channels, Threads, Blocking)`):** `from<T>(take items, buffer := 64, batchSize := 0)`, `fromReceiver<T>(take rx, buffer := 64)`.
+  * **Default middle stages (`@sideEffects(Channels, Threads, Blocking)`, `@sideEffects(Contained)` callbacks):** `stage`, `stageWith<In, Out, Ctx: Frozen>`, `filterMap`, `flatMap` (returns `single mut ptr Array<Out>`), `rebatch(batchSize := 512, buffer := 64)`.
+  * **Opt-in I/O middle stage (`@sideEffects(Outside, Concurrency, Blocking)`, `@forbidSideEffects(Globals)` callback):** `stageIO`.
+  * **Terminals:** `collect`, `takeN(count: Int)`, `toReceiver(buffer := 64)` (`@sideEffects(Channels, Threads, Blocking)`); `forEach(sink: @forbidSideEffects(Globals) (T) -> Void)` (`@sideEffects(Outside, Concurrency, Blocking)`). Narrowed callers invoking `stageIO` or `forEach` must allow `Outside, Concurrency, Blocking`.
+* **Auto micro-batching & ZST/non-copyable safety:** `batchSize == 0` uses body-level `comptime if` to batch non-`String` `Copyable` primitives (`512` elements) and default `String`, structs, objects, and `single` pointers to `Single` (`1`). Explicit `batchSize > 1` uses internal O(1) move-drain helpers safe for non-copyable types and zero-sized structs (including ZSTs declaring `deinit`). `rebatch` flushes partial batches on normal EOF, drops them on cancellation, and skips internal `Empty` tombstones.
+* **Ordering, cancellation & trap propagation:** With `ordered: true` and `workers > 1`, a sequencer and reorderer maintain a credit-gated window (`max(buffer, workers * 2)`) using `Empty` tombstones for zero-output `filterMap`/`flatMap` envelopes. An internal `PipeControl` handle cancels all registered internal channels and abortable external `fromReceiver` waits on `Pipe<T>.deinit`, `takeN`, worker traps, `forEach` sink traps, or dropping the last receiver from `toReceiver`. Worker traps are captured and deterministically re-raised by `collect`, `takeN`, and `forEach` after joining all workers; abandoned `Pipe<T>.deinit`, `takeN(count: 0)`, and `toReceiver` cancel and join cleanly while discarding worker traps.
+* **Transferability & transitive `deinit` effects:** Uses `std.internal.checkTypeTransferableNoSync` (v1 rejects `Void` and `sync (const | mut) ptr` inside `Pipe<T>` in addition to `!Escapable`, bare `isolated object`, standalone `link T`, `Invocation`, `LiThreadHandle`, nested `Pipe<U>`, capturing closure pointers, functions permitting `Globals`, and types with transitive `Globals`-using `deinit`). Shallow `reflect.deinitSideEffects(Pipe<T>)` reports `[Channels, Threads, Blocking]`; static drop-site checking on `Pipe<T>.deinit` and every `std.parallel.pipe` combinator propagates `effectiveDeinitEffects(T)`.
+
+See [docs/language/PARALLEL_PIPE.md](language/PARALLEL_PIPE.md).
 
 ---
 

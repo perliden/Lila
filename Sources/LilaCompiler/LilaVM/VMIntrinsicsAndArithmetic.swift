@@ -33,7 +33,7 @@ extension LilaVM {
         comptimeOrRuntime("division by zero during compile-time evaluation", runtime: LilaRuntimeError.divisionByZero)
     }
 
-    private func unwrapPointerOrSelf(_ val: VMValue) throws -> VMValue {
+    func unwrapPointerOrSelf(_ val: VMValue) throws -> VMValue {
         if case .pointer(_, let target) = val {
             return try Self.readPointerTarget(target)
         }
@@ -81,7 +81,7 @@ extension LilaVM {
         try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
-    private func consumeInvocationArg(_ val: VMValue) throws -> (fnID: IRFuncID, caps: [VMCaptureCell], args: [VMValue], invBox: VMInvocationBox) {
+    func consumeInvocationArg(_ val: VMValue) throws -> (fnID: IRFuncID, caps: [VMCaptureCell], args: [VMValue], invBox: VMInvocationBox) {
         guard case .pointer(_, let ptrTarget) = val,
               case .heapBox(let ptrBox) = ptrTarget,
               case .invocation(let invBox) = ptrBox.value else {
@@ -104,6 +104,15 @@ extension LilaVM {
         if let channelOp = op.channelKind {
             return try handleChannelIntrinsic(
                 op: channelOp,
+                typeArgs: typeArgs,
+                args: args,
+                dstReg: dstReg,
+                frame: frame
+            )
+        }
+        if let pipeOp = op.pipeKind {
+            return try handlePipeIntrinsic(
+                op: pipeOp,
                 typeArgs: typeArgs,
                 args: args,
                 dstReg: dstReg,
@@ -304,6 +313,15 @@ extension LilaVM {
              .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
             // Channel-family intrinsics are dispatched above via `op.channelKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled channel intrinsic '\(op.rawValue)'")
+
+        case .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
+            // Pipe-family intrinsics are dispatched above via `op.pipeKind`.
+            throw LilaRuntimeError.invalidControlFlow("unhandled pipe intrinsic '\(op.rawValue)'")
 
         case .strLen, .strByteLen, .strCharAt, .strSlice,
              .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
@@ -528,7 +546,7 @@ extension LilaVM {
              .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
              .pointer, .invocation, .threadHandle, .ref, .captureCell,
              .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo:
+             .reflectType, .invocationInfo, .pipeControlHandle:
             throw LilaRuntimeError.typeMismatch(
                 expected: "scalar intrinsic argument",
                 actual: unwrapped.typeName(in: module)
@@ -690,7 +708,13 @@ extension LilaVM {
                  .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
                  .channelCloseSender, .channelCloseReceiver,
                  .channelSenderIsClosed, .channelReceiverIsClosed,
-                 .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+                 .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+                 .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+                 .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+                 .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+                 .pipeRecvAbortable, .pipeRecvAbortablePush,
+                 .pipeSpawn, .pipeCallSinkGuarded,
+                 .pipeArrayTakeAt, .pipeOptionalPush:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

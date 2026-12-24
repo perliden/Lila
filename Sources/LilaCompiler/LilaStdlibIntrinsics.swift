@@ -822,7 +822,13 @@ public enum LilaStdlibIntrinsics {
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
              .channelSenderIsClosed, .channelReceiverIsClosed,
-             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
             return nil
         }
     }
@@ -934,7 +940,13 @@ public enum LilaStdlibIntrinsics {
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
              .channelSenderIsClosed, .channelReceiverIsClosed,
-             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
             return nil
         }
     }

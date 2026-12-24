@@ -152,6 +152,9 @@ extension LilaTypeChecker {
             if name.hasPrefix(LilaStdlibNames.threadsPrefix) {
                 ctx.callable.isInsideStdThreadsModule = true
             }
+            if name.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
+                ctx.callable.isInsideStdParallelPipeModule = true
+            }
             if !def.typeParams.isEmpty {
                 ctx.bindTypeParams(def.typeParams)
             }

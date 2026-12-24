@@ -605,6 +605,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case unionVal(typeID: IRTypeID, variantIndex: Int, fields: [VMValue])
     case buffer(elements: [VMValue?], capacity: Int)
     case channelHandle(VMChannelHandleBox)
+    case pipeControlHandle(VMPipeControlBox)
     case closure(funcID: IRFuncID, captures: [VMCaptureCell])
     case pointer(kind: LilaPointerKind, target: VMPointerTarget)
     case invocation(VMInvocationBox)
@@ -1141,6 +1142,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)): return t1 == t2 && v1 == v2 && f1 == f2
         case (.buffer(let e1, let c1), .buffer(let e2, let c2)): return c1 == c2 && e1 == e2
         case (.channelHandle(let a), .channelHandle(let b)): return a === b
+        case (.pipeControlHandle(let a), .pipeControlHandle(let b)): return a === b
         case (.closure(let f1, let c1), .closure(let f2, let c2)):
             return f1 == f2 && c1.count == c2.count && zip(c1, c2).allSatisfy { $0 === $1 }
         case (.pointer(let k1, let t1), .pointer(let k2, let t2)): return k1 == k2 && t1 == t2
@@ -1249,6 +1251,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 : "Union"
         case .buffer: return "Array"
         case .channelHandle(let box): return "ChannelHandle<\(box.elementType.descriptionName)>"
+        case .pipeControlHandle: return "__PipeControlHandle"
         case .closure(let fid, _):
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
@@ -1348,6 +1351,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "<buffer capacity=\(cap)>"
         case .channelHandle:
             return "<channel handle>"
+        case .pipeControlHandle:
+            return "<pipe control handle>"
         case .closure(let fid, _):
             return "<function \(strippedFunctionName(fid, in: module))>"
         case .pointer(_, let target):

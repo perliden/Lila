@@ -1240,6 +1240,13 @@ extension LilaTypeChecker {
                 )
                 return (expr, resultType, nil)
             }
+            if let op = IRIntrinsic(rawValue: name), op.isPipeFamily {
+                let resultType = try op.resultLilaType(
+                    typeArgs: typeArgs,
+                    firstArgIsPointer: false
+                )
+                return (expr, resultType, nil)
+            }
             if let sig = stdlibIntrinsicTable[name] {
                 try ensureTypeReady(sig.returnType, ctx: &ctx)
                 return (expr, sig.returnType, nil)

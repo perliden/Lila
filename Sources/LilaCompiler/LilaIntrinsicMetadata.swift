@@ -32,6 +32,7 @@ enum IntrinsicResultShape: Sendable {
     case bufferOfElementIfValue
     case channelHandle
     case channelHandlePair
+    case pipeControlHandle
     case namedUnion(String)
 }
 
@@ -178,7 +179,13 @@ extension IRIntrinsic {
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
              .channelSenderIsClosed, .channelReceiverIsClosed,
-             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
             return nil
         }
     }
@@ -241,7 +248,13 @@ extension IRIntrinsic {
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
              .channelSenderIsClosed, .channelReceiverIsClosed,
-             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
             return nil
         }
     }
@@ -283,7 +296,13 @@ extension IRIntrinsic {
              .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
              .channelCloseSender, .channelCloseReceiver,
              .channelSenderIsClosed, .channelReceiverIsClosed,
-             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver:
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
             return true
         }
     }
@@ -404,6 +423,19 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
         case .channelSenderIsClosed, .channelReceiverIsClosed:
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
+        case .pipeControlCreate:
+            return IntrinsicDescriptor(result: .pipeControlHandle, bufferArgumentMode: nil)
+        case .pipeControlCancel, .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel:
+            return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
+        case .pipeControlIsCancelled, .pipeRecvAbortablePush, .pipeCallSinkGuarded, .pipeOptionalPush:
+            return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
+        case .pipeRecvAbortable:
+            return IntrinsicDescriptor(result: .namedUnion(LilaStdlibNames.channelsRecvResult), bufferArgumentMode: nil)
+        case .pipeSpawn:
+            return IntrinsicDescriptor(result: .pointerToThreadHandle, bufferArgumentMode: nil)
+        case .pipeArrayTakeAt:
+            return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
         }
     }
 
@@ -457,6 +489,8 @@ extension IRIntrinsic {
             let elem = try requireElementType(typeArgs)
             let handle = LilaType.channelHandle(elem)
             return .tuple([handle, handle])
+        case .pipeControlHandle:
+            return .pipeControlHandle
         case .namedUnion(let baseName):
             return .generic(name: baseName, args: [try requireElementType(typeArgs)])
         }

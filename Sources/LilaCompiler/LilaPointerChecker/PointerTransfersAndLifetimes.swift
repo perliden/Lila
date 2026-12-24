@@ -647,7 +647,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .associated, .function, .invocation, .threadHandle,
-             .channelHandle, .constant, .reflectDescriptor, .inferred:
+             .channelHandle, .pipeControlHandle, .constant, .reflectDescriptor, .inferred:
             return false
         }
     }

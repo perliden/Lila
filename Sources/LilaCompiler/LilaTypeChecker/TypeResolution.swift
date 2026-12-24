@@ -74,6 +74,12 @@ enum LilaTypeResolver {
             }
             return .channelHandle(try resolve(elem, options: options, lookup: &lookup))
 
+        case .pipeControlHandle:
+            guard options.allowInternalBuffer else {
+                throw LilaCompileError.intrinsicRestrictedToStdlib("__PipeControlHandle")
+            }
+            return .pipeControlHandle
+
         case .pointer(let kind, let pointee):
             return .pointer(kind, try resolve(pointee, options: options, lookup: &lookup))
 
@@ -98,12 +104,18 @@ enum LilaTypeResolver {
                 return resolvedInner
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .constant, .reflectDescriptor,
-                 .buffer, .channelHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
                  .localComposite, .inferred, .tuple:
                 throw DiagnosticBuilder.localModifierRequiresLocalType(found: resolvedInner)
             }
 
         case .custom(let name):
+            if name == "__PipeControlHandle" {
+                guard options.allowInternalBuffer else {
+                    throw LilaCompileError.intrinsicRestrictedToStdlib("__PipeControlHandle")
+                }
+                return .pipeControlHandle
+            }
             if options.typeParamNames.contains(name) {
                 return .custom(name)
             }

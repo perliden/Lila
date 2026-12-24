@@ -12,7 +12,7 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
   - `std.ranges`: `Range`, `ClosedRange`
   - `std.assert`: `assert`, `assertEq`, `panic`
   - `std.io`: `print`, `println`
-- **All other modules** (use qualified paths or explicit `open`): `std.assert`, `std.channels` (`oneshot`, `channel`, `mpsc`, `mpmc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
+- **All other modules** (use qualified paths or explicit `open`): `std.assert`, `std.channels` (`oneshot`, `channel`, `mpsc`, `mpmc`), `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.parallel.pipe`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`.
 
 ---
 
@@ -135,3 +135,7 @@ Swift-side `LilaFsErrorCode` uses those exact numeric tags and exposes the same 
 
 ### `std.threads` & `std.channels`
 - See [INVOCATIONS_AND_THREADS.md](INVOCATIONS_AND_THREADS.md) and [CHANNELS.md](CHANNELS.md).
+
+### `std.parallel.pipe`
+- Vertical, channel-backed streaming parallel pipelines (`Pipe<T>`, `from`, `fromReceiver`, `stage`, `stageWith`, `filterMap`, `flatMap`, `rebatch`, `stageIO`, `collect`, `takeN`, `forEach`, `toReceiver`). See [PARALLEL_PIPE.md](PARALLEL_PIPE.md).
+- Horizontal, non-ambient compute siblings (`std.parallel.batch`, `std.parallel.offload`, `std.parallel.collect`) are planned future modules.
