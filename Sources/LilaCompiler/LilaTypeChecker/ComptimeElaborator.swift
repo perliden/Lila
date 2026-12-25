@@ -586,6 +586,7 @@ extension LilaTypeChecker {
             let value = try vm.runSync(funcID: thunkID)
             if let cacheKey,
                !vm.comptimeObservedExternalSideEffect,
+               !host.observedHostSensitiveState,
                LilaComptimeHash.isCacheSafeVMValue(value) {
                 LilaCompilationCache.shared.storeComptimeSelector(
                     key: cacheKey,
