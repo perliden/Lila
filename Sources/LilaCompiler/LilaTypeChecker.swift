@@ -113,7 +113,7 @@ public enum LilaTypeChecker {
         var declStrictness: [String: LilaStrictnessLevel] = [:]
         var topLevelComptimeStrictness: [Int: LilaStrictnessLevel] = [:]
         var strictness = LilaStrictnessTracker()
-        var emittedMonoDeclsByDepth: [Int: [LilaStmt]] = [:]
+        var emittedMonoDeclsByDepth = LilaJournaledDictionary<Int, [LilaStmt]>(.emittedMonoDeclsByDepth)
         var activeMonoKeys: [String] = []
         /// While true, function constants that cannot be resolved yet (functions are declared
         /// later in the same pass) postpone instantiation instead of failing.
@@ -128,7 +128,7 @@ public enum LilaTypeChecker {
         /// Nested functions referenced from a deeper nested callable are boxed into
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
-        var unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage] = [:]
+        var unannotatedWhereHelperUsage = LilaJournaledDictionary<String, UnannotatedWhereHelperUsage>(.unannotatedWhereHelperUsage)
         /// Deferred non-Pure drop-site deinit checks for owned locals; validated at
         /// callable exit so moved/returned locals are not falsely rejected.
         var pendingLocalDeinitChecks: [(key: VarKey, type: LilaType, context: String)] = []
@@ -141,20 +141,31 @@ public enum LilaTypeChecker {
         var deferredOpenTracker: LilaModuleSystem.OpenUsageTracker? = nil
         var rawTopLevelFuncStmts: [String: (stmt: LilaStmt, span: SourceSpan?)] = [:]
         var rawTopLevelTypeStmts: [String: (stmt: LilaStmt, span: SourceSpan?)] = [:]
-        var loweredFuncDeclsByCanonical: [String: LilaStmt] = [:]
-        var loweredTypeDeclsByCanonical: [String: LilaStmt] = [:]
-        var topLevelLetComptimeInfo: [String: TopLevelLetComptimeInfo] = [:]
-        var whereLetComptimeDecls: [String: LilaStmt] = [:]
+        var loweredFuncDeclsByCanonical = LilaJournaledDictionary<String, LilaStmt>(.loweredFuncDeclsByCanonical)
+        var loweredTypeDeclsByCanonical = LilaJournaledDictionary<String, LilaStmt>(.loweredTypeDeclsByCanonical)
+        var topLevelLetComptimeInfo = LilaJournaledDictionary<String, TopLevelLetComptimeInfo>(.topLevelLetComptimeInfo)
+        var whereLetComptimeDecls = LilaJournaledDictionary<String, LilaStmt>(.whereLetComptimeDecls)
         var activeComptimeEvalStack: [String] = []
         var comptimeMatchVMValues: [(name: String, type: LilaType, value: VMValue)] = []
-        var templateStrictnessAggregates: [String: TemplateStrictnessAggregate] = [:]
+        var templateStrictnessAggregates = LilaJournaledDictionary<String, TemplateStrictnessAggregate>(.templateStrictnessAggregates)
         var templateStrictnessOrder: [String] = []
         /// Per-compile memoized structural fingerprints for Tier 3 cache keys.
         var structuralFingerprintMemo: [String: String] = [:]
         var structuralFingerprintVisiting: Set<String> = []
+        /// Journal coordinator shared by wrapped state maps for delta capture.
+        let journalCoordinator = LilaCheckJournalCoordinator()
 
         init(env: LilaTypeEnv) {
-            self.env = env
+            var attached = env
+            attached.attachCheckJournal(journalCoordinator)
+            self.env = attached
+            emittedMonoDeclsByDepth.attachCoordinator(journalCoordinator)
+            loweredFuncDeclsByCanonical.attachCoordinator(journalCoordinator)
+            loweredTypeDeclsByCanonical.attachCoordinator(journalCoordinator)
+            topLevelLetComptimeInfo.attachCoordinator(journalCoordinator)
+            whereLetComptimeDecls.attachCoordinator(journalCoordinator)
+            unannotatedWhereHelperUsage.attachCoordinator(journalCoordinator)
+            templateStrictnessAggregates.attachCoordinator(journalCoordinator)
         }
 
         func freshSyntheticNameProgramHelper(base: String, scopeKey: String) -> String {
@@ -439,7 +450,7 @@ public enum LilaTypeChecker {
         let declStrictness: [String: LilaStrictnessLevel]
         let topLevelComptimeStrictness: [Int: LilaStrictnessLevel]
         let strictness: LilaStrictnessTracker
-        let emittedMonoDeclsByDepth: [Int: [LilaStmt]]
+        let emittedMonoDeclsByDepth: LilaJournaledDictionary<Int, [LilaStmt]>
         let activeMonoKeys: [String]
         let deferFunctionConstants: Bool
         let didDeferInstantiation: Bool
@@ -447,7 +458,7 @@ public enum LilaTypeChecker {
         let closureCounter: Int
         let syntheticNameScopeKey: String
         let syntheticNameCounter: Int
-        let unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage]
+        let unannotatedWhereHelperUsage: LilaJournaledDictionary<String, UnannotatedWhereHelperUsage>
     }
 
     static func persistWhereScopeSymbols(

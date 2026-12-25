@@ -78,7 +78,7 @@ extension LilaTypeChecker {
         headerCtx.program.topLevelComptimeStrictness = Dictionary(
             uniqueKeysWithValues: full.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }
         )
-        let baseline = LilaCheckStateSnapshot.capture(headerCtx)
+        let journal = LilaCheckStateJournal.begin(on: headerCtx)
         do {
             _ = try checkStatementListWithDeclarations(
                 statements,
@@ -91,10 +91,7 @@ extension LilaTypeChecker {
         } catch {
             return nil
         }
-        guard var delta = LilaCachedCheckDelta.make(
-            before: baseline,
-            after: LilaCheckStateSnapshot.capture(headerCtx)
-        ) else {
+        guard var delta = journal.finish(headerCtx) else {
             return nil
         }
         // Header resolution may speculatively monomorphize concrete generic types
@@ -148,12 +145,9 @@ extension LilaTypeChecker {
             cached.delta.apply(to: &ctx)
             return cached.loweredStmt
         }
-        let baseline = LilaCheckStateSnapshot.capture(ctx)
+        let journal = LilaCheckStateJournal.begin(on: ctx)
         let lowered = try checkStatement(stmt, ctx: &ctx)
-        if let delta = LilaCachedCheckDelta.make(
-            before: baseline,
-            after: LilaCheckStateSnapshot.capture(ctx)
-        ) {
+        if let delta = journal.finish(ctx) {
             LilaCompilationCache.shared.storeStdlibDecl(
                 key: key,
                 entry: LilaCachedDeclEntry(loweredStmt: lowered, delta: delta)

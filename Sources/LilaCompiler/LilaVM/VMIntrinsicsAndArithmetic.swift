@@ -131,6 +131,9 @@ extension LilaVM {
             guard case .string(let text) = val else {
                 throw LilaRuntimeError.typeMismatch(expected: "String", actual: val.typeName(in: module))
             }
+            if mode.isComptime {
+                comptimeObservedExternalSideEffect = true
+            }
             runtimeHost.errorOutput(text + "\n")
             frame.registers[dstReg] = .void
 

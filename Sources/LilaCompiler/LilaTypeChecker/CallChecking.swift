@@ -1836,7 +1836,7 @@ extension LilaTypeChecker {
             instantiationCompleted = true
             return
         }
-        let cacheBaseline = cacheKey != nil ? LilaCheckStateSnapshot.capture(ctx) : nil
+        let cacheJournal = cacheKey != nil ? LilaCheckStateJournal.begin(on: ctx) : nil
 
         ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
             annotations: sig.annotations,
@@ -2031,8 +2031,8 @@ extension LilaTypeChecker {
                 )
             )
         }
-        if let cacheKey, let baseline = cacheBaseline,
-           let delta = LilaCachedCheckDelta.make(before: baseline, after: LilaCheckStateSnapshot.capture(ctx)) {
+        if let cacheKey, let journal = cacheJournal,
+           let delta = journal.finish(ctx) {
             LilaCompilationCache.shared.storeFunctionSpecialization(key: cacheKey, delta: delta)
         }
         instantiationCompleted = true

@@ -93,6 +93,9 @@ public final class LilaVM {
     var remainingSteps: Int
     let maxStepsLimit: Int
     let maxCallDepth: Int
+    /// Observed host/nondeterministic/effectful side effect during comptime
+    /// execution (used to suppress memoization of impure compile-time units).
+    var comptimeObservedExternalSideEffect: Bool = false
     var evaluatingGlobals: Set<IRGlobalID> = []
     var initializedGlobalGroups: Set<Int> = []
     var evaluatingGlobalGroups: Set<Int> = []

@@ -203,7 +203,7 @@ private func runPhase(
             buildMode: .debug
         )
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
-        let bc = LilaBytecodeCompiler.compile(ir)
+        let bc = LilaBytecodeCompiler.compile(ir, cacheKey: checked.lowered.cacheKey)
         return (String(LilaStableHashCompat.hash(bc.disassemble())), checked.warnings.count)
     case .c:
         let parsed = try parseFiles(unit.files)

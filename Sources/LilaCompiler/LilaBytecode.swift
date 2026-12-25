@@ -277,10 +277,22 @@ public struct BytecodeModule: Equatable, Sendable {
 }
 
 public enum LilaBytecodeCompiler {
-    /// Compiles an entire `IRModule` into a `BytecodeModule`.
-    public static func compile(_ irModule: IRModule) -> BytecodeModule {
+    /// Compiles an entire `IRModule` into a `BytecodeModule`, optionally
+    /// reusing a cached artifact keyed by the compilation identity.
+    public static func compile(_ irModule: IRModule, cacheKey: String? = nil) -> BytecodeModule {
+        var cacheLookupKey: String? = nil
+        if let cacheKey, !cacheKey.isEmpty, LilaCompilationCache.shared.isEnabled {
+            let key = "bytecode|\(cacheKey)"
+            if let cached = LilaCompilationCache.shared.lookupBytecodeModule(key: key) {
+                return cached
+            }
+            cacheLookupKey = key
+        }
         var bc = BytecodeModule()
         sync(from: irModule, into: &bc)
+        if let cacheLookupKey {
+            LilaCompilationCache.shared.storeBytecodeModule(key: cacheLookupKey, module: bc)
+        }
         return bc
     }
 

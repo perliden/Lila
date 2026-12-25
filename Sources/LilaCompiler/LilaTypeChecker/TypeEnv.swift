@@ -476,20 +476,35 @@ extension LilaTypeParam {
 }
 
 public struct LilaTypeScope: Equatable, Sendable, Codable {
-    public var variables: [String: CheckedVarBinding] = [:]
-    public var functions: [String: CheckedFunctionSig] = [:]
-    public var functionAliases: [String: CheckedFunctionSig] = [:]
-    public var structs: [String: CheckedStructDef] = [:]
-    public var unions: [String: CheckedUnionDef] = [:]
-    public var objects: [String: CheckedObjectDef] = [:]
-    public var newtypes: [String: CheckedNewtypeDef] = [:]
-    public var typeAliases: [String: LilaType] = [:]
-    public var typespecs: [String: CheckedTypespecDef] = [:]
-    public var typespecAliases: [String: String] = [:]
-    public var genericAliases: [String: CheckedGenericAlias] = [:]
-    public var genericFunctionAliases: [String: CheckedGenericFunctionAlias] = [:]
+    public var variables = LilaJournaledDictionary<String, CheckedVarBinding>(.scopeVariables)
+    public var functions = LilaJournaledDictionary<String, CheckedFunctionSig>(.scopeFunctions)
+    public var functionAliases = LilaJournaledDictionary<String, CheckedFunctionSig>(.scopeFunctionAliases)
+    public var structs = LilaJournaledDictionary<String, CheckedStructDef>(.scopeStructs)
+    public var unions = LilaJournaledDictionary<String, CheckedUnionDef>(.scopeUnions)
+    public var objects = LilaJournaledDictionary<String, CheckedObjectDef>(.scopeObjects)
+    public var newtypes = LilaJournaledDictionary<String, CheckedNewtypeDef>(.scopeNewtypes)
+    public var typeAliases = LilaJournaledDictionary<String, LilaType>(.scopeTypeAliases)
+    public var typespecs = LilaJournaledDictionary<String, CheckedTypespecDef>(.scopeTypespecs)
+    public var typespecAliases = LilaJournaledDictionary<String, String>(.scopeTypespecAliases)
+    public var genericAliases = LilaJournaledDictionary<String, CheckedGenericAlias>(.scopeGenericAliases)
+    public var genericFunctionAliases = LilaJournaledDictionary<String, CheckedGenericFunctionAlias>(.scopeGenericFunctionAliases)
 
     public init() {}
+
+    mutating func attachCheckJournal(_ coordinator: LilaCheckJournalCoordinator?) {
+        variables.attachCoordinator(coordinator)
+        functions.attachCoordinator(coordinator)
+        functionAliases.attachCoordinator(coordinator)
+        structs.attachCoordinator(coordinator)
+        unions.attachCoordinator(coordinator)
+        objects.attachCoordinator(coordinator)
+        newtypes.attachCoordinator(coordinator)
+        typeAliases.attachCoordinator(coordinator)
+        typespecs.attachCoordinator(coordinator)
+        typespecAliases.attachCoordinator(coordinator)
+        genericAliases.attachCoordinator(coordinator)
+        genericFunctionAliases.attachCoordinator(coordinator)
+    }
 
     func hasDeclarationNamed(_ name: String) -> Bool {
         functions[name] != nil || functionAliases[name] != nil || structs[name] != nil
@@ -641,34 +656,55 @@ public struct LilaTypeEnv: Equatable, Sendable {
     /// Lexical scopes from outermost to innermost; index 0 (built-ins) is never popped.
     public var scopes: [LilaTypeScope]
     public var nextUniqueID: Int
-    public var instantiatedStructs: [String: CheckedStructDef] = [:]
-    public var instantiatedUnions: [String: CheckedUnionDef] = [:]
-    public var instantiatedObjects: [String: CheckedObjectDef] = [:]
+    public var instantiatedStructs = LilaJournaledDictionary<String, CheckedStructDef>(.instantiatedStructs)
+    public var instantiatedUnions = LilaJournaledDictionary<String, CheckedUnionDef>(.instantiatedUnions)
+    public var instantiatedObjects = LilaJournaledDictionary<String, CheckedObjectDef>(.instantiatedObjects)
     /// Cached lowered declarations of monomorphized structs/unions/objects (reused by `comptime` across REPL turns).
-    public var cachedMonoDecls: [String: LilaStmt] = [:]
+    public var cachedMonoDecls = LilaJournaledDictionary<String, LilaStmt>(.cachedMonoDecls)
     /// Exact parser source span of the user call expression that triggered each
     /// monomorphized generic instantiation (used to localize diagnostics raised
     /// inside instantiated generic/stdlib helper bodies).
-    public var monomorphizedCallSpans: [String: SourceSpan] = [:]
-    public var monomorphizedTypeSpans: [String: SourceSpan] = [:]
-    public var persistedNewtypes: [String: CheckedNewtypeDef] = [:]
-    public var instantiatedFunctions: [String: CheckedFunctionSig] = [:]
+    public var monomorphizedCallSpans = LilaJournaledDictionary<String, SourceSpan>(.monomorphizedCallSpans)
+    public var monomorphizedTypeSpans = LilaJournaledDictionary<String, SourceSpan>(.monomorphizedTypeSpans)
+    public var persistedNewtypes = LilaJournaledDictionary<String, CheckedNewtypeDef>(.persistedNewtypes)
+    public var instantiatedFunctions = LilaJournaledDictionary<String, CheckedFunctionSig>(.instantiatedFunctions)
     /// Functions referenced by compile-time function arguments, keyed by canonical name, so that
     /// monomorphization can find them even after scopes have been truncated.
-    public var comptimeFunctions: [String: CheckedFunctionSig] = [:]
+    public var comptimeFunctions = LilaJournaledDictionary<String, CheckedFunctionSig>(.comptimeFunctions)
     /// Specialized `takes comptime` invocation descriptors keyed by specialized function canonical name -> [paramName: desc].
-    public var specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:]
+    public var specializedInvocationParams = LilaJournaledDictionary<String, [String: InvocationDescriptor]>(.specializedInvocationParams)
     /// Specialized caller allowed side effects keyed by specialized function canonical name.
-    public var specializedCallerEffects: [String: LilaEffectSet] = [:]
+    public var specializedCallerEffects = LilaJournaledDictionary<String, LilaEffectSet>(.specializedCallerEffects)
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
-    public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
+    public var comptimeInvocationLiterals = LilaJournaledDictionary<String, InvocationDescriptor>(.comptimeInvocationLiterals)
     public var moduleTree: LilaModuleTree? = nil
     public var symbolIndex: ProgramSymbolIndex? = nil
     public var stdlibCanonicalNames: Set<String> = []
     /// Content-derived stdlib snapshot identity for persistent/REPL cache keys.
     public var stdlibSnapshotID: String = ""
     public var cachedComptimeDecls: [LilaStmt] = []
-    public var objectWhereScopes: [String: LilaTypeScope] = [:]
+    public var objectWhereScopes = LilaJournaledDictionary<String, LilaTypeScope>(.objectWhereScopes)
+
+    mutating func attachCheckJournal(_ coordinator: LilaCheckJournalCoordinator?) {
+        instantiatedStructs.attachCoordinator(coordinator)
+        instantiatedUnions.attachCoordinator(coordinator)
+        instantiatedObjects.attachCoordinator(coordinator)
+        cachedMonoDecls.attachCoordinator(coordinator)
+        monomorphizedCallSpans.attachCoordinator(coordinator)
+        monomorphizedTypeSpans.attachCoordinator(coordinator)
+        persistedNewtypes.attachCoordinator(coordinator)
+        instantiatedFunctions.attachCoordinator(coordinator)
+        comptimeFunctions.attachCoordinator(coordinator)
+        specializedInvocationParams.attachCoordinator(coordinator)
+        specializedCallerEffects.attachCoordinator(coordinator)
+        comptimeInvocationLiterals.attachCoordinator(coordinator)
+        objectWhereScopes.attachCoordinator(coordinator)
+        // Only the persistent root scope is part of cached checker state;
+        // transient inner scopes are pushed/popped within a check unit.
+        if !scopes.isEmpty {
+            scopes[0].attachCheckJournal(coordinator)
+        }
+    }
 
     public init() {
         var rootScope = LilaTypeScope()
@@ -1250,7 +1286,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     /// Innermost-first lexical lookup for `table`, stopping at any declaration that shadows `name`.
     private func lookupInScopes<T>(
         _ name: String,
-        _ table: KeyPath<LilaTypeScope, [String: T]>
+        _ table: KeyPath<LilaTypeScope, LilaJournaledDictionary<String, T>>
     ) -> T? {
         for scope in scopes.reversed() {
             if let value = scope[keyPath: table][name] { return value }
@@ -1262,7 +1298,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     /// Lexical lookup, then fall back to the owning object's `where` scope for `*.where.*` canonical names.
     private func lookupInScopesOrObjectWhere<T>(
         _ name: String,
-        _ table: KeyPath<LilaTypeScope, [String: T]>
+        _ table: KeyPath<LilaTypeScope, LilaJournaledDictionary<String, T>>
     ) -> T? {
         for scope in scopes.reversed() {
             if let value = scope[keyPath: table][name] { return value }

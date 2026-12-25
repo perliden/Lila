@@ -861,21 +861,22 @@ public enum LilaVMComptimeEvaluator {
         var currentInvParams: [String: InvocationDescriptor] = [:]
         var currentSyntaxNodes: [SyntaxSpanNode]? = nil
         var currentFallbackSpan: SourceSpan? = nil
+        var observedExternalSideEffect: Bool { vmBox?.comptimeObservedExternalSideEffect ?? false }
 
         mutating func ensureVM() throws -> (LilaIRLowerer, LilaVM) {
             if let l = lowererBox, let v = vmBox {
                 return (l, v)
             }
             let lowerer = LilaIRLowerer(
-                specializedInvocationParams: typeEnv.specializedInvocationParams,
-                comptimeInvocationLiterals: typeEnv.comptimeInvocationLiterals
+                specializedInvocationParams: typeEnv.specializedInvocationParams.dictionary,
+                comptimeInvocationLiterals: typeEnv.comptimeInvocationLiterals.dictionary
             )
             // Sort dictionary-backed declarations by key so lowering and emitted IR stay deterministic.
             let monoDecls = typeEnv.cachedMonoDecls
                 .sorted(by: { $0.key < $1.key })
                 .map(\.value)
             let allDecls = monoDecls + typeEnv.cachedComptimeDecls + statements
-            let comptimeDecls = LilaIRLowerer.comptimeFunctionDecls(from: typeEnv.comptimeFunctions)
+            let comptimeDecls = LilaIRLowerer.comptimeFunctionDecls(from: typeEnv.comptimeFunctions.dictionary)
             let externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = (typeEnv.scopes.first?.variables ?? [:])
                 .sorted(by: { $0.key < $1.key })
                 .map { (name: $0.key, type: $0.value.type, isMutable: $0.value.isMutable) }
@@ -1219,6 +1220,12 @@ public enum LilaVMComptimeEvaluator {
         typeEnv: LilaTypeEnv,
         runtimeHost: LilaRuntimeHost? = nil
     ) throws -> [LilaStmt] {
+        let cacheKey: String? = LilaComptimeEvaluationScanner.containsEvaluation(in: statements)
+            ? LilaComptimeMemoKeys.passKey(statements: statements, typeEnv: typeEnv)
+            : nil
+        if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimePass(key: cacheKey) {
+            return cached
+        }
         let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
         var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
         var result: [LilaStmt] = []
@@ -1235,6 +1242,9 @@ public enum LilaVMComptimeEvaluator {
             if let rewritten = try rewriter.rewriteStmt(stmt) {
                 result.append(rewritten)
             }
+        }
+        if let cacheKey, !rewriter.observedExternalSideEffect {
+            LilaCompilationCache.shared.storeComptimePass(key: cacheKey, statements: result)
         }
         return result
     }

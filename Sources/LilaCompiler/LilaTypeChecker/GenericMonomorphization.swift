@@ -277,7 +277,7 @@ extension LilaTypeChecker {
             cached.apply(to: &ctx)
             return
         }
-        let cacheBaseline = cacheKey != nil ? LilaCheckStateSnapshot.capture(ctx) : nil
+        let cacheJournal = cacheKey != nil ? LilaCheckStateJournal.begin(on: ctx) : nil
 
         let map = typeSubstitutionMap(typeParams: stDef.typeParams, args: args)
         let monoFields = try substituteStructFields(stDef.fields, map: map, selfType: type, ctx: ctx)
@@ -351,8 +351,8 @@ extension LilaTypeChecker {
         ctx.program.env.cachedMonoDecls[mangled] = monoDecl
         let structEmitDepth = stDef.isIsolatedWhereType ? 0 : stDef.definingScopeDepth
         ctx.program.emittedMonoDeclsByDepth[structEmitDepth, default: []].append(monoDecl)
-        if let cacheKey, let baseline = cacheBaseline,
-           let delta = LilaCachedCheckDelta.make(before: baseline, after: LilaCheckStateSnapshot.capture(ctx)) {
+        if let cacheKey, let journal = cacheJournal,
+           let delta = journal.finish(ctx) {
             LilaCompilationCache.shared.storeTypeSpecialization(key: cacheKey, delta: delta)
         }
     }
@@ -458,7 +458,7 @@ extension LilaTypeChecker {
             cached.apply(to: &ctx)
             return
         }
-        let cacheBaseline = cacheKey != nil ? LilaCheckStateSnapshot.capture(ctx) : nil
+        let cacheJournal = cacheKey != nil ? LilaCheckStateJournal.begin(on: ctx) : nil
 
         var map = typeSubstitutionMap(typeParams: uDef.typeParams, args: args)
         map = withComptimeValueTypes(map, typeParams: uDef.typeParams)
@@ -562,8 +562,8 @@ extension LilaTypeChecker {
         )
         ctx.program.env.cachedMonoDecls[mangled] = monoDecl
         ctx.program.emittedMonoDeclsByDepth[uDef.definingScopeDepth, default: []].append(monoDecl)
-        if let cacheKey, let baseline = cacheBaseline,
-           let delta = LilaCachedCheckDelta.make(before: baseline, after: LilaCheckStateSnapshot.capture(ctx)) {
+        if let cacheKey, let journal = cacheJournal,
+           let delta = journal.finish(ctx) {
             LilaCompilationCache.shared.storeTypeSpecialization(key: cacheKey, delta: delta)
         }
     }
@@ -900,7 +900,7 @@ extension LilaTypeChecker {
             cached.apply(to: &ctx)
             return
         }
-        let cacheBaseline = cacheKey != nil ? LilaCheckStateSnapshot.capture(ctx) : nil
+        let cacheJournal = cacheKey != nil ? LilaCheckStateJournal.begin(on: ctx) : nil
 
         var map = typeSubstitutionMap(typeParams: objDef.typeParams, args: args)
         map = withComptimeValueTypes(map, typeParams: objDef.typeParams)
@@ -998,8 +998,8 @@ extension LilaTypeChecker {
         )
         ctx.program.env.cachedMonoDecls[mangled] = monoDecl
         ctx.program.emittedMonoDeclsByDepth[objDef.definingScopeDepth, default: []].append(monoDecl)
-        if let cacheKey, let baseline = cacheBaseline,
-           let delta = LilaCachedCheckDelta.make(before: baseline, after: LilaCheckStateSnapshot.capture(ctx)) {
+        if let cacheKey, let journal = cacheJournal,
+           let delta = journal.finish(ctx) {
             LilaCompilationCache.shared.storeTypeSpecialization(key: cacheKey, delta: delta)
         }
     }

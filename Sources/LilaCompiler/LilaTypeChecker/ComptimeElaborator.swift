@@ -490,10 +490,19 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (value: VMValue, module: BytecodeModule) {
         try ensureReachableDeclarationsLowered(from: expr, ctx: &ctx)
+        let cacheKey = LilaComptimeMemoKeys.selectorKey(
+            expr: expr,
+            exprType: exprType,
+            preseededVMValues: preseededVMValues,
+            ctx: ctx
+        )
+        if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimeSelector(key: cacheKey) {
+            return (cached.value, cached.module)
+        }
 
         let lowerer = LilaIRLowerer(
-            specializedInvocationParams: ctx.program.env.specializedInvocationParams,
-            comptimeInvocationLiterals: ctx.program.env.comptimeInvocationLiterals
+            specializedInvocationParams: ctx.program.env.specializedInvocationParams.dictionary,
+            comptimeInvocationLiterals: ctx.program.env.comptimeInvocationLiterals.dictionary
         )
         let host = ComptimeVMHost(reflectMetadata: ctx.program.env.exportReflectMetadata())
         host.currentCallerEffects = ctx.callable.callerEffectsForReflect
@@ -517,7 +526,7 @@ extension LilaTypeChecker {
         let funcDecls = ctx.program.loweredFuncDeclsByCanonical
             .sorted(by: { $0.key < $1.key })
             .map(\.value)
-        let comptimeDecls = LilaIRLowerer.comptimeFunctionDecls(from: ctx.program.env.comptimeFunctions)
+        let comptimeDecls = LilaIRLowerer.comptimeFunctionDecls(from: ctx.program.env.comptimeFunctions.dictionary)
 
         let allDecls = monoDecls + pendingDepth0Monos + typeDecls + comptimeLetDecls + whereLetDecls + funcDecls + comptimeDecls
         let preseededGlobals: [(name: String, type: LilaType, isMutable: Bool)] = preseededVMValues.map {
@@ -570,6 +579,14 @@ extension LilaTypeChecker {
         }
         do {
             let value = try vm.runSync(funcID: thunkID)
+            if let cacheKey,
+               !vm.comptimeObservedExternalSideEffect,
+               LilaComptimeHash.isCacheSafeVMValue(value) {
+                LilaCompilationCache.shared.storeComptimeSelector(
+                    key: cacheKey,
+                    result: LilaCachedComptimeSelectorResult(value: value, module: bcModule)
+                )
+            }
             return (value, bcModule)
         } catch let error as LilaCompileError {
             if error.span == nil, let span {

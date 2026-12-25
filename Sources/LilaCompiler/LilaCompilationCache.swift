@@ -147,6 +147,15 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var stdlibDeclEntries = 0
         public var typeSpecializationEntries = 0
         public var functionSpecializationEntries = 0
+        public var comptimeSelectorHits = 0
+        public var comptimeSelectorMisses = 0
+        public var comptimeSelectorEntries = 0
+        public var comptimePassHits = 0
+        public var comptimePassMisses = 0
+        public var comptimePassEntries = 0
+        public var bytecodeHits = 0
+        public var bytecodeMisses = 0
+        public var bytecodeEntries = 0
 
         public init() {}
     }
@@ -177,6 +186,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var stdlibDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
     private var typeSpecializationEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var functionSpecializationEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
+    private var comptimeSelectorEntries: LilaCacheLRUStore<LilaCachedComptimeSelectorResult>
+    private var comptimePassEntries: LilaCacheLRUStore<[LilaStmt]>
+    private var bytecodeModuleEntries: LilaCacheLRUStore<BytecodeModule>
     private var diskStore: LilaDiskCacheStore?
     fileprivate let statsDumpOnExit: Bool
 
@@ -189,6 +201,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.stdlibDeclEntries = LilaCacheLRUStore(capacity: capacity)
         self.typeSpecializationEntries = LilaCacheLRUStore(capacity: capacity)
         self.functionSpecializationEntries = LilaCacheLRUStore(capacity: capacity)
+        self.comptimeSelectorEntries = LilaCacheLRUStore(capacity: capacity)
+        self.comptimePassEntries = LilaCacheLRUStore(capacity: capacity)
+        self.bytecodeModuleEntries = LilaCacheLRUStore(capacity: capacity)
         let env = ProcessInfo.processInfo.environment
         let statsDump = env["LILA_CACHE_STATS"]
         self.statsDumpOnExit = statsDump == "1" || statsDump == "true"
@@ -273,6 +288,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stdlibDeclEntries.removeAll()
         typeSpecializationEntries.removeAll()
         functionSpecializationEntries.removeAll()
+        comptimeSelectorEntries.removeAll()
+        comptimePassEntries.removeAll()
+        bytecodeModuleEntries.removeAll()
         stats = Stats()
         lock.unlock()
     }
@@ -287,6 +305,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += stdlibDeclEntries.setCapacity(maxEntries)
         stats.evictions += typeSpecializationEntries.setCapacity(maxEntries)
         stats.evictions += functionSpecializationEntries.setCapacity(maxEntries)
+        stats.evictions += comptimeSelectorEntries.setCapacity(maxEntries)
+        stats.evictions += comptimePassEntries.setCapacity(maxEntries)
+        stats.evictions += bytecodeModuleEntries.setCapacity(maxEntries)
         lock.unlock()
     }
 
@@ -301,13 +322,16 @@ public final class LilaCompilationCache: @unchecked Sendable {
         result.stdlibDeclEntries = stdlibDeclEntries.count
         result.typeSpecializationEntries = typeSpecializationEntries.count
         result.functionSpecializationEntries = functionSpecializationEntries.count
+        result.comptimeSelectorEntries = comptimeSelectorEntries.count
+        result.comptimePassEntries = comptimePassEntries.count
+        result.bytecodeEntries = bytecodeModuleEntries.count
         return result
     }
 
     public func formatStats() -> String {
         let s = snapshotStats()
         return """
-        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries))
+        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries))
         """
     }
 
@@ -637,6 +661,60 @@ public final class LilaCompilationCache: @unchecked Sendable {
             recordDiskWriteFailure()
         }
     }
+
+    internal func lookupComptimeSelector(key: String) -> LilaCachedComptimeSelectorResult? {
+        lock.lock()
+        if let entry = comptimeSelectorEntries.get(key) {
+            stats.comptimeSelectorHits += 1
+            lock.unlock()
+            return entry
+        }
+        stats.comptimeSelectorMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeComptimeSelector(key: String, result: LilaCachedComptimeSelectorResult) {
+        lock.lock()
+        stats.evictions += comptimeSelectorEntries.set(key, result)
+        lock.unlock()
+    }
+
+    internal func lookupComptimePass(key: String) -> [LilaStmt]? {
+        lock.lock()
+        if let entry = comptimePassEntries.get(key) {
+            stats.comptimePassHits += 1
+            lock.unlock()
+            return entry
+        }
+        stats.comptimePassMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeComptimePass(key: String, statements: [LilaStmt]) {
+        lock.lock()
+        stats.evictions += comptimePassEntries.set(key, statements)
+        lock.unlock()
+    }
+
+    internal func lookupBytecodeModule(key: String) -> BytecodeModule? {
+        lock.lock()
+        if let entry = bytecodeModuleEntries.get(key) {
+            stats.bytecodeHits += 1
+            lock.unlock()
+            return entry
+        }
+        stats.bytecodeMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeBytecodeModule(key: String, module: BytecodeModule) {
+        lock.lock()
+        stats.evictions += bytecodeModuleEntries.set(key, module)
+        lock.unlock()
+    }
 }
 
 struct LilaCachedDeclEntry: Sendable, Codable {
@@ -645,80 +723,6 @@ struct LilaCachedDeclEntry: Sendable, Codable {
 }
 
 // MARK: - Cacheable Check State Snapshot & Delta
-
-/// Full snapshot of the checker state that a cacheable check unit may mutate.
-/// Copied by value; dictionaries use Swift copy-on-write, and the snapshot is
-/// only retained transiently while computing a delta.
-struct LilaCheckStateSnapshot {
-    var rootScope: LilaTypeScope
-    var nextUniqueID: Int
-    var instantiatedStructs: [String: CheckedStructDef]
-    var instantiatedUnions: [String: CheckedUnionDef]
-    var instantiatedObjects: [String: CheckedObjectDef]
-    var cachedMonoDecls: [String: LilaStmt]
-    var persistedNewtypes: [String: CheckedNewtypeDef]
-    var instantiatedFunctions: [String: CheckedFunctionSig]
-    var comptimeFunctions: [String: CheckedFunctionSig]
-    var specializedInvocationParams: [String: [String: InvocationDescriptor]]
-    var specializedCallerEffects: [String: LilaEffectSet]
-    var comptimeInvocationLiterals: [String: InvocationDescriptor]
-    var cachedComptimeDecls: [LilaStmt]
-    var monomorphizedCallSpans: [String: SourceSpan]
-    var monomorphizedTypeSpans: [String: SourceSpan]
-    var objectWhereScopes: [String: LilaTypeScope]
-
-    var closureCounter: Int
-    var capturedNestedFunctionCanonicals: Set<String>
-    var unannotatedWhereHelperUsage: [String: LilaTypeChecker.UnannotatedWhereHelperUsage]
-    var loweredFuncDeclsByCanonical: [String: LilaStmt]
-    var loweredTypeDeclsByCanonical: [String: LilaStmt]
-    var topLevelLetComptimeInfo: [String: LilaTypeChecker.TopLevelLetComptimeInfo]
-    var whereLetComptimeDecls: [String: LilaStmt]
-    var templateStrictnessAggregates: [String: LilaTypeChecker.TemplateStrictnessAggregate]
-    var templateStrictnessOrder: [String]
-    var emittedMonoDeclsByDepth: [Int: [LilaStmt]]
-    var warnings: [LilaCompileWarning]
-    var errors: [LilaCompileError]
-
-    static func capture(_ ctx: LilaTypeChecker.CheckContext) -> LilaCheckStateSnapshot {
-        let env = ctx.program.env
-        var emitted = ctx.program.emittedMonoDeclsByDepth
-        // Copy arrays so later appends do not alias through shared storage.
-        for key in emitted.keys {
-            emitted[key] = emitted[key].map { Array($0) }
-        }
-        return LilaCheckStateSnapshot(
-            rootScope: env.scopes.first ?? LilaTypeScope(),
-            nextUniqueID: env.nextUniqueID,
-            instantiatedStructs: env.instantiatedStructs,
-            instantiatedUnions: env.instantiatedUnions,
-            instantiatedObjects: env.instantiatedObjects,
-            cachedMonoDecls: env.cachedMonoDecls,
-            persistedNewtypes: env.persistedNewtypes,
-            instantiatedFunctions: env.instantiatedFunctions,
-            comptimeFunctions: env.comptimeFunctions,
-            specializedInvocationParams: env.specializedInvocationParams,
-            specializedCallerEffects: env.specializedCallerEffects,
-            comptimeInvocationLiterals: env.comptimeInvocationLiterals,
-            cachedComptimeDecls: Array(env.cachedComptimeDecls),
-            monomorphizedCallSpans: env.monomorphizedCallSpans,
-            monomorphizedTypeSpans: env.monomorphizedTypeSpans,
-            objectWhereScopes: env.objectWhereScopes,
-            closureCounter: ctx.program.closureCounter,
-            capturedNestedFunctionCanonicals: ctx.program.capturedNestedFunctionCanonicals,
-            unannotatedWhereHelperUsage: ctx.program.unannotatedWhereHelperUsage,
-            loweredFuncDeclsByCanonical: ctx.program.loweredFuncDeclsByCanonical,
-            loweredTypeDeclsByCanonical: ctx.program.loweredTypeDeclsByCanonical,
-            topLevelLetComptimeInfo: ctx.program.topLevelLetComptimeInfo,
-            whereLetComptimeDecls: ctx.program.whereLetComptimeDecls,
-            templateStrictnessAggregates: ctx.program.templateStrictnessAggregates,
-            templateStrictnessOrder: Array(ctx.program.templateStrictnessOrder),
-            emittedMonoDeclsByDepth: emitted,
-            warnings: ctx.program.strictness.warnings,
-            errors: ctx.program.strictness.errors
-        )
-    }
-}
 
 /// Additive per-template strictness delta so replaying a cached specialization
 /// combines with specializations recorded by the current compilation.
@@ -741,7 +745,8 @@ struct LilaCachedTemplateStrictnessDelta: Equatable, Sendable, Codable {
     let invokedEffectAgnosticRequirementAdded: Bool
 }
 
-/// Immutable, replayable delta between two `LilaCheckStateSnapshot`s.
+/// Immutable, replayable delta between two state snapshots, built by
+/// `LilaCheckStateJournal` from journaled mutation records.
 struct LilaCachedCheckDelta: Sendable {
     var rootScopeChanges: LilaTypeScope?
     var nextUniqueIDMinimum: Int
@@ -788,82 +793,6 @@ struct LilaCachedCheckDelta: Sendable {
             }
         }
         return true
-    }
-
-    /// Builds a delta from `before` to `after`. Returns `nil` when state changed
-    /// in a non-monotonic way that cannot be replayed additively.
-    static func make(before: LilaCheckStateSnapshot, after: LilaCheckStateSnapshot) -> LilaCachedCheckDelta? {
-        guard let rootChanges = scopeChanges(from: before.rootScope, to: after.rootScope) else { return nil }
-        guard let structChanges = mapChanges(before.instantiatedStructs, after.instantiatedStructs),
-              let unionChanges = mapChanges(before.instantiatedUnions, after.instantiatedUnions),
-              let objectChanges = mapChanges(before.instantiatedObjects, after.instantiatedObjects),
-              let cachedMonoChanges = mapChanges(before.cachedMonoDecls, after.cachedMonoDecls),
-              let newtypeChanges = mapChanges(before.persistedNewtypes, after.persistedNewtypes),
-              let instantiatedFuncChanges = mapChanges(before.instantiatedFunctions, after.instantiatedFunctions),
-              let comptimeFuncChanges = mapChanges(before.comptimeFunctions, after.comptimeFunctions),
-              let invParamChanges = mapChanges(before.specializedInvocationParams, after.specializedInvocationParams),
-              let callerEffectsChanges = mapChanges(before.specializedCallerEffects, after.specializedCallerEffects),
-              let invocationLiteralChanges = mapChanges(before.comptimeInvocationLiterals, after.comptimeInvocationLiterals),
-              let callSpanChanges = mapChanges(before.monomorphizedCallSpans, after.monomorphizedCallSpans),
-              let typeSpanChanges = mapChanges(before.monomorphizedTypeSpans, after.monomorphizedTypeSpans),
-              let whereScopeChanges = mapChanges(before.objectWhereScopes, after.objectWhereScopes),
-              let whereHelperChanges = mapChanges(before.unannotatedWhereHelperUsage, after.unannotatedWhereHelperUsage),
-              let loweredFuncChanges = mapChanges(before.loweredFuncDeclsByCanonical, after.loweredFuncDeclsByCanonical),
-              let loweredTypeChanges = mapChanges(before.loweredTypeDeclsByCanonical, after.loweredTypeDeclsByCanonical),
-              let topLetChanges = mapChanges(before.topLevelLetComptimeInfo, after.topLevelLetComptimeInfo),
-              let whereLetChanges = mapChanges(before.whereLetComptimeDecls, after.whereLetComptimeDecls)
-        else {
-            return nil
-        }
-        let templateChanges = templateStrictnessDeltaChanges(
-            before: before.templateStrictnessAggregates,
-            after: after.templateStrictnessAggregates
-        )
-        guard let cachedComptimeAppended = arraySuffix(before.cachedComptimeDecls, after.cachedComptimeDecls),
-              let templateOrderAppended = arraySuffix(before.templateStrictnessOrder, after.templateStrictnessOrder),
-              let warningsAppended = arraySuffix(before.warnings, after.warnings),
-              let errorsAppended = arraySuffix(before.errors, after.errors)
-        else {
-            return nil
-        }
-        let capturedAppended = after.capturedNestedFunctionCanonicals
-            .subtracting(before.capturedNestedFunctionCanonicals)
-            .sorted()
-        guard let emittedAppended = emittedMonoSuffix(before.emittedMonoDeclsByDepth, after.emittedMonoDeclsByDepth) else {
-            return nil
-        }
-        var delta = LilaCachedCheckDelta(
-            rootScopeChanges: rootChanges,
-            nextUniqueIDMinimum: after.nextUniqueID,
-            instantiatedStructsChanges: structChanges,
-            instantiatedUnionsChanges: unionChanges,
-            instantiatedObjectsChanges: objectChanges,
-            cachedMonoDeclsChanges: cachedMonoChanges,
-            persistedNewtypesChanges: newtypeChanges,
-            instantiatedFunctionsChanges: instantiatedFuncChanges,
-            comptimeFunctionsChanges: comptimeFuncChanges,
-            specializedInvocationParamsChanges: invParamChanges,
-            specializedCallerEffectsChanges: callerEffectsChanges,
-            comptimeInvocationLiteralsChanges: invocationLiteralChanges,
-            cachedComptimeDeclsAppended: cachedComptimeAppended,
-            monomorphizedCallSpansChanges: callSpanChanges,
-            monomorphizedTypeSpansChanges: typeSpanChanges,
-            objectWhereScopesChanges: whereScopeChanges,
-            closureCounterMinimum: after.closureCounter,
-            capturedNestedFunctionCanonicalsAppended: capturedAppended,
-            unannotatedWhereHelperUsageChanges: whereHelperChanges,
-            loweredFuncDeclsByCanonicalChanges: loweredFuncChanges,
-            loweredTypeDeclsByCanonicalChanges: loweredTypeChanges,
-            topLevelLetComptimeInfoChanges: topLetChanges,
-            whereLetComptimeDeclsChanges: whereLetChanges,
-            templateStrictnessAggregatesChanges: templateChanges,
-            templateStrictnessOrderAppended: templateOrderAppended,
-            emittedMonoDeclsByDepthAppended: emittedAppended,
-            warningsAppended: warningsAppended,
-            errorsAppended: errorsAppended
-        )
-        bundlePreExistingDependencies(into: &delta, after: after)
-        return delta
     }
 
     func apply(to ctx: inout LilaTypeChecker.CheckContext) {
@@ -1012,40 +941,6 @@ struct LilaCachedCheckDelta: Sendable {
 
 // MARK: - Delta Diff Helpers
 
-private func mapChanges<K: Hashable, V: Equatable>(_ before: [K: V], _ after: [K: V]) -> [K: V]? {
-    var changes: [K: V] = [:]
-    for (key, value) in after where before[key] != value {
-        changes[key] = value
-    }
-    // Removals are not expected for cacheable checks; refuse to cache if they occur.
-    for key in before.keys where after[key] == nil {
-        return nil
-    }
-    return changes
-}
-
-private func arraySuffix<V: Equatable>(_ before: [V], _ after: [V]) -> [V]? {
-    guard after.count >= before.count else { return nil }
-    if before.isEmpty { return after }
-    guard Array(after.prefix(before.count)) == before else { return nil }
-    return Array(after.dropFirst(before.count))
-}
-
-private func emittedMonoSuffix(
-    _ before: [Int: [LilaStmt]],
-    _ after: [Int: [LilaStmt]]
-) -> [Int: [LilaStmt]]? {
-    var appended: [Int: [LilaStmt]] = [:]
-    for (depth, afterDecls) in after {
-        let beforeDecls = before[depth] ?? []
-        guard let suffix = arraySuffix(beforeDecls, afterDecls) else { return nil }
-        if !suffix.isEmpty {
-            appended[depth] = suffix
-        }
-    }
-    return appended
-}
-
 func emittedDeclarationName(_ stmt: LilaStmt) -> String? {
     switch stmt {
     case .funcDecl(_, _, _, let name, _, _, _, _, _, _):
@@ -1086,55 +981,14 @@ func emittedDeclarationName(_ stmt: LilaStmt) -> String? {
     }
 }
 
-private func templateStrictnessDeltaChanges(
-    before: [String: LilaTypeChecker.TemplateStrictnessAggregate],
-    after: [String: LilaTypeChecker.TemplateStrictnessAggregate]
-) -> [String: LilaCachedTemplateStrictnessDelta] {
-    var result: [String: LilaCachedTemplateStrictnessDelta] = [:]
-    for (key, agg) in after {
-        let prev = before[key]
-        guard prev == nil || prev != agg else { continue }
-        let countDelta = agg.specializationCount - (prev?.specializationCount ?? 0)
-        let readAdded = agg.readParams.subtracting(prev?.readParams ?? [])
-        let mutatedAdded = agg.mutatedParams.subtracting(prev?.mutatedParams ?? [])
-        let effectsAdded = agg.usedEffects.subtracting(prev?.usedEffects ?? [])
-        let didMutateAdded = agg.didMutateSelf && !(prev?.didMutateSelf ?? false)
-        let purityAdded = agg.violatesPurity && !(prev?.violatesPurity ?? false)
-        let invokedAdded = agg.invokedEffectAgnosticRequirement
-            && !(prev?.invokedEffectAgnosticRequirement ?? false)
-        if prev != nil, countDelta == 0, readAdded.isEmpty, mutatedAdded.isEmpty,
-           effectsAdded.isEmpty, !didMutateAdded, !purityAdded, !invokedAdded {
-            continue
-        }
-        result[key] = LilaCachedTemplateStrictnessDelta(
-            displayName: agg.displayName,
-            annotations: agg.annotations,
-            level: agg.level,
-            isSingleExprBody: agg.isSingleExprBody,
-            isExempt: agg.isExempt,
-            paramNames: agg.paramNames,
-            isMutatingMethod: agg.isMutatingMethod,
-            objectName: agg.objectName,
-            requiresMutatingViaTypespec: agg.requiresMutatingViaTypespec,
-            specializationCountDelta: countDelta,
-            readParamsAdded: readAdded,
-            mutatedParamsAdded: mutatedAdded,
-            didMutateSelfAdded: didMutateAdded,
-            usedEffectsAdded: effectsAdded,
-            violatesPurityAdded: purityAdded,
-            invokedEffectAgnosticRequirementAdded: invokedAdded
-        )
-    }
-    return result
-}
-
 /// Pulls pre-existing monomorphized dependencies of a cached unit into its delta
 /// so the entry is self-contained even when the dependency was first created by
 /// unrelated code earlier in another compilation.
-private func bundlePreExistingDependencies(
+func bundlePreExistingDependencies(
     into delta: inout LilaCachedCheckDelta,
-    after: LilaCheckStateSnapshot
+    program: LilaTypeChecker.ProgramCheckState
 ) {
+    let env = program.env
     var referenced = Set<String>()
     var pendingQueue: [String] = []
     func addRefs(_ stmt: LilaStmt) {
@@ -1158,8 +1012,8 @@ private func bundlePreExistingDependencies(
     }
 
     var declByName: [String: (depth: Int, stmt: LilaStmt)] = [:]
-    for depth in after.emittedMonoDeclsByDepth.keys.sorted() {
-        for stmt in after.emittedMonoDeclsByDepth[depth] ?? [] {
+    for depth in program.emittedMonoDeclsByDepth.keys.sorted() {
+        for stmt in program.emittedMonoDeclsByDepth[depth] ?? [] {
             if let name = emittedDeclarationName(stmt), declByName[name] == nil {
                 declByName[name] = (depth, stmt)
             }
@@ -1177,10 +1031,10 @@ private func bundlePreExistingDependencies(
                 delta.requiredInstantiationNames.append(name)
             }
         }
-        if delta.instantiatedObjectsChanges[name] == nil, let def = after.instantiatedObjects[name] {
+        if delta.instantiatedObjectsChanges[name] == nil, let def = env.instantiatedObjects[name] {
             if let found = declByName[name] {
                 delta.instantiatedObjectsChanges[name] = def
-                if delta.cachedMonoDeclsChanges[name] == nil, let mono = after.cachedMonoDecls[name] {
+                if delta.cachedMonoDeclsChanges[name] == nil, let mono = env.cachedMonoDecls[name] {
                     delta.cachedMonoDeclsChanges[name] = mono
                     addRefs(mono)
                 }
@@ -1191,10 +1045,10 @@ private func bundlePreExistingDependencies(
                 requireIfInProgress(name)
             }
         }
-        if delta.instantiatedStructsChanges[name] == nil, let def = after.instantiatedStructs[name] {
+        if delta.instantiatedStructsChanges[name] == nil, let def = env.instantiatedStructs[name] {
             if let found = declByName[name] {
                 delta.instantiatedStructsChanges[name] = def
-                if delta.cachedMonoDeclsChanges[name] == nil, let mono = after.cachedMonoDecls[name] {
+                if delta.cachedMonoDeclsChanges[name] == nil, let mono = env.cachedMonoDecls[name] {
                     delta.cachedMonoDeclsChanges[name] = mono
                     addRefs(mono)
                 }
@@ -1205,10 +1059,10 @@ private func bundlePreExistingDependencies(
                 requireIfInProgress(name)
             }
         }
-        if delta.instantiatedUnionsChanges[name] == nil, let def = after.instantiatedUnions[name] {
+        if delta.instantiatedUnionsChanges[name] == nil, let def = env.instantiatedUnions[name] {
             if let found = declByName[name] {
                 delta.instantiatedUnionsChanges[name] = def
-                if delta.cachedMonoDeclsChanges[name] == nil, let mono = after.cachedMonoDecls[name] {
+                if delta.cachedMonoDeclsChanges[name] == nil, let mono = env.cachedMonoDecls[name] {
                     delta.cachedMonoDeclsChanges[name] = mono
                     addRefs(mono)
                 }
@@ -1219,20 +1073,20 @@ private func bundlePreExistingDependencies(
                 requireIfInProgress(name)
             }
         }
-        if delta.instantiatedFunctionsChanges[name] == nil, let sig = after.instantiatedFunctions[name] {
+        if delta.instantiatedFunctionsChanges[name] == nil, let sig = env.instantiatedFunctions[name] {
             let found = declByName[name]
             if sig.isComptime || found != nil {
                 delta.instantiatedFunctionsChanges[name] = sig
                 if delta.specializedInvocationParamsChanges[name] == nil,
-                   let params = after.specializedInvocationParams[name] {
+                   let params = env.specializedInvocationParams[name] {
                     delta.specializedInvocationParamsChanges[name] = params
                 }
                 if delta.specializedCallerEffectsChanges[name] == nil,
-                   let effects = after.specializedCallerEffects[name] {
+                   let effects = env.specializedCallerEffects[name] {
                     delta.specializedCallerEffectsChanges[name] = effects
                 }
                 if delta.comptimeFunctionsChanges[name] == nil,
-                   let comptimeFn = after.comptimeFunctions[name] {
+                   let comptimeFn = env.comptimeFunctions[name] {
                     delta.comptimeFunctionsChanges[name] = comptimeFn
                     if let body = comptimeFn.comptimeBody {
                         for stmt in body { addRefs(stmt) }
@@ -1250,12 +1104,12 @@ private func bundlePreExistingDependencies(
     guard !bundledNames.isEmpty else { return }
     var merged: [Int: [LilaStmt]] = [:]
     let depths = Set(delta.emittedMonoDeclsByDepthAppended.keys)
-        .union(after.emittedMonoDeclsByDepth.keys)
+        .union(program.emittedMonoDeclsByDepth.keys)
     for depth in depths.sorted() {
         let existing = delta.emittedMonoDeclsByDepthAppended[depth] ?? []
         var names = Set<String>()
         var combined: [LilaStmt] = []
-        for stmt in after.emittedMonoDeclsByDepth[depth] ?? [] {
+        for stmt in program.emittedMonoDeclsByDepth[depth] ?? [] {
             if let name = emittedDeclarationName(stmt),
                bundledNames.contains(name),
                names.insert(name).inserted {
@@ -1276,38 +1130,6 @@ private func bundlePreExistingDependencies(
         }
     }
     delta.emittedMonoDeclsByDepthAppended = merged
-}
-
-private func scopeChanges(from before: LilaTypeScope, to after: LilaTypeScope) -> LilaTypeScope? {
-    guard let variables = mapChanges(before.variables, after.variables),
-          let functions = mapChanges(before.functions, after.functions),
-          let functionAliases = mapChanges(before.functionAliases, after.functionAliases),
-          let structs = mapChanges(before.structs, after.structs),
-          let unions = mapChanges(before.unions, after.unions),
-          let objects = mapChanges(before.objects, after.objects),
-          let newtypes = mapChanges(before.newtypes, after.newtypes),
-          let typeAliases = mapChanges(before.typeAliases, after.typeAliases),
-          let typespecs = mapChanges(before.typespecs, after.typespecs),
-          let typespecAliases = mapChanges(before.typespecAliases, after.typespecAliases),
-          let genericAliases = mapChanges(before.genericAliases, after.genericAliases),
-          let genericFunctionAliases = mapChanges(before.genericFunctionAliases, after.genericFunctionAliases)
-    else {
-        return nil
-    }
-    var scope = LilaTypeScope()
-    scope.variables = variables
-    scope.functions = functions
-    scope.functionAliases = functionAliases
-    scope.structs = structs
-    scope.unions = unions
-    scope.objects = objects
-    scope.newtypes = newtypes
-    scope.typeAliases = typeAliases
-    scope.typespecs = typespecs
-    scope.typespecAliases = typespecAliases
-    scope.genericAliases = genericAliases
-    scope.genericFunctionAliases = genericFunctionAliases
-    return scope
 }
 
 // MARK: - Key Helpers
