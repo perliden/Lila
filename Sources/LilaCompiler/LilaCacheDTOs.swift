@@ -13,8 +13,8 @@
 import Foundation
 
 enum LilaCacheDTOFormat {
-    /// Bump whenever any DTO record below changes its persisted shape.
-    static let version = 1
+    /// Bump whenever any DTO record changes its persisted shape.
+    static let version = 2
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.

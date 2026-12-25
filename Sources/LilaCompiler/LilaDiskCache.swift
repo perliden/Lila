@@ -16,6 +16,7 @@ enum LilaDiskCacheTier: String, CaseIterable, Sendable {
     case stdlibDecl
     case typeSpecialization
     case functionSpecialization
+    case bytecodeModule
 }
 
 private struct LilaDiskCacheEnvelope: Codable {

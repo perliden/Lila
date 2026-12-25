@@ -728,6 +728,27 @@ public final class LilaCompilationCache: @unchecked Sendable {
             lock.unlock()
             return entry
         }
+        lock.unlock()
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(LilaCacheBytecodeModuleDTO.self, tier: .bytecodeModule, key: key) {
+            case .hit(let dto):
+                let module = dto.toModel()
+                lock.lock()
+                stats.bytecodeHits += 1
+                stats.diskHits += 1
+                stats.evictions += bytecodeModuleEntries.set(key, module)
+                lock.unlock()
+                return module
+            case .corrupt:
+                recordDiskCorrupt(counter: \.bytecodeMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
         stats.bytecodeMisses += 1
         lock.unlock()
         return nil
@@ -737,6 +758,10 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += bytecodeModuleEntries.set(key, module)
         lock.unlock()
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        if !disk.store(module.toCacheDTO(), tier: .bytecodeModule, key: key) {
+            recordDiskWriteFailure()
+        }
     }
 }
 

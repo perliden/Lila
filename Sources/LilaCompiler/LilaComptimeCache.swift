@@ -30,6 +30,9 @@ enum LilaComptimeHash {
     }
 
     private static func encodeValue(_ value: Any, visited: inout Set<ObjectIdentifier>) -> String {
+        if let stable = value as? LilaComptimeStableHashableValue {
+            return stable.lilaComptimeStableHashString
+        }
         if let v = value as? String { return encodeString(v) }
         if let v = value as? Bool { return v ? "b1" : "b0" }
         if let v = value as? Character { return "c\(encodeString(String(v)))" }
@@ -182,13 +185,10 @@ enum LilaComptimeHash {
 
 private struct LilaComptimeEnvSnapshot {
     let scopes: [LilaTypeScope]
-    let nextUniqueID: Int
     let instantiatedStructs: [String: CheckedStructDef]
     let instantiatedUnions: [String: CheckedUnionDef]
     let instantiatedObjects: [String: CheckedObjectDef]
     let cachedMonoDecls: [String: LilaStmt]
-    let monomorphizedCallSpans: [String: SourceSpan]
-    let monomorphizedTypeSpans: [String: SourceSpan]
     let persistedNewtypes: [String: CheckedNewtypeDef]
     let instantiatedFunctions: [String: CheckedFunctionSig]
     let comptimeFunctions: [String: CheckedFunctionSig]
@@ -202,13 +202,10 @@ private struct LilaComptimeEnvSnapshot {
 
     init(_ env: LilaTypeEnv) {
         self.scopes = env.scopes
-        self.nextUniqueID = env.nextUniqueID
         self.instantiatedStructs = env.instantiatedStructs.dictionary
         self.instantiatedUnions = env.instantiatedUnions.dictionary
         self.instantiatedObjects = env.instantiatedObjects.dictionary
         self.cachedMonoDecls = env.cachedMonoDecls.dictionary
-        self.monomorphizedCallSpans = env.monomorphizedCallSpans.dictionary
-        self.monomorphizedTypeSpans = env.monomorphizedTypeSpans.dictionary
         self.persistedNewtypes = env.persistedNewtypes.dictionary
         self.instantiatedFunctions = env.instantiatedFunctions.dictionary
         self.comptimeFunctions = env.comptimeFunctions.dictionary

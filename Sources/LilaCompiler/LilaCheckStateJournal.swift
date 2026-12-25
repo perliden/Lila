@@ -286,6 +286,18 @@ protocol LilaCoordinatorAttachable {
     mutating func attachCoordinator(_ coordinator: LilaCheckJournalCoordinator?)
 }
 
+/// Stable hashing hook so compile-time memo fingerprints ignore journal
+/// bookkeeping (coordinator/frame state) and encode only dictionary contents.
+protocol LilaComptimeStableHashableValue {
+    var lilaComptimeStableHashString: String { get }
+}
+
+extension LilaJournaledDictionary: LilaComptimeStableHashableValue {
+    var lilaComptimeStableHashString: String {
+        "J{\(LilaComptimeHash.encode(storage))}"
+    }
+}
+
 extension LilaJournaledDictionary: LilaCoordinatorAttachable {
     mutating func attachCoordinator(_ coordinator: LilaCheckJournalCoordinator?) {
         self.coordinator = coordinator

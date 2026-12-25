@@ -256,6 +256,28 @@ public struct BytecodeModule: Equatable, Sendable {
 
     public init() {}
 
+    /// Restores a persisted bytecode module (used by the cache DTO layer).
+    init(
+        layouts: IRLayoutTable,
+        functions: [BytecodeFunction],
+        constants: [IRConst],
+        mainFuncID: IRFuncID?,
+        sourceSpansByFunction: [IRFuncID: [SourceSpan?]]
+    ) {
+        self.layouts = layouts
+        self.functions = functions
+        self.constants = constants
+        self.mainFuncID = mainFuncID
+        self.sourceSpansByFunction = sourceSpansByFunction
+        self.constantIndexMap = [:]
+        for (idx, constant) in constants.enumerated() {
+            let key = BytecodeConstantKey(constant)
+            if constantIndexMap[key] == nil {
+                constantIndexMap[key] = idx
+            }
+        }
+    }
+
     public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
         layouts.typeNeedsDrop(lilaType)
     }
