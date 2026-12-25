@@ -251,6 +251,138 @@ extension LilaModuleSystem {
         return tree
     }
 
+    /// Appends user files to a frozen stdlib-only module tree (from the stdlib
+    /// resolution snapshot), preserving stdlib node/ID/open-scope prefixes and
+    /// rebuilding only the combined open/reexport view. Returns nil when the
+    /// overlay cannot safely preserve legacy semantics (caller falls back).
+    static func buildModuleTreeOverlay(
+        baseTree: LilaModuleTree,
+        userFiles: [LilaParsedFile],
+        requireEntryFile: Bool,
+        sourceRoot: String? = nil,
+        stdlibRootPath: String? = nil,
+        isInteractiveRoot: Bool = false,
+        defaultStrictness: LilaStrictnessLevel = .easy
+    ) throws -> LilaModuleTree? {
+        func stripLeadingDirectives(_ statements: [LilaStmt]) -> (strictness: LilaStrictnessLevel?, header: (vis: LilaVisibility?, path: [String])?, remaining: [LilaStmt], strippedCount: Int) {
+            var remaining = statements[...]
+            var strippedCount = 0
+            var explicitStrictness: LilaStrictnessLevel? = nil
+            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDoc.stmt {
+                explicitStrictness = lvl
+                remaining = remaining.dropFirst()
+                strippedCount += 1
+            }
+            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDoc.stmt {
+                strippedCount += 1
+                return (explicitStrictness, (vis, path), Array(remaining.dropFirst()), strippedCount)
+            }
+            return (explicitStrictness, nil, Array(remaining), strippedCount)
+        }
+
+        let stdlibRootComps = stdlibRootPath.map { URL(fileURLWithPath: $0).standardizedFileURL.pathComponents }
+        func isFileUnderStdlib(_ file: LilaParsedFile) -> Bool {
+            guard let stdComps = stdlibRootComps, let path = file.filePath, !path.isEmpty else {
+                return false
+            }
+            let fileComps = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+            return fileComps.starts(with: stdComps) && fileComps.count > stdComps.count
+        }
+
+        // Preflight: any user module header colliding with an existing stdlib
+        // top-level module must go through the legacy path to preserve exact
+        // reserved-name/merge diagnostics.
+        for file in userFiles {
+            if isFileUnderStdlib(file) { return nil }
+            let parsed = stripLeadingDirectives(file.statements)
+            if let header = parsed.header, let first = header.path.first,
+               baseTree.nodes[baseTree.rootID].childModules[first] != nil {
+                return nil
+            }
+        }
+
+        var tree = baseTree
+        for file in userFiles {
+            guard let source = file.source else { continue }
+            for key in [file.spans.file, file.filePath, file.name].compactMap({ $0 }) {
+                tree.fileSources[key] = source
+                tree.fileTokens[key] = file.tokens
+            }
+        }
+        for file in userFiles {
+            for (span, nodes) in file.spans.syntaxNodesByStatementSpan {
+                tree.syntaxNodesByStatementSpan[span] = nodes
+            }
+        }
+
+        var entryCandidates: [EntryFileCandidate] = []
+        var moduleFiles: [FileModuleEntry] = []
+        for file in userFiles {
+            let parsed = stripLeadingDirectives(file.statements)
+            let effectiveStrictness = parsed.strictness ?? defaultStrictness
+            if let header = parsed.header {
+                moduleFiles.append(
+                    FileModuleEntry(
+                        file: file,
+                        visibility: header.vis,
+                        path: header.path,
+                        body: parsed.remaining,
+                        stmtIndexOffset: parsed.strippedCount,
+                        isStdlib: false,
+                        strictness: effectiveStrictness
+                    )
+                )
+            } else {
+                entryCandidates.append(
+                    EntryFileCandidate(
+                        file: file,
+                        strictness: effectiveStrictness,
+                        body: parsed.remaining,
+                        stmtIndexOffset: parsed.strippedCount
+                    )
+                )
+            }
+        }
+        if entryCandidates.count > 1 {
+            throw LilaCompileError.multipleEntryFiles(entryCandidates.map(\.file.name))
+        }
+        if entryCandidates.isEmpty && requireEntryFile {
+            throw LilaCompileError.noEntryFile
+        }
+        checkDirectoryModuleAlignment(
+            moduleFiles: moduleFiles,
+            entryFile: entryCandidates.first?.file,
+            sourceRoot: sourceRoot,
+            stdlibRootPath: stdlibRootPath,
+            into: &tree.buildWarnings
+        )
+        var pendingModuleBodies: [PendingModuleBody] = []
+        for mf in moduleFiles {
+            pendingModuleBodies.append(try registerFileLevelModule(mf, into: &tree))
+        }
+        if let entryCandidate = entryCandidates.first {
+            pendingModuleBodies.append(registerEntryModule(entryCandidate, into: &tree))
+        }
+        for item in pendingModuleBodies {
+            try collectStatements(
+                item.statements,
+                into: item.moduleID,
+                openScopeID: item.openScopeID,
+                fileID: item.fileID,
+                spans: item.spans,
+                stmtIndexOffset: item.stmtIndexOffset,
+                tree: &tree,
+                isInteractiveRoot: isInteractiveRoot && (item.moduleID == tree.entryModuleID)
+            )
+        }
+        // Stdlib open scopes already have resolved bindings, but re-running the
+        // shared open/reexport pass over the copied tree is cheap and preserves
+        // exact combined visibility/cycle/reexport behavior.
+        try resolveAllModuleOpens(in: &tree)
+        try validatePostOpenModuleShadowing(in: tree)
+        return tree
+    }
+
     /// Registers one file-level module header, creating implicit ancestor nodes as needed.
     private static func registerFileLevelModule(
         _ mf: FileModuleEntry,

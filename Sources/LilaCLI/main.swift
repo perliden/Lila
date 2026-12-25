@@ -175,6 +175,8 @@ private func printUsage() {
       lila emit-c [options] <files-or-dirs...>
                                               Emit C11 source to stdout (or -o <file>)
       lila build [options] <files-or-dirs...> Compile to a native executable via the C backend
+      lila cache stats                        Show in-process/disk compilation cache statistics
+      lila cache clear                        Clear in-process and on-disk compilation caches
       lila <files-or-dirs...>                 Shorthand for 'lila run <files-or-dirs...>'
 
     Options:
@@ -369,6 +371,27 @@ if args.positional.isEmpty {
     case "emit-c":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "emit-c")
         emitCFiles(paths: paths, outputPath: args.outputPath, strictness: args.strictness, buildMode: args.buildMode)
+    case "cache":
+        let cache = LilaCompilationCache.shared
+        switch args.positional.dropFirst().first ?? "stats" {
+        case "stats":
+            print(cache.formatStats())
+            if let directory = cache.currentDiskCacheDirectory() {
+                print("disk_cache_dir=\(directory.path)")
+                if let summary = cache.diskCacheSummary() {
+                    print("disk_cache_files=\(summary.entries) disk_cache_bytes=\(summary.bytes)")
+                }
+            } else {
+                print("disk_cache_dir=<disabled>")
+            }
+        case "clear":
+            cache.reset()
+            cache.clearDiskCache()
+            print("Compilation cache cleared.")
+        default:
+            printError("Error: unknown cache subcommand (expected 'stats' or 'clear')")
+            exit(1)
+        }
     case "build":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "build")
         buildCFiles(

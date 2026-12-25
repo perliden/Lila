@@ -13,9 +13,9 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 2
+    static let schemaVersion = 3
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 1
+    static let diskFormatVersion = 2
 
     static let platformName: String = {
         #if os(Linux)
@@ -234,6 +234,14 @@ public final class LilaCompilationCache: @unchecked Sendable {
         let directory = diskStore?.rootDirectory
         lock.unlock()
         return directory
+    }
+
+    public func diskCacheSummary() -> (entries: Int, bytes: Int)? {
+        let store: LilaDiskCacheStore?
+        lock.lock()
+        store = diskStore
+        lock.unlock()
+        return store?.summary()
     }
 
     public var isEnabled: Bool {
@@ -1271,7 +1279,7 @@ enum LilaCacheKeys {
             let name = file.filePath ?? file.name
             input += "\(name.utf8.count):\(name)|\(source.utf8.count):\(source)\n"
         }
-        let sourceHash = LilaStableHash.hex(LilaStableHash.fnv1a64(input))
+        let sourceHash = LilaStableHash.sha256Hex(input)
         return [
             "lowered",
             stdlibSnapshotID,

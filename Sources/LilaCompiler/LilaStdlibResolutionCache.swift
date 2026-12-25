@@ -31,6 +31,7 @@ struct LilaStdlibResolvedOtherEntry: Sendable {
 }
 
 struct LilaStdlibResolutionSnapshot: Sendable {
+    let stdlibTree: LilaModuleTree
     let stdlibNodePrefixes: [ModuleID: String]
     let stdlibTopModuleIDs: [ModuleID]
     let moduleConstStmts: [LilaStdlibResolvedConstEntry]
@@ -155,6 +156,7 @@ extension LilaModuleSystem {
             return result
         }
         return LilaStdlibResolutionSnapshot(
+            stdlibTree: tree,
             stdlibNodePrefixes: stdlibNodePrefixes,
             stdlibTopModuleIDs: topIDs,
             moduleConstStmts: consts,

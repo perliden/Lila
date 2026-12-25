@@ -80,7 +80,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
     }
 
     private func fileURL(tier: LilaDiskCacheTier, key: String) -> URL {
-        let hash = LilaStableHash.hex(LilaStableHash.fnv1a64(tier.rawValue + "|" + key))
+        let hash = LilaStableHash.sha256Hex(tier.rawValue + "|" + key)
         return tierDirectory(tier).appendingPathComponent("\(hash).cache")
     }
 
@@ -102,7 +102,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
               envelope.schemaVersion == LilaCacheConfig.schemaVersion,
               envelope.tier == tier.rawValue,
               envelope.key == key,
-              envelope.checksum == LilaStableHash.hex(LilaStableHash.fnv1a64(envelope.payload))
+              envelope.checksum == LilaStableHash.sha256Hex(envelope.payload)
         else {
             try? FileManager.default.removeItem(at: url)
             return .corrupt
@@ -135,7 +135,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
             schemaVersion: LilaCacheConfig.schemaVersion,
             tier: tier.rawValue,
             key: key,
-            checksum: LilaStableHash.hex(LilaStableHash.fnv1a64(payload)),
+            checksum: LilaStableHash.sha256Hex(payload),
             payload: payload
         )
         let encoded: Data
@@ -158,6 +158,24 @@ final class LilaDiskCacheStore: @unchecked Sendable {
 
     func clear() {
         try? FileManager.default.removeItem(at: versionRoot)
+    }
+
+    func summary() -> (entries: Int, bytes: Int) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: versionRoot,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return (0, 0) }
+        var entries = 0
+        var bytes = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { continue }
+            entries += 1
+            bytes += values.fileSize ?? 0
+        }
+        return (entries, bytes)
     }
 
     private func maybePrune() {

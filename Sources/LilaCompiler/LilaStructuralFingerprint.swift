@@ -10,7 +10,7 @@ import Foundation
 
 enum LilaStableFingerprint {
     static func hash(_ value: Any) -> String {
-        LilaStableHash.hex(LilaStableHash.fnv1a64(encode(value)))
+        LilaStableHash.sha256Hex(encode(value))
     }
 
     static func encode(_ value: Any) -> String {

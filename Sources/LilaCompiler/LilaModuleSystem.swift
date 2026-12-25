@@ -35,15 +35,6 @@ public enum LilaModuleSystem {
             stdlibPath: stdlibPath,
             existingFiles: files
         )
-        var tree = try buildModuleTree(
-            userFiles: files,
-            stdlibFiles: std.files,
-            requireEntryFile: requireEntryFile,
-            sourceRoot: sourceRoot,
-            stdlibRootPath: std.rootPath,
-            isInteractiveRoot: isInteractiveRoot,
-            defaultStrictness: defaultStrictness
-        )
         let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot? = isInteractiveRoot
             ? nil
             : LilaModuleSystem.loadStdlibResolutionSnapshot(
@@ -52,6 +43,54 @@ public enum LilaModuleSystem {
                 stdlibRootPath: std.rootPath,
                 userFiles: files
             )
+        var tree: LilaModuleTree
+        if let snapshot = stdlibResolutionSnapshot {
+            do {
+                if let overlaid = try buildModuleTreeOverlay(
+                    baseTree: snapshot.stdlibTree,
+                    userFiles: files,
+                    requireEntryFile: requireEntryFile,
+                    sourceRoot: sourceRoot,
+                    stdlibRootPath: std.rootPath,
+                    isInteractiveRoot: isInteractiveRoot,
+                    defaultStrictness: defaultStrictness
+                ) {
+                    tree = overlaid
+                } else {
+                    tree = try buildModuleTree(
+                        userFiles: files,
+                        stdlibFiles: std.files,
+                        requireEntryFile: requireEntryFile,
+                        sourceRoot: sourceRoot,
+                        stdlibRootPath: std.rootPath,
+                        isInteractiveRoot: isInteractiveRoot,
+                        defaultStrictness: defaultStrictness
+                    )
+                }
+            } catch {
+                // Overlay construction is speculative; rerun the legacy path so
+                // diagnostics/spans/order are identical to the uncached path.
+                tree = try buildModuleTree(
+                    userFiles: files,
+                    stdlibFiles: std.files,
+                    requireEntryFile: requireEntryFile,
+                    sourceRoot: sourceRoot,
+                    stdlibRootPath: std.rootPath,
+                    isInteractiveRoot: isInteractiveRoot,
+                    defaultStrictness: defaultStrictness
+                )
+            }
+        } else {
+            tree = try buildModuleTree(
+                userFiles: files,
+                stdlibFiles: std.files,
+                requireEntryFile: requireEntryFile,
+                sourceRoot: sourceRoot,
+                stdlibRootPath: std.rootPath,
+                isInteractiveRoot: isInteractiveRoot,
+                defaultStrictness: defaultStrictness
+            )
+        }
         var resolved: ResolvedProgram
         if let stdlibResolutionSnapshot {
             resolved = try resolveAndFlatten(

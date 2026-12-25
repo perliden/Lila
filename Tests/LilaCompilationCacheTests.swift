@@ -16,6 +16,17 @@ final class LilaCompilationCacheTests: XCTestCase {
         return try await body()
     }
 
+    func testSHA256KnownVectors() {
+        XCTAssertEqual(
+            LilaStableHash.sha256Hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        XCTAssertEqual(
+            LilaStableHash.sha256Hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        )
+    }
+
     func testRepeatedGenericProgramHitsCacheAndMatchesUncachedOutput() async throws {
         let source = """
         open std.collections { sort }

@@ -235,7 +235,7 @@ public enum LilaModuleLoader {
         for entry in entries.sorted(by: { $0.path < $1.path }) {
             hasherInput += "\(entry.path):\(LilaStableHash.hex(entry.contentHash))\n"
         }
-        return LilaStableHash.hex(LilaStableHash.fnv1a64(hasherInput))
+        return LilaStableHash.sha256Hex(hasherInput)
     }
 
     private static func cacheMatchesDisk(
