@@ -1106,6 +1106,12 @@ public enum LilaTypeChecker {
             typeEnv: ctx.program.env,
             allowComptimeNodes: false
         )
+        loweredProgram.declarationOrigins = computeLoweredStatementOrigins(
+            statements: lowered,
+            resolved: resolved
+        )
+        loweredProgram.stdlibSnapshotID = resolved.stdlibSnapshotID
+        loweredProgram.buildKey = LilaCacheConfig.buildKey(for: buildMode)
         if let baseKey = loweredCacheBaseKey,
            !ctx.program.comptimeObservedHostSensitiveState {
             let contentIdentity = LilaLoweredProgramIdentity.compute(loweredProgram)

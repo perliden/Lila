@@ -96,6 +96,18 @@ private struct LilaCacheLRUStore<Value> {
         clock = 0
     }
 
+    mutating func removeValue(forKey key: String) -> Int {
+        if entries.removeValue(forKey: key) != nil {
+            return 1
+        }
+        return 0
+    }
+
+    func snapshotSorted() -> [(key: String, value: Value)] {
+        entries.map { (key: $0.key, value: $0.value.value) }
+            .sorted { $0.key < $1.key }
+    }
+
     private mutating func evictIfNeeded() -> Int {
         var evicted = 0
         while entries.count > capacity {
@@ -140,6 +152,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var irModuleEntries = 0
         public var irModuleHits = 0
         public var irModuleMisses = 0
+        public var irChunkEntries = 0
+        public var irChunkHits = 0
+        public var irChunkMisses = 0
+        public var irChunkFallbacks = 0
+        public var irChunkSkipped = 0
         public var cArtifactEntries = 0
         public var cArtifactHits = 0
         public var cArtifactMisses = 0
@@ -181,6 +198,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var stats = Stats()
     private var stdlibResolutionEntries: LilaCacheLRUStore<LilaStdlibResolutionSnapshot>
     private var irModuleEntries: LilaCacheLRUStore<IRModule>
+    private var irChunkEntries: LilaCacheLRUStore<PortableIRChunk>
     private var cArtifactEntries: LilaCacheLRUStore<String>
     private var stdlibHeaderEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var stdlibDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
@@ -196,6 +214,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         let capacity = Self.configuredCapacity()
         self.stdlibResolutionEntries = LilaCacheLRUStore(capacity: capacity)
         self.irModuleEntries = LilaCacheLRUStore(capacity: capacity)
+        self.irChunkEntries = LilaCacheLRUStore(capacity: capacity)
         self.cArtifactEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibHeaderEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibDeclEntries = LilaCacheLRUStore(capacity: capacity)
@@ -283,6 +302,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stdlibResolutionEntries.removeAll()
         irModuleEntries.removeAll()
+        irChunkEntries.removeAll()
         cArtifactEntries.removeAll()
         stdlibHeaderEntries.removeAll()
         stdlibDeclEntries.removeAll()
@@ -300,6 +320,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += stdlibResolutionEntries.setCapacity(maxEntries)
         stats.evictions += irModuleEntries.setCapacity(maxEntries)
+        stats.evictions += irChunkEntries.setCapacity(maxEntries)
         stats.evictions += cArtifactEntries.setCapacity(maxEntries)
         stats.evictions += stdlibHeaderEntries.setCapacity(maxEntries)
         stats.evictions += stdlibDeclEntries.setCapacity(maxEntries)
@@ -317,6 +338,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         var result = stats
         result.stdlibResolutionEntries = stdlibResolutionEntries.count
         result.irModuleEntries = irModuleEntries.count
+        result.irChunkEntries = irChunkEntries.count
         result.cArtifactEntries = cArtifactEntries.count
         result.stdlibHeaderEntries = stdlibHeaderEntries.count
         result.stdlibDeclEntries = stdlibDeclEntries.count
@@ -331,7 +353,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     public func formatStats() -> String {
         let s = snapshotStats()
         return """
-        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries))
+        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) ir_chunk_hits=\(s.irChunkHits) ir_chunk_misses=\(s.irChunkMisses) ir_chunk_fallbacks=\(s.irChunkFallbacks) ir_chunk_skipped=\(s.irChunkSkipped) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),ir_chunk:\(s.irChunkEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries))
         """
     }
 
@@ -378,6 +400,49 @@ public final class LilaCompilationCache: @unchecked Sendable {
         if !disk.store(module.toCacheDTO(), tier: .irModule, key: key) {
             recordDiskWriteFailure()
         }
+    }
+
+    internal func lookupIRChunk(key: String) -> PortableIRChunk? {
+        lock.lock()
+        if let chunk = irChunkEntries.get(key) {
+            stats.irChunkHits += 1
+            lock.unlock()
+            return chunk
+        }
+        stats.irChunkMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeIRChunk(key: String, chunk: PortableIRChunk) {
+        guard isEnabled else { return }
+        lock.lock()
+        stats.evictions += irChunkEntries.set(key, chunk)
+        lock.unlock()
+    }
+
+    internal func removeIRChunk(key: String) {
+        lock.lock()
+        _ = irChunkEntries.removeValue(forKey: key)
+        lock.unlock()
+    }
+
+    internal func recordIRChunkFallback() {
+        lock.lock()
+        stats.irChunkFallbacks += 1
+        lock.unlock()
+    }
+
+    internal func recordIRChunkSkipped() {
+        lock.lock()
+        stats.irChunkSkipped += 1
+        lock.unlock()
+    }
+
+    internal func allIRChunksForTesting() -> [PortableIRChunk] {
+        lock.lock()
+        defer { lock.unlock() }
+        return irChunkEntries.snapshotSorted().map(\.value)
     }
 
     internal func lookupCArtifact(key: String) -> String? {

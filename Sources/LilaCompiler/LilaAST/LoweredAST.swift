@@ -358,6 +358,28 @@ public indirect enum LoweredStmt: Equatable, Sendable {
     case expr(LoweredExpr)
 }
 
+/// Provenance of a top-level lowered statement, used to isolate declaration
+/// units from synthetic helpers and to keep relocatable IR chunking scoped to
+/// declarations whose origin makes them safe to share across programs.
+public struct LilaLoweredStatementOrigin: Equatable, Sendable {
+    public let name: String?
+    public let kind: String
+    public let isStdlib: Bool
+    public let isStdlibSpecialization: Bool
+
+    public init(
+        name: String?,
+        kind: String,
+        isStdlib: Bool,
+        isStdlibSpecialization: Bool = false
+    ) {
+        self.name = name
+        self.kind = kind
+        self.isStdlib = isStdlib
+        self.isStdlibSpecialization = isStdlibSpecialization
+    }
+}
+
 public struct LoweredProgram: Equatable, Sendable {
     public let statements: [LoweredStmt]
     public let exprTypes: CheckedExprTypeTable
@@ -371,6 +393,12 @@ public struct LoweredProgram: Equatable, Sendable {
     /// Deterministic content fingerprint of this lowered program, computed when
     /// whole-module caching is enabled and the program is host-deterministic.
     var cacheIdentity: String? = nil
+    /// Aligned with top-level `statements`; empty when provenance is unavailable.
+    public var declarationOrigins: [LilaLoweredStatementOrigin] = []
+    /// Content-derived stdlib snapshot identity for per-declaration chunk keys.
+    public var stdlibSnapshotID: String = ""
+    /// Build-mode/platform/schema identity for per-declaration chunk keys.
+    public var buildKey: String = ""
 
     public init(
         statements: [LoweredStmt],

@@ -283,6 +283,7 @@ final class LilaCompilationCacheTests: XCTestCase {
         let stats = cache.snapshotStats()
         XCTAssertGreaterThan(stats.evictions, 0)
         XCTAssertLessThanOrEqual(stats.stdlibResolutionEntries, 1)
+        XCTAssertLessThanOrEqual(stats.irChunkEntries, 1)
         XCTAssertLessThanOrEqual(stats.stdlibHeaderEntries, 1)
         XCTAssertLessThanOrEqual(stats.stdlibDeclEntries, 1)
         XCTAssertLessThanOrEqual(stats.typeSpecializationEntries, 1)

@@ -100,6 +100,28 @@ public final class LilaIRLowerer {
     private var pendingFuncBodies: [PendingFuncBody] = []
     private var pendingGlobalInits: [PendingInit] = []
 
+    // Declaration-level portable IR chunk integration state. Empty for
+    // interactive/comptime lowering paths that do not use chunk caching.
+    struct ChunkUnitRuntime {
+        let plan: LilaPlannedIRChunkUnit
+        var hitChunk: PortableIRChunk?
+        var hitIsUsable: Bool = false
+        var hitAttempted: Bool = false
+    }
+
+    struct BodyGroupRecord {
+        let kind: PortableIRBodyGroupKind
+        let functionIDs: [IRFuncID]
+    }
+
+    var chunkUnits: [ChunkUnitRuntime] = []
+    var chunkingActive: Bool = false
+    var currentChunkUnitID: Int? = nil
+    var typeOwnerUnitIDByName: [String: Int] = [:]
+    var funcOwnerUnitIDByID: [IRFuncID: Int] = [:]
+    var globalOwnerUnitIDByID: [IRGlobalID: Int] = [:]
+    var bodyGroupRecordsByUnit: [Int: [BodyGroupRecord]] = [:]
+
     // Comptime-only metadata (when lowering for comptime VM)
     private let specializedInvocationParams: [String: [String: InvocationDescriptor]]
     let comptimeInvocationLiterals: [String: InvocationDescriptor]
@@ -230,12 +252,18 @@ public final class LilaIRLowerer {
             specializedInvocationParams: specializedInvocationParams,
             comptimeInvocationLiterals: comptimeInvocationLiterals
         )
+        if canUseModuleCache {
+            lowerer.configureChunkUnits(for: program)
+        }
         lowerer.mergeExprTypes(program.exprTypes)
         lowerer.mergeExprSpans(program.exprSpans)
         try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
         try lowerer.lowerAllPending()
         if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
             lowerer.module.mainFuncID = fid
+        }
+        if canUseModuleCache {
+            lowerer.storeChunkCacheResults()
         }
         if let irCacheKey {
             LilaCompilationCache.shared.storeIRModule(key: irCacheKey, module: lowerer.module)
@@ -541,11 +569,26 @@ public final class LilaIRLowerer {
     /// 4) register top-level functions and globals.
     private func registerTopLevelAndNestedTypes(in statements: [LoweredStmt], includeTopLevelFunctions: Bool) throws {
         registerTupleLayouts(in: statements)
-        try scanAndRegisterTypeSkeletons(in: statements)
+        if chunkingActive && chunkUnits.count == statements.count {
+            for (idx, stmt) in statements.enumerated() {
+                let savedUnit = currentChunkUnitID
+                currentChunkUnitID = chunkUnits[idx].plan.statementIndex
+                try scanAndRegisterTypeSkeletons(in: [stmt])
+                currentChunkUnitID = savedUnit
+            }
+        } else {
+            try scanAndRegisterTypeSkeletons(in: statements)
+        }
         try populateRegisteredTypes()
         recomputeNeedsDrop()
         if includeTopLevelFunctions {
-            for stmt in statements {
+            for (idx, stmt) in statements.enumerated() {
+                let savedUnit = currentChunkUnitID
+                if chunkingActive && chunkUnits.count == statements.count {
+                    currentChunkUnitID = chunkUnits[idx].plan.statementIndex
+                }
+                func restoreUnit() { currentChunkUnitID = savedUnit }
+                defer { restoreUnit() }
                 switch stmt {
                 case .funcDecl(_, let annotations, let isComptime, let name, let params, let returnType, let body):
                     try registerTopLevelFunction(
@@ -580,6 +623,9 @@ public final class LilaIRLowerer {
         }
         try synthesizeUnionDeinitFunctions()
         try module.finalizeABI()
+        if chunkingActive {
+            prepareChunkUnitsAfterSkeleton()
+        }
         try populateSynthesizedUnionDeinitBodies()
     }
 
@@ -628,6 +674,9 @@ public final class LilaIRLowerer {
             hasMovedState: true
         ))
         module.globalIDByName[name] = gid
+        if chunkingActive, let unit = currentChunkUnitID {
+            globalOwnerUnitIDByID[gid] = unit
+        }
         return gid
     }
 
@@ -746,6 +795,9 @@ public final class LilaIRLowerer {
 
     private func registerStructSkeleton(name: String, fields: [LilaStructField], deinitBody: [LoweredStmt]?) {
         guard module.structIDByName[name] == nil else { return }
+        if chunkingActive, let unit = currentChunkUnitID {
+            typeOwnerUnitIDByName[name] = unit
+        }
         let id = module.structs.count
         module.structs.append(IRStructLayout(id: id, name: name, fields: []))
         module.structIDByName[name] = id
@@ -754,6 +806,9 @@ public final class LilaIRLowerer {
 
     private func registerUnionSkeleton(name: String, variants: [LilaUnionVariant], methods: [LoweredObjectMethod]) {
         guard module.unionIDByName[name] == nil else { return }
+        if chunkingActive, let unit = currentChunkUnitID {
+            typeOwnerUnitIDByName[name] = unit
+        }
         let id = module.unions.count
         module.unions.append(IRUnionLayout(id: id, name: name, variants: []))
         module.unionIDByName[name] = id
@@ -770,6 +825,9 @@ public final class LilaIRLowerer {
         methods: [LoweredObjectMethod]
     ) {
         guard module.objectIDByName[name] == nil else { return }
+        if chunkingActive, let unit = currentChunkUnitID {
+            typeOwnerUnitIDByName[name] = unit
+        }
         let id = module.objects.count
         module.objects.append(IRObjectLayout(
             id: id,
@@ -916,6 +974,11 @@ public final class LilaIRLowerer {
 
     private func populatePendingStructs() throws {
         for def in pendingStructDefs {
+            let savedUnit = currentChunkUnitID
+            defer { currentChunkUnitID = savedUnit }
+            if chunkingActive, let owner = typeOwnerUnitIDByName[def.name] {
+                currentChunkUnitID = owner
+            }
             let sid = def.id
             let loweredFields = try def.fields.map {
                 IRStructFieldLayout(name: $0.name, type: IRTypeDescriptor($0.type), irType: try module.lowerType($0.type))
@@ -967,6 +1030,11 @@ public final class LilaIRLowerer {
 
     private func populatePendingUnions() throws {
         for def in pendingUnionDefs {
+            let savedUnit = currentChunkUnitID
+            defer { currentChunkUnitID = savedUnit }
+            if chunkingActive, let owner = typeOwnerUnitIDByName[def.name] {
+                currentChunkUnitID = owner
+            }
             let uid = def.id
             let loweredVariants = try def.variants.map { v in
                 IRUnionVariantLayout(
@@ -1025,6 +1093,11 @@ public final class LilaIRLowerer {
 
     private func populatePendingObjects() throws {
         for def in pendingObjectDefs {
+            let savedUnit = currentChunkUnitID
+            defer { currentChunkUnitID = savedUnit }
+            if chunkingActive, let owner = typeOwnerUnitIDByName[def.name] {
+                currentChunkUnitID = owner
+            }
             let oid = def.id
             let selfIRType: IRType = def.isSynchronized ? .syncObjectType(oid) : .objectType(oid)
             let mutSelfIRType: IRType = def.isSynchronized ? .syncObjectType(oid) : .ref(.objectType(oid))
@@ -1278,16 +1351,59 @@ public final class LilaIRLowerer {
             let globalsToLower = pendingGlobalInits
             pendingGlobalInits.removeAll()
             for initItem in globalsToLower {
-                try lowerPendingInit(initItem)
+                let owner = ownerUnitID(forPendingInit: initItem)
+                if chunkingActive, let owner, let chunk = usableHitChunk(forUnitID: owner) {
+                    do {
+                        if try linkPendingInitFromChunk(initItem, ownerUnitID: owner, chunk: chunk) {
+                            continue
+                        }
+                    } catch {
+                        invalidateChunkUnitHit(unitID: owner)
+                        LilaCompilationCache.shared.recordIRChunkFallback()
+                    }
+                }
+                let beforeCount = module.functions.count
+                try lowerPendingInitNormally(initItem, ownerUnitID: owner)
+                if chunkingActive, let owner {
+                    let newIDs = Array(beforeCount..<module.functions.count)
+                    recordBodyGroupIfNeeded(initItem, ownerUnitID: owner, newFunctionIDs: newIDs)
+                }
             }
 
             let funcsToLower = pendingFuncBodies
             pendingFuncBodies.removeAll()
             for item in funcsToLower {
-                try lowerPendingFunctionBody(item)
+                let owner = funcOwnerUnitIDByID[item.funcID]
+                if chunkingActive, let owner, let chunk = usableHitChunk(forUnitID: owner) {
+                    do {
+                        if try linkPendingFunctionBodyFromChunk(item, ownerUnitID: owner, chunk: chunk) {
+                            continue
+                        }
+                    } catch {
+                        invalidateChunkUnitHit(unitID: owner)
+                        LilaCompilationCache.shared.recordIRChunkFallback()
+                    }
+                }
+                let beforeCount = module.functions.count
+                try lowerPendingFunctionBodyNormally(item, ownerUnitID: owner)
+                if chunkingActive, let owner {
+                    let newIDs = Array(beforeCount..<module.functions.count)
+                    recordBodyGroupIfNeeded(
+                        forFunctionID: item.funcID,
+                        ownerUnitID: owner,
+                        newFunctionIDs: newIDs
+                    )
+                }
             }
         }
         try module.finalizeABI()
+    }
+
+    private func lowerPendingInitNormally(_ initItem: PendingInit, ownerUnitID: Int?) throws {
+        let savedUnit = currentChunkUnitID
+        currentChunkUnitID = ownerUnitID ?? currentChunkUnitID
+        defer { currentChunkUnitID = savedUnit }
+        try lowerPendingInit(initItem)
     }
 
     private func lowerPendingInit(_ initItem: PendingInit) throws {
@@ -1361,6 +1477,13 @@ public final class LilaIRLowerer {
         }
     }
 
+    private func lowerPendingFunctionBodyNormally(_ item: PendingFuncBody, ownerUnitID: Int?) throws {
+        let savedUnit = currentChunkUnitID
+        currentChunkUnitID = ownerUnitID ?? currentChunkUnitID
+        defer { currentChunkUnitID = savedUnit }
+        try lowerPendingFunctionBody(item)
+    }
+
     private func lowerPendingFunctionBody(_ item: PendingFuncBody) throws {
         let fnMeta = module.functions[item.funcID]
         let builder = FunctionLowerer(
@@ -1373,6 +1496,144 @@ public final class LilaIRLowerer {
             comptimeInvParams: item.comptimeInvParams
         )
         try builder.lowerFunctionBody(item.body)
+    }
+
+    // MARK: - Chunk Hit Linking & Body Group Recording
+
+    func usableHitChunk(forUnitID unitID: Int) -> PortableIRChunk? {
+        guard let unit = chunkUnits.first(where: { $0.plan.statementIndex == unitID }),
+              unit.hitIsUsable else {
+            return nil
+        }
+        return unit.hitChunk
+    }
+
+    func invalidateChunkUnitHit(unitID: Int) {
+        guard let idx = chunkUnits.firstIndex(where: { $0.plan.statementIndex == unitID }) else { return }
+        chunkUnits[idx].hitIsUsable = false
+        chunkUnits[idx].hitChunk = nil
+        if let key = chunkUnits[idx].plan.key {
+            LilaCompilationCache.shared.removeIRChunk(key: key)
+        }
+    }
+
+    private func ownerUnitID(forPendingInit item: PendingInit) -> Int? {
+        switch item {
+        case .fieldDefault(let funcID, _, _):
+            return funcOwnerUnitIDByID[funcID]
+        case .global(let gid, _, _, _):
+            return globalOwnerUnitIDByID[gid]
+        case .destructure(_, _, _, _, let bindingGlobalIDs, _):
+            for gid in bindingGlobalIDs.values.sorted() {
+                if let owner = globalOwnerUnitIDByID[gid] { return owner }
+            }
+            return nil
+        }
+    }
+
+    private func linkPendingInitFromChunk(
+        _ item: PendingInit,
+        ownerUnitID: Int,
+        chunk: PortableIRChunk
+    ) throws -> Bool {
+        switch item {
+        case .fieldDefault(let defaultFuncID, _, _):
+            let fnName = module.functions[defaultFuncID].name
+            let ids = try PortableIRChunkLinker.linkFunctionBody(
+                named: fnName,
+                groupKind: .function(fnName),
+                chunk: chunk,
+                into: &module
+            )
+            recordChunkLinkedFunctions(ids, chunk: chunk, ownerUnitID: ownerUnitID)
+            return true
+        case .global(let gid, let name, _, _):
+            let ids = try PortableIRChunkLinker.linkGlobalInit(
+                globalName: name,
+                chunk: chunk,
+                globalID: gid,
+                into: &module
+            )
+            recordChunkLinkedFunctions(ids, chunk: chunk, ownerUnitID: ownerUnitID)
+            return true
+        case .destructure:
+            return false
+        }
+    }
+
+    private func linkPendingFunctionBodyFromChunk(
+        _ item: PendingFuncBody,
+        ownerUnitID: Int,
+        chunk: PortableIRChunk
+    ) throws -> Bool {
+        let fnName = module.functions[item.funcID].name
+        let ids = try PortableIRChunkLinker.linkFunctionBody(
+            named: fnName,
+            groupKind: .function(fnName),
+            chunk: chunk,
+            into: &module
+        )
+        recordChunkLinkedFunctions(ids, chunk: chunk, ownerUnitID: ownerUnitID)
+        return true
+    }
+
+    private func recordChunkLinkedFunctions(
+        _ ids: [IRFuncID],
+        chunk: PortableIRChunk,
+        ownerUnitID: Int
+    ) {
+        guard !ids.isEmpty else { return }
+        for id in ids where module.functions.indices.contains(id) {
+            funcOwnerUnitIDByID[id] = ownerUnitID
+        }
+    }
+
+    private func recordBodyGroupIfNeeded(
+        _ initItem: PendingInit,
+        ownerUnitID: Int,
+        newFunctionIDs: [IRFuncID]
+    ) {
+        switch initItem {
+        case .fieldDefault(let defaultFuncID, _, _):
+            guard !newFunctionIDs.isEmpty, module.functions.indices.contains(defaultFuncID) else { return }
+            recordBodyGroup(
+                ownerUnitID: ownerUnitID,
+                kind: .function(module.functions[defaultFuncID].name),
+                functionIDs: newFunctionIDs
+            )
+        case .global(_, let name, _, _):
+            guard !newFunctionIDs.isEmpty else { return }
+            recordBodyGroup(
+                ownerUnitID: ownerUnitID,
+                kind: .globalInit(name),
+                functionIDs: newFunctionIDs
+            )
+        case .destructure:
+            break
+        }
+    }
+
+    private func recordBodyGroupIfNeeded(
+        forFunctionID funcID: IRFuncID,
+        ownerUnitID: Int,
+        newFunctionIDs: [IRFuncID]
+    ) {
+        guard !newFunctionIDs.isEmpty, module.functions.indices.contains(funcID) else { return }
+        recordBodyGroup(
+            ownerUnitID: ownerUnitID,
+            kind: .function(module.functions[funcID].name),
+            functionIDs: newFunctionIDs
+        )
+    }
+
+    private func recordBodyGroup(
+        ownerUnitID: Int,
+        kind: PortableIRBodyGroupKind,
+        functionIDs: [IRFuncID]
+    ) {
+        bodyGroupRecordsByUnit[ownerUnitID, default: []].append(
+            BodyGroupRecord(kind: kind, functionIDs: functionIDs)
+        )
     }
 
     func allocateFunctionStub(
@@ -1405,6 +1666,9 @@ public final class LilaIRLowerer {
             isIsolatedObjectMethod: isIsolatedObjectMethod,
             isComptimeOnly: isComptimeOnly
         ))
+        if chunkingActive, let unit = currentChunkUnitID {
+            funcOwnerUnitIDByID[id] = unit
+        }
         return id
     }
 
@@ -1413,8 +1677,13 @@ public final class LilaIRLowerer {
     private var pendingUnionDeinitBodies: [(funcID: IRFuncID, unionID: IRTypeID)] = []
 
     private func synthesizeUnionDeinitFunctions() throws {
+        let savedUnit = currentChunkUnitID
+        defer { currentChunkUnitID = savedUnit }
         for uid in module.unions.indices where module.unions[uid].needsDrop && module.unions[uid].deinitFunc == nil {
             let union = module.unions[uid]
+            if chunkingActive {
+                currentChunkUnitID = typeOwnerUnitIDByName[union.name]
+            }
             let fid = allocateFunctionStub(
                 name: "\(union.name).__drop",
                 displayName: "\(union.name).drop",
@@ -1442,6 +1711,22 @@ public final class LilaIRLowerer {
             let uid = item.unionID
             guard module.unions.indices.contains(uid), module.functions.indices.contains(item.funcID) else { continue }
             let union = module.unions[uid]
+            if chunkingActive,
+               let owner = typeOwnerUnitIDByName[union.name],
+               let chunk = usableHitChunk(forUnitID: owner) {
+                let fnName = module.functions[item.funcID].name
+                do {
+                    _ = try PortableIRChunkLinker.linkFunctionBody(
+                        named: fnName,
+                        groupKind: nil,
+                        chunk: chunk,
+                        into: &module
+                    )
+                    continue
+                } catch {
+                    invalidateChunkUnitHit(unitID: owner)
+                }
+            }
             let selfReg = 0
             let valueReg = 1
             let tagReg = 2
