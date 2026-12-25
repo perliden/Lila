@@ -34,6 +34,7 @@ public enum LilaModuleLoader {
         let path: String
         let mtime: Date?
         let file: LilaParsedFile
+        let contentHash: UInt64
     }
 
     // Thread-safe because every read and write of `entries` is performed while holding `lock`.
@@ -171,6 +172,15 @@ public enum LilaModuleLoader {
         in root: URL,
         skippingPaths: Set<String>
     ) throws -> [LilaParsedFile] {
+        try cachedStdlibSnapshot(in: root, skippingPaths: skippingPaths).files
+    }
+
+    /// Returns visible stdlib files plus a content-derived snapshot identity that
+    /// changes whenever the set or contents of stdlib sources change.
+    static func cachedStdlibSnapshot(
+        in root: URL,
+        skippingPaths: Set<String>
+    ) throws -> (files: [LilaParsedFile], snapshotID: String) {
         let stdRoot = root.standardizedFileURL
         let urls = discoverLilaFiles(in: stdRoot)
         let fm = FileManager.default
@@ -188,33 +198,44 @@ public enum LilaModuleLoader {
         let cached = stdlibCache.entries[stdRoot.path]
         stdlibCache.lock.unlock()
 
+        let entries: [StdlibCacheEntry]
         if let cached, cacheMatchesDisk(cached, diskRecords) {
-            return visibleFiles(from: cached, skippingPaths: skippingPaths)
+            entries = cached
+        } else {
+            var freshEntries: [StdlibCacheEntry] = []
+            freshEntries.reserveCapacity(diskRecords.count)
+            for rec in diskRecords {
+                let url = URL(fileURLWithPath: rec.path)
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    throw LilaSourceLoadError.unreadableFile(rec.path)
+                }
+                guard let source = String(data: data, encoding: .utf8) else {
+                    throw LilaSourceLoadError.unreadableFile(rec.path)
+                }
+                let (stmts, spans, tokens) = try parseLilaWithSpans(source: source, fileName: rec.path)
+                let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans, source: source, tokens: tokens)
+                let contentHash = LilaStableHash.fnv1a64(data)
+                freshEntries.append(StdlibCacheEntry(path: rec.path, mtime: rec.mtime, file: parsed, contentHash: contentHash))
+            }
+            stdlibCache.lock.lock()
+            stdlibCache.entries[stdRoot.path] = freshEntries
+            stdlibCache.lock.unlock()
+            entries = freshEntries
         }
 
-        var freshEntries: [StdlibCacheEntry] = []
-        freshEntries.reserveCapacity(diskRecords.count)
-        for rec in diskRecords {
-            let url = URL(fileURLWithPath: rec.path)
-            let data: Data
-            do {
-                data = try Data(contentsOf: url)
-            } catch {
-                throw LilaSourceLoadError.unreadableFile(rec.path)
-            }
-            guard let source = String(data: data, encoding: .utf8) else {
-                throw LilaSourceLoadError.unreadableFile(rec.path)
-            }
-            let (stmts, spans, tokens) = try parseLilaWithSpans(source: source, fileName: rec.path)
-            let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans, source: source, tokens: tokens)
-            freshEntries.append(StdlibCacheEntry(path: rec.path, mtime: rec.mtime, file: parsed))
+        let visibleEntries = entries.filter { !skippingPaths.contains($0.path) }
+        return (visibleFiles(from: entries, skippingPaths: skippingPaths), stdlibSnapshotFingerprint(visibleEntries))
+    }
+
+    private static func stdlibSnapshotFingerprint(_ entries: [StdlibCacheEntry]) -> String {
+        var hasherInput = ""
+        for entry in entries.sorted(by: { $0.path < $1.path }) {
+            hasherInput += "\(entry.path):\(LilaStableHash.hex(entry.contentHash))\n"
         }
-
-        stdlibCache.lock.lock()
-        stdlibCache.entries[stdRoot.path] = freshEntries
-        stdlibCache.lock.unlock()
-
-        return visibleFiles(from: freshEntries, skippingPaths: skippingPaths)
+        return LilaStableHash.hex(LilaStableHash.fnv1a64(hasherInput))
     }
 
     private static func cacheMatchesDisk(

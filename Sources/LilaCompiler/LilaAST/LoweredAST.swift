@@ -364,19 +364,31 @@ public struct LoweredProgram: Equatable, Sendable {
     public let exprSpans: CheckedExprSpanTable
     public let mainName: String?
     public let mainReturnType: LilaType
+    /// Deterministic compilation identity used to key whole-module IR caches.
+    public var cacheKey: String? = nil
 
     public init(
         statements: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
         exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         mainName: String?,
-        mainReturnType: LilaType
+        mainReturnType: LilaType,
+        cacheKey: String? = nil
     ) {
         self.statements = statements
         self.exprTypes = exprTypes
         self.exprSpans = exprSpans
         self.mainName = mainName
         self.mainReturnType = mainReturnType
+        self.cacheKey = cacheKey
+    }
+
+    public static func == (lhs: LoweredProgram, rhs: LoweredProgram) -> Bool {
+        lhs.statements == rhs.statements
+            && lhs.exprTypes == rhs.exprTypes
+            && lhs.exprSpans == rhs.exprSpans
+            && lhs.mainName == rhs.mainName
+            && lhs.mainReturnType == rhs.mainReturnType
     }
 }
 

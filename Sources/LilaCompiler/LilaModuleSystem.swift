@@ -11,15 +11,15 @@ public enum LilaModuleSystem {
     private static func loadStandardLibraryParsedFiles(
         stdlibPath: String?,
         existingFiles: [LilaParsedFile]
-    ) throws -> (files: [LilaParsedFile], rootPath: String?) {
+    ) throws -> (files: [LilaParsedFile], rootPath: String?, snapshotID: String) {
         guard let root = LilaModuleLoader.locateStandardLibrary(explicitPath: stdlibPath) else {
-            return ([], nil)
+            return ([], nil, "")
         }
         let existingPaths = Set(existingFiles.map {
             URL(fileURLWithPath: $0.filePath ?? $0.name).standardizedFileURL.path
         })
-        let files = try LilaModuleLoader.cachedStdlibFiles(in: root, skippingPaths: existingPaths)
-        return (files, root.standardizedFileURL.path)
+        let snapshot = try LilaModuleLoader.cachedStdlibSnapshot(in: root, skippingPaths: existingPaths)
+        return (snapshot.files, root.standardizedFileURL.path, snapshot.snapshotID)
     }
 
     /// Pass 1 + Pass 2 over a complete set of parsed files, returning lowered statements ready for type checking.
@@ -44,7 +44,28 @@ public enum LilaModuleSystem {
             isInteractiveRoot: isInteractiveRoot,
             defaultStrictness: defaultStrictness
         )
-        return try resolveAndFlatten(tree: &tree, isInteractiveRoot: isInteractiveRoot)
+        let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot? = isInteractiveRoot
+            ? nil
+            : LilaModuleSystem.loadStdlibResolutionSnapshot(
+                snapshotID: std.snapshotID,
+                stdlibFiles: std.files,
+                stdlibRootPath: std.rootPath,
+                userFiles: files
+            )
+        var resolved: ResolvedProgram
+        if let stdlibResolutionSnapshot {
+            resolved = try resolveAndFlatten(
+                tree: &tree,
+                isInteractiveRoot: isInteractiveRoot,
+                onlyNewEntryItemsFrom: nil,
+                newSubmoduleStartID: nil,
+                stdlibResolutionSnapshot: stdlibResolutionSnapshot
+            )
+        } else {
+            resolved = try resolveAndFlatten(tree: &tree, isInteractiveRoot: isInteractiveRoot)
+        }
+        resolved.stdlibSnapshotID = std.snapshotID
+        return resolved
     }
 
     /// Incrementally compiles one interactive REPL turn against a persistent `LilaModuleTree`.

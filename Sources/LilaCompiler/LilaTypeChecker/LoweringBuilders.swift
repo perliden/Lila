@@ -430,7 +430,7 @@ extension LilaTypeChecker {
                     "cannot use '\(forModeDescription(mode))' over scalar range '\(baseCollType.descriptionName)'"
                 )
             }
-            let rangeVar = ctx.program.env.freshCanonicalName(for: "$__iter_range")
+            let rangeVar = ctx.freshSyntheticName(for: "$__iter_range")
             ctx.program.env.pushScope()
             defer { ctx.popScope() }
             let outerScopeIdx = ctx.program.env.scopes.count - 1
@@ -598,9 +598,9 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             }
-            let collVar = ctx.program.env.freshCanonicalName(for: "$__iter_coll")
-            let lenVar = ctx.program.env.freshCanonicalName(for: "$__iter_len")
-            let idxVar = ctx.program.env.freshCanonicalName(for: "$__iter_idx")
+            let collVar = ctx.freshSyntheticName(for: "$__iter_coll")
+            let lenVar = ctx.freshSyntheticName(for: "$__iter_len")
+            let idxVar = ctx.freshSyntheticName(for: "$__iter_idx")
 
             ctx.program.env.pushScope()
             defer { ctx.popScope() }
@@ -802,7 +802,7 @@ extension LilaTypeChecker {
                     origin: collIsolation,
                     action: "cannot be used in 'for..in'"
                 )
-                let freshIterVar = ctx.program.env.freshCanonicalName(for: "$__iter")
+                let freshIterVar = ctx.freshSyntheticName(for: "$__iter")
                 ctx.program.env.pushScope()
                 pushedIteratorScope = true
                 let scopeIdx = ctx.program.env.scopes.count - 1

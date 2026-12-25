@@ -48,6 +48,7 @@ final class ModuleResolutionContext {
     var nextDeferredContextID: Int = 1
     var hasUserDeferredComptimeControlFlow = false
     var deferredComptimeModules: Set<ModuleID> = []
+    let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot?
 
     init(
         tree: LilaModuleTree,
@@ -62,13 +63,15 @@ final class ModuleResolutionContext {
         self.openTracker = openTracker
         self.deferredResolutionContexts = deferredResolutionContexts
         self.nextDeferredContextID = nextDeferredContextID
+        self.stdlibResolutionSnapshot = nil
     }
 
     init(
         tree: LilaModuleTree,
         isInteractiveRoot: Bool,
         onlyNewEntryItemsFrom entryStartIndex: Int?,
-        newSubmoduleStartID: Int?
+        newSubmoduleStartID: Int?,
+        stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot? = nil
     ) {
         self.tree = tree
         self.isInteractiveRoot = isInteractiveRoot
@@ -77,6 +80,22 @@ final class ModuleResolutionContext {
         // diagnostics produced while resolving the new items.
         self.warnings = (entryStartIndex == nil) ? tree.buildWarnings : []
         self.entryStrictness = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .easy
+        self.stdlibResolutionSnapshot = stdlibResolutionSnapshot
+        if let snapshot = stdlibResolutionSnapshot {
+            self.canonicalAliasTargets = snapshot.canonicalAliasTargets
+            self.stdlibCanonicalNames = snapshot.stdlibCanonicalNames
+            self.declStrictness = snapshot.declStrictness
+            self.usedWherePrefixes = snapshot.usedWherePrefixes
+            self.deferredResolutionContexts = snapshot.deferredResolutionContexts
+            self.nextDeferredContextID = snapshot.nextDeferredContextID
+            self.deferredComptimeModules = snapshot.deferredComptimeModules
+            for (key, refs) in snapshot.funcReferencesByCanonical {
+                self.funcReferencesByCanonical[key] = (vars: refs.vars, calls: refs.calls)
+            }
+            for (key, refs) in snapshot.nominalReferencesByCanonical {
+                self.nominalReferencesByCanonical[key] = (vars: refs.vars, calls: refs.calls)
+            }
+        }
 
         for scope in tree.openScopes {
             if let minSub = newSubmoduleStartID {
@@ -87,6 +106,22 @@ final class ModuleResolutionContext {
             let skipInteractiveEntry = isInteractiveRoot && tree.nodes[scope.moduleID].isEntry
             openTracker.registerModuleScope(scope, isInteractiveEntry: skipInteractiveEntry)
         }
+    }
+
+    private func appendStdlibSnapshotEntries(_ snapshot: LilaStdlibResolutionSnapshot) {
+        for entry in snapshot.moduleConstStmts {
+            moduleConstStmts.append((entry.canonicalName, true, entry.stmt))
+        }
+        for entry in snapshot.otherDeclStmts {
+            otherDeclStmts.append((
+                entry.canonicalName,
+                true,
+                entry.moduleID,
+                entry.strictness,
+                entry.stmt
+            ))
+        }
+        warnings.append(contentsOf: snapshot.resolutionWarnings)
     }
 
     private func checkMissingDoc(
@@ -779,7 +814,17 @@ final class ModuleResolutionContext {
             }
         } else {
             // Resolve all top-level named modules in deterministic order, then the entry module.
+            // When a frozen stdlib resolution snapshot is present, insert its entries at
+            // the sorted position of the stdlib top-level module and skip re-resolving it.
+            let snapshot = stdlibResolutionSnapshot
+            var appliedStdlibSnapshot = false
             for (_, topID) in tree.nodes[tree.rootID].childModules.sorted(by: { $0.key < $1.key }) {
+                if let snapshot, !appliedStdlibSnapshot,
+                   snapshot.stdlibTopModuleIDs.contains(topID) {
+                    appendStdlibSnapshotEntries(snapshot)
+                    appliedStdlibSnapshot = true
+                    continue
+                }
                 try resolveModule(topID)
             }
             if let entryID = tree.entryModuleID {
@@ -858,6 +903,34 @@ extension LilaModuleSystem {
             isInteractiveRoot: isInteractiveRoot,
             onlyNewEntryItemsFrom: entryStartIndex,
             newSubmoduleStartID: newSubmoduleStartID
+        )
+        do {
+            return try context.finalize(
+                onlyNewEntryItemsFrom: entryStartIndex
+            )
+        } catch let error as LilaCompileError {
+            if error.span == nil,
+               let span = resolveParserDiagnosticSpan(for: error, in: tree) {
+                throw error.withSpan(span)
+            }
+            throw error
+        }
+    }
+
+    static func resolveAndFlatten(
+        tree: inout LilaModuleTree,
+        isInteractiveRoot: Bool,
+        onlyNewEntryItemsFrom entryStartIndex: Int?,
+        newSubmoduleStartID: Int?,
+        stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot?
+    ) throws -> ResolvedProgram {
+        let usableSnapshot = stdlibResolutionSnapshot.flatMap { $0.matches(tree: tree) ? $0 : nil }
+        let context = ModuleResolutionContext(
+            tree: tree,
+            isInteractiveRoot: isInteractiveRoot,
+            onlyNewEntryItemsFrom: entryStartIndex,
+            newSubmoduleStartID: newSubmoduleStartID,
+            stdlibResolutionSnapshot: usableSnapshot
         )
         do {
             return try context.finalize(

@@ -215,6 +215,15 @@ public final class LilaIRLowerer {
         specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:],
         comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     ) throws -> IRModule {
+        let canUseModuleCache = specializedInvocationParams.isEmpty
+            && comptimeInvocationLiterals.isEmpty
+            && LilaCompilationCache.shared.isEnabled
+        let irCacheKey: String? = canUseModuleCache
+            ? program.cacheKey.map { "ir|\($0)" }
+            : nil
+        if let irCacheKey, let cached = LilaCompilationCache.shared.lookupIRModule(key: irCacheKey) {
+            return cached
+        }
         let lowerer = LilaIRLowerer(
             specializedInvocationParams: specializedInvocationParams,
             comptimeInvocationLiterals: comptimeInvocationLiterals
@@ -225,6 +234,9 @@ public final class LilaIRLowerer {
         try lowerer.lowerAllPending()
         if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
             lowerer.module.mainFuncID = fid
+        }
+        if let irCacheKey {
+            LilaCompilationCache.shared.storeIRModule(key: irCacheKey, module: lowerer.module)
         }
         return lowerer.module
     }

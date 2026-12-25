@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Compile-Time Warnings & Errors
 
-public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringConvertible {
+public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringConvertible, Codable {
     public let message: String
     public let span: SourceSpan?
 
@@ -732,27 +732,28 @@ enum LilaDiagnosticFormatting {
         if raw.isEmpty { return raw }
         if raw.hasPrefix("fn#") { return "unknown function" }
         let withoutFileprivate = raw.replacingOccurrences(of: "\\b__fp\\d+\\.", with: "", options: .regularExpression)
-        if withoutFileprivate.hasPrefix("$__iter_coll") { return "loop collection" }
-        if withoutFileprivate.hasPrefix("$__iter_range") { return "range" }
-        if withoutFileprivate.hasPrefix("$__iter_len") { return "collection length" }
-        if withoutFileprivate.hasPrefix("$__iter_idx") { return "loop index" }
-        if withoutFileprivate.hasPrefix("$__for_iter_lock") { return "iterated collection" }
-        if withoutFileprivate.hasPrefix("$__iter") { return "iterator" }
-        if withoutFileprivate.hasPrefix("$__keep") { return "temporary value" }
-        if withoutFileprivate.hasPrefix("$__tuple_destructure") { return "tuple value" }
-        if withoutFileprivate.hasPrefix("$__tuple_item") { return "tuple element" }
-        if withoutFileprivate.hasPrefix("__inv_meta") { return "invocation" }
-        if withoutFileprivate.hasPrefix("__stmt_closure_") {
-            let tail = withoutFileprivate.dropFirst("__stmt_closure_".count)
+        let withoutFresh = stripFreshSuffix(withoutFileprivate)
+        if withoutFresh.hasPrefix("$__iter_coll") { return "loop collection" }
+        if withoutFresh.hasPrefix("$__iter_range") { return "range" }
+        if withoutFresh.hasPrefix("$__iter_len") { return "collection length" }
+        if withoutFresh.hasPrefix("$__iter_idx") { return "loop index" }
+        if withoutFresh.hasPrefix("$__for_iter_lock") { return "iterated collection" }
+        if withoutFresh.hasPrefix("$__iter") { return "iterator" }
+        if withoutFresh.hasPrefix("$__keep") { return "temporary value" }
+        if withoutFresh.hasPrefix("$__tuple_destructure") { return "tuple value" }
+        if withoutFresh.hasPrefix("$__tuple_item") { return "tuple element" }
+        if withoutFresh.hasPrefix("__inv_meta") { return "invocation" }
+        if withoutFresh.hasPrefix("__stmt_closure_") {
+            let tail = withoutFresh.dropFirst("__stmt_closure_".count)
             if let last = tail.split(separator: "_").last, !last.isEmpty {
                 return String(last)
             }
             return "closure"
         }
-        if withoutFileprivate.hasPrefix("__op_"), let op = operatorDisplay(fromMangledMethod: withoutFileprivate) {
+        if withoutFresh.hasPrefix("__op_"), let op = operatorDisplay(fromMangledMethod: withoutFresh) {
             return op
         }
-        return LilaType.displayName(forStoredTypeName: stripFreshSuffix(withoutFileprivate))
+        return LilaType.displayName(forStoredTypeName: withoutFresh)
     }
 
     static func callableDisplayName(_ raw: String) -> String {
@@ -772,9 +773,12 @@ enum LilaDiagnosticFormatting {
     static func stripFreshSuffix(_ raw: String) -> String {
         guard let hash = raw.lastIndex(of: "#") else { return raw }
         let suffix = raw[raw.index(after: hash)...]
-        guard !suffix.isEmpty, suffix.allSatisfy(\.isASCII), suffix.allSatisfy(\.isNumber) else {
-            return raw
-        }
+        guard !suffix.isEmpty, suffix.allSatisfy(\.isASCII) else { return raw }
+        let isLegacyNumeric = suffix.allSatisfy(\.isNumber)
+        let isScopedHash = suffix.split(separator: "_", omittingEmptySubsequences: false).count == 2
+            && suffix.split(separator: "_")[0].allSatisfy { $0.isHexDigit }
+            && suffix.split(separator: "_")[1].allSatisfy(\.isNumber)
+        guard isLegacyNumeric || isScopedHash else { return raw }
         return String(raw[..<hash])
     }
 
@@ -797,18 +801,20 @@ enum LilaDiagnosticFormatting {
         // LILA identifiers cannot contain `$`, `#`, or `__op_`/`__mono` markers, so
         // rewriting these patterns never changes a user-chosen name.
         var result = message
+        let freshSuffix = "(?:#(?:[0-9a-fA-F]+_)?\\d+)?"
         let replacements: [(String, String)] = [
             ("\\b__stmt_closure_\\d+_([A-Za-z_][A-Za-z0-9_]*)", "$1"),
-            ("\\$__for_iter_lock(?:#\\d+)?", "iterated collection"),
-            ("\\$__iter_coll(?:#\\d+)?", "loop collection"),
-            ("\\$__iter_range(?:#\\d+)?", "range"),
-            ("\\$__iter_len(?:#\\d+)?", "collection length"),
-            ("\\$__iter_idx(?:#\\d+)?", "loop index"),
-            ("\\$__iter(?:#\\d+)?", "iterator"),
-            ("\\$__tuple_destructure(?:#\\d+)?", "tuple value"),
-            ("\\$__tuple_item(?:#\\d+)?", "tuple element"),
-            ("\\$__keep(?:#\\d+)?", "temporary value"),
-            ("\\b__inv_meta(?:#\\d+)?", "invocation"),
+            ("\\b__stmt_closure_([A-Za-z_][A-Za-z0-9_]*)#(?:[0-9a-fA-F]+_)?\\d+\\b", "$1"),
+            ("\\$__for_iter_lock\(freshSuffix)", "iterated collection"),
+            ("\\$__iter_coll\(freshSuffix)", "loop collection"),
+            ("\\$__iter_range\(freshSuffix)", "range"),
+            ("\\$__iter_len\(freshSuffix)", "collection length"),
+            ("\\$__iter_idx\(freshSuffix)", "loop index"),
+            ("\\$__iter\(freshSuffix)", "iterator"),
+            ("\\$__tuple_destructure\(freshSuffix)", "tuple value"),
+            ("\\$__tuple_item\(freshSuffix)", "tuple element"),
+            ("\\$__keep\(freshSuffix)", "temporary value"),
+            ("\\b__inv_meta\(freshSuffix)", "invocation"),
             ("\\b__op_add_[12]\\b", "operator +"),
             ("\\b__op_sub_[12]\\b", "operator -"),
             ("\\b__op_mul_[12]\\b", "operator *"),
@@ -831,7 +837,7 @@ enum LilaDiagnosticFormatting {
             ("\\b__op_not_[12]\\b", "operator not"),
             ("\\bfn#\\d+\\b", "unknown function"),
             ("\\b__fp\\d+\\.", ""),
-            ("\\b([A-Za-z_][A-Za-z0-9_]*)#\\d+\\b", "$1"),
+            ("\\b([A-Za-z_][A-Za-z0-9_]*)#(?:[0-9a-fA-F]+_)?\\d+\\b", "$1"),
         ]
         for (pattern, replacement) in replacements {
             result = result.replacingOccurrences(

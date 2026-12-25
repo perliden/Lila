@@ -10,7 +10,7 @@ public typealias SurfaceExpr = LilaExpr
 /// Surface statement AST produced by `LilaParser` and consumed by `LilaModuleSystem` / `LilaTypeChecker`.
 public typealias SurfaceStmt = LilaStmt
 
-public indirect enum LilaExpr: Equatable, Sendable {
+public indirect enum LilaExpr: Equatable, Sendable, Codable {
     case intLiteral(String)
     case floatLiteral(String)
     case int8(Int8)
@@ -106,7 +106,7 @@ public indirect enum LilaExpr: Equatable, Sendable {
 }
 
 /// A single `if` or `else if` branch inside a `comptime if` statement.
-public struct ComptimeIfBranch: Equatable, Sendable {
+public struct ComptimeIfBranch: Equatable, Sendable, Codable {
     public let condition: LilaExpr
     public let body: [LilaStmt]
     public let conditionSpan: SourceSpan?
@@ -123,7 +123,7 @@ public struct ComptimeIfBranch: Equatable, Sendable {
 }
 
 /// A deferred `where`-prefix rewrite attached to an unelaborated `comptime if`/`comptime match`.
-public struct WherePrefixRewrite: Equatable, Sendable {
+public struct WherePrefixRewrite: Equatable, Sendable, Codable {
     public let from: String
     public let to: String
 
@@ -135,7 +135,7 @@ public struct WherePrefixRewrite: Equatable, Sendable {
 
 /// Indirect boxed payload for a body-level `comptime if` statement.
 /// Keeping this reference-backed prevents enlarging `LilaStmt` and preserves `-Onone` stack headroom.
-public final class ComptimeIfPayload: Equatable, Sendable {
+public final class ComptimeIfPayload: Equatable, Sendable, Codable {
     public let branches: [ComptimeIfBranch]
     public let elseBranch: [LilaStmt]?
     public let stmtSpan: SourceSpan?
@@ -248,7 +248,7 @@ public final class ComptimeIfPayload: Equatable, Sendable {
 }
 
 /// Indirect boxed payload for a body-level statement-only `comptime match` statement.
-public final class ComptimeMatchPayload: Equatable, Sendable {
+public final class ComptimeMatchPayload: Equatable, Sendable, Codable {
     public let subject: LilaExpr
     public let arms: [LilaMatchArm]
     public let stmtSpan: SourceSpan?
@@ -400,7 +400,7 @@ private func composeTypeSubstitutions(
     return result
 }
 
-public indirect enum LilaStmt: Equatable, Sendable {
+public indirect enum LilaStmt: Equatable, Sendable, Codable {
     case strictnessDirective(LilaStrictnessLevel)
     case documented(doc: String, stmt: LilaStmt)
     case moduleHeader(visibility: LilaVisibility?, path: [String])

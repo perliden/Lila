@@ -704,6 +704,16 @@ public struct LilaStrictnessTracker: Sendable {
         errors.append(contentsOf: other.errors)
     }
 
+    /// Replays diagnostics captured from a cached compile unit without disturbing
+    /// the live strictness tracking state.
+    mutating func appendCachedDiagnostics(
+        warnings: [LilaCompileWarning],
+        errors: [LilaCompileError]
+    ) {
+        self.warnings.append(contentsOf: warnings)
+        self.errors.append(contentsOf: errors)
+    }
+
     public mutating func finalizeScopes(
         atOrAbove minDepth: Int,
         suppress: Bool,

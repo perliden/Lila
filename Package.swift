@@ -24,6 +24,10 @@ let package = Package(
             name: "LilaCLI",
             dependencies: ["LilaCompiler"]
         ),
+        .executableTarget(
+            name: "LilaBench",
+            dependencies: ["LilaCompiler"]
+        ),
         .testTarget(
             name: "LilaCompilerTests",
             dependencies: ["LilaCompiler"]

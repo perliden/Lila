@@ -96,7 +96,7 @@ public enum LilaTypeChecker {
         var resolvedType: LilaType? = nil
     }
 
-    struct UnannotatedWhereHelperUsage {
+    struct UnannotatedWhereHelperUsage: Equatable, Sendable, Codable {
         var usedEffects: LilaEffectSet = .pure
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
@@ -106,6 +106,10 @@ public enum LilaTypeChecker {
         var env: LilaTypeEnv
         var entryStrictness: LilaStrictnessLevel = .easy
         var buildMode: LilaBuildMode = .debug
+        /// Content-derived stdlib snapshot identity; empty disables cross-compile caching.
+        var stdlibSnapshotID: String = ""
+        /// True when stdlib declaration headers were preloaded from the front-end snapshot.
+        var preloadedStdlibHeaders: Bool = false
         var declStrictness: [String: LilaStrictnessLevel] = [:]
         var topLevelComptimeStrictness: [Int: LilaStrictnessLevel] = [:]
         var strictness = LilaStrictnessTracker()
@@ -117,6 +121,10 @@ public enum LilaTypeChecker {
         var didDeferInstantiation: Bool = false
         var capabilitiesCache = CapabilitiesCache()
         var closureCounter: Int = 0
+        /// Deterministic per-scope synthetic-name state (independent of global
+        /// compile order) so cached lowered bodies stay hygienic across compiles.
+        var syntheticNameScopeKey: String = ""
+        var syntheticNameCounter: Int = 0
         /// Nested functions referenced from a deeper nested callable are boxed into
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
@@ -141,9 +149,23 @@ public enum LilaTypeChecker {
         var comptimeMatchVMValues: [(name: String, type: LilaType, value: VMValue)] = []
         var templateStrictnessAggregates: [String: TemplateStrictnessAggregate] = [:]
         var templateStrictnessOrder: [String] = []
+        /// Per-compile memoized structural fingerprints for Tier 3 cache keys.
+        var structuralFingerprintMemo: [String: String] = [:]
+        var structuralFingerprintVisiting: Set<String> = []
 
         init(env: LilaTypeEnv) {
             self.env = env
+        }
+
+        func freshSyntheticNameProgramHelper(base: String, scopeKey: String) -> String {
+            if syntheticNameScopeKey != scopeKey {
+                syntheticNameScopeKey = scopeKey
+                syntheticNameCounter = 0
+            }
+            let idx = syntheticNameCounter
+            syntheticNameCounter += 1
+            let hash = LilaStableHash.hex(LilaStableHash.fnv1a64(scopeKey))
+            return "\(base)#\(hash)_\(idx)"
         }
     }
 
@@ -281,6 +303,21 @@ public enum LilaTypeChecker {
             self.program = ProgramCheckState(env: env)
         }
 
+        /// Deterministic synthetic symbol name scoped to the current callable or
+        /// top-level declaration. Unlike the legacy global counters, names do not
+        /// depend on how much unrelated code was compiled earlier in the process.
+        mutating func freshSyntheticName(for base: String) -> String {
+            let scopeKey: String
+            if let key = callable.key, !key.isEmpty {
+                scopeKey = key
+            } else if let stmt = currentStatement, let name = emittedDeclarationName(stmt) {
+                scopeKey = "decl:\(name)"
+            } else {
+                scopeKey = "scope:\(callable.displayName)"
+            }
+            return program.freshSyntheticNameProgramHelper(base: base, scopeKey: scopeKey)
+        }
+
         mutating func bindTypeParams(_ typeParams: [LilaTypeParam], clearExisting: Bool = false) {
             if clearExisting {
                 callable.activeTypeParams = [:]
@@ -337,6 +374,8 @@ public enum LilaTypeChecker {
                 didDeferInstantiation: program.didDeferInstantiation,
                 capabilitiesCacheEntries: program.capabilitiesCache.snapshotEntries(),
                 closureCounter: program.closureCounter,
+                syntheticNameScopeKey: program.syntheticNameScopeKey,
+                syntheticNameCounter: program.syntheticNameCounter,
                 unannotatedWhereHelperUsage: program.unannotatedWhereHelperUsage
             )
         }
@@ -354,6 +393,8 @@ public enum LilaTypeChecker {
             program.didDeferInstantiation = snapshot.didDeferInstantiation
             program.capabilitiesCache.restoreEntries(snapshot.capabilitiesCacheEntries)
             program.closureCounter = snapshot.closureCounter
+            program.syntheticNameScopeKey = snapshot.syntheticNameScopeKey
+            program.syntheticNameCounter = snapshot.syntheticNameCounter
             program.unannotatedWhereHelperUsage = snapshot.unannotatedWhereHelperUsage
         }
 
@@ -404,6 +445,8 @@ public enum LilaTypeChecker {
         let didDeferInstantiation: Bool
         let capabilitiesCacheEntries: [CapabilitiesCache.Key: TypeCapabilities]
         let closureCounter: Int
+        let syntheticNameScopeKey: String
+        let syntheticNameCounter: Int
         let unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage]
     }
 
@@ -892,6 +935,7 @@ public enum LilaTypeChecker {
         ctx.program.declStrictness = resolved.declStrictness
         ctx.program.entryStrictness = resolved.entryStrictness
         ctx.program.buildMode = buildMode
+        ctx.program.stdlibSnapshotID = resolved.stdlibSnapshotID
         ctx.program.runtimeHost = runtimeHost
         ctx.program.deferredResolutionContexts = resolved.deferredResolutionContexts
         ctx.program.nextDeferredResolutionContextID = resolved.nextDeferredContextID
@@ -902,6 +946,7 @@ public enum LilaTypeChecker {
         )
         ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
         ctx.callable.strictness = resolved.entryStrictness
+        applyStdlibHeaderSnapshot(to: &ctx, stdlibPath: stdlibPath, snapshotID: resolved.stdlibSnapshotID)
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
         for (idx, level) in resolved.comptimeBlockStrictness {
@@ -1015,13 +1060,23 @@ public enum LilaTypeChecker {
             }
             throw located
         }
-        let loweredProgram = try LoweredASTBuilder.lowerProgram(
+        var loweredProgram = try LoweredASTBuilder.lowerProgram(
             statements: lowered,
             mainName: mainName,
             mainReturnType: mainReturnType,
             typeEnv: ctx.program.env,
             allowComptimeNodes: false
         )
+        if files.allSatisfy({ $0.source != nil }) {
+            loweredProgram.cacheKey = LilaCacheKeys.loweredProgramCacheKey(
+                files: files,
+                stdlibSnapshotID: resolved.stdlibSnapshotID,
+                strictness: defaultStrictness,
+                buildMode: buildMode,
+                mainName: mainName,
+                mainReturnType: mainReturnType
+            )
+        }
         return CheckedProgram(
             lowered: loweredProgram,
             statements: lowered,

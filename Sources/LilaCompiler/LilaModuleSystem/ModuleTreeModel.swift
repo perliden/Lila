@@ -348,6 +348,8 @@ public struct ResolvedProgram: Sendable {
     public let declStrictness: [String: LilaStrictnessLevel]
     public let entryStrictness: LilaStrictnessLevel
     public let comptimeBlockStrictness: [Int: LilaStrictnessLevel]
+    /// Content-derived identity of the stdlib snapshot used to resolve this program.
+    public var stdlibSnapshotID: String = ""
     let deferredResolutionContexts: [Int: DeferredResolutionContext]
     let nextDeferredContextID: Int
     let deferredOpenTracker: LilaModuleSystem.OpenUsageTracker?

@@ -864,9 +864,7 @@ extension LilaTypeChecker {
         }
 
         // Synthesize lowered closure function name
-        let idx = ctx.program.closureCounter
-        ctx.program.closureCounter += 1
-        let closureFnName = "__closure_\(idx)"
+        let closureFnName = ctx.freshSyntheticName(for: "__closure")
 
         // Type-check closure body in isolated state
         let bodyResult = try checkClosureBody(
@@ -1055,9 +1053,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext,
         deferredNames: inout [String]
     ) {
-        let idx = ctx.program.closureCounter
-        ctx.program.closureCounter += 1
-        let mangled = "__stmt_closure_\(idx)_\(name)"
+        let mangled = ctx.freshSyntheticName(for: "__stmt_closure_\(name)")
         ctx.pendingStatementWhereDecls[name] = PendingStmtWhereDecl(
             mangledName: mangled,
             decl: decl
@@ -1089,9 +1085,7 @@ extension LilaTypeChecker {
 
         var preResolvedEager: [(vis: LilaVisibility, localName: String, sig: CheckedFunctionSig, body: [LilaStmt], nestedWhere: [LilaStmt])] = []
         for fn in eagerFuncs {
-            let uniqueIdx = ctx.program.closureCounter
-            ctx.program.closureCounter += 1
-            let canonical = "__stmt_where_\(uniqueIdx)_\(fn.name)"
+            let canonical = ctx.freshSyntheticName(for: "__stmt_where_\(fn.name)")
             let resolvedParams: [LilaParam] = try fn.params.map { p in
                 let t = try resolveClosureAnnotationType(p.type, ctx: ctx)
                 try validatePointerType(t, position: .param(callable: fn.name, name: p.name), isTake: p.isTake, ctx: ctx)

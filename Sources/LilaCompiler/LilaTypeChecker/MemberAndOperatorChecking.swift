@@ -1476,7 +1476,7 @@ extension LilaTypeChecker {
             if ctx.callable.isCheckingAbstractComptimeFunction {
                 return fallbackExpr
             }
-            let key = ctx.program.env.freshCanonicalName(for: "__inv_meta")
+            let key = ctx.freshSyntheticName(for: "__inv_meta")
             ctx.program.env.comptimeInvocationLiterals[key] = desc
             return .variable(key)
         }

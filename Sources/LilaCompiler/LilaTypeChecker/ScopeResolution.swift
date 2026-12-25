@@ -299,7 +299,7 @@ extension LilaTypeChecker {
                 }
             case .existingGenericFunctionAlias(let gfa):
                 let canonicalAliasName = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
-                    ? ctx.program.env.freshCanonicalName(for: aliasName)
+                    ? ctx.freshSyntheticName(for: aliasName)
                     : aliasName
                 ctx.program.env.scopes[scopeIdx].genericFunctionAliases[aliasName] = CheckedGenericFunctionAlias(
                     name: aliasName,
@@ -565,6 +565,12 @@ extension LilaTypeChecker {
         }
 
         for stmt in statements {
+            if ctx.program.preloadedStdlibHeaders,
+               ctx.program.env.scopes.count == 1,
+               let preloadedName = emittedDeclarationName(stmt),
+               ctx.program.env.stdlibCanonicalNames.contains(preloadedName) {
+                continue
+            }
             let syntaxContext = syntaxDiagnosticContext(
                 forRawStatement: stmt,
                 in: ctx.program.env.moduleTree
@@ -805,7 +811,7 @@ extension LilaTypeChecker {
 
             let resolvedConformances = try rawLookup.resolveConformances(rawUnion.conformances, allowSelf: true, ctx: ctx)
             let uCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
-                ? ctx.program.env.freshCanonicalName(for: unionName)
+                ? ctx.freshSyntheticName(for: unionName)
                 : unionName
 
             ctx.program.env.scopes[scopeIdx].unions[unionName] = CheckedUnionDef(
@@ -1171,7 +1177,7 @@ extension LilaTypeChecker {
             )
             let resolvedConformances = try rawLookup.resolveConformances(rawObj.conformances, allowSelf: true, ctx: ctx)
             let objCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
-                ? ctx.program.env.freshCanonicalName(for: objectName)
+                ? ctx.freshSyntheticName(for: objectName)
                 : objectName
             ctx.program.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
                 annotations: rawObj.annotations,
@@ -2158,12 +2164,12 @@ extension LilaTypeChecker {
 
                 let canonicalName: String
                 if ctx.program.env.currentDepth > 0 && ctx.program.env.hasFunctionInAnyOuterScope(funcName) && ctx.whereCheckContext == nil {
-                    canonicalName = ctx.program.env.freshCanonicalName(for: funcName)
+                    canonicalName = ctx.freshSyntheticName(for: funcName)
                 } else {
                     canonicalName = funcName
                 }
                 let fnCallGraphID = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
-                    ? ctx.program.env.freshCanonicalName(for: funcName)
+                    ? ctx.freshSyntheticName(for: funcName)
                     : canonicalName
                 let needsSpecialization = !resolvedTypeParams.isEmpty || resolvedParams.contains(where: \.isComptime)
                 ctx.program.env.scopes[scopeIdx].functions[funcName] = CheckedFunctionSig(
@@ -2210,7 +2216,7 @@ extension LilaTypeChecker {
                 targetSig = sig
             }
             let canonicalAliasName = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
-                ? ctx.program.env.freshCanonicalName(for: gaName)
+                ? ctx.freshSyntheticName(for: gaName)
                 : gaName
             ctx.program.env.scopes[scopeIdx].genericFunctionAliases[gaName] = CheckedGenericFunctionAlias(
                 name: gaName,
@@ -2480,7 +2486,7 @@ extension LilaTypeChecker {
                     isModuleConst = false
                 }
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
-                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     if isModuleConst {
                         loweredModuleConsts.append(lowered)
                     } else {
@@ -2497,7 +2503,7 @@ extension LilaTypeChecker {
                     isModuleConst = false
                 }
                 ctx.callable.strictness = ctx.program.declStrictness[firstName] ?? ctx.program.entryStrictness
-                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: firstName, ctx: &ctx) {
                     if isModuleConst {
                         loweredModuleConsts.append(lowered)
                     } else {
@@ -2506,7 +2512,7 @@ extension LilaTypeChecker {
                 }
             case .varDecl(let name, _, _):
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
-                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredEntryGlobals.append(lowered)
                 }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
@@ -2537,7 +2543,11 @@ extension LilaTypeChecker {
             if case .structDecl(_, _, let name, _, _, _, _) = stmt,
                let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
                 loweredDecls.append(cached)
-            } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+            } else if let lowered = try checkTopLevelStdlibDeclCached(
+                stmt,
+                name: emittedDeclarationName(stmt),
+                ctx: &ctx
+            ) {
                 if case .structDecl(_, _, let name, _, _, _, _) = stmt {
                     ctx.program.loweredTypeDeclsByCanonical[name] = lowered
                 }
@@ -2569,19 +2579,19 @@ extension LilaTypeChecker {
                 }
                 if let cached = ctx.program.loweredFuncDeclsByCanonical[name] {
                     loweredDecls.append(cached)
-                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                } else if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }
             case .unionDecl(_, _, let name, _, _, _, _, _, _):
                 if let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
                     loweredDecls.append(cached)
-                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                } else if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }
             case .objectDecl(_, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
                 if let cached = ctx.program.loweredTypeDeclsByCanonical[name] {
                     loweredDecls.append(cached)
-                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                } else if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,

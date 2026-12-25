@@ -1821,6 +1821,23 @@ extension LilaTypeChecker {
             try ensureTypeReady(p.type, ctx: &ctx)
         }
 
+        let cacheKey = LilaCacheKeys.functionSpecializationKey(
+            sig: sig,
+            typeArgs: typeArgs,
+            subParams: subParams,
+            subRet: subRet,
+            comptimeParamDescriptors: comptimeParamDescriptors,
+            monoName: monoName,
+            ctx: ctx
+        )
+        if let cacheKey, let cached = LilaCompilationCache.shared.lookupFunctionSpecialization(key: cacheKey),
+           cached.canApply(to: ctx) {
+            cached.apply(to: &ctx)
+            instantiationCompleted = true
+            return
+        }
+        let cacheBaseline = cacheKey != nil ? LilaCheckStateSnapshot.capture(ctx) : nil
+
         ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
             annotations: sig.annotations,
             isComptime: sig.isComptime,
@@ -2013,6 +2030,10 @@ extension LilaTypeChecker {
                     body: loweredBody
                 )
             )
+        }
+        if let cacheKey, let baseline = cacheBaseline,
+           let delta = LilaCachedCheckDelta.make(before: baseline, after: LilaCheckStateSnapshot.capture(ctx)) {
+            LilaCompilationCache.shared.storeFunctionSpecialization(key: cacheKey, delta: delta)
         }
         instantiationCompleted = true
     }

@@ -774,7 +774,7 @@ extension LilaTypeChecker {
         body: [LilaStmt],
         ctx: inout CheckContext
     ) throws -> LilaStmt {
-        let tempName = ctx.program.env.freshCanonicalName(for: "$__tuple_item")
+        let tempName = ctx.freshSyntheticName(for: "$__tuple_item")
         let destructureStmt = LilaStmt.letDestructure(
             visibility: .private,
             pattern: pattern,
