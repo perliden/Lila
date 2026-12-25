@@ -506,6 +506,11 @@ extension LilaTypeChecker {
         )
         let host = ComptimeVMHost(reflectMetadata: ctx.program.env.exportReflectMetadata())
         host.currentCallerEffects = ctx.callable.callerEffectsForReflect
+        defer {
+            if host.observedHostSensitiveState {
+                ctx.program.comptimeObservedHostSensitiveState = true
+            }
+        }
 
         // Gather environment declarations in deterministic order:
         // monomorphized decls -> lowered top-level type decls -> comptime-evaluable globals ->

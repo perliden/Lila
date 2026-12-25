@@ -21,6 +21,15 @@ extension LilaVM {
         mode.isComptime ? LilaCompileError.comptimeError(comptimeMessage) : runtime()
     }
 
+    private func recordComptimeHostSensitivity(_ op: IRIntrinsic) {
+        guard mode.isComptime, op.isHostSensitiveOrNondeterministic,
+              case .comptime(let host, _, _) = mode,
+              let observer = host as? ComptimeHostSensitivityObserving else {
+            return
+        }
+        observer.recordHostSensitiveStateObservation()
+    }
+
     private func trapOrComptime(_ message: String) -> Error {
         comptimeOrRuntime(message, runtime: LilaRuntimeError.trap(message))
     }
@@ -101,6 +110,7 @@ extension LilaVM {
         dstReg: IRReg,
         frame: VMCallFrame
     ) throws -> VMSuspension? {
+        recordComptimeHostSensitivity(op)
         if let channelOp = op.channelKind {
             return try handleChannelIntrinsic(
                 op: channelOp,

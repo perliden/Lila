@@ -1,6 +1,24 @@
 import XCTest
 @testable import LilaCompiler
 
+// @unchecked Sendable: `lock` guards all reads and appends to `text`.
+private final class CacheTestOutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+
+    func append(_ value: String) {
+        lock.lock()
+        text += value
+        lock.unlock()
+    }
+
+    func read() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return text
+    }
+}
+
 final class LilaCompilationCacheTests: XCTestCase {
     private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
         let cache = LilaCompilationCache.shared
@@ -375,5 +393,181 @@ final class LilaCompilationCacheTests: XCTestCase {
         XCTAssertEqual(stats.stdlibDeclHits, 0)
         XCTAssertEqual(stats.typeSpecializationHits, 0)
         XCTAssertEqual(stats.functionSpecializationHits, 0)
+    }
+
+    func testComptimeHostSensitiveEvaluationDisablesIRAndCArtifacts() async throws {
+        let blockSource = """
+        comptime {
+            Debug.println("pass-block")
+        }
+        fn main() {
+            println("main")
+        }
+        """
+        let selectorSource = """
+        comptime fn choose(tag: String, value: Bool) -> Bool {
+            Debug.println("trace:" ++ tag)
+            return value
+        }
+        fn main() {
+            comptime if choose("if", true) {
+                println("if")
+            } else {
+                println("else")
+            }
+        }
+        """
+        try await withCache(enabled: true) {
+            let cache = LilaCompilationCache.shared
+            let cases: [(source: String, expectedTrace: String)] = [
+                (blockSource, "pass-block\n"),
+                (selectorSource, "trace:if\n"),
+            ]
+            for testCase in cases {
+                let parsed = try parseLilaWithSpans(source: testCase.source, fileName: "main.lila")
+                let file = LilaParsedFile(
+                    name: "main.lila",
+                    statements: parsed.statements,
+                    spans: parsed.spans,
+                    source: testCase.source,
+                    tokens: parsed.tokens
+                )
+                let boxA = CacheTestOutputBox()
+                let hostA = LilaRuntimeHost(
+                    output: { _ in },
+                    errorOutput: { boxA.append("A:" + $0) },
+                    programArgs: ["--host", "A"]
+                )
+                let checkedA = try LilaTypeChecker.checkAndLowerProgram(
+                    files: [file],
+                    requireEntryFile: true,
+                    runtimeHost: hostA
+                )
+                XCTAssertNil(checkedA.lowered.cacheKey)
+                let irA = try LilaIRLowerer.lowerProgram(checkedA.lowered)
+                let cA = try LilaCBackend.emitC(from: irA, cacheKey: checkedA.lowered.cacheKey)
+
+                let boxB = CacheTestOutputBox()
+                let hostB = LilaRuntimeHost(
+                    output: { _ in },
+                    errorOutput: { boxB.append("B:" + $0) },
+                    programArgs: ["--host", "B"]
+                )
+                let checkedB = try LilaTypeChecker.checkAndLowerProgram(
+                    files: [file],
+                    requireEntryFile: true,
+                    runtimeHost: hostB
+                )
+                XCTAssertNil(checkedB.lowered.cacheKey)
+                let irB = try LilaIRLowerer.lowerProgram(checkedB.lowered)
+                let cB = try LilaCBackend.emitC(from: irB, cacheKey: checkedB.lowered.cacheKey)
+
+                XCTAssertEqual(irA.dump(), irB.dump())
+                XCTAssertEqual(cA, cB)
+                XCTAssertEqual(boxA.read(), "A:" + testCase.expectedTrace)
+                XCTAssertEqual(boxB.read(), "B:" + testCase.expectedTrace)
+            }
+            let stats = cache.snapshotStats()
+            XCTAssertEqual(stats.irModuleEntries, 0)
+            XCTAssertEqual(stats.irModuleHits, 0)
+            XCTAssertEqual(stats.cArtifactEntries, 0)
+            XCTAssertEqual(stats.cArtifactHits, 0)
+        }
+    }
+
+    func testPureComptimeProgramStillHitsWholeModuleIRCache() async throws {
+        let source = """
+        comptime fn isEven(x: Int) -> Bool {
+            return x mod 2 == 0
+        }
+        comptime {
+            let total: Int := 40 + 2
+            if total != 42 {
+                compileError("bad folded constant")
+            }
+        }
+        fn main() {
+            comptime if isEven(4) {
+                println("even")
+            } else {
+                println("odd")
+            }
+        }
+        """
+        try await withCache(enabled: true) {
+            let first = try LilaRunner.dumpIR(source: source)
+            let second = try LilaRunner.dumpIR(source: source)
+            XCTAssertEqual(second, first)
+            let stats = LilaCompilationCache.shared.snapshotStats()
+            XCTAssertGreaterThan(stats.irModuleHits, 0)
+            XCTAssertGreaterThan(stats.irModuleEntries, 0)
+        }
+    }
+
+    func testLoweredContentIdentityPreventsStaleIRForSharedCacheKey() async throws {
+        func checkedProgram(_ source: String) throws -> LilaTypeChecker.CheckedProgram {
+            let parsed = try parseLilaWithSpans(source: source, fileName: "main.lila")
+            let file = LilaParsedFile(
+                name: "main.lila",
+                statements: parsed.statements,
+                spans: parsed.spans,
+                source: source,
+                tokens: parsed.tokens
+            )
+            return try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        }
+        let programA = try checkedProgram("fn main() { println(\"alpha\") }")
+        let programB = try checkedProgram("fn main() { println(\"beta\") }")
+        try await withCache(enabled: true) {
+            var loweredA = programA.lowered
+            var loweredB = programB.lowered
+            // Simulate two host-dependent lowered results that share a stale source key.
+            let staleKey = "shared-stale-source-key"
+            loweredA.cacheKey = staleKey
+            loweredA.cacheIdentity = nil
+            loweredB.cacheKey = staleKey
+            loweredB.cacheIdentity = nil
+
+            let irA = try LilaIRLowerer.lowerProgram(loweredA)
+            let irB = try LilaIRLowerer.lowerProgram(loweredB)
+            XCTAssertNotEqual(irA.dump(), irB.dump())
+            let irARepeat = try LilaIRLowerer.lowerProgram(loweredA)
+            XCTAssertEqual(irARepeat.dump(), irA.dump())
+            let stats = LilaCompilationCache.shared.snapshotStats()
+            XCTAssertGreaterThan(stats.irModuleHits, 0)
+            XCTAssertGreaterThanOrEqual(stats.irModuleMisses, 2)
+        }
+    }
+
+    func testHostSensitiveIntrinsicClassification() {
+        let sensitive: [IRIntrinsic] = [
+            .debugPrintln,
+            .ioWriteLine,
+            .fsReadText,
+            .envGet,
+            .envArgs,
+            .timeNowUnixNanos,
+            .randUInt64,
+            .spawnUnchecked,
+            .channelBounded,
+            .pipeSpawn,
+        ]
+        for op in sensitive {
+            XCTAssertTrue(op.isHostSensitiveOrNondeterministic, "expected host-sensitive: \(op.rawValue)")
+        }
+        let deterministic: [IRIntrinsic] = [
+            .strLen,
+            .mathSqrt,
+            .rngNext,
+            .rngMix,
+            .rngToUnitFloat,
+            .bufAlloc,
+            .formatValue,
+            .builtinHash,
+            .debugNoOp,
+        ]
+        for op in deterministic {
+            XCTAssertFalse(op.isHostSensitiveOrNondeterministic, "expected deterministic: \(op.rawValue)")
+        }
     }
 }

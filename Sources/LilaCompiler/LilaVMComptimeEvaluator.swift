@@ -7,8 +7,8 @@
 import Foundation
 
 // @unchecked Sendable: `reflectMetadata` is immutable after init and the mutable
-// caller-context fields are lock-protected and module-internal.
-public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareComptimeHost, @unchecked Sendable {
+// caller-context/sensitivity fields are lock-protected and module-internal.
+public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareComptimeHost, ComptimeHostSensitivityObserving, @unchecked Sendable {
     private struct ReflectCallableInfo {
         let params: [VMReflectParamInfo]
         let returnType: LilaType
@@ -27,6 +27,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
     public let reflectMetadata: ReflectMetadataTable
     private let callerContextLock = NSLock()
     private var storedCallerEffects: LilaEffectSet = .contained
+    private var storedObservedHostSensitiveState = false
 
     var currentCallerEffects: LilaEffectSet {
         get {
@@ -39,6 +40,20 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             defer { callerContextLock.unlock() }
             storedCallerEffects = newValue
         }
+    }
+
+    /// True once compile-time execution has run an intrinsic that can observe
+    /// runtime host state or nondeterminism (host IO/env/time/random/fs/threads).
+    var observedHostSensitiveState: Bool {
+        callerContextLock.lock()
+        defer { callerContextLock.unlock() }
+        return storedObservedHostSensitiveState
+    }
+
+    func recordHostSensitiveStateObservation() {
+        callerContextLock.lock()
+        defer { callerContextLock.unlock() }
+        storedObservedHostSensitiveState = true
     }
 
     public init(reflectMetadata: ReflectMetadataTable) {
@@ -1213,18 +1228,30 @@ public enum LilaVMComptimeEvaluator {
         }
     }
 
+    /// Result of evaluating a comptime pass, including whether compilation observed
+    /// host-sensitive/nondeterministic state.
+    public struct EvaluationResult: Sendable {
+        public let statements: [LilaStmt]
+        public let observedHostSensitiveState: Bool
+
+        init(statements: [LilaStmt], observedHostSensitiveState: Bool) {
+            self.statements = statements
+            self.observedHostSensitiveState = observedHostSensitiveState
+        }
+    }
+
     /// Evaluates all `comptime { ... }` blocks and `comptime <expr>` nodes in `statements`
     /// using the unified `LilaIR` -> `LilaBytecode` -> `LilaVM (.comptime)` pipeline.
     public static func evaluatePass(
         statements: [LilaStmt],
         typeEnv: LilaTypeEnv,
         runtimeHost: LilaRuntimeHost? = nil
-    ) throws -> [LilaStmt] {
+    ) throws -> EvaluationResult {
         let cacheKey: String? = LilaComptimeEvaluationScanner.containsEvaluation(in: statements)
             ? LilaComptimeMemoKeys.passKey(statements: statements, typeEnv: typeEnv)
             : nil
         if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimePass(key: cacheKey) {
-            return cached
+            return EvaluationResult(statements: cached, observedHostSensitiveState: false)
         }
         let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
         var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
@@ -1243,10 +1270,15 @@ public enum LilaVMComptimeEvaluator {
                 result.append(rewritten)
             }
         }
-        if let cacheKey, !rewriter.observedExternalSideEffect {
+        if let cacheKey,
+           !rewriter.observedExternalSideEffect,
+           !host.observedHostSensitiveState {
             LilaCompilationCache.shared.storeComptimePass(key: cacheKey, statements: result)
         }
-        return result
+        return EvaluationResult(
+            statements: result,
+            observedHostSensitiveState: host.observedHostSensitiveState
+        )
     }
 
     static func vmValueToExpr(

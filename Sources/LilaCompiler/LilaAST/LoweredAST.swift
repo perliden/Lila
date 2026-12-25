@@ -365,7 +365,12 @@ public struct LoweredProgram: Equatable, Sendable {
     public let mainName: String?
     public let mainReturnType: LilaType
     /// Deterministic compilation identity used to key whole-module IR caches.
+    /// Nil marks the program uncacheable (for example when comptime evaluation
+    /// observed host/nondeterministic state).
     public var cacheKey: String? = nil
+    /// Deterministic content fingerprint of this lowered program, computed when
+    /// whole-module caching is enabled and the program is host-deterministic.
+    var cacheIdentity: String? = nil
 
     public init(
         statements: [LoweredStmt],

@@ -49,6 +49,13 @@ public protocol ComptimeVMHostProtocol: AnyObject, Sendable {
     func evaluateReflectMethod(target: VMValue, method: String, args: [VMValue], module: BytecodeModule) throws -> VMValue
 }
 
+/// Optional host capability for comptime runs that execute host-sensitive or
+/// nondeterministic intrinsics. Compilation caches consult this after evaluation
+/// so host-dependent lowered programs are never reused across host states.
+protocol ComptimeHostSensitivityObserving: AnyObject {
+    func recordHostSensitiveStateObservation()
+}
+
 /// Internal fast path used by the VM to pass precomputed numeric type metadata
 /// into comptime reflection without rebuilding it on each call.
 protocol VMTypeMetadataAwareComptimeHost: AnyObject {

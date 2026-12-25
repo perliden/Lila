@@ -309,6 +309,59 @@ extension IRIntrinsic {
 }
 
 extension IRIntrinsic {
+    /// True when executing this intrinsic can observe host/runtime state or
+    /// nondeterminism (host IO/env/time/random/fs/threads/channels/pipelines).
+    /// Pure scalar intrinsics (including deterministic SplitMix64 helpers) stay false.
+    var isHostSensitiveOrNondeterministic: Bool {
+        if channelKind != nil || pipeKind != nil {
+            return true
+        }
+        if let signature = scalarSignature {
+            return !signature.effects.isPure
+        }
+        switch self {
+        case .debugPrintln, .executeInvocation, .spawnUnchecked, .joinThread,
+             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
+             .fsReadText, .fsWriteText, .fsAppendText, .fsExists, .fsIsFile, .fsIsDir,
+             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
+             .envGet, .envSet, .envUnset, .envArgs, .envCwd, .envSetCwd,
+             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64,
+             .channelOneShotCreate, .channelBounded, .channelRendezvous,
+             .channelMpscBounded, .channelMpscRendezvous,
+             .channelMpmcBounded, .channelMpmcRendezvous,
+             .channelOneShotSend, .channelOneShotRecv,
+             .channelSend, .channelTrySend, .channelRecv, .channelTryRecv,
+             .channelCloseSender, .channelCloseReceiver,
+             .channelSenderIsClosed, .channelReceiverIsClosed,
+             .channelMpscCloneSender, .channelMpmcCloneSender, .channelMpmcCloneReceiver,
+             .pipeControlCreate, .pipeControlCancel, .pipeControlIsCancelled,
+             .pipeControlThrowIfTrapped, .pipeControlDrainAborted,
+             .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
+             .pipeRecvAbortable, .pipeRecvAbortablePush,
+             .pipeSpawn, .pipeCallSinkGuarded,
+             .pipeArrayTakeAt, .pipeOptionalPush:
+            return true
+        case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
+             .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
+             .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .formatValue, .builtinCompare, .builtinHash, .debugNoOp,
+             .strLen, .strByteLen, .strCharAt, .strSlice,
+             .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
+             .strIndexOf, .strLastIndexOf, .strToLower, .strToUpper,
+             .strTrim, .strTrimStart, .strTrimEnd,
+             .floatToString, .parseFloatValid, .parseFloatValue,
+             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
+             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+             .mathExp, .mathLn, .mathLog10, .mathLog2,
+             .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+             .rngNext, .rngMix, .rngToUnitFloat:
+            return false
+        }
+    }
+}
+
+extension IRIntrinsic {
     private func requireElementType(_ typeArgs: [LilaType]) throws -> LilaType {
         guard let elem = typeArgs.first else {
             throw LilaIRLowererError.unsupportedConstruct(

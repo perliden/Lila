@@ -136,6 +136,9 @@ public enum LilaTypeChecker {
         var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
         var topLevelStatementSpans: [SourceSpan?] = []
         var runtimeHost: LilaRuntimeHost? = nil
+        /// Monotonic flag: set when any comptime evaluation observed host state
+        /// or nondeterminism, disabling whole-module IR/C artifact caching.
+        var comptimeObservedHostSensitiveState: Bool = false
         var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
         var nextDeferredResolutionContextID: Int = 1
         var deferredOpenTracker: LilaModuleSystem.OpenUsageTracker? = nil
@@ -1055,11 +1058,15 @@ public enum LilaTypeChecker {
         }
 
         do {
-            lowered = try LilaVMComptimeEvaluator.evaluatePass(
+            let evaluation = try LilaVMComptimeEvaluator.evaluatePass(
                 statements: lowered,
                 typeEnv: ctx.program.env,
                 runtimeHost: runtimeHost
             )
+            lowered = evaluation.statements
+            if evaluation.observedHostSensitiveState {
+                ctx.program.comptimeObservedHostSensitiveState = true
+            }
         } catch let error as LilaCompileError {
             var located = attachParserDiagnosticSpanIfAvailable(error, tree: resolved.moduleTree)
             if located.span == nil {
@@ -1078,15 +1085,19 @@ public enum LilaTypeChecker {
             typeEnv: ctx.program.env,
             allowComptimeNodes: false
         )
-        if files.allSatisfy({ $0.source != nil }) {
-            loweredProgram.cacheKey = LilaCacheKeys.loweredProgramCacheKey(
-                files: files,
-                stdlibSnapshotID: resolved.stdlibSnapshotID,
-                strictness: defaultStrictness,
-                buildMode: buildMode,
-                mainName: mainName,
-                mainReturnType: mainReturnType
-            )
+        if files.allSatisfy({ $0.source != nil }),
+           !ctx.program.comptimeObservedHostSensitiveState,
+           let baseKey = LilaCacheKeys.loweredProgramCacheKey(
+               files: files,
+               stdlibSnapshotID: resolved.stdlibSnapshotID,
+               strictness: defaultStrictness,
+               buildMode: buildMode,
+               mainName: mainName,
+               mainReturnType: mainReturnType
+           ) {
+            let contentIdentity = LilaLoweredProgramIdentity.compute(loweredProgram)
+            loweredProgram.cacheIdentity = contentIdentity
+            loweredProgram.cacheKey = "\(baseKey)|lowered=\(contentIdentity)"
         }
         return CheckedProgram(
             lowered: loweredProgram,
@@ -1250,7 +1261,7 @@ public enum LilaTypeChecker {
             statements: lowered,
             typeEnv: ctx.program.env,
             runtimeHost: runtimeHost
-        )
+        ).statements
         // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {
             switch stmt {

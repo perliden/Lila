@@ -218,9 +218,11 @@ public final class LilaIRLowerer {
         let canUseModuleCache = specializedInvocationParams.isEmpty
             && comptimeInvocationLiterals.isEmpty
             && LilaCompilationCache.shared.isEnabled
-        let irCacheKey: String? = canUseModuleCache
-            ? program.cacheKey.map { "ir|\($0)" }
-            : nil
+        let irCacheKey: String? = {
+            guard canUseModuleCache, let key = program.cacheKey else { return nil }
+            let contentIdentity = program.cacheIdentity ?? LilaLoweredProgramIdentity.compute(program)
+            return "ir|\(key)|content=\(contentIdentity)"
+        }()
         if let irCacheKey, let cached = LilaCompilationCache.shared.lookupIRModule(key: irCacheKey) {
             return cached
         }
