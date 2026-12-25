@@ -354,7 +354,7 @@ private struct BenchSummary {
         return """
         corpus=\(corpus) phase=\(phase) cache=\(cache) units=\(units) skipped_units=\(skipped.count) iterations=\(iterations) samples=\(samples)
         total_ms=\(String(format: "%.2f", totalMs)) mean_ms=\(String(format: "%.2f", meanMs)) p50_ms=\(String(format: "%.2f", p50Ms)) p95_ms=\(String(format: "%.2f", p95Ms)) warnings=\(warnings)
-        cache_stats stdlib_resolution_hits=\(stats.stdlibResolutionHits) stdlib_resolution_misses=\(stats.stdlibResolutionMisses) ir_hits=\(stats.irModuleHits) ir_misses=\(stats.irModuleMisses) stdlib_header_hits=\(stats.stdlibHeaderHits) stdlib_header_misses=\(stats.stdlibHeaderMisses) stdlib_decl_hits=\(stats.stdlibDeclHits) stdlib_decl_misses=\(stats.stdlibDeclMisses) type_hits=\(stats.typeSpecializationHits) type_misses=\(stats.typeSpecializationMisses) func_hits=\(stats.functionSpecializationHits) func_misses=\(stats.functionSpecializationMisses) skipped=\(stats.skippedSpecializations) evictions=\(stats.evictions) disk_hits=\(stats.diskHits) disk_misses=\(stats.diskMisses) disk_corrupt=\(stats.diskCorrupt) disk_write_failures=\(stats.diskWriteFailures) entries=(resolution:\(stats.stdlibResolutionEntries),ir:\(stats.irModuleEntries),header:\(stats.stdlibHeaderEntries),decl:\(stats.stdlibDeclEntries),type:\(stats.typeSpecializationEntries),func:\(stats.functionSpecializationEntries))
+        cache_stats stdlib_resolution_hits=\(stats.stdlibResolutionHits) stdlib_resolution_misses=\(stats.stdlibResolutionMisses) ir_hits=\(stats.irModuleHits) ir_misses=\(stats.irModuleMisses) ir_chunk_hits=\(stats.irChunkHits) ir_chunk_misses=\(stats.irChunkMisses) ir_chunk_fallbacks=\(stats.irChunkFallbacks) ir_chunk_skipped=\(stats.irChunkSkipped) c_hits=\(stats.cArtifactHits) c_misses=\(stats.cArtifactMisses) stdlib_header_hits=\(stats.stdlibHeaderHits) stdlib_header_misses=\(stats.stdlibHeaderMisses) stdlib_decl_hits=\(stats.stdlibDeclHits) stdlib_decl_misses=\(stats.stdlibDeclMisses) type_hits=\(stats.typeSpecializationHits) type_misses=\(stats.typeSpecializationMisses) func_hits=\(stats.functionSpecializationHits) func_misses=\(stats.functionSpecializationMisses) skipped=\(stats.skippedSpecializations) comptime_selector_hits=\(stats.comptimeSelectorHits) comptime_selector_misses=\(stats.comptimeSelectorMisses) comptime_pass_hits=\(stats.comptimePassHits) comptime_pass_misses=\(stats.comptimePassMisses) bytecode_hits=\(stats.bytecodeHits) bytecode_misses=\(stats.bytecodeMisses) evictions=\(stats.evictions) disk_hits=\(stats.diskHits) disk_misses=\(stats.diskMisses) disk_corrupt=\(stats.diskCorrupt) disk_write_failures=\(stats.diskWriteFailures) entries=(resolution:\(stats.stdlibResolutionEntries),ir:\(stats.irModuleEntries),ir_chunk:\(stats.irChunkEntries),c:\(stats.cArtifactEntries),header:\(stats.stdlibHeaderEntries),decl:\(stats.stdlibDeclEntries),type:\(stats.typeSpecializationEntries),func:\(stats.functionSpecializationEntries),comptimeSelector:\(stats.comptimeSelectorEntries),comptimePass:\(stats.comptimePassEntries),bytecode:\(stats.bytecodeEntries))
         """
     }
 
@@ -377,6 +377,12 @@ private struct BenchSummary {
                 "stdlib_resolution_misses": stats.stdlibResolutionMisses,
                 "ir_hits": stats.irModuleHits,
                 "ir_misses": stats.irModuleMisses,
+                "ir_chunk_hits": stats.irChunkHits,
+                "ir_chunk_misses": stats.irChunkMisses,
+                "ir_chunk_fallbacks": stats.irChunkFallbacks,
+                "ir_chunk_skipped": stats.irChunkSkipped,
+                "c_hits": stats.cArtifactHits,
+                "c_misses": stats.cArtifactMisses,
                 "stdlib_header_hits": stats.stdlibHeaderHits,
                 "stdlib_header_misses": stats.stdlibHeaderMisses,
                 "stdlib_decl_hits": stats.stdlibDeclHits,
@@ -386,6 +392,12 @@ private struct BenchSummary {
                 "func_hits": stats.functionSpecializationHits,
                 "func_misses": stats.functionSpecializationMisses,
                 "skipped": stats.skippedSpecializations,
+                "comptime_selector_hits": stats.comptimeSelectorHits,
+                "comptime_selector_misses": stats.comptimeSelectorMisses,
+                "comptime_pass_hits": stats.comptimePassHits,
+                "comptime_pass_misses": stats.comptimePassMisses,
+                "bytecode_hits": stats.bytecodeHits,
+                "bytecode_misses": stats.bytecodeMisses,
                 "evictions": stats.evictions,
                 "disk_hits": stats.diskHits,
                 "disk_misses": stats.diskMisses,
@@ -393,6 +405,11 @@ private struct BenchSummary {
                 "disk_write_failures": stats.diskWriteFailures,
                 "resolution_entries": stats.stdlibResolutionEntries,
                 "ir_entries": stats.irModuleEntries,
+                "ir_chunk_entries": stats.irChunkEntries,
+                "c_entries": stats.cArtifactEntries,
+                "comptime_selector_entries": stats.comptimeSelectorEntries,
+                "comptime_pass_entries": stats.comptimePassEntries,
+                "bytecode_entries": stats.bytecodeEntries,
                 "header_entries": stats.stdlibHeaderEntries,
                 "decl_entries": stats.stdlibDeclEntries,
                 "type_entries": stats.typeSpecializationEntries,
