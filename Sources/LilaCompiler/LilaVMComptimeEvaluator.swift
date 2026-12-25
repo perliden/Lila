@@ -1273,40 +1273,47 @@ public enum LilaVMComptimeEvaluator {
         runtimeHost: LilaRuntimeHost? = nil,
         cacheIdentity: String? = nil
     ) throws -> EvaluationResult {
-        let cacheKey: String? = {
-            guard let cacheIdentity, !cacheIdentity.isEmpty,
-                  LilaComptimeEvaluationScanner.containsEvaluation(in: statements) else { return nil }
-            return LilaComptimeMemoKeys.passKey(identity: cacheIdentity)
-        }()
-        if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimePass(key: cacheKey) {
-            return EvaluationResult(statements: cached, observedHostSensitiveState: false)
+        // The overwhelmingly common case is a program with no comptime blocks or
+        // `comptime` expressions. Avoid building reflect metadata and deep-copying
+        // the whole AST through the rewriter when there is nothing to evaluate.
+        guard LilaComptimeEvaluationScanner.containsEvaluation(in: statements) else {
+            return EvaluationResult(statements: statements, observedHostSensitiveState: false)
         }
-        let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
-        var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
-        var result: [LilaStmt] = []
-        result.reserveCapacity(statements.count)
-        for stmt in statements {
-            if let name = syntaxDeclarationName(in: stmt) {
-                rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
-                rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]
-                    ?? typeEnv.monomorphizedTypeSpans[name]
-            } else {
-                rewriter.currentSyntaxNodes = syntaxNodes(forStatement: stmt, in: typeEnv.moduleTree)
-                rewriter.currentFallbackSpan = nil
+        return try LilaPerformanceProfiler.shared.measure(.comptimePass) {
+            let cacheKey: String? = {
+                guard let cacheIdentity, !cacheIdentity.isEmpty else { return nil }
+                return LilaComptimeMemoKeys.passKey(identity: cacheIdentity)
+            }()
+            if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimePass(key: cacheKey) {
+                return EvaluationResult(statements: cached, observedHostSensitiveState: false)
             }
-            if let rewritten = try rewriter.rewriteStmt(stmt) {
-                result.append(rewritten)
+            let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
+            var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
+            var result: [LilaStmt] = []
+            result.reserveCapacity(statements.count)
+            for stmt in statements {
+                if let name = syntaxDeclarationName(in: stmt) {
+                    rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
+                    rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]
+                        ?? typeEnv.monomorphizedTypeSpans[name]
+                } else {
+                    rewriter.currentSyntaxNodes = syntaxNodes(forStatement: stmt, in: typeEnv.moduleTree)
+                    rewriter.currentFallbackSpan = nil
+                }
+                if let rewritten = try rewriter.rewriteStmt(stmt) {
+                    result.append(rewritten)
+                }
             }
+            if let cacheKey,
+               !rewriter.observedExternalSideEffect,
+               !host.observedHostSensitiveState {
+                LilaCompilationCache.shared.storeComptimePass(key: cacheKey, statements: result)
+            }
+            return EvaluationResult(
+                statements: result,
+                observedHostSensitiveState: host.observedHostSensitiveState
+            )
         }
-        if let cacheKey,
-           !rewriter.observedExternalSideEffect,
-           !host.observedHostSensitiveState {
-            LilaCompilationCache.shared.storeComptimePass(key: cacheKey, statements: result)
-        }
-        return EvaluationResult(
-            statements: result,
-            observedHostSensitiveState: host.observedHostSensitiveState
-        )
     }
 
     static func vmValueToExpr(

@@ -1,10 +1,10 @@
 // LilaDiskCache.swift
 //
 // Content-addressed, versioned, checksum-validated on-disk cache store for
-// in-process cache entries. All reads are validated against the envelope's
-// disk/schema/DTO versions, tier, full key, and payload checksum; any failure
-// is treated as a cache miss (and the bad file is removed best-effort).
-// Persisted payloads are always dedicated DTO records from LilaCacheDTOs.swift.
+// in-process cache entries. Files use a compact binary header followed by a
+// single encoded payload; reads validate the header, tier, key, and payload
+// checksum before decoding the payload once. Any failure is treated as a cache
+// miss (and the bad file is removed best-effort).
 
 import Foundation
 
@@ -19,23 +19,52 @@ enum LilaDiskCacheTier: String, CaseIterable, Sendable {
     case bytecodeModule
 }
 
-private struct LilaDiskCacheEnvelope: Codable {
-    let diskFormatVersion: Int
-    let schemaVersion: Int
-    let dtoVersion: Int
-    let tier: String
-    let key: String
-    let checksum: String
-    let payload: Data
-}
-
 enum LilaDiskCacheLookupResult<Value> {
     case hit(Value)
     case miss
     case corrupt
 }
 
-/// Safe as `@unchecked Sendable`: all mutable pruning state is guarded by
+private enum LilaDiskCacheHeader {
+    static let magic: [UInt8] = [0x4C, 0x49, 0x4C, 0x41, 0x43, 0x41, 0x43, 0x48] // "LILACACH"
+    static let checksumLength = 32
+    static let fixedLength = magic.count + 4 * 5 + 8 + checksumLength // 8+20+8+32 = 68
+
+    static func appendUInt32(_ value: UInt32, to data: inout Data) {
+        data.append(UInt8(value & 0xFF))
+        data.append(UInt8((value >> 8) & 0xFF))
+        data.append(UInt8((value >> 16) & 0xFF))
+        data.append(UInt8((value >> 24) & 0xFF))
+    }
+
+    static func appendUInt64(_ value: UInt64, to data: inout Data) {
+        for shift in stride(from: 0, through: 56, by: 8) {
+            data.append(UInt8((value >> UInt64(shift)) & 0xFF))
+        }
+    }
+
+    static func readUInt32(_ bytes: UnsafeRawBufferPointer, _ offset: inout Int) -> UInt32? {
+        guard offset <= bytes.count, bytes.count - offset >= 4 else { return nil }
+        let base = offset
+        offset += 4
+        return UInt32(bytes[base])
+            | (UInt32(bytes[base + 1]) << 8)
+            | (UInt32(bytes[base + 2]) << 16)
+            | (UInt32(bytes[base + 3]) << 24)
+    }
+
+    static func readUInt64(_ bytes: UnsafeRawBufferPointer, _ offset: inout Int) -> UInt64? {
+        guard offset <= bytes.count, bytes.count - offset >= 8 else { return nil }
+        var value: UInt64 = 0
+        for i in 0..<8 {
+            value |= UInt64(bytes[offset + i]) << UInt64(i * 8)
+        }
+        offset += 8
+        return value
+    }
+}
+
+/// Safe as `@unchecked Sendable`: all mutable bookkeeping is guarded by
 /// `stateLock`; cache files are immutable once written and replaced atomically.
 final class LilaDiskCacheStore: @unchecked Sendable {
     let rootDirectory: URL
@@ -44,6 +73,8 @@ final class LilaDiskCacheStore: @unchecked Sendable {
     private let stateLock = NSLock()
     private var writesSincePrune = 0
     private var pruneStride = 32
+    private var createdTiers: Set<LilaDiskCacheTier> = []
+    private var cleanedStaleVersions = false
 
     init(rootDirectory: URL, maxEntries: Int, maxBytes: Int) {
         self.rootDirectory = rootDirectory
@@ -95,30 +126,101 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         key: String
     ) -> LilaDiskCacheLookupResult<Entry> {
         let url = fileURL(tier: tier, key: key)
-        guard FileManager.default.fileExists(atPath: url.path) else { return .miss }
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try LilaPerformanceProfiler.shared.measure(.cacheDiskRead) {
+                try Data(contentsOf: url)
+            }
         } catch {
             return .miss
         }
-        guard let envelope = try? PropertyListDecoder().decode(LilaDiskCacheEnvelope.self, from: data),
-              envelope.diskFormatVersion == LilaCacheConfig.diskFormatVersion,
-              envelope.schemaVersion == LilaCacheConfig.schemaVersion,
-              envelope.dtoVersion == LilaCacheDTOFormat.version,
-              envelope.tier == tier.rawValue,
-              envelope.key == key,
-              envelope.checksum == LilaStableHash.sha256Hex(envelope.payload)
-        else {
+        guard data.count >= LilaDiskCacheHeader.fixedLength else {
             try? FileManager.default.removeItem(at: url)
             return .corrupt
         }
-        guard let entry = try? PropertyListDecoder().decode(Entry.self, from: envelope.payload) else {
+
+        var mismatch = false
+        var payloadLength = 0
+        var storedChecksum = [UInt8]()
+        var tierMatches = false
+        var keyMatches = false
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<LilaDiskCacheHeader.magic.count {
+                if bytes[i] != LilaDiskCacheHeader.magic[i] {
+                    mismatch = true
+                    return
+                }
+            }
+            offset = LilaDiskCacheHeader.magic.count
+            guard let diskVersion = LilaDiskCacheHeader.readUInt32(raw, &offset),
+                  let schemaVersion = LilaDiskCacheHeader.readUInt32(raw, &offset),
+                  let dtoVersion = LilaDiskCacheHeader.readUInt32(raw, &offset),
+                  let tierLength = LilaDiskCacheHeader.readUInt32(raw, &offset),
+                  let keyLength = LilaDiskCacheHeader.readUInt32(raw, &offset),
+                  let length = LilaDiskCacheHeader.readUInt64(raw, &offset)
+            else {
+                mismatch = true
+                return
+            }
+            guard diskVersion == UInt32(LilaCacheConfig.diskFormatVersion),
+                  schemaVersion == UInt32(LilaCacheConfig.schemaVersion),
+                  dtoVersion == UInt32(LilaCacheDTOFormat.version)
+            else {
+                mismatch = true
+                return
+            }
+            let checksumStart = offset
+            offset += LilaDiskCacheHeader.checksumLength
+            guard offset <= bytes.count,
+                  Int(tierLength) <= bytes.count - offset
+            else {
+                mismatch = true
+                return
+            }
+            let tierBytes = UnsafeBufferPointer(start: bytes.baseAddress?.advanced(by: offset), count: Int(tierLength))
+            tierMatches = String(decoding: tierBytes, as: UTF8.self) == tier.rawValue
+            offset += Int(tierLength)
+            guard Int(keyLength) <= bytes.count - offset else {
+                mismatch = true
+                return
+            }
+            let keyBytes = UnsafeBufferPointer(start: bytes.baseAddress?.advanced(by: offset), count: Int(keyLength))
+            keyMatches = String(decoding: keyBytes, as: UTF8.self) == key
+            offset += Int(keyLength)
+            guard length <= UInt64(Int.max), Int(length) == bytes.count - offset else {
+                mismatch = true
+                return
+            }
+            payloadLength = Int(length)
+            storedChecksum = Array(bytes[checksumStart..<(checksumStart + LilaDiskCacheHeader.checksumLength)])
+        }
+        let payloadOffset = data.count - payloadLength
+        guard !mismatch, tierMatches, keyMatches, payloadLength >= 0, payloadOffset >= LilaDiskCacheHeader.fixedLength else {
             try? FileManager.default.removeItem(at: url)
             return .corrupt
         }
-        // Best-effort LRU touch.
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+
+        let payload = data[payloadOffset..<data.count]
+        let computed = LilaPerformanceProfiler.shared.measure(.cacheDiskChecksum) {
+            var hasher = LilaSHA256Hasher()
+            hasher.update(Data(payload))
+            return hasher.finalize()
+        }
+        guard computed == storedChecksum else {
+            try? FileManager.default.removeItem(at: url)
+            return .corrupt
+        }
+        let entry: Entry
+        do {
+            entry = try LilaPerformanceProfiler.shared.measure(.cacheDiskDecode) {
+                try PropertyListDecoder().decode(Entry.self, from: Data(payload))
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return .corrupt
+        }
         return .hit(entry)
     }
 
@@ -130,41 +232,91 @@ final class LilaDiskCacheStore: @unchecked Sendable {
     ) -> Bool {
         let payload: Data
         do {
-            payload = try PropertyListEncoder().encode(entry)
+            payload = try LilaPerformanceProfiler.shared.measure(.cacheDiskEncode) {
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                return try encoder.encode(entry)
+            }
         } catch {
             // Entries with non-serializable state (e.g. strictness errors) are
             // simply not persisted; compilation remains correct.
             return false
         }
-        let envelope = LilaDiskCacheEnvelope(
-            diskFormatVersion: LilaCacheConfig.diskFormatVersion,
-            schemaVersion: LilaCacheConfig.schemaVersion,
-            dtoVersion: LilaCacheDTOFormat.version,
-            tier: tier.rawValue,
-            key: key,
-            checksum: LilaStableHash.sha256Hex(payload),
-            payload: payload
+        let checksum = LilaPerformanceProfiler.shared.measure(.cacheDiskChecksum) {
+            var hasher = LilaSHA256Hasher()
+            hasher.update(payload)
+            return hasher.finalize()
+        }
+        let tierBytes = Array(tier.rawValue.utf8)
+        let keyBytes = Array(key.utf8)
+        var encoded = Data()
+        encoded.reserveCapacity(
+            LilaDiskCacheHeader.fixedLength + tierBytes.count + keyBytes.count + payload.count
         )
-        let encoded: Data
-        do {
-            encoded = try PropertyListEncoder().encode(envelope)
-        } catch {
-            return false
-        }
+        encoded.append(contentsOf: LilaDiskCacheHeader.magic)
+        LilaDiskCacheHeader.appendUInt32(UInt32(LilaCacheConfig.diskFormatVersion), to: &encoded)
+        LilaDiskCacheHeader.appendUInt32(UInt32(LilaCacheConfig.schemaVersion), to: &encoded)
+        LilaDiskCacheHeader.appendUInt32(UInt32(LilaCacheDTOFormat.version), to: &encoded)
+        LilaDiskCacheHeader.appendUInt32(UInt32(tierBytes.count), to: &encoded)
+        LilaDiskCacheHeader.appendUInt32(UInt32(keyBytes.count), to: &encoded)
+        LilaDiskCacheHeader.appendUInt64(UInt64(payload.count), to: &encoded)
+        encoded.append(contentsOf: checksum)
+        encoded.append(contentsOf: tierBytes)
+        encoded.append(contentsOf: keyBytes)
+        encoded.append(payload)
+
         let dir = tierDirectory(tier)
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = fileURL(tier: tier, key: key)
-            try encoded.write(to: url, options: .atomic)
-        } catch {
-            return false
+        let url = fileURL(tier: tier, key: key)
+        let didWrite = LilaPerformanceProfiler.shared.measure(.cacheDiskWrite) { () -> Bool in
+            stateLock.lock()
+            let shouldCleanStale = !cleanedStaleVersions
+            if shouldCleanStale { cleanedStaleVersions = true }
+            let needsDirectory = createdTiers.insert(tier).inserted
+            stateLock.unlock()
+            if shouldCleanStale {
+                removeStaleVersionDirectories()
+            }
+            do {
+                if needsDirectory {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                }
+                try encoded.write(to: url, options: .atomic)
+                return true
+            } catch {
+                stateLock.lock()
+                createdTiers.remove(tier)
+                stateLock.unlock()
+                return false
+            }
         }
+        guard didWrite else { return false }
         maybePrune()
         return true
     }
 
     func clear() {
-        try? FileManager.default.removeItem(at: versionRoot)
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for item in items where item.lastPathComponent.hasPrefix("v") {
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    private func removeStaleVersionDirectories() {
+        let fm = FileManager.default
+        let currentName = "v\(LilaCacheConfig.diskFormatVersion)"
+        guard let items = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for item in items where item.lastPathComponent.hasPrefix("v") && item.lastPathComponent != currentName {
+            try? fm.removeItem(at: item)
+        }
     }
 
     func summary() -> (entries: Int, bytes: Int) {

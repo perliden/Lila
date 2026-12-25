@@ -22,7 +22,7 @@ The following is the updated backlog, grouped into five categories. The ordering
 
 - **3a.** Transpilation to C.
 - **3b.** Machine-code generation using LLVM.
-- **3c.** Incremental compilation and caching intermediate compilation steps.
+- **3c.** Incremental compilation and caching intermediate compilation steps. See `docs/COMPILER_PERFORMANCE_PLAN.md` for the detailed compiler performance plan.
 
 ## 4. Standard library and developer experience
 

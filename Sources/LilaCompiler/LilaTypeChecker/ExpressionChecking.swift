@@ -203,10 +203,9 @@ extension LilaTypeChecker {
                 ctx.lastExprProvenance = .empty
             }
             ctx.lastCheckedExpression = expr
-            if let span = ctx.syntaxContext?.resolve(expr: expr, consume: false) {
+            if let span = ctx.syntaxContext?.resolve(expr: expr, consume: true) {
                 ctx.lastCheckedExpressionSpan = span
             }
-            _ = ctx.syntaxContext?.resolve(expr: expr, consume: true)
             return result
         } catch let error as LilaCompileError {
             ctx.lastCheckedExpression = expr

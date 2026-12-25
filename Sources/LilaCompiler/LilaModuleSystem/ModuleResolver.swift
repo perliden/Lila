@@ -35,8 +35,8 @@ final class ModuleResolutionContext {
     var otherDeclStmts: [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, strictness: LilaStrictnessLevel, stmt: LilaStmt)] = []
     var canonicalAliasTargets: [String: String] = [:]
     var stdlibCanonicalNames: Set<String> = []
-    var funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
-    var nominalReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
+    var funcReferencesByCanonical = LilaReferenceTable()
+    var nominalReferencesByCanonical = LilaReferenceTable()
     var warnings: [LilaCompileWarning]
     var usedWherePrefixes: Set<String> = []
     var hasUserItems = false
@@ -89,12 +89,8 @@ final class ModuleResolutionContext {
             self.deferredResolutionContexts = snapshot.deferredResolutionContexts
             self.nextDeferredContextID = snapshot.nextDeferredContextID
             self.deferredComptimeModules = snapshot.deferredComptimeModules
-            for (key, refs) in snapshot.funcReferencesByCanonical {
-                self.funcReferencesByCanonical[key] = (vars: refs.vars, calls: refs.calls)
-            }
-            for (key, refs) in snapshot.nominalReferencesByCanonical {
-                self.nominalReferencesByCanonical[key] = (vars: refs.vars, calls: refs.calls)
-            }
+            self.funcReferencesByCanonical = LilaReferenceTable(base: snapshot.funcReferencesByCanonical)
+            self.nominalReferencesByCanonical = LilaReferenceTable(base: snapshot.nominalReferencesByCanonical)
         }
 
         for scope in tree.openScopes {
@@ -109,6 +105,8 @@ final class ModuleResolutionContext {
     }
 
     private func appendStdlibSnapshotEntries(_ snapshot: LilaStdlibResolutionSnapshot) {
+        moduleConstStmts.reserveCapacity(moduleConstStmts.count + snapshot.moduleConstStmts.count)
+        otherDeclStmts.reserveCapacity(otherDeclStmts.count + snapshot.otherDeclStmts.count)
         for entry in snapshot.moduleConstStmts {
             moduleConstStmts.append((entry.canonicalName, true, entry.stmt))
         }
@@ -754,37 +752,64 @@ final class ModuleResolutionContext {
     /// Stdlib comptime blocks have no canonical name and stay when any declaration in their
     /// owning module is reachable.
     private func pruneUnreachableStdlibDeclarations() -> PrunedModuleDeclarations? {
-        var stdlibDeclMap: [String: (moduleID: ModuleID, stmt: LilaStmt)] = [:]
-        for item in moduleConstStmts where item.isStdlib {
-            stdlibDeclMap[item.canonicalName] = (tree.declVisibilityMap[item.canonicalName]?.ownerModule ?? 0, item.stmt)
-        }
-        for item in otherDeclStmts where item.isStdlib {
-            if let canon = item.canonicalName {
-                stdlibDeclMap[canon] = (item.moduleID, item.stmt)
-            }
-        }
-
         var reachableNames = Set<String>()
         var reachableModules = Set<ModuleID>()
-        var worklist: [LilaStmt] = entryGlobalStmts
+        var userWorklist: [LilaStmt] = entryGlobalStmts
         for item in moduleConstStmts where !item.isStdlib {
-            worklist.append(item.stmt)
+            userWorklist.append(item.stmt)
         }
         for item in otherDeclStmts where !item.isStdlib {
-            worklist.append(item.stmt)
+            userWorklist.append(item.stmt)
         }
 
-        var cursor = 0
-        while cursor < worklist.count {
-            let current = worklist[cursor]
-            cursor += 1
-            var refs = Set<String>()
-            LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
-            for name in refs {
-                if reachableNames.insert(name).inserted, let found = stdlibDeclMap[name] {
-                    reachableModules.insert(found.moduleID)
-                    worklist.append(found.stmt)
+        if let metadata = stdlibResolutionSnapshot?.derivedMetadata {
+            // Walk user statements as usual, but traverse stdlib declarations via
+            // their precomputed reference sets instead of re-walking stdlib ASTs.
+            let declarations = metadata.declarationsByCanonical
+            var pendingNames: [String] = []
+            pendingNames.reserveCapacity(128)
+            for current in userWorklist {
+                var refs = Set<String>()
+                LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
+                pendingNames.append(contentsOf: refs)
+            }
+            var cursor = 0
+            while cursor < pendingNames.count {
+                let name = pendingNames[cursor]
+                cursor += 1
+                guard reachableNames.insert(name).inserted else { continue }
+                guard let info = declarations[name] else { continue }
+                reachableModules.insert(info.moduleID)
+                pendingNames.append(contentsOf: info.refs)
+            }
+        } else {
+            var stdlibDeclMap: [String: (moduleID: ModuleID, refs: Set<String>)] = [:]
+            for item in moduleConstStmts where item.isStdlib {
+                var refs = Set<String>()
+                LilaModuleSystem.collectCanonicalRefs(in: item.stmt, into: &refs)
+                stdlibDeclMap[item.canonicalName] = (tree.declVisibilityMap[item.canonicalName]?.ownerModule ?? 0, refs)
+            }
+            for item in otherDeclStmts where item.isStdlib {
+                if let canon = item.canonicalName {
+                    var refs = Set<String>()
+                    LilaModuleSystem.collectCanonicalRefs(in: item.stmt, into: &refs)
+                    stdlibDeclMap[canon] = (item.moduleID, refs)
                 }
+            }
+            var pendingNames: [String] = []
+            for current in userWorklist {
+                var refs = Set<String>()
+                LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
+                pendingNames.append(contentsOf: refs)
+            }
+            var cursor = 0
+            while cursor < pendingNames.count {
+                let name = pendingNames[cursor]
+                cursor += 1
+                guard reachableNames.insert(name).inserted else { continue }
+                guard let found = stdlibDeclMap[name] else { continue }
+                reachableModules.insert(found.moduleID)
+                pendingNames.append(contentsOf: found.refs)
             }
         }
 
@@ -839,7 +864,9 @@ final class ModuleResolutionContext {
         var finalOtherEntries = otherDeclStmts
 
         if !isInteractiveRoot && entryStartIndex == nil && hasUserItems && !hasUserDeferredComptimeControlFlow {
-            if let pruned = pruneUnreachableStdlibDeclarations() {
+            if let pruned = LilaPerformanceProfiler.shared.measure(.resolvePrune, {
+                pruneUnreachableStdlibDeclarations()
+            }) {
                 finalConstStmts = pruned.constStmts
                 finalOtherEntries = pruned.otherEntries
             } else {
@@ -862,13 +889,20 @@ final class ModuleResolutionContext {
         }
 
         // Topologically sort module-level `let` constants and detect cycles.
-        let sortedModuleConsts = try LilaModuleSystem.sortModuleConstants(
-            finalConstStmts,
-            funcReferencesByCanonical: funcReferencesByCanonical,
-            nominalReferencesByCanonical: nominalReferencesByCanonical
-        )
+        let sortedModuleConsts = try LilaPerformanceProfiler.shared.measure(.resolveSort) {
+            try LilaModuleSystem.sortModuleConstants(
+                finalConstStmts,
+                funcReferencesByCanonical: funcReferencesByCanonical,
+                nominalReferencesByCanonical: nominalReferencesByCanonical
+            )
+        }
 
-        let symbolIndex = ProgramSymbolIndex(tree: tree)
+        let symbolIndex = LilaPerformanceProfiler.shared.measure(.resolveSymbolIndex) {
+            ProgramSymbolIndex(
+                tree: tree,
+                stdlibBase: stdlibResolutionSnapshot?.derivedMetadata.symbolIndex
+            )
+        }
 
         return ResolvedProgram(
             moduleConstStmts: sortedModuleConsts,

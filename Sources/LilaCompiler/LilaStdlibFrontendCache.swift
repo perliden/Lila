@@ -7,7 +7,49 @@
 
 import Foundation
 
+/// Safe as `@unchecked Sendable`: `lock` guards `scopes`.
+private final class LilaStdlibPreparedRootScopeCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scopes: [String: LilaTypeScope] = [:]
+
+    func scope(for snapshotID: String, build: () -> LilaTypeScope) -> LilaTypeScope {
+        lock.lock()
+        if let cached = scopes[snapshotID] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let built = build()
+        lock.lock()
+        if let cached = scopes[snapshotID] {
+            lock.unlock()
+            return cached
+        }
+        scopes[snapshotID] = built
+        lock.unlock()
+        return built
+    }
+}
+
+private let lilaStdlibPreparedRootScopeCache = LilaStdlibPreparedRootScopeCache()
+
 extension LilaTypeChecker {
+    private static func applyHeaderDelta(
+        _ delta: LilaCachedCheckDelta,
+        snapshotID: String,
+        to ctx: inout CheckContext
+    ) {
+        if delta.rootScopeChanges != nil {
+            let scope = lilaStdlibPreparedRootScopeCache.scope(for: snapshotID) {
+                delta.preparedRootScope()
+            }
+            ctx.program.replaceRootScope(scope)
+            delta.apply(to: &ctx, applyRootScope: false)
+        } else {
+            delta.apply(to: &ctx)
+        }
+    }
+
     /// Applies the cached stdlib header snapshot for `snapshotID`, building it on
     /// first use. Header-snapshot construction is optional: if the full stdlib
     /// header pass fails for any reason, compilation falls back to the normal
@@ -18,20 +60,24 @@ extension LilaTypeChecker {
         snapshotID: String
     ) {
         guard LilaCompilationCache.shared.isEnabled, !snapshotID.isEmpty else { return }
-        if let cached = LilaCompilationCache.shared.lookupStdlibHeader(snapshotID: snapshotID) {
-            if cached.canApply(to: ctx) {
-                cached.apply(to: &ctx)
+        LilaPerformanceProfiler.shared.measure(.stdlibHeaderApply) {
+            if let cached = LilaCompilationCache.shared.lookupStdlibHeader(snapshotID: snapshotID) {
+                if cached.canApply(to: ctx) {
+                    applyHeaderDelta(cached, snapshotID: snapshotID, to: &ctx)
+                    ctx.program.preloadedStdlibHeaders = true
+                }
+                return
+            }
+            guard let delta = LilaPerformanceProfiler.shared.measure(.stdlibHeaderBuild, {
+                buildStdlibHeaderDelta(stdlibPath: stdlibPath, snapshotID: snapshotID)
+            }) else {
+                return
+            }
+            LilaCompilationCache.shared.storeStdlibHeader(snapshotID: snapshotID, delta: delta)
+            if delta.canApply(to: ctx) {
+                applyHeaderDelta(delta, snapshotID: snapshotID, to: &ctx)
                 ctx.program.preloadedStdlibHeaders = true
             }
-            return
-        }
-        guard let delta = buildStdlibHeaderDelta(stdlibPath: stdlibPath, snapshotID: snapshotID) else {
-            return
-        }
-        LilaCompilationCache.shared.storeStdlibHeader(snapshotID: snapshotID, delta: delta)
-        if delta.canApply(to: ctx) {
-            delta.apply(to: &ctx)
-            ctx.program.preloadedStdlibHeaders = true
         }
     }
 
@@ -161,6 +207,21 @@ extension LilaTypeChecker {
     /// replayed from the front-end snapshot that work is skipped, so replay the
     /// readiness checks for reachable stdlib declarations here (before a cached
     /// declaration delta is applied).
+    private static func withScopedTypeParams(
+        _ typeParams: [LilaTypeParam],
+        ctx: inout CheckContext,
+        _ body: (inout CheckContext) throws -> Void
+    ) throws {
+        if typeParams.isEmpty {
+            try body(&ctx)
+        } else {
+            try ctx.withSavedState { c in
+                c.bindTypeParams(typeParams)
+                try body(&c)
+            }
+        }
+    }
+
     private static func ensurePreloadedStdlibSignatureTypesReady(
         _ stmt: LilaStmt,
         name: String,
@@ -170,8 +231,7 @@ extension LilaTypeChecker {
         switch stmt {
         case .funcDecl:
             if let sig = env.lookupFunctionOrAlias(name) {
-                try ctx.withSavedState { c in
-                    c.bindTypeParams(sig.typeParams)
+                try withScopedTypeParams(sig.typeParams, ctx: &ctx) { c in
                     for param in sig.params {
                         try ensureTypeReady(param.type, ctx: &c)
                     }
@@ -180,8 +240,7 @@ extension LilaTypeChecker {
             }
         case .structDecl:
             if let def = env.lookupStruct(name) {
-                try ctx.withSavedState { c in
-                    c.bindTypeParams(def.typeParams)
+                try withScopedTypeParams(def.typeParams, ctx: &ctx) { c in
                     for field in def.fields {
                         try ensureTypeReady(field.type, ctx: &c)
                     }
@@ -189,8 +248,7 @@ extension LilaTypeChecker {
             }
         case .unionDecl:
             if let def = env.lookupUnion(name) {
-                try ctx.withSavedState { c in
-                    c.bindTypeParams(def.typeParams)
+                try withScopedTypeParams(def.typeParams, ctx: &ctx) { c in
                     for variant in def.variants {
                         for field in variant.fields {
                             try ensureTypeReady(field.type, ctx: &c)
@@ -212,8 +270,7 @@ extension LilaTypeChecker {
             }
         case .objectDecl:
             if let def = env.lookupObject(name) {
-                try ctx.withSavedState { c in
-                    c.bindTypeParams(def.typeParams)
+                try withScopedTypeParams(def.typeParams, ctx: &ctx) { c in
                     for field in def.fields {
                         try ensureTypeReady(field.type, ctx: &c)
                     }

@@ -187,6 +187,7 @@ private func printUsage() {
       -o, --output <path>                     Output file path for 'emit-c' or 'build'
       --cc <compiler>                         C compiler executable for 'build' (default: $CC or 'cc')
       --keep-c                                Keep generated '.c' file alongside output in 'build'
+      --timings                               Print opt-in compiler phase timings to stderr on exit
       -h, --help                              Show this help message and exit
     """
     print(usage)
@@ -291,6 +292,7 @@ private struct ParsedArguments {
     var outputPath: String? = nil
     var compiler: String? = nil
     var keepCFile = false
+    var timings = false
     var positional: [String] = []
     var forwardedProgramArgs: [String] = []
 }
@@ -310,6 +312,8 @@ private func parseArguments(_ rawArgs: [String]) -> ParsedArguments {
             parsed.includeBytecode = true
         } else if arg == "--keep-c" {
             parsed.keepCFile = true
+        } else if arg == "--timings" {
+            parsed.timings = true
         } else if arg == "-O" || arg == "--release" {
             parsed.buildMode = .release
         } else if arg == "--debug" {
@@ -354,6 +358,10 @@ private func parseArguments(_ rawArgs: [String]) -> ParsedArguments {
 }
 
 private let args = parseArguments(Array(CommandLine.arguments.dropFirst()))
+if args.timings {
+    LilaPerformanceProfiler.shared.setEnabled(true)
+    LilaPerformanceProfiler.shared.enableDumpOnExit()
+}
 
 if args.positional.isEmpty {
     await runREPL(strictness: args.strictness, buildMode: args.buildMode)

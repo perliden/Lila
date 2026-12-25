@@ -135,26 +135,87 @@ public enum LilaLexer {
         "&&", "||", "+=", "-=", "*=", "/=", "%=",
     ]
 
-    private static let singleCharOperators: Set<Character> = [
-        "+", "-", "*", "/", "%", "<", ">", "=", "!", "&", "|", "^", "~", "#",
-    ]
+    private static let multiCharOperatorsByFirstCharacter: [Character: [String]] = {
+        var grouped: [Character: [String]] = [:]
+        for op in multiCharOperators {
+            if let first = op.first {
+                grouped[first, default: []].append(op)
+            }
+        }
+        return grouped
+    }()
+
+    private static func isSingleCharOperator(_ ch: Character) -> Bool {
+        switch ch {
+        case "+", "-", "*", "/", "%", "<", ">", "=", "!", "&", "|", "^", "~", "#":
+            return true
+        default:
+            return false
+        }
+    }
 
     /// Tokenizes `source` into `[LilaToken]` terminated by `.eof`.
     public static func tokenize(source: String, fileName: String? = nil) throws -> [LilaToken] {
-        let lineIndex = SourceLineIndex(source: source)
+        try tokenize(source: source, fileName: fileName, lineIndex: SourceLineIndex(source: source))
+    }
+
+    static func tokenize(
+        source: String,
+        fileName: String?,
+        lineIndex: SourceLineIndex
+    ) throws -> [LilaToken] {
         var tokens: [LilaToken] = []
+        tokens.reserveCapacity(max(16, min(65536, source.utf8.count / 6)))
         var cursor = source[...]
         var hadLeadingSpace = false
+        var offsetAnchorIndex = source.utf8.startIndex
+        var offsetAnchorValue = 0
 
-        func makeSpan(from start: Substring.Index, to end: Substring.Index) -> SourceSpan {
-            lineIndex.span(from: start, to: end, in: source, file: fileName)
+        func utf8Offset(of index: Substring.Index) -> Int {
+            let target = index.samePosition(in: source.utf8) ?? source.utf8.endIndex
+            if target >= offsetAnchorIndex {
+                offsetAnchorValue += source.utf8.distance(from: offsetAnchorIndex, to: target)
+                offsetAnchorIndex = target
+                return offsetAnchorValue
+            }
+            let value = lineIndex.utf8Offset(of: target, in: source)
+            offsetAnchorIndex = target
+            offsetAnchorValue = value
+            return value
         }
 
-        func appendToken(_ kind: LilaTokenKind, start: Substring.Index, end: Substring.Index) {
-            let lexeme = String(source[start..<end])
+        func makeSpan(from start: Substring.Index, to end: Substring.Index) -> SourceSpan {
+            let startPos = lineIndex.position(atUTF8Offset: utf8Offset(of: start))
+            let endPos = lineIndex.position(atUTF8Offset: utf8Offset(of: end))
+            guard endPos.utf8Offset >= startPos.utf8Offset else {
+                return SourceSpan(
+                    file: fileName,
+                    line: startPos.line,
+                    column: startPos.column,
+                    utf8Offset: startPos.utf8Offset
+                )
+            }
+            return SourceSpan(
+                file: fileName,
+                line: startPos.line,
+                column: startPos.column,
+                length: endPos.utf8Offset - startPos.utf8Offset,
+                endLine: endPos.line,
+                endColumn: endPos.column,
+                utf8Offset: startPos.utf8Offset
+            )
+        }
+
+        func appendToken(
+            _ kind: LilaTokenKind,
+            start: Substring.Index,
+            end: Substring.Index,
+            lexeme: String? = nil
+        ) {
+            let text = lexeme ?? String(source[start..<end])
             tokens.append(LilaToken(
                 kind: kind,
-                lexeme: lexeme,
+                lexeme: text,
                 span: makeSpan(from: start, to: end),
                 hadLeadingSpace: hadLeadingSpace
             ))
@@ -212,21 +273,21 @@ public enum LilaLexer {
                 let kind: LilaTokenKind = LilaLexicon.keywords.contains(wordStr)
                     ? .keyword(wordStr)
                     : .identifier(wordStr)
-                appendToken(kind, start: start, end: rest.startIndex)
+                appendToken(kind, start: start, end: rest.startIndex, lexeme: wordStr)
                 cursor = rest
                 continue
             }
 
             // Numeric literals (binary, octal, hex, decimal int, float)
             if LilaLexicon.isDigit(ch) {
-                let (kind, afterNum) = try scanNumericToken(
-                    from: cursor,
-                    lineIndex: lineIndex,
-                    source: source,
-                    fileName: fileName
-                )
-                appendToken(kind, start: start, end: afterNum.startIndex)
-                cursor = afterNum
+                do {
+                    let (kind, afterNum) = try scanNumericToken(from: cursor)
+                    appendToken(kind, start: start, end: afterNum.startIndex)
+                    cursor = afterNum
+                } catch let error as LilaNumericLiteralScanError {
+                    let errSpan = makeSpan(from: start, to: start)
+                    throw LilaParseError(message: error.message, span: errSpan)
+                }
                 continue
             }
 
@@ -245,15 +306,11 @@ public enum LilaLexer {
                 continue
             }
 
-            // Multi-character operators (longest match first)
-            var matchedMultiOp: String? = nil
-            for op in multiCharOperators where cursor.hasPrefix(op) {
-                matchedMultiOp = op
-                break
-            }
-            if let op = matchedMultiOp {
+            // Multi-character operators (longest match first within each initial character)
+            if let candidates = multiCharOperatorsByFirstCharacter[ch],
+               let op = candidates.first(where: { cursor.hasPrefix($0) }) {
                 let end = cursor.index(start, offsetBy: op.count)
-                appendToken(.operatorSymbol(op), start: start, end: end)
+                appendToken(.operatorSymbol(op), start: start, end: end, lexeme: op)
                 cursor = source[end...]
                 continue
             }
@@ -265,8 +322,9 @@ public enum LilaLexer {
                 cursor = source[nextIdx...]
                 continue
             }
-            if singleCharOperators.contains(ch) {
-                appendToken(.operatorSymbol(String(ch)), start: start, end: nextIdx)
+            if isSingleCharOperator(ch) {
+                let symbol = String(ch)
+                appendToken(.operatorSymbol(symbol), start: start, end: nextIdx, lexeme: symbol)
                 cursor = source[nextIdx...]
                 continue
             }
@@ -298,23 +356,14 @@ public enum LilaLexer {
     }
 
     private static func scanNumericToken(
-        from input: Substring,
-        lineIndex: SourceLineIndex,
-        source: String,
-        fileName: String?
+        from input: Substring
     ) throws -> (LilaTokenKind, Substring) {
-        let start = input.startIndex
-        let startSpan = lineIndex.span(from: start, to: start, in: source, file: fileName)
-        do {
-            let result = try LilaNumericLiteralScanner.scan(input)
-            switch result.kind {
-            case .integer(let literal):
-                return (.intLiteral(literal), result.remaining)
-            case .float(let literal):
-                return (.floatLiteral(literal), result.remaining)
-            }
-        } catch let error as LilaNumericLiteralScanError {
-            throw LilaParseError(message: error.message, span: startSpan)
+        let result = try LilaNumericLiteralScanner.scan(input)
+        switch result.kind {
+        case .integer(let literal):
+            return (.intLiteral(literal), result.remaining)
+        case .float(let literal):
+            return (.floatLiteral(literal), result.remaining)
         }
     }
 

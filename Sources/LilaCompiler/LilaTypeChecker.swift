@@ -173,6 +173,13 @@ public enum LilaTypeChecker {
             templateStrictnessAggregates.attachCoordinator(journalCoordinator)
         }
 
+        /// Replaces the root lexical scope with a prebuilt immutable stdlib
+        /// snapshot and reattaches the active mutation journal.
+        func replaceRootScope(_ scope: LilaTypeScope) {
+            env.scopes[0] = scope
+            env.scopes[0].attachCheckJournal(journalCoordinator)
+        }
+
         func freshSyntheticNameProgramHelper(base: String, scopeKey: String) -> String {
             if syntheticNameScopeKey != scopeKey {
                 syntheticNameScopeKey = scopeKey
@@ -936,13 +943,15 @@ public enum LilaTypeChecker {
         buildMode: LilaBuildMode = .debug,
         runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
-        let resolved = try LilaModuleSystem.compileFiles(
-            files,
-            requireEntryFile: requireEntryFile,
-            stdlibPath: stdlibPath,
-            sourceRoot: sourceRoot,
-            defaultStrictness: defaultStrictness
-        )
+        let resolved = try LilaPerformanceProfiler.shared.measure(.moduleResolve) {
+            try LilaModuleSystem.compileFiles(
+                files,
+                requireEntryFile: requireEntryFile,
+                stdlibPath: stdlibPath,
+                sourceRoot: sourceRoot,
+                defaultStrictness: defaultStrictness
+            )
+        }
 
         var env = LilaTypeEnv()
         env.moduleTree = resolved.moduleTree
@@ -962,12 +971,19 @@ public enum LilaTypeChecker {
             tokens: resolved.moduleTree.fileTokens
         )
         ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
-        ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
-            files: files,
-            stdlibSnapshotID: resolved.stdlibSnapshotID,
-            strictness: defaultStrictness,
-            buildMode: buildMode
-        ) ?? ""
+        let cacheEnabled = LilaCompilationCache.shared.isEnabled
+        let cachedSourceHash: String? = cacheEnabled
+            ? LilaCacheKeys.sourceContentHash(files: files)
+            : nil
+        if let cachedSourceHash {
+            ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
+                files: files,
+                stdlibSnapshotID: resolved.stdlibSnapshotID,
+                strictness: defaultStrictness,
+                buildMode: buildMode,
+                sourceHash: cachedSourceHash
+            ) ?? ""
+        }
         ctx.callable.strictness = resolved.entryStrictness
         applyStdlibHeaderSnapshot(to: &ctx, stdlibPath: stdlibPath, snapshotID: resolved.stdlibSnapshotID)
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
@@ -983,12 +999,14 @@ public enum LilaTypeChecker {
         ctx.program.topLevelStatementSpans = topLevelSpans
         var lowered: [LilaStmt]
         do {
-            lowered = try checkStatementList(
-                allInputDecls,
-                isTopLevelProgram: true,
-                statementSpans: topLevelSpans,
-                ctx: &ctx
-            )
+            lowered = try LilaPerformanceProfiler.shared.measure(.typeCheck) {
+                try checkStatementList(
+                    allInputDecls,
+                    isTopLevelProgram: true,
+                    statementSpans: topLevelSpans,
+                    ctx: &ctx
+                )
+            }
         } catch let error as LilaCompileError {
             if error.span == nil {
                 var locatedError = attachParserDiagnosticSpanIfAvailable(error, tree: resolved.moduleTree)
@@ -1015,13 +1033,15 @@ public enum LilaTypeChecker {
             throw error
         }
         do {
-            try PostCheckAudits.runProgramAudits(
-                tree: resolved.moduleTree,
-                env: ctx.program.env,
-                canonicalAliasTargets: resolved.canonicalAliasTargets,
-                strictness: &ctx.program.strictness,
-                program: ctx.program
-            )
+            try LilaPerformanceProfiler.shared.measure(.postAudit) {
+                try PostCheckAudits.runProgramAudits(
+                    tree: resolved.moduleTree,
+                    env: ctx.program.env,
+                    canonicalAliasTargets: resolved.canonicalAliasTargets,
+                    strictness: &ctx.program.strictness,
+                    program: ctx.program
+                )
+            }
         } catch let error as LilaCompileError {
             var located = attachParserDiagnosticSpanIfAvailable(error, tree: resolved.moduleTree)
             if located.span == nil {
@@ -1073,7 +1093,8 @@ public enum LilaTypeChecker {
                 strictness: defaultStrictness,
                 buildMode: buildMode,
                 mainName: mainName,
-                mainReturnType: mainReturnType
+                mainReturnType: mainReturnType,
+                sourceHash: cachedSourceHash
             )
             : nil
         do {
@@ -1100,24 +1121,29 @@ public enum LilaTypeChecker {
             }
             throw located
         }
-        var loweredProgram = try LoweredASTBuilder.lowerProgram(
-            statements: lowered,
-            mainName: mainName,
-            mainReturnType: mainReturnType,
-            typeEnv: ctx.program.env,
-            allowComptimeNodes: false
-        )
-        loweredProgram.declarationOrigins = computeLoweredStatementOrigins(
-            statements: lowered,
-            resolved: resolved
-        )
+        var loweredProgram = try LilaPerformanceProfiler.shared.measure(.loweredAST) {
+            try LoweredASTBuilder.lowerProgram(
+                statements: lowered,
+                mainName: mainName,
+                mainReturnType: mainReturnType,
+                typeEnv: ctx.program.env,
+                allowComptimeNodes: false
+            )
+        }
+        loweredProgram.declarationOrigins = LilaPerformanceProfiler.shared.measure(.loweredAST) {
+            computeLoweredStatementOrigins(
+                statements: lowered,
+                resolved: resolved
+            )
+        }
         loweredProgram.stdlibSnapshotID = resolved.stdlibSnapshotID
         loweredProgram.buildKey = LilaCacheConfig.buildKey(for: buildMode)
         if let baseKey = loweredCacheBaseKey,
            !ctx.program.comptimeObservedHostSensitiveState {
-            let contentIdentity = LilaLoweredProgramIdentity.compute(loweredProgram)
-            loweredProgram.cacheIdentity = contentIdentity
-            loweredProgram.cacheKey = "\(baseKey)|lowered=\(contentIdentity)"
+            // The lowered-content identity is materialized lazily by backends
+            // that actually consult the IR/bytecode/C caches. Check-only
+            // compilations must not pay whole-program fingerprinting cost.
+            loweredProgram.cacheKey = baseKey
         }
         return CheckedProgram(
             lowered: loweredProgram,

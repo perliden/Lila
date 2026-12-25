@@ -520,20 +520,58 @@ final class LilaCacheDTOTests: XCTestCase {
         XCTAssertEqual(try roundTrip(artifactDTO), artifactDTO)
     }
 
-    private func rewriteEnvelope(
-        at url: URL,
-        mutate: (inout [String: Any]) throws -> Void
-    ) throws {
+    private static let diskHeaderFixedLength = 68
+    private static let diskHeaderDiskFormatOffset = 8
+    private static let diskHeaderSchemaOffset = 12
+    private static let diskHeaderDTOOffset = 16
+    private static let diskHeaderTierLengthOffset = 20
+    private static let diskHeaderKeyLengthOffset = 24
+    private static let diskHeaderPayloadLengthOffset = 28
+    private static let diskHeaderChecksumOffset = 36
+    private static let diskHeaderTierStart = 68
+
+    private func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+        var value: UInt32 = 0
+        for i in 0..<4 {
+            value |= UInt32(data[data.startIndex + offset + i]) << UInt32(i * 8)
+        }
+        return value
+    }
+
+    private func writeUInt32LE(_ data: inout Data, at offset: Int, value: UInt32) {
+        for i in 0..<4 {
+            data[data.startIndex + offset + i] = UInt8((value >> UInt32(i * 8)) & 0xFF)
+        }
+    }
+
+    private func writeUInt64LE(_ data: inout Data, at offset: Int, value: UInt64) {
+        for i in 0..<8 {
+            data[data.startIndex + offset + i] = UInt8((value >> UInt64(i * 8)) & 0xFF)
+        }
+    }
+
+    private func overwriteHeaderUInt32(at url: URL, offset: Int, value: UInt32) throws {
+        var data = try Data(contentsOf: url)
+        writeUInt32LE(&data, at: offset, value: value)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func replacePayload(at url: URL, with payload: Data) throws {
         let data = try Data(contentsOf: url)
-        var plist = try XCTUnwrap(
-            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-        )
-        try mutate(&plist)
-        let rewritten = try PropertyListSerialization.data(
-            fromPropertyList: plist,
-            format: .binary,
-            options: 0
-        )
+        let tierLength = Int(readUInt32LE(data, at: Self.diskHeaderTierLengthOffset))
+        let keyLength = Int(readUInt32LE(data, at: Self.diskHeaderKeyLengthOffset))
+        let prefixEnd = Self.diskHeaderTierStart + tierLength + keyLength
+        var hasher = LilaSHA256Hasher()
+        hasher.update(payload)
+        let checksum = hasher.finalize()
+        var rewritten = Data()
+        rewritten.append(data[0..<Self.diskHeaderPayloadLengthOffset])
+        var lengthBytes = Data(repeating: 0, count: 8)
+        writeUInt64LE(&lengthBytes, at: 0, value: UInt64(payload.count))
+        rewritten.append(lengthBytes)
+        rewritten.append(contentsOf: checksum)
+        rewritten.append(data[Self.diskHeaderChecksumOffset + 32..<prefixEnd])
+        rewritten.append(payload)
         try rewritten.write(to: url, options: .atomic)
     }
 
@@ -569,9 +607,11 @@ final class LilaCacheDTOTests: XCTestCase {
         XCTAssertEqual(loaded, artifact)
 
         // Wrong DTO schema version.
-        try rewriteEnvelope(at: url) { plist in
-            plist["dtoVersion"] = LilaCacheDTOFormat.version + 1
-        }
+        try overwriteHeaderUInt32(
+            at: url,
+            offset: Self.diskHeaderDTOOffset,
+            value: UInt32(LilaCacheDTOFormat.version + 1)
+        )
         guard case .corrupt = store.load(LilaCacheCArtifactDTO.self, tier: .cArtifact, key: "artifact-key") else {
             return XCTFail("wrong dtoVersion must be rejected as corrupt")
         }
@@ -581,9 +621,11 @@ final class LilaCacheDTOTests: XCTestCase {
         guard let schemaURL = storeFresh() else {
             return XCTFail("expected persisted cache file")
         }
-        try rewriteEnvelope(at: schemaURL) { plist in
-            plist["schemaVersion"] = LilaCacheConfig.schemaVersion - 1
-        }
+        try overwriteHeaderUInt32(
+            at: schemaURL,
+            offset: Self.diskHeaderSchemaOffset,
+            value: UInt32(LilaCacheConfig.schemaVersion - 1)
+        )
         guard case .corrupt = store.load(LilaCacheCArtifactDTO.self, tier: .cArtifact, key: "artifact-key") else {
             return XCTFail("wrong schemaVersion must be rejected as corrupt")
         }
@@ -593,15 +635,17 @@ final class LilaCacheDTOTests: XCTestCase {
         guard let diskURL = storeFresh() else {
             return XCTFail("expected persisted cache file")
         }
-        try rewriteEnvelope(at: diskURL) { plist in
-            plist["diskFormatVersion"] = LilaCacheConfig.diskFormatVersion - 1
-        }
+        try overwriteHeaderUInt32(
+            at: diskURL,
+            offset: Self.diskHeaderDiskFormatOffset,
+            value: UInt32(LilaCacheConfig.diskFormatVersion - 1)
+        )
         guard case .corrupt = store.load(LilaCacheCArtifactDTO.self, tier: .cArtifact, key: "artifact-key") else {
             return XCTFail("wrong diskFormatVersion must be rejected as corrupt")
         }
         XCTAssertFalse(fm.fileExists(atPath: diskURL.path))
 
-        // Valid envelope/checksum but payload is not a valid DTO.
+        // Valid header/checksum but payload is not a valid DTO.
         guard let payloadURL = storeFresh() else {
             return XCTFail("expected persisted cache file")
         }
@@ -610,10 +654,7 @@ final class LilaCacheDTOTests: XCTestCase {
             format: .binary,
             options: 0
         )
-        try rewriteEnvelope(at: payloadURL) { plist in
-            plist["payload"] = bogusPayload
-            plist["checksum"] = LilaStableHash.sha256Hex(bogusPayload)
-        }
+        try replacePayload(at: payloadURL, with: bogusPayload)
         guard case .corrupt = store.load(LilaCacheCArtifactDTO.self, tier: .cArtifact, key: "artifact-key") else {
             return XCTFail("undecodable payload must be rejected as corrupt")
         }
@@ -649,9 +690,11 @@ final class LilaCacheDTOTests: XCTestCase {
             .appendingPathComponent("v\(LilaCacheConfig.diskFormatVersion)")
             .appendingPathComponent(LilaDiskCacheTier.stdlibHeader.rawValue)
         let headerFile = try onlyFile(in: headerDir)
-        try rewriteEnvelope(at: headerFile) { plist in
-            plist["dtoVersion"] = LilaCacheDTOFormat.version + 1
-        }
+        try overwriteHeaderUInt32(
+            at: headerFile,
+            offset: Self.diskHeaderDTOOffset,
+            value: UInt32(LilaCacheDTOFormat.version + 1)
+        )
 
         cache.reset()
         let second = try await LilaRunner.runAndCaptureOutput(source: source)

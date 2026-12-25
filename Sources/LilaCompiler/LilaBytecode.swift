@@ -311,7 +311,9 @@ public enum LilaBytecodeCompiler {
             cacheLookupKey = key
         }
         var bc = BytecodeModule()
-        sync(from: irModule, into: &bc)
+        LilaPerformanceProfiler.shared.measure(.bytecodeCompile) {
+            sync(from: irModule, into: &bc)
+        }
         if let cacheLookupKey {
             LilaCompilationCache.shared.storeBytecodeModule(key: cacheLookupKey, module: bc)
         }

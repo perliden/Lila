@@ -253,17 +253,23 @@ public final class LilaIRLowerer {
             comptimeInvocationLiterals: comptimeInvocationLiterals
         )
         if canUseModuleCache {
-            lowerer.configureChunkUnits(for: program)
+            LilaPerformanceProfiler.shared.measure(.chunkPlan) {
+                lowerer.configureChunkUnits(for: program)
+            }
         }
         lowerer.mergeExprTypes(program.exprTypes)
         lowerer.mergeExprSpans(program.exprSpans)
-        try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
-        try lowerer.lowerAllPending()
-        if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
-            lowerer.module.mainFuncID = fid
+        try LilaPerformanceProfiler.shared.measure(.irLower) {
+            try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
+            try lowerer.lowerAllPending()
+            if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
+                lowerer.module.mainFuncID = fid
+            }
         }
         if canUseModuleCache {
-            lowerer.storeChunkCacheResults()
+            LilaPerformanceProfiler.shared.measure(.chunkPlan) {
+                lowerer.storeChunkCacheResults()
+            }
         }
         if let irCacheKey {
             LilaCompilationCache.shared.storeIRModule(key: irCacheKey, module: lowerer.module)

@@ -48,6 +48,11 @@ struct LilaStdlibResolutionSnapshot: Sendable {
     let deferredResolutionContexts: [Int: DeferredResolutionContext]
     let nextDeferredContextID: Int
     let deferredComptimeModules: Set<ModuleID>
+    private let derivedMetadataBox = LilaStdlibDerivedMetadataBox()
+
+    var derivedMetadata: LilaStdlibDerivedMetadata {
+        derivedMetadataBox.get { LilaStdlibDerivedMetadata.build(from: self) }
+    }
 
     func matches(tree: LilaModuleTree) -> Bool {
         var seenStdNodes: [ModuleID: String] = [:]
@@ -67,9 +72,10 @@ struct LilaStdlibResolutionSnapshot: Sendable {
 }
 
 extension LilaModuleSystem {
-    static func loadStdlibResolutionSnapshot(
+    /// Looks up an already-cached resolution snapshot without building one.
+    /// Used by `compileFiles` to skip parsing the entire stdlib on a warm hit.
+    static func cachedStdlibResolutionSnapshotIfAvailable(
         snapshotID: String,
-        stdlibFiles: [LilaParsedFile],
         stdlibRootPath: String?,
         userFiles: [LilaParsedFile]
     ) -> LilaStdlibResolutionSnapshot? {
@@ -87,6 +93,35 @@ extension LilaModuleSystem {
         if let cached = LilaCompilationCache.shared.lookupStdlibResolution(snapshotID: snapshotID),
            cached.stdlibTree.resolvedOpenDirectives != nil {
             return cached
+        }
+        return nil
+    }
+
+    static func loadStdlibResolutionSnapshot(
+        snapshotID: String,
+        stdlibFiles: [LilaParsedFile],
+        stdlibRootPath: String?,
+        userFiles: [LilaParsedFile]
+    ) -> LilaStdlibResolutionSnapshot? {
+        if let cached = cachedStdlibResolutionSnapshotIfAvailable(
+            snapshotID: snapshotID,
+            stdlibRootPath: stdlibRootPath,
+            userFiles: userFiles
+        ) {
+            return cached
+        }
+        guard LilaCompilationCache.shared.isEnabled, !snapshotID.isEmpty else { return nil }
+        // `cachedStdlibResolutionSnapshotIfAvailable` also rejects user files under
+        // the stdlib root; re-check here because the cache may simply have missed.
+        if let path = stdlibRootPath, !path.isEmpty {
+            let rootPrefix = URL(fileURLWithPath: path).standardizedFileURL.path + "/"
+            for file in userFiles {
+                guard let filePath = file.filePath, !filePath.isEmpty else { continue }
+                let standardized = URL(fileURLWithPath: filePath).standardizedFileURL.path
+                if standardized.hasPrefix(rootPrefix) {
+                    return nil
+                }
+            }
         }
         guard let built = buildStdlibResolutionSnapshot(
             stdlibFiles: stdlibFiles,
@@ -149,12 +184,8 @@ extension LilaModuleSystem {
                 stmt: $0.stmt
             )
         }
-        func convertRefs(_ source: [String: (vars: Set<String>, calls: Set<String>)]) -> [String: LilaCachedReferenceSets] {
-            var result: [String: LilaCachedReferenceSets] = [:]
-            for (key, value) in source {
-                result[key] = LilaCachedReferenceSets(vars: value.vars, calls: value.calls)
-            }
-            return result
+        func convertRefs(_ source: [String: LilaCachedReferenceSets]) -> [String: LilaCachedReferenceSets] {
+            source
         }
         return LilaStdlibResolutionSnapshot(
             stdlibTree: tree,
@@ -164,8 +195,8 @@ extension LilaModuleSystem {
             otherDeclStmts: others,
             canonicalAliasTargets: context.canonicalAliasTargets,
             stdlibCanonicalNames: context.stdlibCanonicalNames,
-            funcReferencesByCanonical: convertRefs(context.funcReferencesByCanonical),
-            nominalReferencesByCanonical: convertRefs(context.nominalReferencesByCanonical),
+            funcReferencesByCanonical: convertRefs(context.funcReferencesByCanonical.materialized),
+            nominalReferencesByCanonical: convertRefs(context.nominalReferencesByCanonical.materialized),
             resolutionWarnings: resolutionWarnings,
             usedWherePrefixes: context.usedWherePrefixes,
             declStrictness: context.declStrictness,

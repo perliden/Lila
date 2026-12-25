@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Benchmark helper for the in-process compilation cache.
+# Benchmark helper for compiler compile-time work.
 # Usage:
-#   Scripts/bench.sh examples [extra lila-bench args...]
-#   Scripts/bench.sh hot-generics [extra lila-bench args...]
+#   Scripts/bench.sh examples [extra LilaBench args...]
+#   Scripts/bench.sh hot-generics [extra LilaBench args...]
+#   Scripts/bench.sh large-program|generic-heavy|where-heavy|deep-expressions [extra args...]
+#   Scripts/bench.sh fresh [corpus] [extra LilaBench args...]
 #   Scripts/bench.sh test-suite [cache-on|cache-off]
 set -euo pipefail
 
@@ -11,16 +13,26 @@ cd "$(dirname "$0")/.."
 mode="${1:-examples}"
 shift || true
 case "$mode" in
-  examples|hot-generics)
+  examples|hot-generics|large-program|generic-heavy|where-heavy|deep-expressions)
     swift build -c release --product LilaBench >/dev/null
     args=("$@")
     if [ ${#args[@]} -eq 0 ]; then
       args=(--phase check --iterations 3 --warmup 1)
     fi
     echo "== cache off =="
-    .build/release/LilaBench --corpus "$mode" --cache off "${args[@]}"
+    LILA_DISABLE_DISK_CACHE=1 .build/release/LilaBench --corpus "$mode" --cache off "${args[@]}"
     echo "== cache on =="
-    .build/release/LilaBench --corpus "$mode" --cache on "${args[@]}"
+    LILA_DISABLE_DISK_CACHE=1 .build/release/LilaBench --corpus "$mode" --cache on "${args[@]}"
+    ;;
+  fresh)
+    corpus="${1:-examples}"
+    if [ $# -gt 0 ]; then shift; fi
+    swift build -c release --product LilaBench >/dev/null
+    args=("$@")
+    if [ ${#args[@]} -eq 0 ]; then
+      args=(--phase check --iterations 1 --warmup 0)
+    fi
+    .build/release/LilaBench --corpus "$corpus" --fresh-process --cache on "${args[@]}"
     ;;
   test-suite)
     swift build --build-tests >/dev/null
@@ -33,7 +45,7 @@ case "$mode" in
     fi
     ;;
   *)
-    echo "usage: Scripts/bench.sh examples|hot-generics|test-suite [args...]" >&2
+    echo "usage: Scripts/bench.sh examples|hot-generics|large-program|generic-heavy|where-heavy|deep-expressions|fresh [args...] | test-suite [cache-on|cache-off]" >&2
     exit 2
     ;;
 esac

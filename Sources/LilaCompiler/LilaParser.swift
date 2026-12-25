@@ -180,18 +180,23 @@ public func parseLilaWithSpans(
     var topLevelSpans: [Int: SourceSpan] = [:]
     var input = source[...]
     do {
-        let recorder = ParserSyntaxRecorder(source: source, file: fileName)
-        let statements = try ParserSyntaxRecording.$current.withValue(recorder) {
-            try parseStatements(
-                source: source,
-                fileName: fileName,
-                input: &input,
-                onStatementSpan: { idx, start, end in
-                    topLevelSpans[idx] = recorder.spanForIndices(from: start, to: end)
-                }
-            )
+        let lineIndex = SourceLineIndex(source: source)
+        let recorder = ParserSyntaxRecorder(source: source, file: fileName, lineIndex: lineIndex)
+        let statements = try LilaPerformanceProfiler.shared.measure(.parse) {
+            try ParserSyntaxRecording.$current.withValue(recorder) {
+                try parseStatements(
+                    source: source,
+                    fileName: fileName,
+                    input: &input,
+                    onStatementSpan: { idx, start, end in
+                        topLevelSpans[idx] = recorder.spanForIndices(from: start, to: end)
+                    }
+                )
+            }
         }
-        let tokens = try LilaLexer.tokenize(source: source, fileName: fileName)
+        let tokens = try LilaPerformanceProfiler.shared.measure(.lex) {
+            try LilaLexer.tokenize(source: source, fileName: fileName, lineIndex: lineIndex)
+        }
         let spanTable = SourceSpanTable(
             file: fileName,
             topLevelSpans: topLevelSpans,

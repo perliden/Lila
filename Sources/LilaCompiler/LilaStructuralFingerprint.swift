@@ -10,7 +10,187 @@ import Foundation
 
 enum LilaStableFingerprint {
     static func hash(_ value: Any) -> String {
-        LilaStableHash.sha256Hex(encode(value))
+        var hasher = LilaSHA256Hasher()
+        stream(value, into: &hasher)
+        return hasher.finalizeHex()
+    }
+
+    private static func writeInt(_ value: Int, into hasher: inout LilaSHA256Hasher) {
+        var digits: [UInt8] = []
+        var n = value
+        if n == 0 {
+            hasher.update(byte: 0x30)
+            return
+        }
+        if n < 0 {
+            hasher.update(byte: 0x2d)
+            if n == Int.min {
+                hasher.update("-9223372036854775808")
+                return
+            }
+            n = -n
+        }
+        while n > 0 {
+            digits.append(UInt8(0x30 + (n % 10)))
+            n /= 10
+        }
+        for digit in digits.reversed() {
+            hasher.update(byte: digit)
+        }
+    }
+
+    private static func writeUInt64(_ value: UInt64, into hasher: inout LilaSHA256Hasher) {
+        var digits: [UInt8] = []
+        var n = value
+        if n == 0 {
+            hasher.update(byte: 0x30)
+            return
+        }
+        while n > 0 {
+            digits.append(UInt8(0x30 + (n % 10)))
+            n /= 10
+        }
+        for digit in digits.reversed() {
+            hasher.update(byte: digit)
+        }
+    }
+
+    private static func stream(_ value: Any, into hasher: inout LilaSHA256Hasher) {
+        if let v = value as? String {
+            hasher.update(byte: 0x73) // 's'
+            writeInt(v.utf8.count, into: &hasher)
+            hasher.update(byte: 0x3a) // ':'
+            hasher.update(v)
+            return
+        }
+        if let v = value as? Bool { hasher.update(v ? "b1" : "b0"); return }
+        if let v = value as? Int {
+            hasher.update("i"); writeInt(v, into: &hasher); return
+        }
+        if let v = value as? Int8 {
+            hasher.update("i8:"); writeInt(Int(v), into: &hasher); return
+        }
+        if let v = value as? Int16 {
+            hasher.update("i16:"); writeInt(Int(v), into: &hasher); return
+        }
+        if let v = value as? Int32 {
+            hasher.update("i32:"); writeInt(Int(v), into: &hasher); return
+        }
+        if let v = value as? Int64 {
+            hasher.update("i64:"); writeInt(Int(v), into: &hasher); return
+        }
+        if let v = value as? UInt {
+            hasher.update("u"); writeUInt64(UInt64(v), into: &hasher); return
+        }
+        if let v = value as? UInt8 {
+            hasher.update("u8:"); writeUInt64(UInt64(v), into: &hasher); return
+        }
+        if let v = value as? UInt16 {
+            hasher.update("u16:"); writeUInt64(UInt64(v), into: &hasher); return
+        }
+        if let v = value as? UInt32 {
+            hasher.update("u32:"); writeUInt64(UInt64(v), into: &hasher); return
+        }
+        if let v = value as? UInt64 {
+            hasher.update("u64:"); writeUInt64(v, into: &hasher); return
+        }
+        if let v = value as? Double {
+            hasher.update("d"); writeUInt64(v.bitPattern, into: &hasher); return
+        }
+        if let v = value as? Float {
+            hasher.update("f"); writeUInt64(UInt64(v.bitPattern), into: &hasher); return
+        }
+        if let v = value as? Character {
+            hasher.update("c"); hasher.update(String(v)); return
+        }
+
+        let mirror = Mirror(reflecting: value)
+        switch mirror.displayStyle {
+        case .optional?:
+            if let child = mirror.children.first {
+                hasher.update("O(")
+                stream(child.value, into: &hasher)
+                hasher.update(")")
+            } else {
+                hasher.update("N")
+            }
+        case .enum?:
+            if let child = mirror.children.first {
+                let caseName = child.label ?? "?"
+                if mirror.children.count == 1 {
+                    hasher.update("E:")
+                    hasher.update(caseName)
+                    hasher.update("(")
+                    stream(child.value, into: &hasher)
+                    hasher.update(")")
+                } else {
+                    hasher.update("E:")
+                    hasher.update(caseName)
+                    hasher.update("{")
+                    var first = true
+                    for part in mirror.children {
+                        if !first { hasher.update(";") }
+                        first = false
+                        hasher.update(part.label ?? "?")
+                        hasher.update(":")
+                        stream(part.value, into: &hasher)
+                    }
+                    hasher.update("}")
+                }
+            } else {
+                hasher.update("E:")
+                hasher.update(String(describing: value))
+            }
+        case .struct?:
+            hasher.update("S(")
+            hasher.update(String(describing: mirror.subjectType))
+            hasher.update("){")
+            var first = true
+            for child in mirror.children {
+                if !first { hasher.update(";") }
+                first = false
+                hasher.update(child.label ?? "")
+                hasher.update(":")
+                stream(child.value, into: &hasher)
+            }
+            hasher.update("}")
+        case .tuple?:
+            hasher.update("T{")
+            var first = true
+            for child in mirror.children {
+                if !first { hasher.update(";") }
+                first = false
+                hasher.update(child.label ?? "")
+                hasher.update(":")
+                stream(child.value, into: &hasher)
+            }
+            hasher.update("}")
+        case .collection?:
+            hasher.update("A[")
+            var first = true
+            for child in mirror.children {
+                if !first { hasher.update(",") }
+                first = false
+                stream(child.value, into: &hasher)
+            }
+            hasher.update("]")
+        case .set?:
+            let parts = mirror.children.map { encode($0.value) }.sorted()
+            hasher.update("Set{")
+            hasher.update(parts.joined(separator: ","))
+            hasher.update("}")
+        case .dictionary?:
+            let parts = mirror.children.map { encode($0.value) }.sorted()
+            hasher.update("Dict{")
+            hasher.update(parts.joined(separator: ","))
+            hasher.update("}")
+        case .class?:
+            hasher.update("Class:")
+            hasher.update(String(describing: mirror.subjectType))
+        default:
+            hasher.update("V:")
+            hasher.update(String(reflecting: value))
+        }
     }
 
     static func encode(_ value: Any) -> String {

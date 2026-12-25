@@ -2730,10 +2730,11 @@ struct StatementParser: Parser {
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         var startProbe = input
-        if !LilaLexicon.skipSpacesNonThrowing(&startProbe) {
+        let skipped = LilaLexicon.skipSpacesNonThrowing(&startProbe)
+        if !skipped {
             startProbe = input
         }
-        let parsed = try parseCore(&input)
+        let parsed = try parseCore(&input, afterSpaces: skipped ? startProbe : nil)
         if !allowsTopLevelDirectives {
             switch parsed {
             case .moduleHeader(_, let path):
@@ -2767,9 +2768,15 @@ struct StatementParser: Parser {
         return parsed
     }
 
-    private func parseCore(_ input: inout Substring) throws -> LilaStmt {
-        var probe = input
-        try Spaces().parse(&probe)
+    private func parseCore(_ input: inout Substring, afterSpaces preSkipped: Substring?) throws -> LilaStmt {
+        let probe: Substring
+        if let preSkipped {
+            probe = preSkipped
+        } else {
+            var skippedProbe = input
+            try Spaces().parse(&skippedProbe)
+            probe = skippedProbe
+        }
         guard let first = probe.first else {
             throw LilaSyntaxError("expected statement, found end of input", at: probe)
         }

@@ -416,6 +416,14 @@ public struct LoweredProgram: Equatable, Sendable {
         self.cacheKey = cacheKey
     }
 
+    /// Materializes the content-derived cache key for backends that consult
+    /// IR/bytecode/C caches. Safe to call repeatedly; no-op when the program is
+    /// uncacheable or already keyed.
+    @discardableResult
+    public mutating func materializeCacheKeys() -> String? {
+        LilaLoweredProgramIdentity.materializeCacheKeys(&self)
+    }
+
     public static func == (lhs: LoweredProgram, rhs: LoweredProgram) -> Bool {
         lhs.statements == rhs.statements
             && lhs.exprTypes == rhs.exprTypes

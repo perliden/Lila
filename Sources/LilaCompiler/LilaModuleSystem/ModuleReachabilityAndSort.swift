@@ -10,6 +10,40 @@ private enum ConstantVisitState {
     case visited
 }
 
+/// Dictionary-like reference table that overlays per-compile user entries on
+/// top of a shared frozen stdlib reference map without copying it.
+struct LilaReferenceTable: Sendable {
+    private let base: [String: LilaCachedReferenceSets]?
+    private var delta: [String: LilaCachedReferenceSets] = [:]
+
+    init(base: [String: LilaCachedReferenceSets]? = nil) {
+        self.base = base
+    }
+
+    var materialized: [String: LilaCachedReferenceSets] {
+        var result = base ?? [:]
+        for (key, value) in delta {
+            result[key] = value
+        }
+        return result
+    }
+
+    subscript(key: String) -> (vars: Set<String>, calls: Set<String>)? {
+        get {
+            if let refs = delta[key] { return (refs.vars, refs.calls) }
+            if let refs = base?[key] { return (refs.vars, refs.calls) }
+            return nil
+        }
+        set {
+            if let newValue {
+                delta[key] = LilaCachedReferenceSets(vars: newValue.vars, calls: newValue.calls)
+            } else {
+                delta.removeValue(forKey: key)
+            }
+        }
+    }
+}
+
 /// Collects every canonical name referenced by a statement (and its descendants)
 /// via the shared `LilaASTVisitor` traversal. Node-local types, typespecs,
 /// patterns, and synthetic stdlib references are handled in the hooks;
@@ -645,8 +679,8 @@ extension LilaModuleSystem {
 
     static func sortModuleConstants(
         _ consts: [(canonicalName: String, stmt: LilaStmt)],
-        funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)],
-        nominalReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
+        funcReferencesByCanonical: LilaReferenceTable,
+        nominalReferencesByCanonical: LilaReferenceTable = LilaReferenceTable()
     ) throws -> [LilaStmt] {
         guard !consts.isEmpty else { return [] }
         let constSet = Set(consts.map(\.canonicalName))

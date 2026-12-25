@@ -10,12 +10,13 @@ import Foundation
 struct DiagnosticSourceFile {
     let source: String
     let tokens: [LilaToken]
-    let lineIndex: SourceLineIndex
 
+    // Line indexes are only needed when token-anchor localization actually
+    // runs, so DiagnosticSourceIndex does not eagerly copy/index every source
+    // (including the entire stdlib) on each compilation.
     init(source: String, tokens: [LilaToken]) {
         self.source = source
         self.tokens = tokens
-        self.lineIndex = SourceLineIndex(source: source)
     }
 }
 

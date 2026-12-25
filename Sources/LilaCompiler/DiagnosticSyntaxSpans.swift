@@ -89,6 +89,11 @@ public struct SyntaxSpanNode: Equatable, Sendable {
 /// (post module-resolution) against parser-recorded source occurrences.
 enum LilaSyntaxSignature {
     static func shortName(_ raw: String) -> String {
+        // Fast path for ordinary names (no synthetic specialization suffix and
+        // no `#hash_index` freshness suffix).
+        if !raw.contains("__mono<") && !raw.contains("__inv<") && !raw.contains("#") {
+            return lastPathComponent(raw)
+        }
         var name = raw
         if let r = name.range(of: "__mono<") {
             name = String(name[..<r.lowerBound])
@@ -105,11 +110,25 @@ enum LilaSyntaxSignature {
                 name = String(name[..<hash])
             }
         }
-        let comps = name.split(separator: ".", omittingEmptySubsequences: true)
-        if let last = comps.last, !last.isEmpty {
-            name = String(last)
+        return lastPathComponent(name)
+    }
+
+    private static func lastPathComponent(_ name: String) -> String {
+        var end = name.endIndex
+        while end > name.startIndex {
+            let prefix = name[..<end]
+            guard let dot = prefix.lastIndex(of: ".") else { break }
+            let start = name.index(after: dot)
+            if start < end {
+                return String(name[start..<end])
+            }
+            end = dot
         }
-        return name
+        if end == name.startIndex && end != name.endIndex {
+            // Only separators (e.g. ".") preserve the original spelling.
+            return name
+        }
+        return String(name[..<end])
     }
 
     static func typeSignature(_ type: LilaType) -> String {
@@ -423,11 +442,14 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
     let lineIndex: SourceLineIndex
     private var frames: [SyntaxSpanNode] = []
     private var statementNodes: [SyntaxSpanNode] = []
+    private var offsetAnchorIndex: String.Index
+    private var offsetAnchorValue: Int = 0
 
-    init(source: String, file: String?) {
+    init(source: String, file: String?, lineIndex: SourceLineIndex? = nil) {
         self.source = source
         self.file = file
-        self.lineIndex = SourceLineIndex(source: source)
+        self.lineIndex = lineIndex ?? SourceLineIndex(source: source)
+        self.offsetAnchorIndex = source.utf8.startIndex
     }
 
     func mark() -> Int {
@@ -656,10 +678,19 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
         ).samePosition(in: source)
     }
 
-    /// UTF-8 offset of a substring index in `source`.
+    /// UTF-8 offset of a substring index in `source`, advancing from the last
+    /// recorded anchor when the parser moves forward (the normal case).
     private func offset(of index: String.Index) -> Int {
-        let utf8Index = index.samePosition(in: source.utf8) ?? source.utf8.endIndex
-        return source.utf8.distance(from: source.utf8.startIndex, to: utf8Index)
+        let target = index.samePosition(in: source.utf8) ?? source.utf8.endIndex
+        if target >= offsetAnchorIndex {
+            offsetAnchorValue += source.utf8.distance(from: offsetAnchorIndex, to: target)
+            offsetAnchorIndex = target
+            return offsetAnchorValue
+        }
+        let value = lineIndex.utf8Offset(of: target, in: source)
+        offsetAnchorIndex = target
+        offsetAnchorValue = value
+        return value
     }
 
     /// Advances over whitespace/comments so a span starts at the first syntax token.
@@ -741,15 +772,67 @@ final class ParserSyntaxRecorder: @unchecked Sendable {
         ))
     }
 
+    /// Bottom-up signatures for common composite expression shapes avoid
+    /// re-serializing the entire left/child subtree on every recorded node
+    /// (left-associative binary chains, postfix member chains, unary wrappers).
+    private func derivedExprSignature(
+        _ expr: LilaExpr,
+        children: ArraySlice<SyntaxSpanNode>
+    ) -> String? {
+        guard children.allSatisfy({ !$0.isStatement }) else { return nil }
+        switch expr {
+        case .binary(let op, _, _):
+            guard children.count == 2 else { return nil }
+            let ordered = Array(children)
+            return "binary(\(op.symbol),\(ordered[0].signature),\(ordered[1].signature))"
+        case .unary(let op, _):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "unary(\(op),\(child.signature))"
+        case .memberAccess(_, let member):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "member(\(child.signature).\(member))"
+        case .numericConvert(let target, _):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "convert(\(target.mangledName),\(child.signature))"
+        case .comptimeExpr:
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "comptime(\(child.signature))"
+        case .take:
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "take(\(child.signature))"
+        case .mutBorrow:
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "mut(\(child.signature))"
+        case .tryExpr:
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "try(\(child.signature))"
+        case .invocation:
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "invocation(\(child.signature))"
+        case .allocPointer(let kind, _):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "alloc(\(String(describing: kind)),\(child.signature))"
+        case .convertPointer(let kind, _):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "convertPtr(\(String(describing: kind)),\(child.signature))"
+        case .optionalTake(_, let unionType):
+            guard let child = children.last, children.count == 1 else { return nil }
+            return "optionalTake(\(child.signature),\(unionType.mangledName))"
+        default:
+            return nil
+        }
+    }
+
     func recordExpr(
         _ expr: LilaExpr,
         from start: String.Index,
         to end: String.Index,
         childrenFrom mark: Int
     ) {
-        let sig = LilaSyntaxSignature.exprSignature(expr)
-        let span = makeSpan(from: start, to: end)
         let startMark = min(max(0, mark), frames.count)
+        let sig = derivedExprSignature(expr, children: frames[startMark...])
+            ?? LilaSyntaxSignature.exprSignature(expr)
+        let span = makeSpan(from: start, to: end)
         if frames.count == startMark + 1 {
             let child = frames[startMark]
             if !child.isStatement && child.signature == sig {
@@ -815,14 +898,30 @@ enum ParserSyntaxRecording {
 
 /// Mutable per-declaration occurrence lookup state threaded through type checking.
 struct DiagnosticSyntaxContext: Equatable, Sendable {
+    private struct LookupKey: Hashable, Sendable {
+        let isStatement: Bool
+        let signature: String
+    }
+
     let rootSpan: SourceSpan?
     let nodes: [SyntaxSpanNode]
     var consumed: Set<Int> = []
     var lastBySignature: [String: SourceSpan] = [:]
+    private var lookupBySignature: [LookupKey: [Int]]? = nil
 
     init(rootSpan: SourceSpan?, nodes: [SyntaxSpanNode]) {
         self.rootSpan = rootSpan
         self.nodes = nodes
+    }
+
+    private mutating func ensureLookupIndex() {
+        guard lookupBySignature == nil else { return }
+        var index: [LookupKey: [Int]] = [:]
+        for (idx, node) in nodes.enumerated() {
+            let key = LookupKey(isStatement: node.isStatement, signature: node.signature)
+            index[key, default: []].append(idx)
+        }
+        lookupBySignature = index
     }
 
     private mutating func findSpan(
@@ -830,15 +929,15 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         isStatement: Bool,
         consume: Bool
     ) -> SourceSpan? {
-        if let idx = nodes.indices.first(where: {
-            !consumed.contains($0)
-                && nodes[$0].isStatement == isStatement
-                && nodes[$0].signature == signature
-        }) {
-            if consume { consumed.insert(idx) }
-            let span = nodes[idx].span
-            lastBySignature[signature] = span
-            return span
+        ensureLookupIndex()
+        let key = LookupKey(isStatement: isStatement, signature: signature)
+        if let candidates = lookupBySignature?[key] {
+            for idx in candidates where !consumed.contains(idx) {
+                if consume { consumed.insert(idx) }
+                let span = nodes[idx].span
+                lastBySignature[signature] = span
+                return span
+            }
         }
         return lastBySignature[signature]
     }

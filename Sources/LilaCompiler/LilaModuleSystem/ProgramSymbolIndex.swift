@@ -12,11 +12,11 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
     public let spansByCanonical: [String: SourceSpan]
     public let modulesByCanonicalPrefix: [String: ModuleID]
 
-    public init(tree: LilaModuleTree) {
-        var decls: [String: ModuleDeclEntry] = [:]
-        var modByPrefix: [String: ModuleID] = [:]
+    public init(tree: LilaModuleTree, stdlibBase: ProgramSymbolIndex? = nil) {
+        var decls: [String: ModuleDeclEntry] = stdlibBase?.declarationsByCanonical ?? [:]
+        var modByPrefix: [String: ModuleID] = stdlibBase?.modulesByCanonicalPrefix ?? [:]
 
-        for node in tree.nodes {
+        for node in tree.nodes where stdlibBase == nil || !node.isStdlib {
             if !node.canonicalPrefix.isEmpty {
                 modByPrefix[node.canonicalPrefix] = node.id
             }

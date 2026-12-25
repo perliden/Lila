@@ -117,31 +117,71 @@ public struct SourceLineIndex: Sendable {
     public let lineStartUTF8Offsets: [Int]
     public let totalUTF8Length: Int
     private let utf8Bytes: [UInt8]
+    private let isASCII: Bool
+    /// UTF-8 indices matching `lineStartUTF8Offsets`, used to map `String.Index`
+    /// values to line-relative byte offsets without scanning the whole source.
+    private let lineStartUTF8Indices: [String.Index]
+    /// Byte offsets of non-continuation UTF-8 lead bytes for non-ASCII sources.
+    /// Column computation becomes a binary search instead of a per-span line scan.
+    private let scalarStartUTF8Offsets: [Int]
 
     public init(source: String) {
-        let bytes = Array(source.utf8)
+        let utf8 = source.utf8
+        let bytes = Array(utf8)
         self.utf8Bytes = bytes
         self.totalUTF8Length = bytes.count
 
         var starts: [Int] = [0]
-        var i = 0
-        while i < bytes.count {
-            let b = bytes[i]
+        var startIndices: [String.Index] = [utf8.startIndex]
+        var byteOffset = 0
+        var index = utf8.startIndex
+        while byteOffset < bytes.count {
+            let b = bytes[byteOffset]
             if b == 0x0D { // '\r'
-                if i + 1 < bytes.count && bytes[i + 1] == 0x0A { // "\r\n"
-                    i += 2
-                } else {
-                    i += 1
-                }
-                starts.append(i)
+                let step = (byteOffset + 1 < bytes.count && bytes[byteOffset + 1] == 0x0A) ? 2 : 1
+                byteOffset += step
+                index = utf8.index(index, offsetBy: step)
+                starts.append(byteOffset)
+                startIndices.append(index)
             } else if b == 0x0A { // '\n'
-                i += 1
-                starts.append(i)
+                byteOffset += 1
+                index = utf8.index(after: index)
+                starts.append(byteOffset)
+                startIndices.append(index)
             } else {
-                i += 1
+                byteOffset += 1
+                index = utf8.index(after: index)
             }
         }
         self.lineStartUTF8Offsets = starts
+        self.lineStartUTF8Indices = startIndices
+
+        let ascii = bytes.allSatisfy { $0 < 0x80 }
+        self.isASCII = ascii
+        if ascii {
+            self.scalarStartUTF8Offsets = []
+        } else {
+            var scalars: [Int] = []
+            scalars.reserveCapacity(bytes.count / 2)
+            for i in 0..<bytes.count where (bytes[i] & 0xC0) != 0x80 {
+                scalars.append(i)
+            }
+            self.scalarStartUTF8Offsets = scalars
+        }
+    }
+
+    private static func lowerBound(_ values: [Int], _ target: Int) -> Int {
+        var lo = 0
+        var hi = values.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if values[mid] < target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
     }
 
     /// Maps a 0-based UTF-8 byte offset to a 1-based `SourcePosition`.
@@ -161,25 +201,39 @@ public struct SourceLineIndex: Sendable {
         }
 
         let lineStart = lineStartUTF8Offsets[lo]
-        // Count Unicode scalar / UTF-8 lead bytes on this line up to `clamped` for column.
-        var column = 1
-        var i = lineStart
-        while i < clamped {
-            let b = utf8Bytes[i]
-            // UTF-8 continuation bytes are 10xxxxxx (0x80..0xBF); count leading bytes only.
-            if (b & 0xC0) != 0x80 {
-                column += 1
-            }
-            i += 1
+        let column: Int
+        if isASCII {
+            column = clamped - lineStart + 1
+        } else {
+            let first = Self.lowerBound(scalarStartUTF8Offsets, lineStart)
+            let after = Self.lowerBound(scalarStartUTF8Offsets, clamped)
+            column = after - first + 1
         }
         return SourcePosition(line: lo + 1, column: column, utf8Offset: clamped)
     }
 
+    /// Maps a `String.Index` in `source` to a 0-based UTF-8 byte offset.
+    /// Resolution is line-relative rather than scanning from the start of the source.
+    public func utf8Offset(of index: String.Index, in source: String) -> Int {
+        let utf8Index = index.samePosition(in: source.utf8) ?? source.utf8.endIndex
+        var lo = 0
+        var hi = lineStartUTF8Indices.count - 1
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if lineStartUTF8Indices[mid] <= utf8Index {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let lineStartIndex = lineStartUTF8Indices[lo]
+        let withinLine = source.utf8.distance(from: lineStartIndex, to: utf8Index)
+        return min(totalUTF8Length, lineStartUTF8Offsets[lo] + withinLine)
+    }
+
     /// Maps a `String.Index` in `source` to a 1-based `SourcePosition`.
     public func position(at index: String.Index, in source: String) -> SourcePosition {
-        let utf8Index = index.samePosition(in: source.utf8) ?? source.utf8.endIndex
-        let offset = source.utf8.distance(from: source.utf8.startIndex, to: utf8Index)
-        return position(atUTF8Offset: offset)
+        position(atUTF8Offset: utf8Offset(of: index, in: source))
     }
 
     /// Builds a `SourceSpan` between two `String.Index` positions in `source`.

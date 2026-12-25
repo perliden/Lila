@@ -8,18 +8,35 @@ import Foundation
 // MARK: - Module System Builder & Resolver
 
 public enum LilaModuleSystem {
-    private static func loadStandardLibraryParsedFiles(
+    private static func loadStandardLibraryManifest(
         stdlibPath: String?,
         existingFiles: [LilaParsedFile]
-    ) throws -> (files: [LilaParsedFile], rootPath: String?, snapshotID: String) {
+    ) throws -> (root: URL?, rootPath: String?, records: [LilaModuleLoader.StdlibFileRecord], snapshotID: String) {
         guard let root = LilaModuleLoader.locateStandardLibrary(explicitPath: stdlibPath) else {
-            return ([], nil, "")
+            return (nil, nil, [], "")
         }
         let existingPaths = Set(existingFiles.map {
             URL(fileURLWithPath: $0.filePath ?? $0.name).standardizedFileURL.path
         })
-        let snapshot = try LilaModuleLoader.cachedStdlibSnapshot(in: root, skippingPaths: existingPaths)
-        return (snapshot.files, root.standardizedFileURL.path, snapshot.snapshotID)
+        let manifest = try LilaPerformanceProfiler.shared.measure(.stdlibSnapshot) {
+            try LilaModuleLoader.cachedStdlibManifest(in: root, skippingPaths: existingPaths)
+        }
+        return (manifest.root, manifest.root.path, manifest.records, manifest.snapshotID)
+    }
+
+    private static func loadStandardLibraryParsedFiles(
+        stdlibPath: String?,
+        existingFiles: [LilaParsedFile]
+    ) throws -> (files: [LilaParsedFile], rootPath: String?, snapshotID: String) {
+        let manifest = try loadStandardLibraryManifest(
+            stdlibPath: stdlibPath,
+            existingFiles: existingFiles
+        )
+        guard let root = manifest.root else {
+            return ([], manifest.rootPath, manifest.snapshotID)
+        }
+        let files = try LilaModuleLoader.cachedStdlibParsedFiles(in: root, records: manifest.records)
+        return (files, manifest.rootPath, manifest.snapshotID)
     }
 
     /// Pass 1 + Pass 2 over a complete set of parsed files, returning lowered statements ready for type checking.
@@ -31,35 +48,60 @@ public enum LilaModuleSystem {
         isInteractiveRoot: Bool = false,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> ResolvedProgram {
-        let std = try loadStandardLibraryParsedFiles(
+        let std = try loadStandardLibraryManifest(
             stdlibPath: stdlibPath,
             existingFiles: files
         )
-        let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot? = isInteractiveRoot
-            ? nil
-            : LilaModuleSystem.loadStdlibResolutionSnapshot(
+        var parsedStdlibFiles: [LilaParsedFile]? = nil
+        func loadStdlibFilesIfNeeded() throws -> [LilaParsedFile] {
+            if let parsedStdlibFiles { return parsedStdlibFiles }
+            guard let root = std.root else {
+                parsedStdlibFiles = []
+                return []
+            }
+            let parsed = try LilaModuleLoader.cachedStdlibParsedFiles(in: root, records: std.records)
+            parsedStdlibFiles = parsed
+            return parsed
+        }
+
+        var stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot? = nil
+        if !isInteractiveRoot {
+            stdlibResolutionSnapshot = LilaModuleSystem.cachedStdlibResolutionSnapshotIfAvailable(
                 snapshotID: std.snapshotID,
-                stdlibFiles: std.files,
                 stdlibRootPath: std.rootPath,
                 userFiles: files
             )
+            if stdlibResolutionSnapshot == nil, LilaCompilationCache.shared.isEnabled, !std.snapshotID.isEmpty {
+                let parsedStdlib = try loadStdlibFilesIfNeeded()
+                stdlibResolutionSnapshot = LilaModuleSystem.loadStdlibResolutionSnapshot(
+                    snapshotID: std.snapshotID,
+                    stdlibFiles: parsedStdlib,
+                    stdlibRootPath: std.rootPath,
+                    userFiles: files
+                )
+            }
+        }
+
         var tree: LilaModuleTree
         if let snapshot = stdlibResolutionSnapshot {
             do {
-                if let overlaid = try buildModuleTreeOverlay(
-                    baseTree: snapshot.stdlibTree,
-                    userFiles: files,
-                    requireEntryFile: requireEntryFile,
-                    sourceRoot: sourceRoot,
-                    stdlibRootPath: std.rootPath,
-                    isInteractiveRoot: isInteractiveRoot,
-                    defaultStrictness: defaultStrictness
-                ) {
+                if let overlaid = try LilaPerformanceProfiler.shared.measure(.moduleOverlay, {
+                    try buildModuleTreeOverlay(
+                        baseTree: snapshot.stdlibTree,
+                        userFiles: files,
+                        requireEntryFile: requireEntryFile,
+                        sourceRoot: sourceRoot,
+                        stdlibRootPath: std.rootPath,
+                        isInteractiveRoot: isInteractiveRoot,
+                        defaultStrictness: defaultStrictness
+                    )
+                }) {
                     tree = overlaid
                 } else {
+                    let parsedStdlib = try loadStdlibFilesIfNeeded()
                     tree = try buildModuleTree(
                         userFiles: files,
-                        stdlibFiles: std.files,
+                        stdlibFiles: parsedStdlib,
                         requireEntryFile: requireEntryFile,
                         sourceRoot: sourceRoot,
                         stdlibRootPath: std.rootPath,
@@ -70,9 +112,10 @@ public enum LilaModuleSystem {
             } catch {
                 // Overlay construction is speculative; rerun the legacy path so
                 // diagnostics/spans/order are identical to the uncached path.
+                let parsedStdlib = try loadStdlibFilesIfNeeded()
                 tree = try buildModuleTree(
                     userFiles: files,
-                    stdlibFiles: std.files,
+                    stdlibFiles: parsedStdlib,
                     requireEntryFile: requireEntryFile,
                     sourceRoot: sourceRoot,
                     stdlibRootPath: std.rootPath,
@@ -81,15 +124,18 @@ public enum LilaModuleSystem {
                 )
             }
         } else {
-            tree = try buildModuleTree(
-                userFiles: files,
-                stdlibFiles: std.files,
-                requireEntryFile: requireEntryFile,
-                sourceRoot: sourceRoot,
-                stdlibRootPath: std.rootPath,
-                isInteractiveRoot: isInteractiveRoot,
-                defaultStrictness: defaultStrictness
-            )
+            let parsedStdlib = try loadStdlibFilesIfNeeded()
+            tree = try LilaPerformanceProfiler.shared.measure(.moduleOverlay) {
+                try buildModuleTree(
+                    userFiles: files,
+                    stdlibFiles: parsedStdlib,
+                    requireEntryFile: requireEntryFile,
+                    sourceRoot: sourceRoot,
+                    stdlibRootPath: std.rootPath,
+                    isInteractiveRoot: isInteractiveRoot,
+                    defaultStrictness: defaultStrictness
+                )
+            }
         }
         var resolved: ResolvedProgram
         if let stdlibResolutionSnapshot {

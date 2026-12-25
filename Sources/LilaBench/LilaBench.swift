@@ -1,5 +1,10 @@
 import Foundation
 import LilaCompiler
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 struct BenchUnit {
     let name: String
@@ -13,6 +18,10 @@ enum BenchPhase: String, CaseIterable {
     case ir
     case bytecode
     case c
+    case emitC = "emit-c"
+    case run
+    case build
+    case replInit = "repl-init"
 }
 
 struct BenchOptions {
@@ -23,6 +32,12 @@ struct BenchOptions {
     var cacheEnabled = true
     var digest = false
     var json = false
+    var profile = false
+    var unitFilter: String? = nil
+    var unitExact: String? = nil
+    var freshProcess = false
+    var internalOne = false
+    var preflight = true
 }
 
 private func fail(_ message: String) -> Never {
@@ -68,10 +83,29 @@ private func parseOptions(_ args: [String]) -> BenchOptions {
             options.digest = true
         case "--json":
             options.json = true
+        case "--profile":
+            options.profile = true
+        case "--unit":
+            options.unitFilter = value()
+        case "--unit-exact":
+            options.unitExact = value()
+        case "--fresh-process":
+            options.freshProcess = true
+        case "--internal-one":
+            options.internalOne = true
+        case "--preflight":
+            let raw = value()
+            switch raw {
+            case "on": options.preflight = true
+            case "off": options.preflight = false
+            default: fail("--preflight expects 'on' or 'off'")
+            }
         case "--help", "-h":
             print("""
-            usage: lila-bench [--corpus examples|hot-generics] [--phase parse|resolve|check|ir|bytecode|c]
-                              [--iterations N] [--warmup N] [--cache on|off] [--digest] [--json]
+            usage: lila-bench [--corpus examples|hot-generics|large-program|generic-heavy|where-heavy|deep-expressions]
+                              [--phase parse|resolve|check|ir|bytecode|c|emit-c|run|build|repl-init]
+                              [--iterations N] [--warmup N] [--cache on|off] [--preflight on|off]
+                              [--digest] [--profile] [--unit <substring>] [--fresh-process] [--json]
             """)
             exit(0)
         default:
@@ -147,6 +181,86 @@ private func hotGenericUnits() -> [BenchUnit] {
     }
 }
 
+private func largeProgramUnits() -> [BenchUnit] {
+    let count = 120
+    var source = ""
+    for i in 0..<count {
+        source += "fn f\(i)(x: Int) -> Int = x + \((i % 11) + 1)\n"
+    }
+    source += "fn main() {\n    var total: Int := 0\n"
+    for i in 0..<count {
+        source += "    total := total + f\(i)(\(i))\n"
+    }
+    source += "    println(total)\n}\n"
+    return [BenchUnit(name: "large-program/\(count)-functions", files: [LilaSourceFile(name: "large.lila", source: source)])]
+}
+
+private func genericHeavyUnits() -> [BenchUnit] {
+    let source = """
+    struct Box<T> {
+        value: T
+    }
+    struct Pair<A, B> {
+        first: A
+        second: B
+    }
+    fn identity<T>(x: T) -> T = x
+    fn makePair<A, B>(a: A, b: B) -> Pair<A, B> = Pair<A, B>(first: a, second: b)
+    fn main() {
+        let p := makePair<Int, String>(1, "one")
+        let q := makePair<String, Bool>("flag", true)
+        let a := Box<Int>(value: identity(p.first))
+        let b := Box<String>(value: q.first)
+        let c := Box<Bool>(value: identity(q.second))
+        let d := Box<Float64>(value: 1.5)
+        let e := Box<Pair<Int, String>>(value: p)
+        println(a.value + e.value.first)
+        println(b.value)
+        println(c.value)
+        println(d.value)
+    }
+    """
+    return [BenchUnit(name: "generic-heavy", files: [LilaSourceFile(name: "generic_heavy.lila", source: source)])]
+}
+
+private func whereHeavyUnits() -> [BenchUnit] {
+    let count = 80
+    var source = ""
+    for i in 0..<count {
+        source += "fn w\(i)(x: Int) -> Int = helper\(i)(x) + 1 where fn helper\(i)(v) = v * 2 + \(i % 7)\n"
+    }
+    source += "fn main() {\n    var total: Int := 0\n"
+    for i in 0..<count {
+        source += "    total := total + w\(i)(\(i))\n"
+    }
+    source += "    println(total)\n}\n"
+    return [BenchUnit(name: "where-heavy/\(count)-where-functions", files: [LilaSourceFile(name: "where_heavy.lila", source: source)])]
+}
+
+private func deepExpressionUnits() -> [BenchUnit] {
+    let terms = (1...240).map { String($0) }.joined(separator: " + ")
+    let source = """
+    fn main() {
+        let value: Int := \(terms)
+        println(value)
+    }
+    """
+    return [BenchUnit(name: "deep-expressions/240-term-add", files: [LilaSourceFile(name: "deep.lila", source: source)])]
+}
+
+private func units(for corpus: String) -> [BenchUnit] {
+    switch corpus {
+    case "examples": return exampleUnits()
+    case "hot-generics": return hotGenericUnits()
+    case "large-program": return largeProgramUnits()
+    case "generic-heavy": return genericHeavyUnits()
+    case "where-heavy": return whereHeavyUnits()
+    case "deep-expressions": return deepExpressionUnits()
+    default:
+        fail("unknown corpus '\(corpus)'")
+    }
+}
+
 private func parseFiles(_ files: [LilaSourceFile]) throws -> [LilaParsedFile] {
     try files.map { file in
         let fileName = file.filePath ?? file.name
@@ -165,7 +279,7 @@ private func parseFiles(_ files: [LilaSourceFile]) throws -> [LilaParsedFile] {
 private func runPhase(
     _ phase: BenchPhase,
     unit: BenchUnit
-) throws -> (digest: String, warnings: Int) {
+) async throws -> (digest: String, warnings: Int) {
     switch phase {
     case .parse:
         let parsed = try parseFiles(unit.files)
@@ -203,7 +317,9 @@ private func runPhase(
             buildMode: .debug
         )
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
-        let bc = LilaBytecodeCompiler.compile(ir, cacheKey: checked.lowered.cacheKey)
+        var keyed = checked.lowered
+        keyed.materializeCacheKeys()
+        let bc = LilaBytecodeCompiler.compile(ir, cacheKey: keyed.cacheKey)
         return (String(LilaStableHashCompat.hash(bc.disassemble())), checked.warnings.count)
     case .c:
         let parsed = try parseFiles(unit.files)
@@ -213,15 +329,61 @@ private func runPhase(
             buildMode: .debug
         )
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
-        let cSource = try LilaCBackend.emitC(from: ir, cacheKey: checked.lowered.cacheKey)
+        var keyed = checked.lowered
+        keyed.materializeCacheKeys()
+        let cSource = try LilaCBackend.emitC(from: ir, cacheKey: keyed.cacheKey)
         return (String(LilaStableHashCompat.hash(cSource)), checked.warnings.count)
+    case .emitC:
+        let cSource = try LilaCBackend.emitC(files: unit.files)
+        return (String(LilaStableHashCompat.hash(cSource)), 0)
+    case .run:
+        let result = try await LilaRunner.runAndCaptureOutputWithWarnings(files: unit.files)
+        return (String(LilaStableHashCompat.hash(result.output)), result.warnings.count)
+    case .build:
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("lila-bench-build-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let binary = dir.appendingPathComponent("out")
+        try LilaCBackend.compileProgram(files: unit.files, outputURL: binary)
+        let data = try Data(contentsOf: binary)
+        return ("\(data.count):\(LilaStableHashCompat.hashData(data))", 0)
+    case .replInit:
+        let (prelude, turn) = try LilaModuleSystem.compileInteractiveTurn([], into: nil)
+        let preludeCount = prelude?.otherDeclStmts.count ?? 0
+        let warnings = (prelude?.warnings.count ?? 0) + turn.warnings.count
+        return ("repl:\(preludeCount):\(turn.otherDeclStmts.count)", warnings)
     }
+}
+
+private func peakRSSKilobytes() -> Int? {
+    var usage = rusage()
+    #if os(Linux)
+    let status = getrusage(Int32(RUSAGE_SELF.rawValue), &usage)
+    #else
+    let status = getrusage(RUSAGE_SELF, &usage)
+    #endif
+    guard status == 0 else { return nil }
+    #if os(macOS)
+    return Int(usage.ru_maxrss / 1024)
+    #else
+    return Int(usage.ru_maxrss)
+    #endif
 }
 
 private enum LilaStableHashCompat {
     static func hash(_ string: String) -> UInt64 {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return hash
+    }
+
+    static func hashData(_ data: Data) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in data {
             hash ^= UInt64(byte)
             hash = hash &* 0x100000001b3
         }
@@ -239,37 +401,176 @@ private func percentile(_ sorted: [Double], _ p: Double) -> Double {
     return sorted[idx]
 }
 
+private struct ChildSample {
+    let digest: String
+    let warnings: Int
+    let elapsedMs: Double
+}
+
+private func freshProcessSample(
+    executablePath: String,
+    phase: BenchPhase,
+    unit: BenchUnit,
+    cacheEnabled: Bool,
+    environment: [String: String]
+) throws -> ChildSample {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: executablePath)
+    process.arguments = [
+        "--corpus", "custom",
+        "--phase", phase.rawValue,
+        "--cache", cacheEnabled ? "on" : "off",
+        "--iterations", "1",
+        "--warmup", "0",
+        "--preflight", "off",
+        "--internal-one",
+        "--unit-exact", unit.name,
+    ]
+    // The child reconstructs the exact unit from a compact base64 JSON payload.
+    let encoder = JSONEncoder()
+    let payloadData = try encoder.encode(unit.files.map {
+        ["name": $0.name, "source": $0.source, "filePath": $0.filePath ?? ""]
+    })
+    process.environment = environment.merging(
+        ["LILA_BENCH_UNIT_PAYLOAD": payloadData.base64EncodedString()],
+        uniquingKeysWith: { _, new in new }
+    )
+    let stdoutPipe = Pipe()
+    let stderrPipe = Pipe()
+    process.standardOutput = stdoutPipe
+    process.standardError = stderrPipe
+    let clock = ContinuousClock()
+    let start = clock.now
+    try process.run()
+    process.waitUntilExit()
+    let elapsed = durationMilliseconds(start.duration(to: clock.now))
+    let stdout = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+    let stderr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+    guard process.terminationStatus == 0 else {
+        let message = String(data: stderr, encoding: .utf8) ?? ""
+        throw NSError(
+            domain: "LilaBenchFreshProcess",
+            code: Int(process.terminationStatus),
+            userInfo: [NSLocalizedDescriptionKey: "child failed for \(unit.name): \(message)"]
+        )
+    }
+    guard let json = try JSONSerialization.jsonObject(with: stdout) as? [String: Any],
+          let digest = json["digest"] as? String,
+          let warnings = json["warnings"] as? Int
+    else {
+        throw NSError(
+            domain: "LilaBenchFreshProcess",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "invalid child output: \(String(data: stdout, encoding: .utf8) ?? "")"]
+        )
+    }
+    return ChildSample(digest: digest, warnings: warnings, elapsedMs: elapsed)
+}
+
+private func decodeCustomUnit(_ encoded: String) throws -> [LilaSourceFile] {
+    let data = try XCTUnwrapData(base64Encoded: encoded)
+    guard let pairs = try JSONSerialization.jsonObject(with: data) as? [[String: String]] else {
+        throw NSError(domain: "LilaBench", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid unit payload"])
+    }
+    return pairs.map { dict in
+        let path = dict["filePath"] ?? ""
+        return LilaSourceFile(
+            name: dict["name"] ?? "main.lila",
+            source: dict["source"] ?? "",
+            filePath: path.isEmpty ? nil : path
+        )
+    }
+}
+
+private func XCTUnwrapData(base64Encoded string: String) throws -> Data {
+    guard let data = Data(base64Encoded: string) else {
+        throw NSError(domain: "LilaBench", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid base64 payload"])
+    }
+    return data
+}
+
 @main
 struct LilaBench {
-    static func main() {
-        let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
-        let units: [BenchUnit]
-        switch options.corpus {
-        case "examples":
-            units = exampleUnits()
-        case "hot-generics":
-            units = hotGenericUnits()
-        default:
-            fail("unknown corpus '\(options.corpus)'")
+    static func main() async {
+        do {
+            try await run()
+        } catch {
+            FileHandle.standardError.write(Data(("lila-bench: \(error)\n").utf8))
+            exit(1)
         }
+    }
+
+    private static func run() async throws {
+        let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
+        let executablePath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+
+        let allUnits: [BenchUnit]
+        if options.corpus == "custom" {
+            guard let encoded = ProcessInfo.processInfo.environment["LILA_BENCH_UNIT_PAYLOAD"] else {
+                fail("custom corpus requires LILA_BENCH_UNIT_PAYLOAD")
+            }
+            allUnits = [BenchUnit(name: options.unitExact ?? "<custom>", files: try decodeCustomUnit(encoded))]
+        } else {
+            allUnits = units(for: options.corpus)
+        }
+        var selected = allUnits
+        if let exact = options.unitExact {
+            selected = selected.filter { $0.name == exact }
+        }
+        if let filter = options.unitFilter {
+            selected = selected.filter { $0.name.contains(filter) }
+        }
+        if selected.isEmpty {
+            fail("no units matched the requested corpus/unit filter")
+        }
+
         LilaCompilationCache.shared.setEnabled(options.cacheEnabled)
         if !options.cacheEnabled {
             LilaCompilationCache.shared.reset()
         }
 
-        // Preflight each unit so outdated/broken examples are reported as skipped
-        // instead of aborting the whole benchmark. With the cache enabled this
-        // also warms the cache before timed iterations.
+        if options.internalOne {
+            guard let unit = selected.first else { fail("no unit for internal run") }
+            let result = try await runPhase(options.phase, unit: unit)
+            let payload: [String: Any] = [
+                "digest": result.digest,
+                "warnings": result.warnings,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            FileHandle.standardOutput.write(data)
+            return
+        }
+
+        var freshCacheRoot: URL? = nil
+        if options.freshProcess {
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory.appendingPathComponent("lila-bench-fresh-cache-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            freshCacheRoot = root
+            LilaCompilationCache.shared.setDiskCacheDirectory(root)
+            LilaCompilationCache.shared.reset()
+        }
+        defer {
+            if let freshCacheRoot {
+                LilaCompilationCache.shared.setDiskCacheDirectory(nil)
+                try? FileManager.default.removeItem(at: freshCacheRoot)
+            }
+        }
+
         var runnable: [BenchUnit] = []
         var skipped: [String] = []
-        for unit in units {
-            do {
-                _ = try runPhase(options.phase, unit: unit)
-                runnable.append(unit)
-            } catch {
-                skipped.append(unit.name)
-                FileHandle.standardError.write(Data("lila-bench: skipping \(unit.name): \(error)\n".utf8))
+        if options.preflight || options.freshProcess {
+            for unit in selected {
+                do {
+                    _ = try await runPhase(options.phase, unit: unit)
+                    runnable.append(unit)
+                } catch {
+                    skipped.append(unit.name)
+                    FileHandle.standardError.write(Data("lila-bench: skipping \(unit.name): \(error)\n".utf8))
+                }
             }
+        } else {
+            runnable = selected
         }
 
         var digests: [String: String] = [:]
@@ -277,26 +578,58 @@ struct LilaBench {
         for _ in 0..<options.warmup {
             for unit in runnable {
                 do {
-                    let result = try runPhase(options.phase, unit: unit)
-                    if options.digest { digests[unit.name] = result.digest }
+                    let result = try await runPhase(options.phase, unit: unit)
+                    if options.digest {
+                        digests[unit.name] = result.digest
+                    }
                 } catch {
                     fail("benchmark failed in \(unit.name): \(error)")
                 }
             }
         }
+
+        if options.profile {
+            LilaPerformanceProfiler.shared.setEnabled(true)
+            LilaPerformanceProfiler.shared.reset()
+        }
+
+        var childEnvironment = ProcessInfo.processInfo.environment
+        if let freshCacheRoot {
+            childEnvironment["LILA_CACHE_DIR"] = freshCacheRoot.path
+            childEnvironment.removeValue(forKey: "LILA_DISABLE_DISK_CACHE")
+        }
+        if options.cacheEnabled {
+            childEnvironment.removeValue(forKey: "LILA_DISABLE_CACHE")
+        } else {
+            childEnvironment["LILA_DISABLE_CACHE"] = "1"
+        }
+
         var samples: [Double] = []
         var totalMs = 0.0
-        let clock = ContinuousClock()
         for _ in 0..<options.iterations {
             for unit in runnable {
-                let start = clock.now
                 let result: (digest: String, warnings: Int)
-                do {
-                    result = try runPhase(options.phase, unit: unit)
-                } catch {
-                    fail("benchmark failed in \(unit.name): \(error)")
+                let elapsed: Double
+                if options.freshProcess {
+                    let sample = try freshProcessSample(
+                        executablePath: executablePath,
+                        phase: options.phase,
+                        unit: unit,
+                        cacheEnabled: options.cacheEnabled,
+                        environment: childEnvironment
+                    )
+                    result = (sample.digest, sample.warnings)
+                    elapsed = sample.elapsedMs
+                } else {
+                    let clock = ContinuousClock()
+                    let start = clock.now
+                    do {
+                        result = try await runPhase(options.phase, unit: unit)
+                    } catch {
+                        fail("benchmark failed in \(unit.name): \(error)")
+                    }
+                    elapsed = durationMilliseconds(start.duration(to: clock.now))
                 }
-                let elapsed = durationMilliseconds(start.duration(to: clock.now))
                 samples.append(elapsed)
                 totalMs += elapsed
                 allWarnings += result.warnings
@@ -309,8 +642,10 @@ struct LilaBench {
                 }
             }
         }
+
         let sorted = samples.sorted()
         let stats = LilaCompilationCache.shared.snapshotStats()
+        let profileEntries = options.profile ? LilaPerformanceProfiler.shared.snapshot() : []
         let summary = BenchSummary(
             corpus: options.corpus,
             phase: options.phase.rawValue,
@@ -324,7 +659,10 @@ struct LilaBench {
             p50Ms: percentile(sorted, 0.5),
             p95Ms: percentile(sorted, 0.95),
             warnings: allWarnings,
-            stats: stats
+            freshProcess: options.freshProcess,
+            peakRSSKilobytes: peakRSSKilobytes(),
+            stats: stats,
+            profile: profileEntries
         )
         if options.json {
             print(summary.jsonString())
@@ -347,22 +685,30 @@ private struct BenchSummary {
     let p50Ms: Double
     let p95Ms: Double
     let warnings: Int
+    let freshProcess: Bool
+    let peakRSSKilobytes: Int?
     let stats: LilaCompilationCache.Stats
+    let profile: [LilaProfileEntry]
 
     func humanString() -> String {
         let cache = cacheEnabled ? "on" : "off"
-        return """
-        corpus=\(corpus) phase=\(phase) cache=\(cache) units=\(units) skipped_units=\(skipped.count) iterations=\(iterations) samples=\(samples)
-        total_ms=\(String(format: "%.2f", totalMs)) mean_ms=\(String(format: "%.2f", meanMs)) p50_ms=\(String(format: "%.2f", p50Ms)) p95_ms=\(String(format: "%.2f", p95Ms)) warnings=\(warnings)
+        var lines = """
+        corpus=\(corpus) phase=\(phase) cache=\(cache) fresh_process=\(freshProcess) units=\(units) skipped_units=\(skipped.count) iterations=\(iterations) samples=\(samples)
+        total_ms=\(String(format: "%.2f", totalMs)) mean_ms=\(String(format: "%.2f", meanMs)) p50_ms=\(String(format: "%.2f", p50Ms)) p95_ms=\(String(format: "%.2f", p95Ms)) warnings=\(warnings) peak_rss_kb=\(peakRSSKilobytes ?? -1)
         cache_stats stdlib_resolution_hits=\(stats.stdlibResolutionHits) stdlib_resolution_misses=\(stats.stdlibResolutionMisses) ir_hits=\(stats.irModuleHits) ir_misses=\(stats.irModuleMisses) ir_chunk_hits=\(stats.irChunkHits) ir_chunk_misses=\(stats.irChunkMisses) ir_chunk_fallbacks=\(stats.irChunkFallbacks) ir_chunk_skipped=\(stats.irChunkSkipped) c_hits=\(stats.cArtifactHits) c_misses=\(stats.cArtifactMisses) stdlib_header_hits=\(stats.stdlibHeaderHits) stdlib_header_misses=\(stats.stdlibHeaderMisses) stdlib_decl_hits=\(stats.stdlibDeclHits) stdlib_decl_misses=\(stats.stdlibDeclMisses) type_hits=\(stats.typeSpecializationHits) type_misses=\(stats.typeSpecializationMisses) func_hits=\(stats.functionSpecializationHits) func_misses=\(stats.functionSpecializationMisses) skipped=\(stats.skippedSpecializations) comptime_selector_hits=\(stats.comptimeSelectorHits) comptime_selector_misses=\(stats.comptimeSelectorMisses) comptime_pass_hits=\(stats.comptimePassHits) comptime_pass_misses=\(stats.comptimePassMisses) bytecode_hits=\(stats.bytecodeHits) bytecode_misses=\(stats.bytecodeMisses) evictions=\(stats.evictions) disk_hits=\(stats.diskHits) disk_misses=\(stats.diskMisses) disk_corrupt=\(stats.diskCorrupt) disk_write_failures=\(stats.diskWriteFailures) entries=(resolution:\(stats.stdlibResolutionEntries),ir:\(stats.irModuleEntries),ir_chunk:\(stats.irChunkEntries),c:\(stats.cArtifactEntries),header:\(stats.stdlibHeaderEntries),decl:\(stats.stdlibDeclEntries),type:\(stats.typeSpecializationEntries),func:\(stats.functionSpecializationEntries),comptimeSelector:\(stats.comptimeSelectorEntries),comptimePass:\(stats.comptimePassEntries),bytecode:\(stats.bytecodeEntries))
         """
+        if !profile.isEmpty {
+            lines += "\n" + LilaPerformanceProfiler.shared.formatReport()
+        }
+        return lines
     }
 
     func jsonString() -> String {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "corpus": corpus,
             "phase": phase,
             "cache": cacheEnabled,
+            "fresh_process": freshProcess,
             "iterations": iterations,
             "units": units,
             "skipped_units": skipped,
@@ -372,6 +718,7 @@ private struct BenchSummary {
             "p50_ms": p50Ms,
             "p95_ms": p95Ms,
             "warnings": warnings,
+            "peak_rss_kb": peakRSSKilobytes ?? -1,
             "cache_stats": [
                 "stdlib_resolution_hits": stats.stdlibResolutionHits,
                 "stdlib_resolution_misses": stats.stdlibResolutionMisses,
@@ -416,6 +763,16 @@ private struct BenchSummary {
                 "func_entries": stats.functionSpecializationEntries,
             ],
         ]
+        if !profile.isEmpty {
+            payload["profile"] = profile.map { entry in
+                [
+                    "phase": entry.phase.rawValue,
+                    "calls": entry.calls,
+                    "total_ms": entry.totalMilliseconds,
+                    "mean_ms": entry.meanMilliseconds,
+                ] as [String: Any]
+            }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
               let string = String(data: data, encoding: .utf8)
         else {

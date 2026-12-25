@@ -549,7 +549,9 @@ public final class LilaRunner: Sendable {
                 defer { coordinator.cancelAllRemaining() }
 
                 let irModule = try LilaIRLowerer.lowerProgram(loweredProgram)
-                let bcModule = LilaBytecodeCompiler.compile(irModule, cacheKey: loweredProgram.cacheKey)
+                var keyedLowered = loweredProgram
+                LilaLoweredProgramIdentity.materializeCacheKeys(&keyedLowered)
+                let bcModule = LilaBytecodeCompiler.compile(irModule, cacheKey: keyedLowered.cacheKey)
                 let vm = LilaVM(
                     module: bcModule,
                     mode: .runtime(output: outputHandler),
@@ -655,7 +657,9 @@ public final class LilaRunner: Sendable {
         )
         let irModule = try LilaIRLowerer.lowerProgram(checked.lowered)
         if includeBytecode {
-            let bc = LilaBytecodeCompiler.compile(irModule, cacheKey: checked.lowered.cacheKey)
+            var keyedLowered = checked.lowered
+            LilaLoweredProgramIdentity.materializeCacheKeys(&keyedLowered)
+            let bc = LilaBytecodeCompiler.compile(irModule, cacheKey: keyedLowered.cacheKey)
             return irModule.dump() + "\n\n" + bc.disassemble()
         }
         return irModule.dump()

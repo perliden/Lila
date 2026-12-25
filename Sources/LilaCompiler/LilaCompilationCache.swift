@@ -13,19 +13,28 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 4
+    static let schemaVersion = 5
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 3
+    static let diskFormatVersion = 4
 
     static let platformName: String = {
         #if os(Linux)
-        return "linux"
+        let os = "linux"
         #elseif os(macOS)
-        return "macos"
+        let os = "macos"
         #elseif os(Windows)
-        return "windows"
+        let os = "windows"
         #else
-        return "unknown"
+        let os = "unknown"
+        #endif
+        #if arch(x86_64)
+        return os + "-x86_64"
+        #elseif arch(arm64)
+        return os + "-arm64"
+        #elseif arch(arm)
+        return os + "-arm"
+        #else
+        return os
         #endif
     }()
 
@@ -56,15 +65,24 @@ enum LilaStableHash {
 
 // MARK: - Cache Control & Stats
 
-private struct LilaCacheLRUStore<Value> {
-    struct Entry {
-        var value: Value
-        var stamp: UInt64
-    }
+private final class LilaCacheLRUNode<Value> {
+    let key: String
+    var value: Value
+    var prev: LilaCacheLRUNode<Value>?
+    var next: LilaCacheLRUNode<Value>?
 
+    init(key: String, value: Value) {
+        self.key = key
+        self.value = value
+    }
+}
+
+/// LRU store with O(1) lookup/update/eviction through a doubly linked node list.
+private struct LilaCacheLRUStore<Value> {
     var capacity: Int
-    private var entries: [String: Entry] = [:]
-    private var clock: UInt64 = 0
+    private var entries: [String: LilaCacheLRUNode<Value>] = [:]
+    private var head: LilaCacheLRUNode<Value>?
+    private var tail: LilaCacheLRUNode<Value>?
 
     init(capacity: Int) {
         self.capacity = max(1, capacity)
@@ -73,16 +91,20 @@ private struct LilaCacheLRUStore<Value> {
     var count: Int { entries.count }
 
     mutating func get(_ key: String) -> Value? {
-        guard var entry = entries[key] else { return nil }
-        clock &+= 1
-        entry.stamp = clock
-        entries[key] = entry
-        return entry.value
+        guard let node = entries[key] else { return nil }
+        moveToFront(node)
+        return node.value
     }
 
     mutating func set(_ key: String, _ value: Value) -> Int {
-        clock &+= 1
-        entries[key] = Entry(value: value, stamp: clock)
+        if let node = entries[key] {
+            node.value = value
+            moveToFront(node)
+            return 0
+        }
+        let node = LilaCacheLRUNode(key: key, value: value)
+        entries[key] = node
+        insertAtFront(node)
         return evictIfNeeded()
     }
 
@@ -92,15 +114,19 @@ private struct LilaCacheLRUStore<Value> {
     }
 
     mutating func removeAll() {
+        for node in entries.values {
+            node.prev = nil
+            node.next = nil
+        }
         entries.removeAll(keepingCapacity: false)
-        clock = 0
+        head = nil
+        tail = nil
     }
 
     mutating func removeValue(forKey key: String) -> Int {
-        if entries.removeValue(forKey: key) != nil {
-            return 1
-        }
-        return 0
+        guard let node = entries.removeValue(forKey: key) else { return 0 }
+        detach(node)
+        return 1
     }
 
     func snapshotSorted() -> [(key: String, value: Value)] {
@@ -108,10 +134,39 @@ private struct LilaCacheLRUStore<Value> {
             .sorted { $0.key < $1.key }
     }
 
+    private mutating func insertAtFront(_ node: LilaCacheLRUNode<Value>) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil { tail = node }
+    }
+
+    private mutating func detach(_ node: LilaCacheLRUNode<Value>) {
+        if let prev = node.prev {
+            prev.next = node.next
+        } else if head === node {
+            head = node.next
+        }
+        if let next = node.next {
+            next.prev = node.prev
+        } else if tail === node {
+            tail = node.prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private mutating func moveToFront(_ node: LilaCacheLRUNode<Value>) {
+        guard head !== node else { return }
+        detach(node)
+        insertAtFront(node)
+    }
+
     private mutating func evictIfNeeded() -> Int {
         var evicted = 0
-        while entries.count > capacity {
-            guard let candidate = entries.min(by: { $0.value.stamp < $1.value.stamp }) else { break }
+        while entries.count > capacity, let candidate = tail {
+            detach(candidate)
             entries.removeValue(forKey: candidate.key)
             evicted += 1
         }
@@ -194,6 +249,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let environmentDisabled: Bool
     private var enabledOverride: Bool? = nil
     private var stats = Stats()
     private var stdlibResolutionEntries: LilaCacheLRUStore<LilaStdlibResolutionSnapshot>
@@ -211,6 +267,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
     fileprivate let statsDumpOnExit: Bool
 
     public init() {
+        let env = ProcessInfo.processInfo.environment
+        self.environmentDisabled = env["LILA_DISABLE_CACHE"] == "1" || env["LILA_DISABLE_CACHE"] == "true"
         let capacity = Self.configuredCapacity()
         self.stdlibResolutionEntries = LilaCacheLRUStore(capacity: capacity)
         self.irModuleEntries = LilaCacheLRUStore(capacity: capacity)
@@ -223,7 +281,6 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.comptimeSelectorEntries = LilaCacheLRUStore(capacity: capacity)
         self.comptimePassEntries = LilaCacheLRUStore(capacity: capacity)
         self.bytecodeModuleEntries = LilaCacheLRUStore(capacity: capacity)
-        let env = ProcessInfo.processInfo.environment
         let statsDump = env["LILA_CACHE_STATS"]
         self.statsDumpOnExit = statsDump == "1" || statsDump == "true"
         let memoryDisabled = env["LILA_DISABLE_CACHE"] == "1" || env["LILA_DISABLE_CACHE"] == "true"
@@ -287,9 +344,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         let override = enabledOverride
         lock.unlock()
-        if let override { return override }
-        let env = ProcessInfo.processInfo.environment["LILA_DISABLE_CACHE"]
-        return env != "1" && env != "true"
+        return override ?? !environmentDisabled
     }
 
     public func setEnabled(_ enabled: Bool) {
@@ -360,6 +415,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     // MARK: Record Access
 
     internal func lookupIRModule(key: String) -> IRModule? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let module = irModuleEntries.get(key) {
             stats.irModuleHits += 1
@@ -393,6 +449,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeIRModule(key: String, module: IRModule) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += irModuleEntries.set(key, module)
         lock.unlock()
@@ -403,6 +460,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupIRChunk(key: String) -> PortableIRChunk? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let chunk = irChunkEntries.get(key) {
             stats.irChunkHits += 1
@@ -446,6 +504,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupCArtifact(key: String) -> String? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let artifact = cArtifactEntries.get(key) {
             stats.cArtifactHits += 1
@@ -479,6 +538,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeCArtifact(key: String, artifact: String) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += cArtifactEntries.set(key, artifact)
         lock.unlock()
@@ -489,6 +549,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupStdlibResolution(snapshotID: String) -> LilaStdlibResolutionSnapshot? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let snapshot = stdlibResolutionEntries.get(snapshotID) {
             stats.stdlibResolutionHits += 1
@@ -523,6 +584,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeStdlibResolution(snapshotID: String, snapshot: LilaStdlibResolutionSnapshot) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += stdlibResolutionEntries.set(snapshotID, snapshot)
         lock.unlock()
@@ -555,6 +617,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupStdlibHeader(snapshotID: String) -> LilaCachedCheckDelta? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = stdlibHeaderEntries.get(snapshotID) {
             stats.stdlibHeaderHits += 1
@@ -589,6 +652,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeStdlibHeader(snapshotID: String, delta: LilaCachedCheckDelta) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += stdlibHeaderEntries.set(snapshotID, delta)
         lock.unlock()
@@ -604,6 +668,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupStdlibDecl(key: String) -> LilaCachedDeclEntry? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = stdlibDeclEntries.get(key) {
             stats.stdlibDeclHits += 1
@@ -637,6 +702,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeStdlibDecl(key: String, entry: LilaCachedDeclEntry) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += stdlibDeclEntries.set(key, entry)
         lock.unlock()
@@ -657,6 +723,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupTypeSpecialization(key: String) -> LilaCachedCheckDelta? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = typeSpecializationEntries.get(key) {
             stats.typeSpecializationHits += 1
@@ -690,6 +757,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeTypeSpecialization(key: String, delta: LilaCachedCheckDelta) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += typeSpecializationEntries.set(key, delta)
         lock.unlock()
@@ -704,6 +772,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupFunctionSpecialization(key: String) -> LilaCachedCheckDelta? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = functionSpecializationEntries.get(key) {
             stats.functionSpecializationHits += 1
@@ -737,6 +806,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeFunctionSpecialization(key: String, delta: LilaCachedCheckDelta) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += functionSpecializationEntries.set(key, delta)
         lock.unlock()
@@ -914,8 +984,19 @@ struct LilaCachedCheckDelta: Sendable {
         return true
     }
 
-    func apply(to ctx: inout LilaTypeChecker.CheckContext) {
+    /// Materializes the header root scope on top of a fresh environment's
+    /// built-in declarations. Callers cache this and assign it wholesale via
+    /// copy-on-write instead of replaying every header dictionary per compile.
+    func preparedRootScope() -> LilaTypeScope {
+        var scope = LilaTypeEnv().scopes[0]
         if let scopeChanges = rootScopeChanges {
+            applyScopeChanges(scopeChanges, to: &scope)
+        }
+        return scope
+    }
+
+    func apply(to ctx: inout LilaTypeChecker.CheckContext, applyRootScope: Bool = true) {
+        if applyRootScope, let scopeChanges = rootScopeChanges {
             applyScopeChanges(scopeChanges, to: &ctx.program.env.scopes[0])
         }
         if !instantiatedStructsChanges.isEmpty {
@@ -1308,13 +1389,23 @@ enum LilaCacheKeys {
     }
 
     static func sourceContentHash(files: [LilaParsedFile]) -> String {
-        var input = "files=\(files.count)\n"
+        var hasher = LilaSHA256Hasher()
+        hasher.update("files=")
+        hasher.update(String(files.count))
+        hasher.update("\n")
         for file in files {
             let source = file.source ?? ""
             let name = file.filePath ?? file.name
-            input += "\(name.utf8.count):\(name)|\(source.utf8.count):\(source)\n"
+            hasher.update(String(name.utf8.count))
+            hasher.update(":")
+            hasher.update(name)
+            hasher.update("|")
+            hasher.update(String(source.utf8.count))
+            hasher.update(":")
+            hasher.update(source)
+            hasher.update("\n")
         }
-        return LilaStableHash.sha256Hex(input)
+        return hasher.finalizeHex()
     }
 
     static func loweredProgramCacheKey(
@@ -1323,7 +1414,8 @@ enum LilaCacheKeys {
         strictness: LilaStrictnessLevel,
         buildMode: LilaBuildMode,
         mainName: String?,
-        mainReturnType: LilaType
+        mainReturnType: LilaType,
+        sourceHash: String? = nil
     ) -> String? {
         guard LilaCompilationCache.shared.isEnabled else { return nil }
         return [
@@ -1333,7 +1425,7 @@ enum LilaCacheKeys {
             strictness.rawValue,
             mainName ?? "<none>",
             mainReturnType.mangledName,
-            sourceContentHash(files: files),
+            sourceHash ?? sourceContentHash(files: files),
         ].joined(separator: "|")
     }
 
@@ -1341,7 +1433,8 @@ enum LilaCacheKeys {
         files: [LilaParsedFile],
         stdlibSnapshotID: String,
         strictness: LilaStrictnessLevel,
-        buildMode: LilaBuildMode
+        buildMode: LilaBuildMode,
+        sourceHash: String? = nil
     ) -> String? {
         guard LilaCompilationCache.shared.isEnabled else { return nil }
         return [
@@ -1349,7 +1442,7 @@ enum LilaCacheKeys {
             stdlibSnapshotID,
             LilaCacheConfig.buildKey(for: buildMode),
             strictness.rawValue,
-            sourceContentHash(files: files),
+            sourceHash ?? sourceContentHash(files: files),
         ].joined(separator: "|")
     }
 

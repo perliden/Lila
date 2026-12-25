@@ -916,9 +916,8 @@ public enum LoweredASTBuilder {
         }
 
         mutating func convertExpr(_ expr: LilaExpr) throws -> LoweredExpr {
-            let syntaxSpan = syntaxContext?.resolve(expr: expr, consume: false)
+            var resolvedSpan = syntaxContext?.resolve(expr: expr, consume: true)
             let lowered = try convertExprInner(expr)
-            var resolvedSpan = syntaxSpan
             if resolvedSpan == nil {
                 var collector = DirectChildSpanCollector(spans: exprSpans)
                 try lowered.walkChildren(&collector)
@@ -929,7 +928,6 @@ public enum LoweredASTBuilder {
             if let resolvedSpan {
                 exprSpans.record(resolvedSpan, for: lowered.id)
             }
-            _ = syntaxContext?.resolve(expr: expr, consume: true)
             return lowered
         }
 
