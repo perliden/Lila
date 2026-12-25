@@ -22,13 +22,13 @@ extension LilaTypeChecker {
         }
     }
 
-    struct TopLevelLetComptimeInfo: Equatable, Sendable, Codable {
+    struct TopLevelLetComptimeInfo: Equatable, Sendable {
         let isComptimeEvaluable: Bool
         let disallowedEffects: LilaEffectSet
         let loweredDecl: LilaStmt?
     }
 
-    struct TemplateStrictnessAggregate: Equatable, Sendable, Codable {
+    struct TemplateStrictnessAggregate: Equatable, Sendable {
         let displayName: String
         let annotations: LilaAnnotations
         let level: LilaStrictnessLevel

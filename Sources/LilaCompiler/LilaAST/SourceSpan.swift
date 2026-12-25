@@ -24,7 +24,7 @@ public struct SourcePosition: Equatable, Hashable, Sendable, CustomStringConvert
 
 /// A source code span with optional file path, 1-based start/end line and column,
 /// UTF-8 byte offset, and byte length.
-public struct SourceSpan: Equatable, Hashable, Sendable, CustomStringConvertible, Codable {
+public struct SourceSpan: Equatable, Hashable, Sendable, CustomStringConvertible {
     public let file: String?
     public let line: Int
     public let column: Int

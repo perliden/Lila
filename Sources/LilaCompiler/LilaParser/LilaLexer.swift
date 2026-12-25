@@ -6,7 +6,7 @@
 import Foundation
 
 /// Token categories emitted by `LilaLexer`.
-public enum LilaTokenKind: Equatable, Hashable, Sendable, Codable {
+public enum LilaTokenKind: Equatable, Hashable, Sendable {
     case keyword(String)
     case identifier(String)
     case intLiteral(String)
@@ -31,7 +31,7 @@ public enum LilaTokenKind: Equatable, Hashable, Sendable, Codable {
 }
 
 /// A single lexical token paired with its `SourceSpan` and leading horizontal whitespace flag.
-public struct LilaToken: Equatable, Sendable, Codable {
+public struct LilaToken: Equatable, Sendable {
     public let kind: LilaTokenKind
     public let lexeme: String
     public let span: SourceSpan

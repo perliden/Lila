@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Compile-Time Warnings & Errors
 
-public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringConvertible, Codable {
+public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringConvertible {
     public let message: String
     public let span: SourceSpan?
 

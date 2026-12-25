@@ -13,9 +13,9 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 3
+    static let schemaVersion = 4
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 2
+    static let diskFormatVersion = 3
 
     static let platformName: String = {
         #if os(Linux)
@@ -346,8 +346,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.unlock()
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(IRModule.self, tier: .irModule, key: key) {
-            case .hit(let module):
+            switch disk.load(LilaCacheIRModuleDTO.self, tier: .irModule, key: key) {
+            case .hit(let dto):
+                let module = dto.toModel()
                 lock.lock()
                 stats.irModuleHits += 1
                 stats.diskHits += 1
@@ -374,7 +375,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += irModuleEntries.set(key, module)
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
-        if !disk.store(module, tier: .irModule, key: key) {
+        if !disk.store(module.toCacheDTO(), tier: .irModule, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -388,8 +389,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.unlock()
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(String.self, tier: .cArtifact, key: key) {
-            case .hit(let artifact):
+            switch disk.load(LilaCacheCArtifactDTO.self, tier: .cArtifact, key: key) {
+            case .hit(let dto):
+                let artifact = dto.source
                 lock.lock()
                 stats.cArtifactHits += 1
                 stats.diskHits += 1
@@ -416,7 +418,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += cArtifactEntries.set(key, artifact)
         lock.unlock()
         guard isEnabled, let currentDisk = currentDiskStore() else { return }
-        if !currentDisk.store(artifact, tier: .cArtifact, key: key) {
+        if !currentDisk.store(LilaCacheCArtifactDTO(source: artifact), tier: .cArtifact, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -431,8 +433,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
         let diskKey = "resolution|\(LilaCacheConfig.platformName)|\(snapshotID)"
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(LilaStdlibResolutionSnapshot.self, tier: .stdlibResolution, key: diskKey) {
-            case .hit(let snapshot):
+            switch disk.load(LilaCacheLilaStdlibResolutionSnapshotDTO.self, tier: .stdlibResolution, key: diskKey) {
+            case .hit(let dto):
+                let snapshot = dto.toModel()
                 lock.lock()
                 stats.stdlibResolutionHits += 1
                 stats.diskHits += 1
@@ -460,7 +463,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         let diskKey = "resolution|\(LilaCacheConfig.platformName)|\(snapshotID)"
-        if !disk.store(snapshot, tier: .stdlibResolution, key: diskKey) {
+        if !disk.store(snapshot.toCacheDTO(), tier: .stdlibResolution, key: diskKey) {
             recordDiskWriteFailure()
         }
     }
@@ -496,8 +499,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
         let diskKey = "\(LilaCacheConfig.platformName)|\(snapshotID)"
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(LilaCachedCheckDelta.self, tier: .stdlibHeader, key: diskKey) {
-            case .hit(let entry):
+            switch disk.load(LilaCacheLilaCachedCheckDeltaDTO.self, tier: .stdlibHeader, key: diskKey) {
+            case .hit(let dto):
+                let entry = dto.toModel()
                 lock.lock()
                 stats.stdlibHeaderHits += 1
                 stats.diskHits += 1
@@ -525,7 +529,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         let diskKey = "\(LilaCacheConfig.platformName)|\(snapshotID)"
-        if !disk.store(delta, tier: .stdlibHeader, key: diskKey) {
+        guard let dto = delta.makePersistableCacheDTO() else {
+            recordDiskWriteFailure()
+            return
+        }
+        if !disk.store(dto, tier: .stdlibHeader, key: diskKey) {
             recordDiskWriteFailure()
         }
     }
@@ -539,8 +547,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.unlock()
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(LilaCachedDeclEntry.self, tier: .stdlibDecl, key: key) {
-            case .hit(let entry):
+            switch disk.load(LilaCacheLilaCachedDeclEntryDTO.self, tier: .stdlibDecl, key: key) {
+            case .hit(let dto):
+                let entry = dto.toModel()
                 lock.lock()
                 stats.stdlibDeclHits += 1
                 stats.diskHits += 1
@@ -567,7 +576,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += stdlibDeclEntries.set(key, entry)
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
-        if !disk.store(entry, tier: .stdlibDecl, key: key) {
+        guard let dto = entry.makePersistableCacheDTO() else {
+            recordDiskWriteFailure()
+            return
+        }
+        if !disk.store(dto, tier: .stdlibDecl, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -587,8 +600,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.unlock()
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(LilaCachedCheckDelta.self, tier: .typeSpecialization, key: key) {
-            case .hit(let entry):
+            switch disk.load(LilaCacheLilaCachedCheckDeltaDTO.self, tier: .typeSpecialization, key: key) {
+            case .hit(let dto):
+                let entry = dto.toModel()
                 lock.lock()
                 stats.typeSpecializationHits += 1
                 stats.diskHits += 1
@@ -615,7 +629,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += typeSpecializationEntries.set(key, delta)
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
-        if !disk.store(delta, tier: .typeSpecialization, key: key) {
+        guard let dto = delta.makePersistableCacheDTO() else {
+            recordDiskWriteFailure()
+            return
+        }
+        if !disk.store(dto, tier: .typeSpecialization, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -629,8 +647,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.unlock()
         if isEnabled, let disk = currentDiskStore() {
-            switch disk.load(LilaCachedCheckDelta.self, tier: .functionSpecialization, key: key) {
-            case .hit(let entry):
+            switch disk.load(LilaCacheLilaCachedCheckDeltaDTO.self, tier: .functionSpecialization, key: key) {
+            case .hit(let dto):
+                let entry = dto.toModel()
                 lock.lock()
                 stats.functionSpecializationHits += 1
                 stats.diskHits += 1
@@ -657,7 +676,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += functionSpecializationEntries.set(key, delta)
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
-        if !disk.store(delta, tier: .functionSpecialization, key: key) {
+        guard let dto = delta.makePersistableCacheDTO() else {
+            recordDiskWriteFailure()
+            return
+        }
+        if !disk.store(dto, tier: .functionSpecialization, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -717,7 +740,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 }
 
-struct LilaCachedDeclEntry: Sendable, Codable {
+struct LilaCachedDeclEntry: Sendable {
     let loweredStmt: LilaStmt?
     let delta: LilaCachedCheckDelta
 }
@@ -726,7 +749,7 @@ struct LilaCachedDeclEntry: Sendable, Codable {
 
 /// Additive per-template strictness delta so replaying a cached specialization
 /// combines with specializations recorded by the current compilation.
-struct LilaCachedTemplateStrictnessDelta: Equatable, Sendable, Codable {
+struct LilaCachedTemplateStrictnessDelta: Equatable, Sendable {
     let displayName: String
     let annotations: LilaAnnotations
     let level: LilaStrictnessLevel

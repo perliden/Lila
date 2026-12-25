@@ -16,7 +16,7 @@ extension LilaTypeChecker {
         }
     }
 
-    public struct AccessPath: Equatable, Hashable, Sendable, Codable {
+    public struct AccessPath: Equatable, Hashable, Sendable {
         public let rootScopeDepth: Int
         public let rootName: String
         public let fields: [String]
@@ -40,12 +40,12 @@ extension LilaTypeChecker {
         }
     }
 
-    public enum BorrowLockMode: Equatable, Hashable, Sendable, Codable {
+    public enum BorrowLockMode: Equatable, Hashable, Sendable {
         case read
         case exclusive
     }
 
-    public struct ProvenanceRoot: Equatable, Hashable, Sendable, Codable {
+    public struct ProvenanceRoot: Equatable, Hashable, Sendable {
         public let path: AccessPath
         public let mode: BorrowLockMode
         public let originatesFromOwnedOrDirectSource: Bool
@@ -61,7 +61,7 @@ extension LilaTypeChecker {
         }
     }
 
-    public struct TwoComponentProvenance: Equatable, Hashable, Sendable, Codable {
+    public struct TwoComponentProvenance: Equatable, Hashable, Sendable {
         public var inherited: [ProvenanceRoot]
         public var cursorLocks: [ProvenanceRoot]
 

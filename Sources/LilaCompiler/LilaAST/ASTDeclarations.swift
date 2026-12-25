@@ -3,19 +3,19 @@
 // AST declaration, signature, parameter, field, pattern-arm, typespec,
 // module/open, and capture descriptors (`LilaParam`, `LilaObjectMethod`, etc.).
 
-public enum LilaArgMarker: Equatable, Hashable, Sendable, Codable {
+public enum LilaArgMarker: Equatable, Hashable, Sendable {
     case none
     case mut
     case take
 }
 
-public enum LilaCallArgOrigin: Equatable, Hashable, Sendable, Codable {
+public enum LilaCallArgOrigin: Equatable, Hashable, Sendable {
     case source
     case defaultArg
     case typespecResolved
 }
 
-public struct LilaCallArg: Equatable, Sendable, Codable {
+public struct LilaCallArg: Equatable, Sendable {
     public let label: String?
     public let marker: LilaArgMarker
     public let expr: LilaExpr
@@ -37,7 +37,7 @@ public struct LilaCallArg: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaParam: Equatable, Hashable, Sendable, Codable {
+public struct LilaParam: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
     public let isTake: Bool
@@ -93,7 +93,7 @@ public struct LilaParam: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct LilaMovedArgInfo: Equatable, Hashable, Sendable, Codable {
+public struct LilaMovedArgInfo: Equatable, Hashable, Sendable {
     public let index: Int
     public let varName: String
 
@@ -103,7 +103,7 @@ public struct LilaMovedArgInfo: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct LilaStructField: Equatable, Sendable, Codable {
+public struct LilaStructField: Equatable, Sendable {
     public let name: String
     public let type: LilaType
 
@@ -113,7 +113,7 @@ public struct LilaStructField: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaUnionVariant: Equatable, Sendable, Codable {
+public struct LilaUnionVariant: Equatable, Sendable {
     public let name: String
     public let fields: [LilaStructField]
 
@@ -123,7 +123,7 @@ public struct LilaUnionVariant: Equatable, Sendable, Codable {
     }
 }
 
-public indirect enum LilaPattern: Equatable, Sendable, Codable {
+public indirect enum LilaPattern: Equatable, Sendable {
     case wildcard
     case identifier(String)
     case binding(String)
@@ -135,7 +135,7 @@ public indirect enum LilaPattern: Equatable, Sendable, Codable {
     case tuple([LilaPattern])
 }
 
-public struct LilaMatchArm: Equatable, Sendable, Codable {
+public struct LilaMatchArm: Equatable, Sendable {
     public let pattern: LilaPattern
     public let guardExpr: LilaExpr?
     public let body: [LilaStmt]
@@ -160,7 +160,7 @@ public struct LilaMatchArm: Equatable, Sendable, Codable {
     }
 }
 
-public enum LilaVisibility: Equatable, Sendable, Codable {
+public enum LilaVisibility: Equatable, Sendable {
     case `public`
     case `private`
     case `fileprivate`
@@ -176,7 +176,7 @@ public enum LilaVisibility: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaObjectField: Equatable, Sendable, Codable {
+public struct LilaObjectField: Equatable, Sendable {
     public let visibility: LilaVisibility
     public let isMutable: Bool
     public let name: String
@@ -201,7 +201,7 @@ public struct LilaObjectField: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaObjectInit: Equatable, Sendable, Codable {
+public struct LilaObjectInit: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let params: [LilaParam]
@@ -226,7 +226,7 @@ public struct LilaObjectInit: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaObjectDeinit: Equatable, Sendable, Codable {
+public struct LilaObjectDeinit: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
@@ -242,7 +242,7 @@ public struct LilaObjectDeinit: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaObjectMethod: Equatable, Sendable, Codable {
+public struct LilaObjectMethod: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let isMutating: Bool
@@ -286,7 +286,7 @@ private func genericDescriptionName(_ name: String, _ typeArgs: [LilaType]) -> S
     return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
 }
 
-public struct LilaTypespecRef: Equatable, Hashable, Sendable, Codable {
+public struct LilaTypespecRef: Equatable, Hashable, Sendable {
     public let name: String
     public let typeArgs: [LilaType]
 
@@ -300,7 +300,7 @@ public struct LilaTypespecRef: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public enum LilaTypespecMember: Equatable, Hashable, Sendable, Codable {
+public enum LilaTypespecMember: Equatable, Hashable, Sendable {
     case method(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)
     case field(isMutable: Bool, name: String, type: LilaType)
     case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
@@ -324,7 +324,7 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable, Codable {
+public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
     case named(name: String, typeArgs: [LilaType])
     case behavioral(members: [LilaTypespecMember])
     case intersection(LilaTypespecExpr, LilaTypespecExpr)
@@ -345,7 +345,7 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable, Codable {
 }
 
 /// Category of a generic parameter. Kept as an enum so further categories can be added later.
-public enum LilaGenericParamKind: Equatable, Hashable, Sendable, Codable {
+public enum LilaGenericParamKind: Equatable, Hashable, Sendable {
     /// An ordinary type parameter (`T`, `T: Number`).
     case type
     /// A compile-time value parameter with its declared type (`comptime capacity: Int`).
@@ -355,7 +355,7 @@ public enum LilaGenericParamKind: Equatable, Hashable, Sendable, Codable {
     case comptimeFunction(LilaType)
 }
 
-public struct LilaTypeParam: Equatable, Hashable, Sendable, Codable {
+public struct LilaTypeParam: Equatable, Hashable, Sendable {
     public let name: String
     public let constraint: LilaTypespecExpr?
     public let kind: LilaGenericParamKind
@@ -392,7 +392,7 @@ public struct LilaTypeParam: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable, Codable {
+public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
 
@@ -402,7 +402,7 @@ public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable, Codable 
     }
 }
 
-public struct LilaOperatorDecl: Equatable, Sendable, Codable {
+public struct LilaOperatorDecl: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let op: LilaOperatorSymbol
@@ -436,7 +436,7 @@ public struct LilaOperatorDecl: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaFieldInit: Equatable, Sendable, Codable {
+public struct LilaFieldInit: Equatable, Sendable {
     public let name: String
     public let expr: LilaExpr
 
@@ -447,14 +447,14 @@ public struct LilaFieldInit: Equatable, Sendable, Codable {
 }
 
 /// An entry in a closure's explicit capture list `[x, take p, alias := path]`.
-public enum LilaCaptureSpec: Equatable, Sendable, Codable {
+public enum LilaCaptureSpec: Equatable, Sendable {
     case copyPath([String])
     case moveVar(String)
     case aliasPath(alias: String, path: [String])
 }
 
 /// A type-checked, lowered capture slot bound when constructing a closure at runtime.
-public struct LilaLoweredCapture: Equatable, Sendable, Codable {
+public struct LilaLoweredCapture: Equatable, Sendable {
     public let name: String
     public let type: LilaType
     public let initExpr: LilaExpr
@@ -509,7 +509,7 @@ public struct LilaParsedFile: Equatable, Sendable {
     }
 }
 
-public struct LilaOpenItem: Equatable, Sendable, Codable {
+public struct LilaOpenItem: Equatable, Sendable {
     public let name: String
     public let alias: String?
 
@@ -519,13 +519,13 @@ public struct LilaOpenItem: Equatable, Sendable, Codable {
     }
 }
 
-public enum LilaOpenKind: Equatable, Sendable, Codable {
+public enum LilaOpenKind: Equatable, Sendable {
     case all
     case moduleAlias(String)
     case selective([LilaOpenItem])
 }
 
-public enum LilaForEachMode: Equatable, Hashable, Sendable, Codable {
+public enum LilaForEachMode: Equatable, Hashable, Sendable {
     case value
     case mutableValue
     case localBorrow

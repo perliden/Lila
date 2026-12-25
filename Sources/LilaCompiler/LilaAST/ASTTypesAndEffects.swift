@@ -71,7 +71,7 @@ public enum LilaStdlibNames {
 }
 
 /// Built-in compile-time ambient side-effect categories in hierarchical order.
-public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable, Codable {
+public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case outside = "Outside"
     case io = "IO"
     case ioConsole = "IO.Console"
@@ -169,22 +169,11 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable, Cod
 /// collapsing purity and effect subtyping into a single `actual.isSubset(of: allowed)` check.
 /// Domain masks (`io`, `outside`, `channels`, `sync`, `concurrency`, `blocking`, `globals`,
 /// `allAmbient`) exclude `localMutation` so forbidden-mask checks operate purely on ambient bits.
-public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable, Codable {
+public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
     public let rawValue: UInt16
 
     public init(rawValue: UInt16) {
         self.rawValue = rawValue
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let rawValue = try container.decode(UInt16.self)
-        self.init(rawValue: rawValue)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
     }
 
     public static let localMutation = LilaEffectSet(rawValue: 1 << 0)
@@ -343,7 +332,7 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable, Codable {
 }
 
 /// A declaration-local `@lifetime(...)` source entry (`param`, `mut param`, `copy param`, or `immortal`).
-public struct LilaLifetimeSource: Equatable, Hashable, Sendable, Codable {
+public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
     public let isMutable: Bool
     public let isCopy: Bool
     public let isImmortal: Bool
@@ -391,7 +380,7 @@ public struct LilaEffectConstraint: Equatable, Hashable, Sendable {
 }
 
 /// Annotations attached to a function, object, member, or function type.
-public struct LilaAnnotations: Equatable, Hashable, Sendable, Codable {
+public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
     public let rawSideEffectTokens: [LilaEffect]?
     public let forbiddenSideEffectTokens: [LilaEffect]?
@@ -469,7 +458,7 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable, Codable {
 }
 
 /// Compile-time strictness profile governing diagnostic severities and explicitness checks.
-public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable, Comparable, Codable {
+public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable, Comparable {
     case easy
     case moderate
     case laborious
@@ -498,7 +487,7 @@ public func isNonEmptyLilaDocComment(_ doc: String?) -> Bool {
 }
 
 /// Compile-time-only descriptor types returned by `reflect.*`.
-public enum LilaReflectType: Equatable, Hashable, Sendable, Codable {
+public enum LilaReflectType: Equatable, Hashable, Sendable {
     case fieldInfo
     case variantInfo
     case paramInfo
@@ -524,7 +513,7 @@ enum LilaBorrowKind: Equatable, Hashable, Sendable {
 }
 
 /// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
-public enum LilaPointerKind: Equatable, Hashable, Sendable, Codable {
+public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)
     case sync(isMutable: Bool)
@@ -583,7 +572,7 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public indirect enum LilaType: Equatable, Hashable, Sendable, Codable {
+public indirect enum LilaType: Equatable, Hashable, Sendable {
     case int8
     case int16
     case int32
@@ -714,7 +703,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable, Codable {
 }
 
 /// A compile-time value usable as a non-type generic argument.
-public enum LilaConstValue: Equatable, Hashable, Sendable, Codable {
+public enum LilaConstValue: Equatable, Hashable, Sendable {
     case int(Int64)
     case bool(Bool)
     case string(String)

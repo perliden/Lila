@@ -3,13 +3,13 @@
 // Unary/binary operator AST enums (`LilaUnaryOp`, `LilaBinaryOp`, `LilaOperatorSymbol`),
 // numeric literal parsing (`LilaNumericLiteralParser`), and integer bit ops (`LilaIntegerOps`).
 
-public enum LilaUnaryOp: Equatable, Sendable, Codable {
+public enum LilaUnaryOp: Equatable, Sendable {
     case negate
     case not
     case bitNot
 }
 
-public enum LilaBinaryOp: Equatable, Sendable, Codable {
+public enum LilaBinaryOp: Equatable, Sendable {
     case add
     case subtract
     case multiply
@@ -59,7 +59,7 @@ public enum LilaBinaryOp: Equatable, Sendable, Codable {
     }
 }
 
-public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable, CaseIterable, Codable {
+public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable, CaseIterable {
     case add = "+"
     case subtract = "-"
     case multiply = "*"

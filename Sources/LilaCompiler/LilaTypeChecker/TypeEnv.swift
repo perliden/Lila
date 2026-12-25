@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Type Checker Symbol Tables
 
-public struct OperatorKey: Equatable, Hashable, Sendable, Codable {
+public struct OperatorKey: Equatable, Hashable, Sendable {
     public let op: LilaOperatorSymbol
     public let arity: Int
 
@@ -12,7 +12,7 @@ public struct OperatorKey: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct IsolationOrigin: Equatable, Hashable, Sendable, Codable {
+public struct IsolationOrigin: Equatable, Hashable, Sendable {
     public let objectName: String
     public let fieldName: String
     public let pathDescription: String
@@ -24,7 +24,7 @@ public struct IsolationOrigin: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct InvocationArgDescriptor: Equatable, Hashable, Sendable, Codable {
+public struct InvocationArgDescriptor: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
     public let access: String
@@ -46,7 +46,7 @@ public struct InvocationArgDescriptor: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public struct InvocationDescriptor: Equatable, Hashable, Sendable, Codable {
+public struct InvocationDescriptor: Equatable, Hashable, Sendable {
     public let targetCanonicalName: String
     public let targetDisplayName: String
     public let args: [InvocationArgDescriptor]
@@ -92,12 +92,12 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable, Codable {
     }
 }
 
-public enum InvocationOrigin: Equatable, Hashable, Sendable, Codable {
+public enum InvocationOrigin: Equatable, Hashable, Sendable {
     case unique(InvocationDescriptor)
     case unknown(reason: String)
 }
 
-public struct CheckedVarBinding: Equatable, Sendable, Codable {
+public struct CheckedVarBinding: Equatable, Sendable {
     public let type: LilaType
     public let isMutable: Bool
     /// Origin path for borrowed / local-access bindings (used by `local multiple ptr` today
@@ -208,7 +208,7 @@ public struct CheckedVarBinding: Equatable, Sendable, Codable {
     }
 }
 
-public struct CheckedFunctionSig: Equatable, Sendable, Codable {
+public struct CheckedFunctionSig: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let isComptime: Bool
     public let canonicalName: String
@@ -259,7 +259,7 @@ struct StructDeinitCheckResult {
     let usedEffects: LilaEffectSet
 }
 
-public struct CheckedStructDef: Equatable, Sendable, Codable {
+public struct CheckedStructDef: Equatable, Sendable {
     public let isLocal: Bool
     public let name: String
     public let typeParams: [LilaTypeParam]
@@ -293,7 +293,7 @@ public struct CheckedStructDef: Equatable, Sendable, Codable {
     }
 }
 
-public struct CheckedUnionDef: Equatable, Sendable, Codable {
+public struct CheckedUnionDef: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let name: String
     public let callGraphID: String
@@ -342,7 +342,7 @@ public struct CheckedUnionDef: Equatable, Sendable, Codable {
     }
 }
 
-public struct CheckedObjectDef: Equatable, Sendable, Codable {
+public struct CheckedObjectDef: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let isLocal: Bool
     public let isSynchronized: Bool
@@ -403,7 +403,7 @@ public struct CheckedObjectDef: Equatable, Sendable, Codable {
     }
 }
 
-public struct CheckedNewtypeDef: Equatable, Sendable, Codable {
+public struct CheckedNewtypeDef: Equatable, Sendable {
     public let name: String
     public let immediateUnderlying: LilaType
     public let baseRuntimeType: LilaType
@@ -422,7 +422,7 @@ public struct CheckedNewtypeDef: Equatable, Sendable, Codable {
     }
 }
 
-public struct CheckedTypespecDef: Equatable, Sendable, Codable {
+public struct CheckedTypespecDef: Equatable, Sendable {
     public let name: String
     public let isBuiltIn: Bool
     public let isSealed: Bool
@@ -449,13 +449,13 @@ public struct CheckedTypespecDef: Equatable, Sendable, Codable {
 
 /// A resolved generic alias: `alias PairOf<T> = Pair<T, T>`. The target is already resolved
 /// and refers to the alias parameters as `.custom(name)`.
-public struct CheckedGenericAlias: Equatable, Sendable, Codable {
+public struct CheckedGenericAlias: Equatable, Sendable {
     public let name: String
     public let typeParams: [LilaTypeParam]
     public let target: LilaType
 }
 
-public struct CheckedGenericFunctionAlias: Equatable, Sendable, Codable {
+public struct CheckedGenericFunctionAlias: Equatable, Sendable {
     public let name: String
     public let canonicalName: String
     public let aliasTypeParams: [LilaTypeParam]
@@ -475,7 +475,7 @@ extension LilaTypeParam {
     }
 }
 
-public struct LilaTypeScope: Equatable, Sendable, Codable {
+public struct LilaTypeScope: Equatable, Sendable {
     public var variables = LilaJournaledDictionary<String, CheckedVarBinding>(.scopeVariables)
     public var functions = LilaJournaledDictionary<String, CheckedFunctionSig>(.scopeFunctions)
     public var functionAliases = LilaJournaledDictionary<String, CheckedFunctionSig>(.scopeFunctionAliases)

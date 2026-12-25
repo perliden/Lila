@@ -11,18 +11,18 @@ public typealias ModuleID = Int
 public typealias OpenScopeID = Int
 public typealias FileID = Int
 
-public struct RawOpenDirective: Equatable, Sendable, Codable {
+public struct RawOpenDirective: Equatable, Sendable {
     public let isPublic: Bool
     public let path: [String]
     public let kind: LilaOpenKind
 }
 
-public enum ResolvedOpenTarget: Equatable, Sendable, Codable {
+public enum ResolvedOpenTarget: Equatable, Sendable {
     case declaration(ModuleDeclEntry)
     case module(ModuleID)
 }
 
-public struct OpenOriginTag: Equatable, Hashable, Sendable, Codable {
+public struct OpenOriginTag: Equatable, Hashable, Sendable {
     public let scopeID: OpenScopeID
     public let directiveIndex: Int
     public let itemIndex: Int?
@@ -48,9 +48,7 @@ public struct OpenBindings<Tag: Hashable & Sendable>: Equatable, Sendable {
     public var moduleAliasTags: [String: [Tag]] = [:]
 }
 
-extension OpenBindings: Codable where Tag: Codable {}
-
-public struct LilaOpenScope: Equatable, Sendable, Codable {
+public struct LilaOpenScope: Equatable, Sendable {
     public let id: OpenScopeID
     public let moduleID: ModuleID
     public let parent: OpenScopeID?
@@ -71,7 +69,7 @@ public struct LilaOpenScope: Equatable, Sendable, Codable {
     public var moduleAliasTags: [String: [OpenOriginTag]] { get { bindings.moduleAliasTags } set { bindings.moduleAliasTags = newValue } }
 }
 
-public enum ModuleDeclKind: Equatable, Sendable, Codable {
+public enum ModuleDeclKind: Equatable, Sendable {
     case funcDecl
     case letDecl
     case varDecl
@@ -83,7 +81,7 @@ public enum ModuleDeclKind: Equatable, Sendable, Codable {
     case typespecDecl
 }
 
-public struct ModuleDeclEntry: Equatable, Sendable, Codable {
+public struct ModuleDeclEntry: Equatable, Sendable {
     public let name: String
     public let canonicalName: String
     public let kind: ModuleDeclKind
@@ -114,7 +112,7 @@ public struct ModuleDeclEntry: Equatable, Sendable, Codable {
     }
 }
 
-public struct LilaModuleNode: Equatable, Sendable, Codable {
+public struct LilaModuleNode: Equatable, Sendable {
     public let id: ModuleID
     public let name: String
     public let path: [String]
@@ -159,7 +157,7 @@ public struct LilaModuleNode: Equatable, Sendable, Codable {
     }
 }
 
-public enum ModuleBodyItem: Equatable, Sendable, Codable {
+public enum ModuleBodyItem: Equatable, Sendable {
     case statement(LilaStmt, openScopeID: OpenScopeID)
     case submodule(ModuleID)
 }
@@ -170,14 +168,14 @@ public enum EffectiveVisibility: Equatable, Sendable {
     case restrictedToFile(fileID: FileID, moduleID: ModuleID)
 }
 
-public struct DeclVisibilityInfo: Equatable, Sendable, Codable {
+public struct DeclVisibilityInfo: Equatable, Sendable {
     public let ownerModule: ModuleID
     public let visibility: LilaVisibility
     public let sourceName: String
     public let fileID: FileID?
 }
 
-public struct LilaModuleTree: Equatable, Sendable, Codable {
+public struct LilaModuleTree: Equatable, Sendable {
     public var nodes: [LilaModuleNode]
     public var openScopes: [LilaOpenScope] = []
     public let rootID: ModuleID = 0
@@ -195,23 +193,6 @@ public struct LilaModuleTree: Equatable, Sendable, Codable {
     /// Resolved open directive edges for all scopes in this tree (`nil` on
     /// older cached trees whose snapshot predates frozen edge metadata).
     var resolvedOpenDirectives: [ResolvedOpenDirective]? = nil
-
-    private enum CodingKeys: String, CodingKey {
-        case nodes
-        case openScopes
-        case rootID
-        case entryModuleID
-        case entryOpenScopeID
-        case preludeModuleID
-        case nextFileID
-        case declVisibilityMap
-        case declSpans
-        case fileSources
-        case fileTokens
-        case syntaxNodesByStatementSpan
-        case buildWarnings
-        case resolvedOpenDirectives
-    }
 
     public init() {
         self.nodes = [
@@ -357,7 +338,7 @@ public struct LilaModuleTree: Equatable, Sendable, Codable {
 /// `comptime if` or `comptime match` node during Pass 2 module resolution.
 /// Local variable and local type bindings are intentionally omitted and supplied
 /// live by the type checker during elaboration.
-struct DeferredResolutionContext: Equatable, Sendable, Codable {
+struct DeferredResolutionContext: Equatable, Sendable {
     let moduleID: ModuleID
     let openScopeID: OpenScopeID?
     let activeTypeParams: Set<String>

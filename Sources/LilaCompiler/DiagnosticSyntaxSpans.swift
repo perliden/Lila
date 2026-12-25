@@ -9,7 +9,7 @@
 import Foundation
 
 /// Parser syntax occurrence role recorded in the side table.
-public enum SyntaxSpanKind: String, Equatable, Sendable, Codable {
+public enum SyntaxSpanKind: String, Equatable, Sendable {
     case expression
     case statement
     case type
@@ -29,7 +29,7 @@ public enum SyntaxSpanKind: String, Equatable, Sendable, Codable {
 }
 
 /// A parser-recorded syntax occurrence with its exact source span.
-public struct SyntaxSpanNode: Equatable, Sendable, Codable {
+public struct SyntaxSpanNode: Equatable, Sendable {
     public let span: SourceSpan
     /// Normalized structural signature (identifiers are reduced to their final path component,
     /// internal monomorphization/freshness suffixes are stripped).

@@ -2,8 +2,9 @@
 //
 // Content-addressed, versioned, checksum-validated on-disk cache store for
 // in-process cache entries. All reads are validated against the envelope's
-// format/schema version, tier, full key, and payload checksum; any failure is
-// treated as a cache miss (and the bad file is removed best-effort).
+// disk/schema/DTO versions, tier, full key, and payload checksum; any failure
+// is treated as a cache miss (and the bad file is removed best-effort).
+// Persisted payloads are always dedicated DTO records from LilaCacheDTOs.swift.
 
 import Foundation
 
@@ -20,6 +21,7 @@ enum LilaDiskCacheTier: String, CaseIterable, Sendable {
 private struct LilaDiskCacheEnvelope: Codable {
     let diskFormatVersion: Int
     let schemaVersion: Int
+    let dtoVersion: Int
     let tier: String
     let key: String
     let checksum: String
@@ -102,6 +104,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         guard let envelope = try? PropertyListDecoder().decode(LilaDiskCacheEnvelope.self, from: data),
               envelope.diskFormatVersion == LilaCacheConfig.diskFormatVersion,
               envelope.schemaVersion == LilaCacheConfig.schemaVersion,
+              envelope.dtoVersion == LilaCacheDTOFormat.version,
               envelope.tier == tier.rawValue,
               envelope.key == key,
               envelope.checksum == LilaStableHash.sha256Hex(envelope.payload)
@@ -135,6 +138,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         let envelope = LilaDiskCacheEnvelope(
             diskFormatVersion: LilaCacheConfig.diskFormatVersion,
             schemaVersion: LilaCacheConfig.schemaVersion,
+            dtoVersion: LilaCacheDTOFormat.version,
             tier: tier.rawValue,
             key: key,
             checksum: LilaStableHash.sha256Hex(payload),

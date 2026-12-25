@@ -96,7 +96,7 @@ public enum LilaTypeChecker {
         var resolvedType: LilaType? = nil
     }
 
-    struct UnannotatedWhereHelperUsage: Equatable, Sendable, Codable {
+    struct UnannotatedWhereHelperUsage: Equatable, Sendable {
         var usedEffects: LilaEffectSet = .pure
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
