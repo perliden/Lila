@@ -84,7 +84,8 @@ extension LilaModuleSystem {
                 }
             }
         }
-        if let cached = LilaCompilationCache.shared.lookupStdlibResolution(snapshotID: snapshotID) {
+        if let cached = LilaCompilationCache.shared.lookupStdlibResolution(snapshotID: snapshotID),
+           cached.stdlibTree.resolvedOpenDirectives != nil {
             return cached
         }
         guard let built = buildStdlibResolutionSnapshot(

@@ -28,6 +28,15 @@ public struct OpenOriginTag: Equatable, Hashable, Sendable, Codable {
     public let itemIndex: Int?
 }
 
+/// A raw module-scope `open` directive paired with its lexical target module.
+/// Frozen on stdlib module trees so overlays can reuse stdlib open resolution.
+struct ResolvedOpenDirective: Equatable, Sendable, Codable {
+    let scopeIdx: Int
+    let directiveIndex: Int
+    let directive: RawOpenDirective
+    let targetID: ModuleID
+}
+
 public struct OpenBindings<Tag: Hashable & Sendable>: Equatable, Sendable {
     public var openedAll: [ModuleID] = []
     public var openedItems: [String: [ResolvedOpenTarget]] = [:]
@@ -183,6 +192,9 @@ public struct LilaModuleTree: Equatable, Sendable, Codable {
     /// Parser-recorded syntax occurrence lists keyed by exact source statement span.
     public var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
     public var buildWarnings: [LilaCompileWarning] = []
+    /// Resolved open directive edges for all scopes in this tree (`nil` on
+    /// older cached trees whose snapshot predates frozen edge metadata).
+    var resolvedOpenDirectives: [ResolvedOpenDirective]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case nodes
@@ -198,6 +210,7 @@ public struct LilaModuleTree: Equatable, Sendable, Codable {
         case fileTokens
         case syntaxNodesByStatementSpan
         case buildWarnings
+        case resolvedOpenDirectives
     }
 
     public init() {

@@ -39,13 +39,6 @@ private struct InlineModuleTarget {
     let openScopeID: OpenScopeID
 }
 
-private struct ResolvedOpenDirective {
-    let scopeIdx: Int
-    let directiveIndex: Int
-    let directive: RawOpenDirective
-    let targetID: ModuleID
-}
-
 private enum PublicOpenVisitState {
     case unvisited
     case visiting
@@ -300,6 +293,11 @@ extension LilaModuleSystem {
                 return nil
             }
         }
+        guard let frozenOpenDirectives = frozenOpenDirectivesForOverlay(in: baseTree) else {
+            return nil
+        }
+        let stdlibNodeCount = baseTree.nodes.count
+        let stdlibOpenScopeCount = baseTree.openScopes.count
 
         var tree = baseTree
         for file in userFiles {
@@ -375,12 +373,88 @@ extension LilaModuleSystem {
                 isInteractiveRoot: isInteractiveRoot && (item.moduleID == tree.entryModuleID)
             )
         }
-        // Stdlib open scopes already have resolved bindings, but re-running the
-        // shared open/reexport pass over the copied tree is cheap and preserves
-        // exact combined visibility/cycle/reexport behavior.
-        try resolveAllModuleOpens(in: &tree)
-        try validatePostOpenModuleShadowing(in: tree)
+        guard validateOverlayNewNodesAndScopes(
+            in: tree,
+            stdlibNodeCount: stdlibNodeCount,
+            stdlibOpenScopeCount: stdlibOpenScopeCount
+        ) else {
+            return nil
+        }
+        // Reuse the frozen stdlib open scopes, bindings, and reexport tables;
+        // resolve and propagate only the newly added user scopes/edges.
+        try resolveOverlayModuleOpens(
+            in: &tree,
+            frozenDirectives: frozenOpenDirectives,
+            stdlibNodeCount: stdlibNodeCount,
+            stdlibOpenScopeCount: stdlibOpenScopeCount
+        )
+        try validatePostOpenModuleShadowing(
+            in: tree,
+            nodeRange: stdlibNodeCount..<tree.nodes.count,
+            openScopeRange: stdlibOpenScopeCount..<tree.openScopes.count
+        )
         return tree
+    }
+
+    /// Validates that a frozen stdlib tree carries complete resolved open-edge
+    /// metadata matching its raw directives, or returns nil to force fallback.
+    private static func frozenOpenDirectivesForOverlay(
+        in baseTree: LilaModuleTree
+    ) -> [ResolvedOpenDirective]? {
+        guard baseTree.entryModuleID == nil, baseTree.entryOpenScopeID == nil else { return nil }
+        let nodeCount = baseTree.nodes.count
+        guard nodeCount >= 1 else { return nil }
+        for idx in 1..<nodeCount where !baseTree.nodes[idx].isStdlib {
+            return nil
+        }
+        guard let frozen = baseTree.resolvedOpenDirectives else { return nil }
+        var cursor = 0
+        for scopeIdx in 0..<baseTree.openScopes.count {
+            let scope = baseTree.openScopes[scopeIdx]
+            guard scope.moduleID > 0, scope.moduleID < nodeCount else { return nil }
+            for (dirIdx, raw) in scope.rawOpens.enumerated() {
+                guard cursor < frozen.count else { return nil }
+                let edge = frozen[cursor]
+                guard edge.scopeIdx == scopeIdx,
+                      edge.directiveIndex == dirIdx,
+                      edge.directive == raw,
+                      edge.targetID > 0,
+                      edge.targetID < nodeCount,
+                      baseTree.nodes[edge.targetID].isStdlib else {
+                    return nil
+                }
+                cursor += 1
+            }
+        }
+        guard cursor == frozen.count else { return nil }
+        return frozen
+    }
+
+    /// Ensures every newly added node/scope is user-owned and appended after
+    /// the frozen stdlib ranges before incremental open resolution mutates them.
+    private static func validateOverlayNewNodesAndScopes(
+        in tree: LilaModuleTree,
+        stdlibNodeCount: Int,
+        stdlibOpenScopeCount: Int
+    ) -> Bool {
+        guard stdlibNodeCount >= 1,
+              stdlibNodeCount <= tree.nodes.count,
+              stdlibOpenScopeCount <= tree.openScopes.count else {
+            return false
+        }
+        for nodeIdx in stdlibNodeCount..<tree.nodes.count where tree.nodes[nodeIdx].isStdlib {
+            return false
+        }
+        for scopeIdx in stdlibOpenScopeCount..<tree.openScopes.count {
+            let scope = tree.openScopes[scopeIdx]
+            guard scope.moduleID >= stdlibNodeCount, scope.moduleID < tree.nodes.count else {
+                return false
+            }
+            if let parent = scope.parent {
+                guard parent >= stdlibOpenScopeCount, parent < scopeIdx else { return false }
+            }
+        }
+        return true
     }
 
     /// Registers one file-level module header, creating implicit ancestor nodes as needed.
@@ -1169,7 +1243,11 @@ extension LilaModuleSystem {
     }
 
     static func resolveAllModuleOpens(in tree: inout LilaModuleTree) throws {
-        let resolvedDirectives = try resolveOpenDirectives(in: &tree)
+        let scopeCount = tree.openScopes.count
+        let resolvedDirectives = try resolveOpenDirectives(
+            in: &tree,
+            scopeRange: 0..<scopeCount
+        )
 
         // Clear and rebuild re-export tables on all module nodes.
         for i in 0..<tree.nodes.count {
@@ -1183,12 +1261,46 @@ extension LilaModuleSystem {
             try propagatePublicOpens(publicEdges, in: &tree)
         }
         try applyResolvedOpenDirectives(resolvedDirectives, in: &tree)
+        tree.resolvedOpenDirectives = resolvedDirectives
     }
 
-    /// Resolves every raw `open` path against the lexical hierarchy and resets each scope's bindings.
-    private static func resolveOpenDirectives(in tree: inout LilaModuleTree) throws -> [ResolvedOpenDirective] {
+    /// Applies open resolution only to user scopes appended after the frozen
+    /// stdlib prefix, preserving stdlib bindings and reexport tables verbatim.
+    private static func resolveOverlayModuleOpens(
+        in tree: inout LilaModuleTree,
+        frozenDirectives: [ResolvedOpenDirective],
+        stdlibNodeCount: Int,
+        stdlibOpenScopeCount: Int
+    ) throws {
+        let newScopeRange = stdlibOpenScopeCount..<tree.openScopes.count
+        let newDirectives = try resolveOpenDirectives(
+            in: &tree,
+            scopeRange: newScopeRange
+        )
+
+        // Clear and rebuild re-export tables only on newly added user nodes.
+        for i in stdlibNodeCount..<tree.nodes.count {
+            tree.nodes[i].reexportedDecls = [:]
+            tree.nodes[i].reexportedModules = [:]
+        }
+
+        let newPublicEdges = newDirectives.filter { $0.directive.isPublic }
+        let combinedPublicEdges = frozenDirectives.filter { $0.directive.isPublic } + newPublicEdges
+        try validatePublicOpenCycles(combinedPublicEdges, in: tree)
+        if !newPublicEdges.isEmpty {
+            try propagatePublicOpens(newPublicEdges, in: &tree)
+        }
+        try applyResolvedOpenDirectives(newDirectives, in: &tree)
+        tree.resolvedOpenDirectives = frozenDirectives + newDirectives
+    }
+
+    /// Resolves raw `open` paths in `scopeRange` against the lexical hierarchy and resets those scopes' bindings.
+    private static func resolveOpenDirectives(
+        in tree: inout LilaModuleTree,
+        scopeRange: Range<Int>
+    ) throws -> [ResolvedOpenDirective] {
         var resolvedDirectives: [ResolvedOpenDirective] = []
-        for idx in 0..<tree.openScopes.count {
+        for idx in scopeRange {
             let modID = tree.openScopes[idx].moduleID
             let fileID = tree.openScopes[idx].fileID
             // Reset resolved tables in case of incremental REPL re-resolution.
@@ -1427,8 +1539,14 @@ extension LilaModuleSystem {
         }
     }
 
-    static func validatePostOpenModuleShadowing(in tree: LilaModuleTree) throws {
-        for idx in 1..<tree.nodes.count {
+    static func validatePostOpenModuleShadowing(
+        in tree: LilaModuleTree,
+        nodeRange: Range<Int>? = nil,
+        openScopeRange: Range<Int>? = nil
+    ) throws {
+        let nodesToCheck = nodeRange ?? 1..<tree.nodes.count
+        let scopesToCheck = openScopeRange ?? 0..<tree.openScopes.count
+        for idx in nodesToCheck {
             let visible = allVisibleModulesMap(in: idx, openScopeID: nil, localScopes: [], tree: tree)
             for (name, _) in tree.nodes[idx].declarations {
                 try validateNameDoesNotShadowModule(name, visibleModules: visible[name], allowedModuleID: idx)
@@ -1437,7 +1555,8 @@ extension LilaModuleSystem {
                 try validateNameDoesNotShadowModule(childName, visibleModules: visible[childName], allowedModuleID: childID)
             }
         }
-        for scope in tree.openScopes {
+        for scopeIdx in scopesToCheck {
+            let scope = tree.openScopes[scopeIdx]
             let visible = allVisibleModulesMap(in: scope.moduleID, openScopeID: scope.id, localScopes: [], tree: tree)
             for name in scope.declaredNames {
                 try validateNameDoesNotShadowModule(name, visibleModules: visible[name], allowedModuleID: scope.moduleID)
