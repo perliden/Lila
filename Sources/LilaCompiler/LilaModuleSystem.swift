@@ -131,15 +131,67 @@ public enum LilaModuleSystem {
             tree = existingTree
         } else {
             let std = try loadStandardLibraryParsedFiles(stdlibPath: stdlibPath, existingFiles: [])
-            var initTree = try buildModuleTree(
-                userFiles: [LilaParsedFile(name: "<repl>", statements: [])],
+            let replFile = LilaParsedFile(name: "<repl>", statements: [])
+            let snapshot = LilaModuleSystem.loadStdlibResolutionSnapshot(
+                snapshotID: std.snapshotID,
                 stdlibFiles: std.files,
-                requireEntryFile: false,
                 stdlibRootPath: std.rootPath,
-                isInteractiveRoot: true,
-                defaultStrictness: defaultStrictness
+                userFiles: [replFile]
             )
-            preludeProgram = try resolveAndFlatten(tree: &initTree, isInteractiveRoot: true)
+            var initTree: LilaModuleTree
+            if let snapshot {
+                do {
+                    if let overlaid = try buildModuleTreeOverlay(
+                        baseTree: snapshot.stdlibTree,
+                        userFiles: [replFile],
+                        requireEntryFile: false,
+                        stdlibRootPath: std.rootPath,
+                        isInteractiveRoot: true,
+                        defaultStrictness: defaultStrictness
+                    ) {
+                        initTree = overlaid
+                    } else {
+                        initTree = try buildModuleTree(
+                            userFiles: [replFile],
+                            stdlibFiles: std.files,
+                            requireEntryFile: false,
+                            stdlibRootPath: std.rootPath,
+                            isInteractiveRoot: true,
+                            defaultStrictness: defaultStrictness
+                        )
+                    }
+                } catch {
+                    initTree = try buildModuleTree(
+                        userFiles: [replFile],
+                        stdlibFiles: std.files,
+                        requireEntryFile: false,
+                        stdlibRootPath: std.rootPath,
+                        isInteractiveRoot: true,
+                        defaultStrictness: defaultStrictness
+                    )
+                }
+                var prelude = try resolveAndFlatten(
+                    tree: &initTree,
+                    isInteractiveRoot: true,
+                    onlyNewEntryItemsFrom: nil,
+                    newSubmoduleStartID: nil,
+                    stdlibResolutionSnapshot: snapshot
+                )
+                prelude.stdlibSnapshotID = std.snapshotID
+                preludeProgram = prelude
+            } else {
+                initTree = try buildModuleTree(
+                    userFiles: [replFile],
+                    stdlibFiles: std.files,
+                    requireEntryFile: false,
+                    stdlibRootPath: std.rootPath,
+                    isInteractiveRoot: true,
+                    defaultStrictness: defaultStrictness
+                )
+                var prelude = try resolveAndFlatten(tree: &initTree, isInteractiveRoot: true)
+                prelude.stdlibSnapshotID = std.snapshotID
+                preludeProgram = prelude
+            }
             tree = initTree
         }
 

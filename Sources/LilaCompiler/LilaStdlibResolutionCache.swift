@@ -8,7 +8,7 @@
 
 import Foundation
 
-struct LilaCachedReferenceSets: Sendable {
+struct LilaCachedReferenceSets: Sendable, Codable {
     let vars: Set<String>
     let calls: Set<String>
 
@@ -18,19 +18,19 @@ struct LilaCachedReferenceSets: Sendable {
     }
 }
 
-struct LilaStdlibResolvedConstEntry: Sendable {
+struct LilaStdlibResolvedConstEntry: Sendable, Codable {
     let canonicalName: String
     let stmt: LilaStmt
 }
 
-struct LilaStdlibResolvedOtherEntry: Sendable {
+struct LilaStdlibResolvedOtherEntry: Sendable, Codable {
     let canonicalName: String?
     let moduleID: ModuleID
     let strictness: LilaStrictnessLevel
     let stmt: LilaStmt
 }
 
-struct LilaStdlibResolutionSnapshot: Sendable {
+struct LilaStdlibResolutionSnapshot: Sendable, Codable {
     let stdlibTree: LilaModuleTree
     let stdlibNodePrefixes: [ModuleID: String]
     let stdlibTopModuleIDs: [ModuleID]

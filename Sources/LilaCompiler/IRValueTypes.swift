@@ -8,7 +8,7 @@ import Foundation
 
 // MARK: - Pointer, visibility, and reflection descriptors
 
-public enum IRPointerKind: Equatable, Hashable, Sendable {
+public enum IRPointerKind: Codable, Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)
     case sync(isMutable: Bool)
@@ -58,7 +58,7 @@ public enum IRPointerKind: Equatable, Hashable, Sendable {
     }
 }
 
-public enum IRVisibility: String, Equatable, Hashable, Sendable, CaseIterable {
+public enum IRVisibility: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
     case `public`
     case `private`
     case `fileprivate`
@@ -67,7 +67,7 @@ public enum IRVisibility: String, Equatable, Hashable, Sendable, CaseIterable {
     public var displayName: String { rawValue }
 }
 
-public enum IRReflectType: String, Equatable, Hashable, Sendable, CaseIterable {
+public enum IRReflectType: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
     case fieldInfo
     case variantInfo
     case paramInfo
@@ -85,7 +85,7 @@ public enum IRReflectType: String, Equatable, Hashable, Sendable, CaseIterable {
 
 // MARK: - Effects and annotations
 
-public enum IREffect: String, Equatable, Hashable, Sendable, CaseIterable {
+public enum IREffect: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
     case outside = "Outside"
     case io = "IO"
     case ioConsole = "IO.Console"
@@ -168,7 +168,7 @@ public enum IREffect: String, Equatable, Hashable, Sendable, CaseIterable {
 }
 
 /// IR-owned mirror of the checker's side-effect bitmask (same canonical bit layout).
-public struct IREffectSet: OptionSet, Equatable, Hashable, Sendable {
+public struct IREffectSet: OptionSet, Codable, Equatable, Hashable, Sendable {
     public let rawValue: UInt16
 
     public init(rawValue: UInt16) {
@@ -306,7 +306,7 @@ public struct IREffectSet: OptionSet, Equatable, Hashable, Sendable {
     }
 }
 
-public struct IRLifetimeSource: Equatable, Hashable, Sendable {
+public struct IRLifetimeSource: Codable, Equatable, Hashable, Sendable {
     public let isMutable: Bool
     public let isCopy: Bool
     public let isImmortal: Bool
@@ -328,7 +328,7 @@ public struct IRLifetimeSource: Equatable, Hashable, Sendable {
     }
 }
 
-public struct IRAnnotations: Equatable, Hashable, Sendable {
+public struct IRAnnotations: Codable, Equatable, Hashable, Sendable {
     public let sideEffects: IREffectSet?
     public let rawSideEffectTokens: [IREffect]?
     public let forbiddenSideEffectTokens: [IREffect]?
@@ -381,13 +381,13 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
 
 // MARK: - IR operators and constants
 
-public enum IRUnaryOp: Equatable, Hashable, Sendable, CaseIterable {
+public enum IRUnaryOp: Codable, Equatable, Hashable, Sendable, CaseIterable {
     case negate
     case not
     case bitNot
 }
 
-public enum IRBinaryOp: Equatable, Hashable, Sendable, CaseIterable {
+public enum IRBinaryOp: Codable, Equatable, Hashable, Sendable, CaseIterable {
     case add
     case subtract
     case multiply
@@ -437,14 +437,14 @@ public enum IRBinaryOp: Equatable, Hashable, Sendable, CaseIterable {
     }
 }
 
-public enum IRConstValue: Equatable, Hashable, Sendable {
+public enum IRConstValue: Codable, Equatable, Hashable, Sendable {
     case int(Int64)
     case bool(Bool)
     case string(String)
     case function(String)
 }
 
-public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
+public indirect enum IRTypeDescriptor: Codable, Equatable, Hashable, Sendable {
     case int8
     case int16
     case int32
@@ -478,7 +478,7 @@ public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
 
 // MARK: - Callable signatures and captures
 
-public struct IRCaptureSignature: Equatable, Hashable, Sendable {
+public struct IRCaptureSignature: Codable, Equatable, Hashable, Sendable {
     public let index: Int
     public let name: String
     public let type: IRType
@@ -492,7 +492,7 @@ public struct IRCaptureSignature: Equatable, Hashable, Sendable {
     }
 }
 
-public struct IRFunctionSignature: Equatable, Hashable, Sendable {
+public struct IRFunctionSignature: Codable, Equatable, Hashable, Sendable {
     public let params: [IRType]
     public let returnType: IRType
     public let effects: IREffectSet
@@ -513,7 +513,7 @@ public struct IRFunctionSignature: Equatable, Hashable, Sendable {
 
 // MARK: - Invocation descriptor (IR-native)
 
-public struct IRInvocationArgDescriptor: Equatable, Hashable, Sendable {
+public struct IRInvocationArgDescriptor: Codable, Equatable, Hashable, Sendable {
     public let name: String
     public let type: IRTypeDescriptor
     public let access: String
@@ -535,7 +535,7 @@ public struct IRInvocationArgDescriptor: Equatable, Hashable, Sendable {
     }
 }
 
-public struct IRInvocationDescriptor: Equatable, Hashable, Sendable {
+public struct IRInvocationDescriptor: Codable, Equatable, Hashable, Sendable {
     public let targetCanonicalName: String
     public let targetDisplayName: String
     public let args: [IRInvocationArgDescriptor]

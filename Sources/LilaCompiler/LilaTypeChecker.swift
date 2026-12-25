@@ -1128,6 +1128,8 @@ public enum LilaTypeChecker {
     private static func checkInteractiveResolvedProgram(
         _ program: ResolvedProgram,
         checkDeadlocksAndStrictness: Bool,
+        preloadStdlibHeaders: Bool = false,
+        stdlibPath: String? = nil,
         ctx: inout CheckContext,
         warnings: inout [LilaCompileWarning]
     ) throws -> [LilaStmt] {
@@ -1135,6 +1137,21 @@ public enum LilaTypeChecker {
         ctx.program.env.moduleTree = program.moduleTree
         ctx.program.env.symbolIndex = program.symbolIndex
         ctx.program.env.stdlibCanonicalNames.formUnion(program.stdlibCanonicalNames)
+        if !program.stdlibSnapshotID.isEmpty {
+            ctx.program.stdlibSnapshotID = program.stdlibSnapshotID
+            ctx.program.env.stdlibSnapshotID = program.stdlibSnapshotID
+        } else if ctx.program.stdlibSnapshotID.isEmpty {
+            ctx.program.stdlibSnapshotID = ctx.program.env.stdlibSnapshotID
+        }
+        if preloadStdlibHeaders,
+           !ctx.program.preloadedStdlibHeaders,
+           !program.stdlibSnapshotID.isEmpty {
+            applyStdlibHeaderSnapshot(
+                to: &ctx,
+                stdlibPath: stdlibPath,
+                snapshotID: program.stdlibSnapshotID
+            )
+        }
         ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan
         ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
         ctx.program.entryStrictness = program.entryStrictness
@@ -1192,6 +1209,7 @@ public enum LilaTypeChecker {
         var ctx = CheckContext(env: typeEnv)
         ctx.program.buildMode = buildMode
         ctx.program.runtimeHost = runtimeHost
+        ctx.program.stdlibSnapshotID = typeEnv.stdlibSnapshotID
         var warnings: [LilaCompileWarning] = []
         var preludeLowered: [LilaStmt] = []
         if let preludeProg {

@@ -11,18 +11,18 @@ public typealias ModuleID = Int
 public typealias OpenScopeID = Int
 public typealias FileID = Int
 
-public struct RawOpenDirective: Equatable, Sendable {
+public struct RawOpenDirective: Equatable, Sendable, Codable {
     public let isPublic: Bool
     public let path: [String]
     public let kind: LilaOpenKind
 }
 
-public enum ResolvedOpenTarget: Equatable, Sendable {
+public enum ResolvedOpenTarget: Equatable, Sendable, Codable {
     case declaration(ModuleDeclEntry)
     case module(ModuleID)
 }
 
-public struct OpenOriginTag: Equatable, Hashable, Sendable {
+public struct OpenOriginTag: Equatable, Hashable, Sendable, Codable {
     public let scopeID: OpenScopeID
     public let directiveIndex: Int
     public let itemIndex: Int?
@@ -39,7 +39,9 @@ public struct OpenBindings<Tag: Hashable & Sendable>: Equatable, Sendable {
     public var moduleAliasTags: [String: [Tag]] = [:]
 }
 
-public struct LilaOpenScope: Equatable, Sendable {
+extension OpenBindings: Codable where Tag: Codable {}
+
+public struct LilaOpenScope: Equatable, Sendable, Codable {
     public let id: OpenScopeID
     public let moduleID: ModuleID
     public let parent: OpenScopeID?
@@ -60,7 +62,7 @@ public struct LilaOpenScope: Equatable, Sendable {
     public var moduleAliasTags: [String: [OpenOriginTag]] { get { bindings.moduleAliasTags } set { bindings.moduleAliasTags = newValue } }
 }
 
-public enum ModuleDeclKind: Equatable, Sendable {
+public enum ModuleDeclKind: Equatable, Sendable, Codable {
     case funcDecl
     case letDecl
     case varDecl
@@ -72,7 +74,7 @@ public enum ModuleDeclKind: Equatable, Sendable {
     case typespecDecl
 }
 
-public struct ModuleDeclEntry: Equatable, Sendable {
+public struct ModuleDeclEntry: Equatable, Sendable, Codable {
     public let name: String
     public let canonicalName: String
     public let kind: ModuleDeclKind
@@ -103,7 +105,7 @@ public struct ModuleDeclEntry: Equatable, Sendable {
     }
 }
 
-public struct LilaModuleNode: Equatable, Sendable {
+public struct LilaModuleNode: Equatable, Sendable, Codable {
     public let id: ModuleID
     public let name: String
     public let path: [String]
@@ -148,7 +150,7 @@ public struct LilaModuleNode: Equatable, Sendable {
     }
 }
 
-public enum ModuleBodyItem: Equatable, Sendable {
+public enum ModuleBodyItem: Equatable, Sendable, Codable {
     case statement(LilaStmt, openScopeID: OpenScopeID)
     case submodule(ModuleID)
 }
@@ -159,14 +161,14 @@ public enum EffectiveVisibility: Equatable, Sendable {
     case restrictedToFile(fileID: FileID, moduleID: ModuleID)
 }
 
-public struct DeclVisibilityInfo: Equatable, Sendable {
+public struct DeclVisibilityInfo: Equatable, Sendable, Codable {
     public let ownerModule: ModuleID
     public let visibility: LilaVisibility
     public let sourceName: String
     public let fileID: FileID?
 }
 
-public struct LilaModuleTree: Equatable, Sendable {
+public struct LilaModuleTree: Equatable, Sendable, Codable {
     public var nodes: [LilaModuleNode]
     public var openScopes: [LilaOpenScope] = []
     public let rootID: ModuleID = 0
@@ -181,6 +183,22 @@ public struct LilaModuleTree: Equatable, Sendable {
     /// Parser-recorded syntax occurrence lists keyed by exact source statement span.
     public var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
     public var buildWarnings: [LilaCompileWarning] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case nodes
+        case openScopes
+        case rootID
+        case entryModuleID
+        case entryOpenScopeID
+        case preludeModuleID
+        case nextFileID
+        case declVisibilityMap
+        case declSpans
+        case fileSources
+        case fileTokens
+        case syntaxNodesByStatementSpan
+        case buildWarnings
+    }
 
     public init() {
         self.nodes = [
@@ -326,7 +344,7 @@ public struct LilaModuleTree: Equatable, Sendable {
 /// `comptime if` or `comptime match` node during Pass 2 module resolution.
 /// Local variable and local type bindings are intentionally omitted and supplied
 /// live by the type checker during elaboration.
-struct DeferredResolutionContext: Equatable, Sendable {
+struct DeferredResolutionContext: Equatable, Sendable, Codable {
     let moduleID: ModuleID
     let openScopeID: OpenScopeID?
     let activeTypeParams: Set<String>

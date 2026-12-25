@@ -36,7 +36,7 @@ public enum IRTypeLoweringError: Error, Equatable, Sendable, CustomStringConvert
 
 // MARK: - Lowered IR Types
 
-public indirect enum IRType: Equatable, Hashable, Sendable {
+public indirect enum IRType: Codable, Equatable, Hashable, Sendable {
     case int8
     case int16
     case int32
@@ -212,7 +212,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
 
 // MARK: - ABI / Cleanup Metadata
 
-public enum IRStorageRepresentation: String, Equatable, Hashable, Sendable {
+public enum IRStorageRepresentation: String, Codable, Equatable, Hashable, Sendable {
     case value
     case heapBox
     case regionHeap
@@ -224,7 +224,7 @@ public enum IRStorageRepresentation: String, Equatable, Hashable, Sendable {
     case reference
 }
 
-public enum IRUnionTagEncoding: String, Equatable, Hashable, Sendable {
+public enum IRUnionTagEncoding: String, Codable, Equatable, Hashable, Sendable {
     case uint32VariantIndex
 
     public var byteWidth: Int {
@@ -245,7 +245,7 @@ public enum IRUnionTagEncoding: String, Equatable, Hashable, Sendable {
 /// - For struct/object types with a declared `deinit`, `deinitFunc` is `T_deinit(T*)`
 ///   and fields are dropped in reverse declaration order after it returns.
 /// - Unions synthesize `deinitFunc` as a tag-switched drop `T_drop(T*)` when needed.
-public enum IRDestructorABI: String, Equatable, Hashable, Sendable {
+public enum IRDestructorABI: String, Codable, Equatable, Hashable, Sendable {
     case none
     case userDeinitThenFields
     case synthesizedUnionDrop
@@ -260,7 +260,7 @@ public enum IRDestructorABI: String, Equatable, Hashable, Sendable {
     case valueRecord
 }
 
-public struct IRDestructorRecord: Equatable, Hashable, Sendable {
+public struct IRDestructorRecord: Codable, Equatable, Hashable, Sendable {
     public let abi: IRDestructorABI
     public let deinitFunc: IRFuncID?
     public let dropsFieldsAfterDeinit: Bool
@@ -274,7 +274,7 @@ public struct IRDestructorRecord: Equatable, Hashable, Sendable {
     }
 }
 
-public struct IRDropRecord: Equatable, Hashable, Sendable {
+public struct IRDropRecord: Codable, Equatable, Hashable, Sendable {
     public let type: IRType
     public let needsDrop: Bool
     public let destructor: IRDestructorRecord
@@ -299,12 +299,12 @@ public struct IRDropRecord: Equatable, Hashable, Sendable {
 
 // MARK: - Special Layout Classification Metadata
 
-public enum IRStructSpecialKind: String, Equatable, Hashable, Sendable {
+public enum IRStructSpecialKind: String, Codable, Equatable, Hashable, Sendable {
     case range
     case closedRange
 }
 
-public struct IRStructFieldRoles: Equatable, Hashable, Sendable {
+public struct IRStructFieldRoles: Codable, Equatable, Hashable, Sendable {
     public let start: Int?
     public let end: Int?
 
@@ -316,7 +316,7 @@ public struct IRStructFieldRoles: Equatable, Hashable, Sendable {
     public var isEmpty: Bool { start == nil && end == nil }
 }
 
-public enum IRObjectSpecialKind: String, Equatable, Hashable, Sendable {
+public enum IRObjectSpecialKind: String, Codable, Equatable, Hashable, Sendable {
     case array
     case fixedArray
     case slice
@@ -325,7 +325,7 @@ public enum IRObjectSpecialKind: String, Equatable, Hashable, Sendable {
     case channelEndpoint
 }
 
-public struct IRObjectFieldRoles: Equatable, Hashable, Sendable {
+public struct IRObjectFieldRoles: Codable, Equatable, Hashable, Sendable {
     public let storage: Int?
     public let length: Int?
     public let capacity: Int?
@@ -365,7 +365,7 @@ public struct IRObjectFieldRoles: Equatable, Hashable, Sendable {
     }
 }
 
-public enum IRUnionSpecialKind: String, Equatable, Hashable, Sendable {
+public enum IRUnionSpecialKind: String, Codable, Equatable, Hashable, Sendable {
     case optional
     case result
     case fsError
@@ -377,7 +377,7 @@ public enum IRUnionSpecialKind: String, Equatable, Hashable, Sendable {
     case reflectPointerAccess
 }
 
-public enum IRFsErrorVariantRole: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum IRFsErrorVariantRole: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case notFound = "NotFound"
     case permissionDenied = "PermissionDenied"
     case alreadyExists = "AlreadyExists"
@@ -387,14 +387,14 @@ public enum IRFsErrorVariantRole: String, CaseIterable, Equatable, Hashable, Sen
     case ioFailure = "IoFailure"
 }
 
-public enum IRReflectSideEffectVariantRole: Equatable, Hashable, Sendable {
+public enum IRReflectSideEffectVariantRole: Codable, Equatable, Hashable, Sendable {
     case pure
     case contained
     case effect(IREffect)
     case unknown
 }
 
-public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
+public struct IRUnionVariantRoles: Codable, Equatable, Hashable, Sendable {
     public let some: Int?
     public let none: Int?
     public let ok: Int?
@@ -480,14 +480,14 @@ public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
 
 // MARK: - Buffer Storage Drop Contract
 
-public enum IRBufferDropStrategy: String, Equatable, Hashable, Sendable {
+public enum IRBufferDropStrategy: String, Codable, Equatable, Hashable, Sendable {
     /// Element storage has no drop obligation; dropping the buffer is a no-op.
     case none
     /// Traverse initialized buffer slots once in reverse order using `elementType`.
     case traverseElements
 }
 
-public struct IRBufferLayout: Equatable, Hashable, Sendable {
+public struct IRBufferLayout: Codable, Equatable, Hashable, Sendable {
     public let elementType: IRType
     public let elementSize: Int
     public let elementAlignment: Int
@@ -516,7 +516,7 @@ public struct IRBufferLayout: Equatable, Hashable, Sendable {
     }
 }
 
-public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIterable {
+public enum IRBuiltinLayoutKind: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
     case string
     case buffer
     case channelHandle
@@ -530,7 +530,7 @@ public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIter
     case invocationInfo
 }
 
-public struct IRBuiltinLayout: Equatable, Hashable, Sendable {
+public struct IRBuiltinLayout: Codable, Equatable, Hashable, Sendable {
     public let kind: IRBuiltinLayoutKind
     public let size: Int
     public let alignment: Int
@@ -571,7 +571,7 @@ public enum IRABI {
 
 // MARK: - Module Metadata & Layouts
 
-public struct IRStructFieldLayout: Equatable, Sendable {
+public struct IRStructFieldLayout: Codable, Equatable, Sendable {
     public let name: String
     public let type: IRTypeDescriptor
     public let irType: IRType
@@ -596,7 +596,7 @@ public struct IRStructFieldLayout: Equatable, Sendable {
     }
 }
 
-public struct IRStructLayout: Equatable, Sendable {
+public struct IRStructLayout: Codable, Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
     public var fields: [IRStructFieldLayout]
@@ -645,7 +645,7 @@ public struct IRStructLayout: Equatable, Sendable {
     }
 }
 
-public struct IRObjectFieldLayout: Equatable, Sendable {
+public struct IRObjectFieldLayout: Codable, Equatable, Sendable {
     public let name: String
     public let type: IRTypeDescriptor
     public let irType: IRType
@@ -679,7 +679,7 @@ public struct IRObjectFieldLayout: Equatable, Sendable {
     }
 }
 
-public struct IRMethodEntry: Equatable, Sendable {
+public struct IRMethodEntry: Codable, Equatable, Sendable {
     public let name: String
     public var methodID: IRMethodID
     public let funcID: IRFuncID
@@ -710,7 +710,7 @@ public struct IRMethodEntry: Equatable, Sendable {
     }
 }
 
-public struct IRObjectLayout: Equatable, Sendable {
+public struct IRObjectLayout: Codable, Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
     public let isSynchronized: Bool
@@ -809,7 +809,7 @@ public struct IRObjectLayout: Equatable, Sendable {
     }
 }
 
-public struct IRUnionVariantLayout: Equatable, Sendable {
+public struct IRUnionVariantLayout: Codable, Equatable, Sendable {
     public let name: String
     public var fields: [IRStructFieldLayout]
     public var payloadOffset: Int
@@ -831,7 +831,7 @@ public struct IRUnionVariantLayout: Equatable, Sendable {
     }
 }
 
-public struct IRUnionLayout: Equatable, Sendable {
+public struct IRUnionLayout: Codable, Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
     public var variants: [IRUnionVariantLayout]
@@ -924,7 +924,7 @@ public struct IRUnionLayout: Equatable, Sendable {
     }
 }
 
-public struct IRGlobal: Equatable, Sendable {
+public struct IRGlobal: Codable, Equatable, Sendable {
     public let id: IRGlobalID
     public let name: String
     public let type: IRTypeDescriptor
@@ -970,7 +970,7 @@ public struct IRGlobal: Equatable, Sendable {
 
 // MARK: - Constants & Intrinsics
 
-public enum IRConst: Equatable, Hashable, Sendable {
+public enum IRConst: Codable, Equatable, Hashable, Sendable {
     case int8(Int8)
     case int16(Int16)
     case int32(Int32)
@@ -1008,7 +1008,7 @@ public enum IRConst: Equatable, Hashable, Sendable {
     }
 }
 
-public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum IRIntrinsic: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case trap = "__trap"
     case bufAlloc = "__bufAlloc"
     case bufGet = "__bufGet"
@@ -1176,7 +1176,7 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
 }
 
 /// Pipe-family subset of `IRIntrinsic` used for exhaustive dispatch.
-public enum IRPipeIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum IRPipeIntrinsic: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case pipeControlCreate = "__pipeControlCreate"
     case pipeControlCancel = "__pipeControlCancel"
     case pipeControlIsCancelled = "__pipeControlIsCancelled"
@@ -1193,7 +1193,7 @@ public enum IRPipeIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable
 }
 
 /// Channel-family subset of `IRIntrinsic` used for exhaustive dispatch.
-public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum IRChannelIntrinsic: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case channelOneShotCreate = "__channelOneShotCreate"
     case channelBounded = "__channelBounded"
     case channelRendezvous = "__channelRendezvous"
@@ -1218,7 +1218,7 @@ public enum IRChannelIntrinsic: String, CaseIterable, Equatable, Hashable, Senda
 
 // MARK: - Function & CFG Representation
 
-public enum IRParamPassMode: Equatable, Hashable, Sendable {
+public enum IRParamPassMode: Codable, Equatable, Hashable, Sendable {
     case byValue
     case borrowReadOnly
     case borrowMutable
@@ -1229,7 +1229,7 @@ public enum IRParamPassMode: Equatable, Hashable, Sendable {
     public var isBorrow: Bool { self == .borrowReadOnly || self == .borrowMutable }
 }
 
-public struct IRParam: Equatable, Sendable {
+public struct IRParam: Codable, Equatable, Sendable {
     public let name: String
     public let type: IRTypeDescriptor
     public let irType: IRType
@@ -1257,7 +1257,7 @@ public struct IRParam: Equatable, Sendable {
     }
 }
 
-public struct IRLocal: Equatable, Sendable {
+public struct IRLocal: Codable, Equatable, Sendable {
     public let reg: IRReg
     public let name: String
     public let type: IRType
@@ -1273,7 +1273,7 @@ public struct IRLocal: Equatable, Sendable {
     }
 }
 
-public enum IRInst: Equatable, Sendable {
+public enum IRInst: Codable, Equatable, Sendable {
     // Constants & Moves
     case loadConst(dst: IRReg, value: IRConst)
     case copy(dst: IRReg, src: IRReg)
@@ -1348,7 +1348,7 @@ public enum IRInst: Equatable, Sendable {
     case reflectMethod(dst: IRReg, target: IRReg, method: String, methodID: IRMethodID?, args: [IRReg])
 }
 
-public struct IRSwitchCase: Equatable, Sendable {
+public struct IRSwitchCase: Codable, Equatable, Sendable {
     public let variantIndex: Int
     public let block: IRBlockID
 
@@ -1358,7 +1358,7 @@ public struct IRSwitchCase: Equatable, Sendable {
     }
 }
 
-public enum IRTerminator: Equatable, Sendable {
+public enum IRTerminator: Codable, Equatable, Sendable {
     case jump(IRBlockID)
     case branch(cond: IRReg, thenBlock: IRBlockID, elseBlock: IRBlockID)
     case switchTag(tag: IRReg, cases: [IRSwitchCase], defaultBlock: IRBlockID)
@@ -1369,7 +1369,7 @@ public enum IRTerminator: Equatable, Sendable {
 /// Explicit frame-unwind contract for monitor locks and trap edges.
 /// A non-VM backend must, when a trap/unreachable edge exits a frame, unlock
 /// each monitor listed for the active site in reverse acquisition order.
-public struct IRMonitorUnwindSite: Equatable, Sendable {
+public struct IRMonitorUnwindSite: Codable, Equatable, Sendable {
     public let blockID: IRBlockID
     /// Instruction index within the block, or `nil` for the block terminator.
     public let instructionIndex: Int?
@@ -1383,8 +1383,8 @@ public struct IRMonitorUnwindSite: Equatable, Sendable {
     }
 }
 
-public struct IRMonitorUnwindContract: Equatable, Sendable {
-    public enum Policy: String, Equatable, Sendable {
+public struct IRMonitorUnwindContract: Codable, Equatable, Sendable {
+    public enum Policy: String, Codable, Equatable, Sendable {
         case none
         case unlockActiveLIFO
     }
@@ -1476,7 +1476,7 @@ private extension IRBasicBlock {
     }
 }
 
-public struct IRBasicBlock: Equatable, Sendable {
+public struct IRBasicBlock: Codable, Equatable, Sendable {
     public let id: IRBlockID
     public let label: String
     public var instructions: [IRInst]
@@ -1501,7 +1501,7 @@ public struct IRBasicBlock: Equatable, Sendable {
     }
 }
 
-public struct IRFunction: Equatable, Sendable {
+public struct IRFunction: Codable, Equatable, Sendable {
     public let id: IRFuncID
     public let name: String
     public let displayName: String
@@ -2110,7 +2110,7 @@ public extension IRLayoutTable {
     }
 }
 
-public struct IRLayoutTable: Equatable, Sendable {
+public struct IRLayoutTable: Codable, Equatable, Sendable {
     public var structs: [IRStructLayout] = []
     public var objects: [IRObjectLayout] = []
     public var unions: [IRUnionLayout] = []
@@ -2575,7 +2575,7 @@ public extension IRTypeDescriptor {
 
 /// Source-span metadata parallel to each basic block's instructions and terminator.
 /// Kept outside `IRInst`/`BytecodeOp` case shapes so IR value equality stays structural.
-public struct IRFunctionSourceSpans: Equatable, Sendable {
+public struct IRFunctionSourceSpans: Codable, Equatable, Sendable {
     public let instructionSpans: [[SourceSpan?]]
     public let terminatorSpans: [SourceSpan?]
 
@@ -2585,7 +2585,7 @@ public struct IRFunctionSourceSpans: Equatable, Sendable {
     }
 }
 
-public struct IRModule: Equatable, Sendable {
+public struct IRModule: Codable, Equatable, Sendable {
     public var layouts = IRLayoutTable()
     public var functions: [IRFunction] = []
     public var mainFuncID: IRFuncID? = nil

@@ -213,7 +213,7 @@ private func runPhase(
             buildMode: .debug
         )
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
-        let cSource = try LilaCBackend.emitC(from: ir)
+        let cSource = try LilaCBackend.emitC(from: ir, cacheKey: checked.lowered.cacheKey)
         return (String(LilaStableHashCompat.hash(cSource)), checked.warnings.count)
     }
 }

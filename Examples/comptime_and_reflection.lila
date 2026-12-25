@@ -78,8 +78,8 @@ fn transformAndOffset<comptime Offset: Int, comptime f: (Int) -> Int>(x: Int) ->
 
 @sideEffects(IO.Console)
 fn checkCallerEffects() -> Bool {
-    let ok := comptime reflect.callerPermitsSideEffect("IO.Console")
-    let hasTime := comptime reflect.callerPermitsSideEffect("Time")
+    let ok := comptime reflect.callerPermitsSideEffect(ReflectSideEffect.IOConsole)
+    let hasTime := comptime reflect.callerPermitsSideEffect(ReflectSideEffect.Time)
     let count := comptime reflect.callerSideEffects().count()
     return ok and not hasTime and count == 1
 }
@@ -161,7 +161,7 @@ comptime {
         compileError("Point Frozen/NoDeinit reflection failed")
     }
 
-    if not reflect.isPure(square) or not reflect.hasAnnotation(square, "pure") {
+    if not reflect.isPure(square) or not reflect.hasAnnotation(square, "sideEffects") {
         compileError("square purity reflection failed")
     }
     if reflect.returnType(square).name() != "Int64" {
@@ -170,13 +170,13 @@ comptime {
     if reflect.annotations(logAudit)[0] != "sideEffects" {
         compileError("logAudit annotation failed")
     }
-    if reflect.sideEffects(logAudit).count() != 2 or not reflect.hasSideEffect(logAudit, "IO.Console") {
+    if reflect.sideEffects(logAudit).count() != 2 or not reflect.hasSideEffect(logAudit, ReflectSideEffect.IOConsole) {
         compileError("logAudit sideEffects failed")
     }
     if reflect.getFuncSideEffects(logAudit).count() != 2 {
         compileError("getFuncSideEffects failed")
     }
-    if reflect.getObjSideEffects(Service)[0] != "IO" or not reflect.hasSideEffect(Service, "IO.Console") {
+    if reflect.getObjSideEffects(Service)[0] != ReflectSideEffect.IO or not reflect.hasSideEffect(Service, ReflectSideEffect.IOConsole) {
         compileError("Service object sideEffects failed")
     }
 }

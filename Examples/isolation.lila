@@ -18,8 +18,10 @@ struct HolderPair {
     buf: single mut ptr Buffer
 }
 
+@sideEffects(Pure)
 fn readBufferSize(b: view Buffer) -> Int = b.size
 
+@sideEffects(Contained)
 fn growBuffer(b: mut Buffer, delta: Int) {
     b.size := b.size + delta
 }

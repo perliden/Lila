@@ -665,6 +665,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var moduleTree: LilaModuleTree? = nil
     public var symbolIndex: ProgramSymbolIndex? = nil
     public var stdlibCanonicalNames: Set<String> = []
+    /// Content-derived stdlib snapshot identity for persistent/REPL cache keys.
+    public var stdlibSnapshotID: String = ""
     public var cachedComptimeDecls: [LilaStmt] = []
     public var objectWhereScopes: [String: LilaTypeScope] = [:]
 

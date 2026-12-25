@@ -9,6 +9,8 @@ import Foundation
 
 enum LilaDiskCacheTier: String, CaseIterable, Sendable {
     case stdlibResolution
+    case irModule
+    case cArtifact
     case stdlibHeader
     case stdlibDecl
     case typeSpecialization

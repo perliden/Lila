@@ -5,10 +5,6 @@ union ParseError =
     | EmptyInput
     | OutOfBounds
 
-union Result<T, E> =
-    | Ok(value: T)
-    | Err(error: E)
-
 union List<T> =
     | Empty
     | Node(value: T, next: List<T>)

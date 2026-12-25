@@ -121,7 +121,15 @@ public enum LilaCBackend {
     }
 
     /// Emits complete, standalone C11 source for a lowered `IRModule`.
-    public static func emitC(from irModule: IRModule) throws -> String {
+    public static func emitC(from irModule: IRModule, cacheKey: String? = nil) throws -> String {
+        var artifactKey: String? = nil
+        if let cacheKey, !cacheKey.isEmpty, LilaCompilationCache.shared.isEnabled {
+            let key = "c|\(cacheKey)"
+            if let cached = LilaCompilationCache.shared.lookupCArtifact(key: key) {
+                return cached
+            }
+            artifactKey = key
+        }
         var module = irModule
         try module.finalizeABI()
         guard module.mainFuncID != nil else {
@@ -147,7 +155,11 @@ public enum LilaCBackend {
         lines.append("")
         lines.append(bodyOutput)
         lines.append("")
-        return lines.joined(separator: "\n")
+        let result = lines.joined(separator: "\n")
+        if let artifactKey = artifactKey {
+            LilaCompilationCache.shared.storeCArtifact(key: artifactKey, artifact: result)
+        }
+        return result
     }
 
     /// Parses, type-checks, lowers, and emits C11 source for multi-file LILA input.
@@ -179,7 +191,7 @@ public enum LilaCBackend {
             buildMode: buildMode
         )
         let irModule = try LilaIRLowerer.lowerProgram(checked.lowered)
-        return try emitC(from: irModule)
+        return try emitC(from: irModule, cacheKey: checked.lowered.cacheKey)
     }
 
     /// Convenience overload to emit C11 source from a single source string.

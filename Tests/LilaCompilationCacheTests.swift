@@ -82,6 +82,7 @@ final class LilaCompilationCacheTests: XCTestCase {
             let stats = LilaCompilationCache.shared.snapshotStats()
             XCTAssertGreaterThan(stats.irModuleHits, 0)
             XCTAssertGreaterThan(stats.stdlibResolutionHits, 0)
+            XCTAssertGreaterThan(stats.cArtifactHits, 0)
         }
     }
 
@@ -310,7 +311,9 @@ final class LilaCompilationCacheTests: XCTestCase {
         XCTAssertEqual(second, first)
         let afterDiskHit = cache.snapshotStats()
         XCTAssertGreaterThan(afterDiskHit.diskHits, 0)
+        XCTAssertGreaterThan(afterDiskHit.stdlibResolutionHits, 0)
         XCTAssertGreaterThan(afterDiskHit.stdlibHeaderHits, 0)
+        XCTAssertGreaterThan(afterDiskHit.irModuleHits, 0)
 
         // Corrupt the header entry; decode/checksum validation must turn it into
         // a miss and rebuild it without changing compilation output.

@@ -1525,7 +1525,7 @@ extension LilaModuleSystem {
         }
     }
 
-    struct LocalScope: Equatable, Sendable {
+    struct LocalScope: Equatable, Sendable, Codable {
         var valueLocals: Set<String> = []
         var typeLocals: Set<String> = []
         var bindings: OpenBindings<Int> = OpenBindings()

@@ -8,6 +8,7 @@ module Geometry
 
 public let SCALE_FACTOR: Int := 2
 
+@sideEffects(Pure)
 fn doubleValue(v: Int) -> Int = v * SCALE_FACTOR
 
 public module Shapes {
@@ -16,7 +17,9 @@ public module Shapes {
         height: Int
     }
 
+    @sideEffects(Pure)
     public fn area(r: Rect) -> Int = r.width * r.height
 
+    @sideEffects(Pure)
     public fn perimeter(r: Rect) -> Int = doubleValue(r.width + r.height)
 }

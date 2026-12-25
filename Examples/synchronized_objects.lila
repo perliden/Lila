@@ -2,7 +2,7 @@
 // - Default `@sideEffects(Contained)` (with hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`) before `[public | private] synchronized object`
 // - Shared-reference heap semantics (aliasing handles, passing to functions, returning `self`)
 // - Interior mutability (`mutating fn` callable on `let` bindings; strict `mutating` vs non-`mutating` on `self`)
-// - `isolated var` mutable fields and lock-free `public let` / `private let` immutable fields
+// - `isolated var` mutable fields, `isolated let` immutable fields, and lock-free `public let` immutable fields
 // - Reentrant `self.method(...)` calls
 // - Concurrent shared access across multiple `std.threads`
 // - Generic `synchronized object` (`BoundedQueue<T>`) returning `Optional<T>` with a `where` helper
@@ -20,7 +20,7 @@ typespec Incrementable = object {
 @sideEffects(Contained)
 synchronized object Counter implements Incrementable {
     public let label: String := "shared"
-    private let stepSize: Int := 1
+    isolated let stepSize: Int := 1
     isolated var value: Int := 0
 
     public mutating fn increment() {
@@ -37,7 +37,7 @@ synchronized object Counter implements Incrementable {
 
     public fn getValue() -> Int = self.value
 
-    public fn sharedHandle() -> sync mut ptr Counter {
+    public mutating fn sharedHandle() -> sync mut ptr Counter {
         return self
     }
 }

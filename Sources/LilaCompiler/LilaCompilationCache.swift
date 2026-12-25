@@ -140,6 +140,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var irModuleEntries = 0
         public var irModuleHits = 0
         public var irModuleMisses = 0
+        public var cArtifactEntries = 0
+        public var cArtifactHits = 0
+        public var cArtifactMisses = 0
         public var stdlibHeaderEntries = 0
         public var stdlibDeclEntries = 0
         public var typeSpecializationEntries = 0
@@ -169,6 +172,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var stats = Stats()
     private var stdlibResolutionEntries: LilaCacheLRUStore<LilaStdlibResolutionSnapshot>
     private var irModuleEntries: LilaCacheLRUStore<IRModule>
+    private var cArtifactEntries: LilaCacheLRUStore<String>
     private var stdlibHeaderEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var stdlibDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
     private var typeSpecializationEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
@@ -180,6 +184,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         let capacity = Self.configuredCapacity()
         self.stdlibResolutionEntries = LilaCacheLRUStore(capacity: capacity)
         self.irModuleEntries = LilaCacheLRUStore(capacity: capacity)
+        self.cArtifactEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibHeaderEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibDeclEntries = LilaCacheLRUStore(capacity: capacity)
         self.typeSpecializationEntries = LilaCacheLRUStore(capacity: capacity)
@@ -263,6 +268,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stdlibResolutionEntries.removeAll()
         irModuleEntries.removeAll()
+        cArtifactEntries.removeAll()
         stdlibHeaderEntries.removeAll()
         stdlibDeclEntries.removeAll()
         typeSpecializationEntries.removeAll()
@@ -276,6 +282,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += stdlibResolutionEntries.setCapacity(maxEntries)
         stats.evictions += irModuleEntries.setCapacity(maxEntries)
+        stats.evictions += cArtifactEntries.setCapacity(maxEntries)
         stats.evictions += stdlibHeaderEntries.setCapacity(maxEntries)
         stats.evictions += stdlibDeclEntries.setCapacity(maxEntries)
         stats.evictions += typeSpecializationEntries.setCapacity(maxEntries)
@@ -289,6 +296,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         var result = stats
         result.stdlibResolutionEntries = stdlibResolutionEntries.count
         result.irModuleEntries = irModuleEntries.count
+        result.cArtifactEntries = cArtifactEntries.count
         result.stdlibHeaderEntries = stdlibHeaderEntries.count
         result.stdlibDeclEntries = stdlibDeclEntries.count
         result.typeSpecializationEntries = typeSpecializationEntries.count
@@ -299,7 +307,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     public func formatStats() -> String {
         let s = snapshotStats()
         return """
-        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries))
+        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries))
         """
     }
 
@@ -307,12 +315,33 @@ public final class LilaCompilationCache: @unchecked Sendable {
 
     internal func lookupIRModule(key: String) -> IRModule? {
         lock.lock()
-        defer { lock.unlock() }
         if let module = irModuleEntries.get(key) {
             stats.irModuleHits += 1
+            lock.unlock()
             return module
         }
+        lock.unlock()
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(IRModule.self, tier: .irModule, key: key) {
+            case .hit(let module):
+                lock.lock()
+                stats.irModuleHits += 1
+                stats.diskHits += 1
+                stats.evictions += irModuleEntries.set(key, module)
+                lock.unlock()
+                return module
+            case .corrupt:
+                recordDiskCorrupt(counter: \.irModuleMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
         stats.irModuleMisses += 1
+        lock.unlock()
         return nil
     }
 
@@ -320,16 +349,84 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += irModuleEntries.set(key, module)
         lock.unlock()
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        if !disk.store(module, tier: .irModule, key: key) {
+            recordDiskWriteFailure()
+        }
+    }
+
+    internal func lookupCArtifact(key: String) -> String? {
+        lock.lock()
+        if let artifact = cArtifactEntries.get(key) {
+            stats.cArtifactHits += 1
+            lock.unlock()
+            return artifact
+        }
+        lock.unlock()
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(String.self, tier: .cArtifact, key: key) {
+            case .hit(let artifact):
+                lock.lock()
+                stats.cArtifactHits += 1
+                stats.diskHits += 1
+                stats.evictions += cArtifactEntries.set(key, artifact)
+                lock.unlock()
+                return artifact
+            case .corrupt:
+                recordDiskCorrupt(counter: \.cArtifactMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
+        stats.cArtifactMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeCArtifact(key: String, artifact: String) {
+        lock.lock()
+        stats.evictions += cArtifactEntries.set(key, artifact)
+        lock.unlock()
+        guard isEnabled, let currentDisk = currentDiskStore() else { return }
+        if !currentDisk.store(artifact, tier: .cArtifact, key: key) {
+            recordDiskWriteFailure()
+        }
     }
 
     internal func lookupStdlibResolution(snapshotID: String) -> LilaStdlibResolutionSnapshot? {
         lock.lock()
-        defer { lock.unlock() }
         if let snapshot = stdlibResolutionEntries.get(snapshotID) {
             stats.stdlibResolutionHits += 1
+            lock.unlock()
             return snapshot
         }
+        lock.unlock()
+        let diskKey = "resolution|\(LilaCacheConfig.platformName)|\(snapshotID)"
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(LilaStdlibResolutionSnapshot.self, tier: .stdlibResolution, key: diskKey) {
+            case .hit(let snapshot):
+                lock.lock()
+                stats.stdlibResolutionHits += 1
+                stats.diskHits += 1
+                stats.evictions += stdlibResolutionEntries.set(snapshotID, snapshot)
+                lock.unlock()
+                return snapshot
+            case .corrupt:
+                recordDiskCorrupt(counter: \.stdlibResolutionMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
         stats.stdlibResolutionMisses += 1
+        lock.unlock()
         return nil
     }
 
@@ -337,6 +434,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += stdlibResolutionEntries.set(snapshotID, snapshot)
         lock.unlock()
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        let diskKey = "resolution|\(LilaCacheConfig.platformName)|\(snapshotID)"
+        if !disk.store(snapshot, tier: .stdlibResolution, key: diskKey) {
+            recordDiskWriteFailure()
+        }
     }
 
     private func currentDiskStore() -> LilaDiskCacheStore? {
