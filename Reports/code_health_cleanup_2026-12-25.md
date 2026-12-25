@@ -52,7 +52,7 @@ Follow-up to `Reports/incremental_compilation_cache_followup3_2026-12-25.md`, pr
 | Examples `c` | 8242.51 (119.46 / 45.16 / 392.76) | 3145.96 (45.59 / 24.22 / 109.95) | 2.62x |
 | Hot-generics `check` (5 units, 15 samples) | 6444.01 (429.60 / 131.72 / 1637.92) | 1416.22 (94.41 / 51.20 / 301.41) | 4.55x |
 
-Cache-on counters (examples corpus, 3 iterations): `stdlib_resolution_hits=115`, `stdlib_header_hits=114`, `stdlib_decl_hits=709`, `type_hits=243`, `func_hits=539`, `ir_hits=92` (23 cold + 69 warm per iteration), `ir_chunk_hits=124`, `ir_chunk_fallbacks=0`, `comptime_pass_hits=44`, `bytecode_hits=92` (bytecode phase), `c_hits=92` (C phase). Digests matched across repeated cache-on iterations.
+Cache-on counters (examples corpus, 3 iterations): `stdlib_resolution_hits=115`, `stdlib_header_hits=114`, `stdlib_decl_hits=709`, `type_hits=243`, `func_hits=539`, `ir_hits=92` (with `ir_misses=23`), `ir_chunk_hits=124`, `ir_chunk_fallbacks=0`, `comptime_pass_hits=44`, `bytecode_hits=92` (bytecode phase), `c_hits=92` (C phase). Digests matched across repeated cache-on iterations.
 
 ## Notes / remaining limitations
 
