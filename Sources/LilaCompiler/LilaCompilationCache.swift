@@ -686,6 +686,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func lookupComptimeSelector(key: String) -> LilaCachedComptimeSelectorResult? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = comptimeSelectorEntries.get(key) {
             stats.comptimeSelectorHits += 1
@@ -698,12 +699,14 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeComptimeSelector(key: String, result: LilaCachedComptimeSelectorResult) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += comptimeSelectorEntries.set(key, result)
         lock.unlock()
     }
 
     internal func lookupComptimePass(key: String) -> [LilaStmt]? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = comptimePassEntries.get(key) {
             stats.comptimePassHits += 1
@@ -716,12 +719,14 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeComptimePass(key: String, statements: [LilaStmt]) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += comptimePassEntries.set(key, statements)
         lock.unlock()
     }
 
     internal func lookupBytecodeModule(key: String) -> BytecodeModule? {
+        guard isEnabled else { return nil }
         lock.lock()
         if let entry = bytecodeModuleEntries.get(key) {
             stats.bytecodeHits += 1
@@ -755,6 +760,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     }
 
     internal func storeBytecodeModule(key: String, module: BytecodeModule) {
+        guard isEnabled else { return }
         lock.lock()
         stats.evictions += bytecodeModuleEntries.set(key, module)
         lock.unlock()
@@ -1236,6 +1242,16 @@ enum LilaCacheKeys {
         ].joined(separator: ";")
     }
 
+    static func sourceContentHash(files: [LilaParsedFile]) -> String {
+        var input = "files=\(files.count)\n"
+        for file in files {
+            let source = file.source ?? ""
+            let name = file.filePath ?? file.name
+            input += "\(name.utf8.count):\(name)|\(source.utf8.count):\(source)\n"
+        }
+        return LilaStableHash.sha256Hex(input)
+    }
+
     static func loweredProgramCacheKey(
         files: [LilaParsedFile],
         stdlibSnapshotID: String,
@@ -1245,13 +1261,6 @@ enum LilaCacheKeys {
         mainReturnType: LilaType
     ) -> String? {
         guard LilaCompilationCache.shared.isEnabled else { return nil }
-        var input = "files=\(files.count)\n"
-        for file in files {
-            let source = file.source ?? ""
-            let name = file.filePath ?? file.name
-            input += "\(name.utf8.count):\(name)|\(source.utf8.count):\(source)\n"
-        }
-        let sourceHash = LilaStableHash.sha256Hex(input)
         return [
             "lowered",
             stdlibSnapshotID,
@@ -1259,7 +1268,23 @@ enum LilaCacheKeys {
             strictness.rawValue,
             mainName ?? "<none>",
             mainReturnType.mangledName,
-            sourceHash,
+            sourceContentHash(files: files),
+        ].joined(separator: "|")
+    }
+
+    static func comptimeMemoIdentity(
+        files: [LilaParsedFile],
+        stdlibSnapshotID: String,
+        strictness: LilaStrictnessLevel,
+        buildMode: LilaBuildMode
+    ) -> String? {
+        guard LilaCompilationCache.shared.isEnabled else { return nil }
+        return [
+            "comptime",
+            stdlibSnapshotID,
+            LilaCacheConfig.buildKey(for: buildMode),
+            strictness.rawValue,
+            sourceContentHash(files: files),
         ].joined(separator: "|")
     }
 

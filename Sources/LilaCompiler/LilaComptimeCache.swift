@@ -183,94 +183,31 @@ enum LilaComptimeHash {
     }
 }
 
-private struct LilaComptimeEnvSnapshot {
-    let scopes: [LilaTypeScope]
-    let instantiatedStructs: [String: CheckedStructDef]
-    let instantiatedUnions: [String: CheckedUnionDef]
-    let instantiatedObjects: [String: CheckedObjectDef]
-    let cachedMonoDecls: [String: LilaStmt]
-    let persistedNewtypes: [String: CheckedNewtypeDef]
-    let instantiatedFunctions: [String: CheckedFunctionSig]
-    let comptimeFunctions: [String: CheckedFunctionSig]
-    let specializedInvocationParams: [String: [String: InvocationDescriptor]]
-    let specializedCallerEffects: [String: LilaEffectSet]
-    let comptimeInvocationLiterals: [String: InvocationDescriptor]
-    let stdlibCanonicalNames: Set<String>
-    let stdlibSnapshotID: String
-    let cachedComptimeDecls: [LilaStmt]
-    let objectWhereScopes: [String: LilaTypeScope]
-
-    init(_ env: LilaTypeEnv) {
-        self.scopes = env.scopes
-        self.instantiatedStructs = env.instantiatedStructs.dictionary
-        self.instantiatedUnions = env.instantiatedUnions.dictionary
-        self.instantiatedObjects = env.instantiatedObjects.dictionary
-        self.cachedMonoDecls = env.cachedMonoDecls.dictionary
-        self.persistedNewtypes = env.persistedNewtypes.dictionary
-        self.instantiatedFunctions = env.instantiatedFunctions.dictionary
-        self.comptimeFunctions = env.comptimeFunctions.dictionary
-        self.specializedInvocationParams = env.specializedInvocationParams.dictionary
-        self.specializedCallerEffects = env.specializedCallerEffects.dictionary
-        self.comptimeInvocationLiterals = env.comptimeInvocationLiterals.dictionary
-        self.stdlibCanonicalNames = env.stdlibCanonicalNames
-        self.stdlibSnapshotID = env.stdlibSnapshotID
-        self.cachedComptimeDecls = env.cachedComptimeDecls
-        self.objectWhereScopes = env.objectWhereScopes.dictionary
-    }
-}
-
-private struct LilaComptimeProgramSnapshot {
-    let buildMode: String
-    let loweredFuncDeclsByCanonical: [String: LilaStmt]
-    let loweredTypeDeclsByCanonical: [String: LilaStmt]
-    let topLevelLetComptimeInfo: [String: LilaTypeChecker.TopLevelLetComptimeInfo]
-    let whereLetComptimeDecls: [String: LilaStmt]
-    let emittedMonoDeclsByDepth: [Int: [LilaStmt]]
-
-    init(_ program: LilaTypeChecker.ProgramCheckState) {
-        self.buildMode = program.buildMode.rawValue
-        self.loweredFuncDeclsByCanonical = program.loweredFuncDeclsByCanonical.dictionary
-        self.loweredTypeDeclsByCanonical = program.loweredTypeDeclsByCanonical.dictionary
-        self.topLevelLetComptimeInfo = program.topLevelLetComptimeInfo.dictionary
-        self.whereLetComptimeDecls = program.whereLetComptimeDecls.dictionary
-        self.emittedMonoDeclsByDepth = program.emittedMonoDeclsByDepth.dictionary
-    }
-}
-
 enum LilaComptimeMemoKeys {
-    static func passKey(
-        statements: [LilaStmt],
-        typeEnv: LilaTypeEnv
-    ) -> String? {
-        guard LilaCompilationCache.shared.isEnabled else { return nil }
-        let envHash = LilaComptimeHash.hash(LilaComptimeEnvSnapshot(typeEnv))
-        let stmtHash = LilaComptimeHash.hash(statements)
-        return "pass|\(envHash)|\(stmtHash)"
+    static func passKey(identity: String) -> String {
+        "pass|\(identity)"
     }
 
     static func selectorKey(
+        identity: String,
         expr: LilaExpr,
         exprType: LilaType,
         preseededVMValues: [(name: String, type: LilaType, value: VMValue)],
         ctx: LilaTypeChecker.CheckContext
     ) -> String? {
-        guard LilaCompilationCache.shared.isEnabled else { return nil }
         var preseededParts: [String] = []
         for (name, type, value) in preseededVMValues {
             guard let canonical = LilaComptimeHash.canonicalVMValue(value) else { return nil }
             preseededParts.append("\(name):\(LilaComptimeHash.hash(type))=\(canonical)")
         }
         preseededParts.sort()
-        let envHash = LilaComptimeHash.hash(LilaComptimeEnvSnapshot(ctx.program.env))
-        let programHash = LilaComptimeHash.hash(LilaComptimeProgramSnapshot(ctx.program))
         let exprHash = LilaComptimeHash.hash(expr)
         let exprTypeHash = LilaComptimeHash.hash(exprType)
         let descriptors = LilaComptimeHash.hash(ctx.callable.activeComptimeParamDescriptors)
         let callerEffects = ctx.callable.callerEffectsForReflect.rawValue
         return [
             "selector",
-            envHash,
-            programHash,
+            identity,
             exprHash,
             exprTypeHash,
             preseededParts.joined(separator: "&"),

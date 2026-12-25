@@ -1245,11 +1245,14 @@ public enum LilaVMComptimeEvaluator {
     public static func evaluatePass(
         statements: [LilaStmt],
         typeEnv: LilaTypeEnv,
-        runtimeHost: LilaRuntimeHost? = nil
+        runtimeHost: LilaRuntimeHost? = nil,
+        cacheIdentity: String? = nil
     ) throws -> EvaluationResult {
-        let cacheKey: String? = LilaComptimeEvaluationScanner.containsEvaluation(in: statements)
-            ? LilaComptimeMemoKeys.passKey(statements: statements, typeEnv: typeEnv)
-            : nil
+        let cacheKey: String? = {
+            guard let cacheIdentity, !cacheIdentity.isEmpty,
+                  LilaComptimeEvaluationScanner.containsEvaluation(in: statements) else { return nil }
+            return LilaComptimeMemoKeys.passKey(identity: cacheIdentity)
+        }()
         if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimePass(key: cacheKey) {
             return EvaluationResult(statements: cached, observedHostSensitiveState: false)
         }

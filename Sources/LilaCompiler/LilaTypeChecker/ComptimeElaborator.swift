@@ -490,12 +490,16 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (value: VMValue, module: BytecodeModule) {
         try ensureReachableDeclarationsLowered(from: expr, ctx: &ctx)
-        let cacheKey = LilaComptimeMemoKeys.selectorKey(
-            expr: expr,
-            exprType: exprType,
-            preseededVMValues: preseededVMValues,
-            ctx: ctx
-        )
+        let cacheKey: String? = ctx.program.comptimeMemoIdentity.isEmpty
+            || ctx.program.comptimeObservedHostSensitiveState
+            ? nil
+            : LilaComptimeMemoKeys.selectorKey(
+                identity: ctx.program.comptimeMemoIdentity,
+                expr: expr,
+                exprType: exprType,
+                preseededVMValues: preseededVMValues,
+                ctx: ctx
+            )
         if let cacheKey, let cached = LilaCompilationCache.shared.lookupComptimeSelector(key: cacheKey) {
             return (cached.value, cached.module)
         }

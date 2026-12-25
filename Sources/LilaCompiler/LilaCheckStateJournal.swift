@@ -94,12 +94,8 @@ final class LilaCheckJournalCoordinator: @unchecked Sendable {
     func record(_ field: LilaJournalField, key: AnyHashable, oldValue: Any?) {
         guard !frames.isEmpty else { return }
         let recorded: LilaJournalOldValue = oldValue.map { .present($0) } ?? .missing
-        for idx in frames.indices {
-            var bucket = frames[idx].records[field] ?? [:]
-            if bucket[key] == nil {
-                bucket[key] = recorded
-                frames[idx].records[field] = bucket
-            }
+        for idx in frames.indices where frames[idx].records[field]?[key] == nil {
+            frames[idx].records[field, default: [:]][key] = recorded
         }
     }
 

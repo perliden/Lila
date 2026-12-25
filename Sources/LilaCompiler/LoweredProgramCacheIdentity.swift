@@ -18,7 +18,7 @@ private struct LoweredProgramIdentityPayload {
 enum LilaLoweredProgramIdentity {
     /// Covers every lowered-program input consumed by `LilaIRLowerer`.
     static func compute(_ program: LoweredProgram) -> String {
-        LilaStableFingerprint.hash(
+        return LilaStableFingerprint.hash(
             LoweredProgramIdentityPayload(
                 statements: program.statements,
                 exprTypes: program.exprTypes,

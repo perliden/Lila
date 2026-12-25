@@ -154,6 +154,8 @@ public enum LilaTypeChecker {
         var templateStrictnessOrder: [String] = []
         /// Per-compile memoized structural fingerprints for Tier 3 cache keys.
         var structuralFingerprintMemo: [String: String] = [:]
+        /// Source/stdlib/config identity enabling comptime memo cache reuse.
+        var comptimeMemoIdentity: String = ""
         var structuralFingerprintVisiting: Set<String> = []
         /// Journal coordinator shared by wrapped state maps for delta capture.
         let journalCoordinator = LilaCheckJournalCoordinator()
@@ -959,6 +961,12 @@ public enum LilaTypeChecker {
             tokens: resolved.moduleTree.fileTokens
         )
         ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
+        ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
+            files: files,
+            stdlibSnapshotID: resolved.stdlibSnapshotID,
+            strictness: defaultStrictness,
+            buildMode: buildMode
+        ) ?? ""
         ctx.callable.strictness = resolved.entryStrictness
         applyStdlibHeaderSnapshot(to: &ctx, stdlibPath: stdlibPath, snapshotID: resolved.stdlibSnapshotID)
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
@@ -1057,11 +1065,24 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
+        let loweredCacheBaseKey: String? = files.allSatisfy({ $0.source != nil })
+            ? LilaCacheKeys.loweredProgramCacheKey(
+                files: files,
+                stdlibSnapshotID: resolved.stdlibSnapshotID,
+                strictness: defaultStrictness,
+                buildMode: buildMode,
+                mainName: mainName,
+                mainReturnType: mainReturnType
+            )
+            : nil
         do {
             let evaluation = try LilaVMComptimeEvaluator.evaluatePass(
                 statements: lowered,
                 typeEnv: ctx.program.env,
-                runtimeHost: runtimeHost
+                runtimeHost: runtimeHost,
+                cacheIdentity: ctx.program.comptimeMemoIdentity.isEmpty
+                    ? nil
+                    : ctx.program.comptimeMemoIdentity
             )
             lowered = evaluation.statements
             if evaluation.observedHostSensitiveState {
@@ -1085,16 +1106,8 @@ public enum LilaTypeChecker {
             typeEnv: ctx.program.env,
             allowComptimeNodes: false
         )
-        if files.allSatisfy({ $0.source != nil }),
-           !ctx.program.comptimeObservedHostSensitiveState,
-           let baseKey = LilaCacheKeys.loweredProgramCacheKey(
-               files: files,
-               stdlibSnapshotID: resolved.stdlibSnapshotID,
-               strictness: defaultStrictness,
-               buildMode: buildMode,
-               mainName: mainName,
-               mainReturnType: mainReturnType
-           ) {
+        if let baseKey = loweredCacheBaseKey,
+           !ctx.program.comptimeObservedHostSensitiveState {
             let contentIdentity = LilaLoweredProgramIdentity.compute(loweredProgram)
             loweredProgram.cacheIdentity = contentIdentity
             loweredProgram.cacheKey = "\(baseKey)|lowered=\(contentIdentity)"
