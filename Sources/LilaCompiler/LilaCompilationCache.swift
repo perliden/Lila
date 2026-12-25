@@ -228,6 +228,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var bytecodeHits = 0
         public var bytecodeMisses = 0
         public var bytecodeEntries = 0
+        public var checkedProgramHits = 0
+        public var checkedProgramMisses = 0
+        public var checkedProgramEntries = 0
+        public var parsedFileHits = 0
+        public var parsedFileMisses = 0
+        public var parsedFileEntries = 0
 
         public init() {}
     }
@@ -251,6 +257,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private let lock = NSLock()
     private let environmentDisabled: Bool
     private var enabledOverride: Bool? = nil
+    private var checkedProgramCacheEnabled = true
     private var stats = Stats()
     private var stdlibResolutionEntries: LilaCacheLRUStore<LilaStdlibResolutionSnapshot>
     private var irModuleEntries: LilaCacheLRUStore<IRModule>
@@ -263,6 +270,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var comptimeSelectorEntries: LilaCacheLRUStore<LilaCachedComptimeSelectorResult>
     private var comptimePassEntries: LilaCacheLRUStore<[LilaStmt]>
     private var bytecodeModuleEntries: LilaCacheLRUStore<BytecodeModule>
+    private var checkedProgramEntries: LilaCacheLRUStore<LilaTypeChecker.CheckedProgram>
+    private var parsedFileEntries: LilaCacheLRUStore<LilaCachedParseEntry>
     private var diskStore: LilaDiskCacheStore?
     fileprivate let statsDumpOnExit: Bool
 
@@ -281,6 +290,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.comptimeSelectorEntries = LilaCacheLRUStore(capacity: capacity)
         self.comptimePassEntries = LilaCacheLRUStore(capacity: capacity)
         self.bytecodeModuleEntries = LilaCacheLRUStore(capacity: capacity)
+        self.checkedProgramEntries = LilaCacheLRUStore(capacity: min(capacity, 32))
+        self.parsedFileEntries = LilaCacheLRUStore(capacity: min(capacity, 64))
         let statsDump = env["LILA_CACHE_STATS"]
         self.statsDumpOnExit = statsDump == "1" || statsDump == "true"
         let memoryDisabled = env["LILA_DISABLE_CACHE"] == "1" || env["LILA_DISABLE_CACHE"] == "true"
@@ -353,6 +364,22 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Enables/disables the whole-program checked/lowered snapshot cache. Used
+    /// by cache tests that specifically exercise declaration/specialization
+    /// tiers, and available for diagnostic isolation.
+    internal func setCheckedProgramCacheEnabled(_ enabled: Bool) {
+        lock.lock()
+        checkedProgramCacheEnabled = enabled
+        lock.unlock()
+    }
+
+    internal var isCheckedProgramCacheEnabled: Bool {
+        lock.lock()
+        let value = checkedProgramCacheEnabled
+        lock.unlock()
+        return value
+    }
+
     public func reset() {
         lock.lock()
         stdlibResolutionEntries.removeAll()
@@ -366,6 +393,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
         comptimeSelectorEntries.removeAll()
         comptimePassEntries.removeAll()
         bytecodeModuleEntries.removeAll()
+        checkedProgramEntries.removeAll()
+        parsedFileEntries.removeAll()
         stats = Stats()
         lock.unlock()
     }
@@ -384,6 +413,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += comptimeSelectorEntries.setCapacity(maxEntries)
         stats.evictions += comptimePassEntries.setCapacity(maxEntries)
         stats.evictions += bytecodeModuleEntries.setCapacity(maxEntries)
+        stats.evictions += checkedProgramEntries.setCapacity(min(maxEntries, 32))
+        stats.evictions += parsedFileEntries.setCapacity(min(maxEntries, 64))
         lock.unlock()
     }
 
@@ -402,13 +433,15 @@ public final class LilaCompilationCache: @unchecked Sendable {
         result.comptimeSelectorEntries = comptimeSelectorEntries.count
         result.comptimePassEntries = comptimePassEntries.count
         result.bytecodeEntries = bytecodeModuleEntries.count
+        result.checkedProgramEntries = checkedProgramEntries.count
+        result.parsedFileEntries = parsedFileEntries.count
         return result
     }
 
     public func formatStats() -> String {
         let s = snapshotStats()
         return """
-        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) ir_chunk_hits=\(s.irChunkHits) ir_chunk_misses=\(s.irChunkMisses) ir_chunk_fallbacks=\(s.irChunkFallbacks) ir_chunk_skipped=\(s.irChunkSkipped) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),ir_chunk:\(s.irChunkEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries))
+        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) ir_chunk_hits=\(s.irChunkHits) ir_chunk_misses=\(s.irChunkMisses) ir_chunk_fallbacks=\(s.irChunkFallbacks) ir_chunk_skipped=\(s.irChunkSkipped) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) checked_program_hits=\(s.checkedProgramHits) checked_program_misses=\(s.checkedProgramMisses) parsed_file_hits=\(s.parsedFileHits) parsed_file_misses=\(s.parsedFileMisses) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),ir_chunk:\(s.irChunkEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries),checkedProgram:\(s.checkedProgramEntries),parsedFile:\(s.parsedFileEntries))
         """
     }
 
@@ -901,6 +934,98 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         if !disk.store(module.toCacheDTO(), tier: .bytecodeModule, key: key) {
+            recordDiskWriteFailure()
+        }
+    }
+
+    internal func lookupCheckedProgram(key: String) -> LilaTypeChecker.CheckedProgram? {
+        guard isEnabled, isCheckedProgramCacheEnabled else { return nil }
+        lock.lock()
+        if let program = checkedProgramEntries.get(key) {
+            stats.checkedProgramHits += 1
+            lock.unlock()
+            return program
+        }
+        lock.unlock()
+        if let disk = currentDiskStore() {
+            switch disk.load(LilaCacheCheckedProgramDTO.self, tier: .checkedProgram, key: key) {
+            case .hit(let dto):
+                let program = dto.toModel()
+                lock.lock()
+                stats.checkedProgramHits += 1
+                stats.diskHits += 1
+                stats.evictions += checkedProgramEntries.set(key, program)
+                lock.unlock()
+                return program
+            case .corrupt:
+                recordDiskCorrupt(counter: \.checkedProgramMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
+        stats.checkedProgramMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeCheckedProgram(key: String, program: LilaTypeChecker.CheckedProgram) {
+        guard isEnabled, isCheckedProgramCacheEnabled else { return }
+        lock.lock()
+        stats.evictions += checkedProgramEntries.set(key, program)
+        lock.unlock()
+        guard let disk = currentDiskStore() else { return }
+        if !disk.store(program.toCacheDTO(), tier: .checkedProgram, key: key) {
+            recordDiskWriteFailure()
+        }
+    }
+
+    internal func lookupParsedFile(key: String, source: String) -> LilaCachedParseResult? {
+        guard isEnabled else { return nil }
+        lock.lock()
+        if let entry = parsedFileEntries.get(key), entry.source == source {
+            stats.parsedFileHits += 1
+            lock.unlock()
+            return entry.result
+        }
+        stats.parsedFileMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeParsedFile(key: String, source: String, result: LilaCachedParseResult) {
+        guard isEnabled else { return }
+        lock.lock()
+        stats.evictions += parsedFileEntries.set(key, LilaCachedParseEntry(source: source, result: result))
+        lock.unlock()
+    }
+
+    internal func lookupParsedFileFromDisk(key: String) -> LilaCacheParsedFileDTO? {
+        guard isEnabled, let disk = currentDiskStore() else { return nil }
+        switch disk.load(LilaCacheParsedFileDTO.self, tier: .parsedFile, key: key) {
+        case .hit(let dto):
+            lock.lock()
+            stats.parsedFileHits += 1
+            stats.diskHits += 1
+            lock.unlock()
+            return dto
+        case .corrupt:
+            recordDiskCorrupt(counter: \.parsedFileMisses)
+            return nil
+        case .miss:
+            lock.lock()
+            stats.diskMisses += 1
+            lock.unlock()
+            return nil
+        }
+    }
+
+    internal func storeParsedFileToDisk(key: String, dto: LilaCacheParsedFileDTO) {
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        if !disk.store(dto, tier: .parsedFile, key: key) {
             recordDiskWriteFailure()
         }
     }
@@ -1443,6 +1568,28 @@ enum LilaCacheKeys {
             LilaCacheConfig.buildKey(for: buildMode),
             strictness.rawValue,
             sourceHash ?? sourceContentHash(files: files),
+        ].joined(separator: "|")
+    }
+
+    static func checkedProgramKey(
+        sourceHash: String,
+        stdlibSnapshotID: String,
+        strictness: LilaStrictnessLevel,
+        buildMode: LilaBuildMode,
+        requireEntryFile: Bool,
+        sourceRoot: String?,
+        stdlibPath: String?
+    ) -> String? {
+        guard LilaCompilationCache.shared.isEnabled else { return nil }
+        return [
+            "checked",
+            stdlibSnapshotID,
+            LilaCacheConfig.buildKey(for: buildMode),
+            strictness.rawValue,
+            requireEntryFile ? "entry" : "lib",
+            sourceRoot ?? "",
+            stdlibPath ?? "",
+            sourceHash,
         ].joined(separator: "|")
     }
 

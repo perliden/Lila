@@ -943,11 +943,35 @@ public enum LilaTypeChecker {
         buildMode: LilaBuildMode = .debug,
         runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
-        let resolved = try LilaPerformanceProfiler.shared.measure(.moduleResolve) {
-            try LilaModuleSystem.compileFiles(
-                files,
+        let cacheEnabled = LilaCompilationCache.shared.isEnabled
+        let allSourcesAvailable = files.allSatisfy { $0.source != nil }
+        let cachedSourceHash: String? = cacheEnabled
+            ? LilaCacheKeys.sourceContentHash(files: files)
+            : nil
+        let preparedStdlib = try LilaModuleSystem.prepareStandardLibraryForCompilation(
+            stdlibPath: stdlibPath,
+            existingFiles: files
+        )
+        let checkedProgramKey: String? = (cacheEnabled && allSourcesAvailable)
+            ? LilaCacheKeys.checkedProgramKey(
+                sourceHash: cachedSourceHash ?? "",
+                stdlibSnapshotID: preparedStdlib.snapshotID,
+                strictness: defaultStrictness,
+                buildMode: buildMode,
                 requireEntryFile: requireEntryFile,
-                stdlibPath: stdlibPath,
+                sourceRoot: sourceRoot,
+                stdlibPath: stdlibPath
+            )
+            : nil
+        if let checkedProgramKey,
+           let cached = LilaCompilationCache.shared.lookupCheckedProgram(key: checkedProgramKey) {
+            return cached
+        }
+        let resolved = try LilaPerformanceProfiler.shared.measure(.moduleResolve) {
+            try LilaModuleSystem.compileFilesPrepared(
+                files,
+                stdlib: preparedStdlib,
+                requireEntryFile: requireEntryFile,
                 sourceRoot: sourceRoot,
                 defaultStrictness: defaultStrictness
             )
@@ -971,10 +995,6 @@ public enum LilaTypeChecker {
             tokens: resolved.moduleTree.fileTokens
         )
         ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
-        let cacheEnabled = LilaCompilationCache.shared.isEnabled
-        let cachedSourceHash: String? = cacheEnabled
-            ? LilaCacheKeys.sourceContentHash(files: files)
-            : nil
         if let cachedSourceHash {
             ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
                 files: files,
@@ -1145,13 +1165,17 @@ public enum LilaTypeChecker {
             // compilations must not pay whole-program fingerprinting cost.
             loweredProgram.cacheKey = baseKey
         }
-        return CheckedProgram(
+        let checked = CheckedProgram(
             lowered: loweredProgram,
             statements: lowered,
             mainName: mainName,
             mainReturnType: mainReturnType,
             warnings: resolved.warnings + ctx.program.strictness.warnings
         )
+        if let checkedProgramKey, !ctx.program.comptimeObservedHostSensitiveState {
+            LilaCompilationCache.shared.storeCheckedProgram(key: checkedProgramKey, program: checked)
+        }
+        return checked
     }
 
     /// Type-checks and lowers interactive REPL statements against an existing `LilaTypeEnv`.

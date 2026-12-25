@@ -338,7 +338,7 @@ private struct CallArgsParser: Parser {
             } else if matchesContextualTakePrefix(in: &cursor) {
                 marker = .take
             }
-            if marker != .none {
+            if marker != .none, cursor.contains("|>") {
                 let recMark = parserRecorder()?.mark() ?? 0
                 var pipeCheck = cursor
                 let parsedPrefix = (try? RangeParser(multiline: true).parse(&pipeCheck)) != nil

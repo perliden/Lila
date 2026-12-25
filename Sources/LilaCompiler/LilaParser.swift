@@ -177,6 +177,9 @@ public func parseLilaWithSpans(
     source: String,
     fileName: String? = nil
 ) throws -> (statements: [LilaStmt], spans: SourceSpanTable, tokens: [LilaToken]) {
+    if let cached = LilaParsedFileCache.lookup(source: source, fileName: fileName) {
+        return (cached.statements, cached.spans, cached.tokens)
+    }
     var topLevelSpans: [Int: SourceSpan] = [:]
     var input = source[...]
     do {
@@ -202,6 +205,8 @@ public func parseLilaWithSpans(
             topLevelSpans: topLevelSpans,
             syntaxNodesByStatementSpan: recorder.buildStatementSpanMap()
         )
+        let result = LilaCachedParseResult(statements: statements, spans: spanTable, tokens: tokens)
+        LilaParsedFileCache.store(source: source, fileName: fileName, result: result)
         return (statements, spanTable, tokens)
     } catch {
         throw translateParserError(error, source: source, fallbackIndex: input.startIndex, fileName: fileName)

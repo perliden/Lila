@@ -666,8 +666,13 @@ final class LilaCacheDTOTests: XCTestCase {
         let cache = LilaCompilationCache.shared
         let previousEnabled = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
+        let previousChecked = cache.isCheckedProgramCacheEnabled
+        // Keep the whole-program snapshot cache out of the way so this test
+        // exercises recovery of the lower-level persisted artifacts.
+        cache.setCheckedProgramCacheEnabled(false)
         let root = fm.temporaryDirectory.appendingPathComponent("lila-dto-cache-\(UUID().uuidString)")
         defer {
+            cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.reset()
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)

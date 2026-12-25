@@ -11,8 +11,16 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
     public let visibilityByCanonical: [String: DeclVisibilityInfo]
     public let spansByCanonical: [String: SourceSpan]
     public let modulesByCanonicalPrefix: [String: ModuleID]
+    /// Canonical declarations belonging to the frozen stdlib snapshot. Their
+    /// public-signature visibility was validated when the stdlib snapshot was
+    /// built, so user compilations do not need to re-verify them.
+    public let frozenStdlibCanonicalNames: Set<String>
 
-    public init(tree: LilaModuleTree, stdlibBase: ProgramSymbolIndex? = nil) {
+    public init(
+        tree: LilaModuleTree,
+        stdlibBase: ProgramSymbolIndex? = nil,
+        markAsFrozenStdlib: Bool = false
+    ) {
         var decls: [String: ModuleDeclEntry] = stdlibBase?.declarationsByCanonical ?? [:]
         var modByPrefix: [String: ModuleID] = stdlibBase?.modulesByCanonicalPrefix ?? [:]
 
@@ -36,6 +44,13 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         self.visibilityByCanonical = tree.declVisibilityMap
         self.spansByCanonical = tree.declSpans
         self.modulesByCanonicalPrefix = modByPrefix
+        if let stdlibBase {
+            self.frozenStdlibCanonicalNames = stdlibBase.frozenStdlibCanonicalNames
+        } else if markAsFrozenStdlib {
+            self.frozenStdlibCanonicalNames = Set(decls.keys)
+        } else {
+            self.frozenStdlibCanonicalNames = []
+        }
     }
 
     func declaration(forCanonical name: String) -> ModuleDeclEntry? {
@@ -58,11 +73,14 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         modulesByCanonicalPrefix[prefix]
     }
 
-    public func allPublicOrPrivateVisibilityEntries() -> [(canonicalName: String, info: DeclVisibilityInfo)] {
+    public func allPublicOrPrivateVisibilityEntries(
+        excluding excluded: Set<String> = []
+    ) -> [(canonicalName: String, info: DeclVisibilityInfo)] {
         var entries: [(canonicalName: String, info: DeclVisibilityInfo)] = []
         entries.reserveCapacity(visibilityByCanonical.count)
         for (canonicalName, info) in visibilityByCanonical {
             guard info.visibility == .public || info.visibility == .private else { continue }
+            if excluded.contains(canonicalName) { continue }
             entries.append((canonicalName: canonicalName, info: info))
         }
         // Callers validate signatures in order and throw on the first violation, so sort to keep

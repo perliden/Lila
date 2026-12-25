@@ -7,13 +7,23 @@ import Foundation
 
 // MARK: - Module System Builder & Resolver
 
+struct LilaStdlibPreparation {
+    let root: URL?
+    let rootPath: String?
+    let records: [LilaModuleLoader.StdlibFileRecord]
+    let snapshotID: String
+}
+
 public enum LilaModuleSystem {
-    private static func loadStandardLibraryManifest(
+    /// Locates the stdlib and computes its content-addressed manifest once per
+    /// compile. Callers can inspect `snapshotID` for whole-program cache keys
+    /// before deciding whether module resolution itself can be skipped.
+    static func prepareStandardLibraryForCompilation(
         stdlibPath: String?,
         existingFiles: [LilaParsedFile]
-    ) throws -> (root: URL?, rootPath: String?, records: [LilaModuleLoader.StdlibFileRecord], snapshotID: String) {
+    ) throws -> LilaStdlibPreparation {
         guard let root = LilaModuleLoader.locateStandardLibrary(explicitPath: stdlibPath) else {
-            return (nil, nil, [], "")
+            return LilaStdlibPreparation(root: nil, rootPath: nil, records: [], snapshotID: "")
         }
         let existingPaths = Set(existingFiles.map {
             URL(fileURLWithPath: $0.filePath ?? $0.name).standardizedFileURL.path
@@ -21,14 +31,19 @@ public enum LilaModuleSystem {
         let manifest = try LilaPerformanceProfiler.shared.measure(.stdlibSnapshot) {
             try LilaModuleLoader.cachedStdlibManifest(in: root, skippingPaths: existingPaths)
         }
-        return (manifest.root, manifest.root.path, manifest.records, manifest.snapshotID)
+        return LilaStdlibPreparation(
+            root: manifest.root,
+            rootPath: manifest.root.path,
+            records: manifest.records,
+            snapshotID: manifest.snapshotID
+        )
     }
 
     private static func loadStandardLibraryParsedFiles(
         stdlibPath: String?,
         existingFiles: [LilaParsedFile]
     ) throws -> (files: [LilaParsedFile], rootPath: String?, snapshotID: String) {
-        let manifest = try loadStandardLibraryManifest(
+        let manifest = try prepareStandardLibraryForCompilation(
             stdlibPath: stdlibPath,
             existingFiles: existingFiles
         )
@@ -48,10 +63,28 @@ public enum LilaModuleSystem {
         isInteractiveRoot: Bool = false,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> ResolvedProgram {
-        let std = try loadStandardLibraryManifest(
+        let prepared = try prepareStandardLibraryForCompilation(
             stdlibPath: stdlibPath,
             existingFiles: files
         )
+        return try compileFilesPrepared(
+            files,
+            stdlib: prepared,
+            requireEntryFile: requireEntryFile,
+            sourceRoot: sourceRoot,
+            isInteractiveRoot: isInteractiveRoot,
+            defaultStrictness: defaultStrictness
+        )
+    }
+
+    static func compileFilesPrepared(
+        _ files: [LilaParsedFile],
+        stdlib std: LilaStdlibPreparation,
+        requireEntryFile: Bool = true,
+        sourceRoot: String? = nil,
+        isInteractiveRoot: Bool = false,
+        defaultStrictness: LilaStrictnessLevel = .easy
+    ) throws -> ResolvedProgram {
         var parsedStdlibFiles: [LilaParsedFile]? = nil
         func loadStdlibFilesIfNeeded() throws -> [LilaParsedFile] {
             if let parsedStdlibFiles { return parsedStdlibFiles }

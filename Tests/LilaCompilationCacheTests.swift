@@ -24,9 +24,15 @@ final class LilaCompilationCacheTests: XCTestCase {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
+        let previousChecked = cache.isCheckedProgramCacheEnabled
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(enabled)
+        // These tests exercise the lower-level declaration/specialization and
+        // artifact cache tiers; whole-program checked snapshots are covered
+        // separately in LilaCompilerPerformanceTests.
+        cache.setCheckedProgramCacheEnabled(false)
         defer {
+            cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
             cache.reset()
@@ -298,8 +304,10 @@ final class LilaCompilationCacheTests: XCTestCase {
         let cache = LilaCompilationCache.shared
         let previousEnabled = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
+        let previousChecked = cache.isCheckedProgramCacheEnabled
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("lila-disk-cache-\(UUID().uuidString)")
         defer {
+            cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.reset()
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
@@ -307,6 +315,7 @@ final class LilaCompilationCacheTests: XCTestCase {
         }
         cache.setDiskCacheDirectory(tempRoot)
         cache.setEnabled(true)
+        cache.setCheckedProgramCacheEnabled(false)
         cache.reset()
 
         let source = """

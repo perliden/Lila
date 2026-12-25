@@ -1,8 +1,9 @@
 # Compiler Performance Plan
 
-Status as of 2026-12-25: **Phase 0 and Phase 1 are implemented**. This document
-records the completed work and preserves the remaining optimization plan
-(Phases 2–4 plus continuous verification).
+Status as of 2026-12-25: **Phases 0–3 are implemented** (Phase 3 core:
+whole-program checked and parsed-file persistent/in-memory caching). This
+document records completed work and the remaining optimization backlog and
+Phase 4 plan.
 
 ## Completed — Phase 0: Measurement and regression harness
 
@@ -134,125 +135,143 @@ records the completed work and preserves the remaining optimization plan
 - New corpora verified: `large-program`, `generic-heavy`, `where-heavy`,
   `deep-expressions`; fresh-process and `--profile` paths exercised.
 
-## Remaining plan
+## Completed — Phase 2 (2026-12-25)
 
-### Phase 2 — Cold-path resolution, type checking, and lowering
+**Module resolution and post-check audits**
 
-**Module resolution**
+- Open-usage tracking now skips frozen stdlib scopes when compiling against a
+  stdlib resolution snapshot; only per-compile user scopes are registered.
+- `ProgramSymbolIndex` marks frozen stdlib declarations as trusted for public
+  signature visibility verification; `PostCheckAudits` now skips re-validating
+  frozen stdlib entries and filters them before sorting the remaining entries.
+- `computeLoweredStatementOrigins` checks stdlib prefixes through a prefix set
+  and component walk instead of scanning every stdlib prefix per statement.
 
-- Cache/reuse `OpenUsageTracker` state for frozen stdlib scopes and avoid
-  registering all stdlib open scopes on every compile.
-- Partition the stdlib frozen tree from user-added maps in the overlay to avoid
-  copy-on-write copying large shared `fileSources`, `fileTokens`,
-  `syntaxNodesByStatementSpan`, node/scope arrays; or use a shared immutable base
-  struct with per-compile deltas.
-- Skip `LilaStdlibResolutionSnapshot.matches(tree:)` full scans on the known-good
-  overlay path.
-- Cache pre-sorted stdlib constant topological order and use it when combining
-  user constants with reachable stdlib constants.
+**IR chunk planning**
 
-**Type checker**
+- `LilaIRChunkPlanner.mergePlan` now skips fingerprint and reference collection
+  for all non-stdlib statements (stdlib declarations cannot depend on user
+  declarations), avoiding per-compile fingerprinting for user programs.
 
-- Resolve and cache diagnostic syntax signatures bottom-up in the checker and
-  `LoweredASTBuilder` (the current parser recorder is bottom-up, but
-  `DiagnosticSyntaxContext.resolve` still recomputes subtree signatures per
-  checked/lowered expression; deep expressions show ~28 ms in cold type-check
-  for 240 terms). Options: per-statement ephemeral signature cache keyed by
-  source span/normalized AST identity, or a checker-side signature stack.
+**Parser**
+
+- `CallArgsParser` only runs the speculative `take`/`mut` prefix range parse
+  when the remaining cursor can actually contain the `|>` pipe operator.
+
+## Completed — Phase 3 (2026-12-25)
+
+**Whole-program checked/lowered cache**
+
+- Added a memory + disk cache tier (`checkedProgram`) for
+  `LilaTypeChecker.CheckedProgram` snapshots, keyed by source content hash,
+  stdlib snapshot ID, build key, strictness, entry-file requirement, source
+  root, and explicit stdlib path. The early lookup happens before module
+  resolution and type checking; a hit skips manifest resolution, module tree
+  construction, type checking, comptime pass, and lowering.
+- Cache entry is persisted through a dedicated versioned DTO graph
+  (`LilaCacheCheckedProgramDTO`, `LilaCacheLoweredProgramDTO`,
+  `LilaCacheLoweredStmtDTO`, `LilaCacheLoweredExprKindDTO`, plus supporting
+  lowered object/match/call records) using the existing shared AST/type/span
+  DTO conversions. No compiler AST model gained a `Codable` conformance.
+- Host-sensitive comptime programs are never stored (the existing
+  `comptimeObservedHostSensitiveState` gate is reused), and errors are never
+  cached because storage only happens on successful completion.
+- `lila` `run`/`check`/`dump-ir`/`emit-c`/`build` and `LilaBench` all benefit
+  through `checkAndLowerProgram`; check-only compilations skip lowering when the
+  cached snapshot is available. New stats:
+  `checkedProgramHits/Misses/Entries`.
+- Existing lower-tier cache tests explicitly disable the whole-program cache
+  where they need to exercise declaration/specialization/header disk recovery;
+  dedicated tests cover the whole-program memory/disk cache and host-sensitive
+  skip behavior.
+
+**Parsed-file cache**
+
+- Added `LilaParsedFileCache` (`LilaParsedFileCache.swift`) and a `parsedFile`
+  disk tier with `LilaCacheParsedFileDTO` (statements, `SourceSpanTable`
+  components, syntax nodes, tokens) using existing AST/span/token DTO codecs.
+- `parseLilaWithSpans` checks the in-memory cache first (FNV-keyed with source
+  equality verification), then, for files ≥1 KiB, the disk cache keyed by
+  SHA-256 of source + file name; parse failures are never cached.
+- File size threshold avoids disk encode/decode overhead for tiny sources.
+  New stats: `parsedFileHits/Misses/Entries`.
+
+**Measured impact (release, in-memory cache, `LILA_DISABLE_DISK_CACHE=1`)**
+
+- Examples (23 units) `check`:
+  - cache off: 2,536 ms → 2,550 ms (noise; cold path dominated by unaffected
+    stdlib/type-check work for the fixture set)
+  - cache on warm: 300.4 ms → **33.7 ms** (~8.9× further; ~36× vs pre-phase-0
+    1,210 ms)
+- Examples `ir`: cache on warm 1,298 ms (phase-1) → **652.7 ms** with parsed/
+  checked caches; cache off 2,626 ms.
+- Hot-generics `check`: cache on warm 39.6 ms → **7.4 ms**.
+- Fresh-process `generic-heavy` `check` with cache on (warm disk cache):
+  1,130 ms → **22.7 ms**.
+
+## Remaining optimization backlog
+
+### Phase 2 residual backlog
+
+- Resolve/cached diagnostic syntax signatures bottom-up in the checker and
+  `LoweredASTBuilder` (parser recorder is bottom-up; checker still recomputes
+  subtree signatures per checked/lowered expression; deep expressions show
+  ~28 ms cold type-check for 240 terms).
 - Cache recursive type predicates (`containsLocalType`, `isNonCopyable`,
   `isCopyableAndPointerFree`, `isFrozenType`, `containsSyncPtr`,
   `hasOwnershipOrDeinit`, pure/deinit effects) keyed by type + active type-param
   context in `ProgramCheckState`, with invalidation tied to scope generation /
   local typespec introduction.
-- Memoize mangled/canonical-name construction (`mangleType`, `mangledName`) in
-  the checker and lowerer; reuse `ensureTypeReady` results.
-- Cache abstract generic projections (`lookupCheckedStruct/UnionInfo/Object`)
-  and avoid full method/operator body substitution for member lookups;
-  pre-sort methods/operators when declarations commit.
+- Memoize mangled/canonical-name construction (`mangleType`, `mangledName`) and
+  reuse `ensureTypeReady` results; cache abstract generic projections
+  (`lookupCheckedStruct/UnionInfo/Object`), pre-sort methods/operators, and avoid
+  full method/operator body substitution for member lookups.
 - Replace full `CheckContext`/env/capability-cache snapshots in
   `withSavedState`/`captureSpeculativeState` with targeted undo/journal state;
   avoid speculative snapshots when a check cannot fail/defer.
-- Make `where` fixed-point inference worklist/convergence-driven instead of
-  re-walking the enclosing callable body up to 128 passes; avoid per-branch
-  dictionary copies.
-- Replace whole-environment branch state snapshots and strictness filtering
-  (`filter` all tracked variables on every `popScope`) with scope-indexed
-  buckets and undo logs.
-- Maintain incremental scope symbol maps (function canonical map, variant
-  candidates map, declaration-name set) instead of sorting/scanning scope
-  dictionaries per lookup.
-- Cache stdlib public-signature verification results or skip re-verifying
-  unchanged frozen stdlib entries in `verifyPublicSignatures`;
-  `postAudit` measured ~0.6 ms/unit warm on examples and up to ~2 ms on small
-  stdlib-heavy units.
-- Cache `LoweredStmt` for cached stdlib declarations instead of re-lowering
-  surface `LilaStmt` through `LoweredASTBuilder` every compile; cache lowered
-  origin provenance and avoid per-statement linear scans over stdlib prefixes.
-- Optimize `computeLoweredStatementOrigins` (precompute stdlib prefix lookup or
-  reuse module metadata).
+- Make `where` fixed-point inference worklist/convergence-driven; replace
+  whole-environment branch state snapshots and strictness filtering with
+  scope-indexed buckets/undo logs; maintain incremental scope symbol maps.
+- Parser: reduce repeated `@TaskLocal` recorder reads, scan string/numeric
+  literals via UTF-8 byte cursors, remove remaining hot `Set<String>`/`String(w)`
+  lookups, cache precedence chains/whitespace lookahead.
+- IR lowering: persist `PortableIRChunk` entries to a disk tier (requires a
+  chunk DTO), replace remaining `LilaStableFingerprint.encode` string building
+  in chunk encoding with streaming encoders, share capture-analysis walks with
+  IR emission.
+- Partition frozen stdlib and user module-tree maps to avoid overlay map COW
+  copies; cache skipped `matches(tree:)` validation on known-good overlay path.
 
-**Parser**
+### Phase 3 residual backlog
 
-- Eliminate redundant speculative double-parsing in `CallArgsParser` (`take`/
-  `mut` prefix checking) and other speculative postfix/type lookaheads; ensure
-  failed speculation rolls back recorder frames.
-- Reduce repeated `@TaskLocal` recorder reads in hot expression parser paths by
-  threading the recorder/hot context explicitly.
-- Scan string/numeric literals via UTF-8 byte cursors instead of
-  `Character`/`prefix(while:)` and repeated `hasPrefix` checks.
-- Replace remaining hot `Set<String>`/`String(w)` keyword lookups with
-  slice/byte comparisons where semantics are identical.
-- Cache/avoid rebuilding precedence parser chains and rescanning the same
-  whitespace run per precedence level.
-
-**IR lowering and chunk caching**
-
-- Skip fingerprint/reference collection in `LilaIRChunkPlanner.mergePlan` for
-  non-chunkable/user statements; reuse cached per-declaration fingerprints and
-  precomputed transitive dependency closures instead of re-running BFS/SHA for
-  every chunk each compile.
-- Persist `PortableIRChunk` entries to disk (new disk tier) and reuse across
-  processes; cache chunk plan data on lowered programs.
-- Replace remaining `LilaStableFingerprint.encode` string construction in chunk
-  encoding with direct streaming encoders; avoid repeated `mangledName`/type
-  substitution.
-- Memoize or share capture-analysis results with IR emission to avoid walking
-  each function body twice; cache parsed numeric literal values and mangled
-  names in the lowerer.
-
-### Phase 3 — Persistent whole-program and user-level incremental compilation
-
-- Add a disk+memory whole-program `CheckedProgram`/`LoweredProgram` cache keyed
-  by per-file raw content hashes + stdlib snapshot ID + build key + strictness
-  + sourceRoot/entry options. On hit, skip parsing (when keyed from raw bytes),
-  resolution, type checking, lowering, and identity work. Cache warnings, main
-  signature, lowered AST, expr types/spans, and origins. Gate strictly on
-  `comptimeObservedHostSensitiveState == false` and no errors; differential-test
-  cached vs uncached diagnostics/output.
-- Add check-only cache path so `lila check` never needs lowering work.
-- Add per-file parsed AST cache (memory + disk) keyed by content hash.
-- Extend declaration-level caching from closed-world stdlib declarations to
-  user declarations using structural dependency fingerprints and transitive
-  invalidation; cache generics monomorphizations for user declarations.
-- Add compact binary/versioned DTO serialization for persisted entries,
-  segmented tiers, single-flight cache misses, bounded background writes, and
-  disk cap/stale-version cleanup. Consider persisting stdlib parsed metadata and
-  index snapshots for fresh CLI processes.
-- `lila build`: cache native binary/object artifacts keyed by C source hash,
-  compiler identity/flags, runtime hash, and build mode; skip `cc` when output
-  is unchanged. Cache C/bytecode artifacts already exist.
+- User declaration-level incremental checking: extend Tier 2 declaration cache
+  from closed-world stdlib declarations to user declarations using declaration
+  content fingerprints + canonical dependency graph and transitive invalidation;
+  cache user generic monomorphizations. This is needed for fast single-file
+  edits in large multi-file projects (current whole-program cache handles
+  repeated unchanged compilations, parsed-file cache handles unchanged file
+  parsing, and IR/bytecode/C caches reuse backend artifacts).
+- Native binary cache for `lila build` keyed by C source hash, compiler
+  identity/flags, runtime hash, and build mode; skip spawning `cc` when the
+  artifact is unchanged.
+- Single-flight dedup for concurrent misses, bounded background cache writes,
+  and optional compact non-plist codec for very large persisted DTOs.
+- Persist parsed-file/checked-program sizes/telemetry and consider more
+  aggressive stdlib manifest validation caching (while preserving mtime/size
+  change detection).
 
 ### Phase 4 — Concurrency and long-lived compilation
 
-- Parallelize independent per-file reading, hashing, parsing, and lexing, then
-  merge deterministically.
+- Parallelize independent per-file reading, hashing, parsing, lexing, and
+  parsed-file/checked-program cache lookups, merging deterministically.
 - Move disk cache encoding/writes/checksum work off the compile critical path
-  where semantics permit; deduplicate concurrent cache misses.
+  where semantics permit; deduplicate concurrent misses.
 - Explore module/declaration-parallel checking using isolated `CheckContext`
-  overlays and deterministic merging once Phase 2/3 dependency boundaries exist.
-- Add a persistent watch/server/daemon mode (or long-lived REPL-backed compiler)
-  reusing stdlib snapshots, user declaration caches, disk index, and loaded
-  runtime metadata across edits.
+  overlays and deterministic merging once user declaration dependency summaries
+  exist.
+- Add a persistent watch/server/daemon mode (or long-lived REPL-backed
+  compiler) reusing stdlib snapshots, user declaration caches, disk index, and
+  loaded runtime metadata across edits.
 
 ### Continuous verification guardrails
 

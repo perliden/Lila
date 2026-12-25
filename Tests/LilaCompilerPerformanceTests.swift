@@ -94,4 +94,153 @@ final class LilaCompilerPerformanceTests: XCTestCase {
         XCTAssertEqual(entries.first?.phase, .parse)
         XCTAssertEqual(entries.first?.calls, 1)
     }
+
+    func testCheckedProgramMemoryCacheHitsAndMatchesUncached() throws {
+        let cache = LilaCompilationCache.shared
+        let previousEnabled = cache.isEnabled
+        let previousDisk = cache.currentDiskCacheDirectory()
+        cache.setDiskCacheDirectory(nil)
+        cache.reset()
+        defer {
+            cache.setCheckedProgramCacheEnabled(true)
+            cache.setDiskCacheDirectory(previousDisk)
+            cache.setEnabled(previousEnabled)
+            cache.reset()
+        }
+        cache.setEnabled(true)
+        cache.setCheckedProgramCacheEnabled(true)
+        let source = """
+        fn add(a: Int, b: Int) -> Int = a + b
+        fn main() {
+            println(add(2, 3))
+        }
+        """
+        let parsed = try parseLilaWithSpans(source: source, fileName: "main.lila")
+        let file = LilaParsedFile(
+            name: "main.lila",
+            statements: parsed.statements,
+            spans: parsed.spans,
+            source: source,
+            tokens: parsed.tokens
+        )
+        let first = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        let second = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        XCTAssertEqual(first.statements, second.statements)
+        XCTAssertEqual(first.lowered, second.lowered)
+        XCTAssertEqual(first.warnings, second.warnings)
+        let stats = cache.snapshotStats()
+        XCTAssertGreaterThan(stats.checkedProgramHits, 0)
+        XCTAssertGreaterThan(stats.checkedProgramEntries, 0)
+    }
+
+    func testCheckedProgramCachePersistsToDiskAcrossMemoryReset() throws {
+        let fm = FileManager.default
+        let cache = LilaCompilationCache.shared
+        let previousEnabled = cache.isEnabled
+        let previousDisk = cache.currentDiskCacheDirectory()
+        let root = fm.temporaryDirectory.appendingPathComponent("lila-checked-disk-\(UUID().uuidString)")
+        cache.setDiskCacheDirectory(root)
+        cache.setEnabled(true)
+        cache.setCheckedProgramCacheEnabled(true)
+        cache.reset()
+        defer {
+            cache.setCheckedProgramCacheEnabled(true)
+            cache.setDiskCacheDirectory(previousDisk)
+            cache.setEnabled(previousEnabled)
+            cache.reset()
+            try? fm.removeItem(at: root)
+        }
+        let source = """
+        struct Point {
+            x: Int
+            y: Int
+        }
+        fn main() {
+            let p := Point(x: 1, y: 2)
+            println(p.x + p.y)
+        }
+        """
+        let parsed = try parseLilaWithSpans(source: source, fileName: "main.lila")
+        let file = LilaParsedFile(
+            name: "main.lila",
+            statements: parsed.statements,
+            spans: parsed.spans,
+            source: source,
+            tokens: parsed.tokens
+        )
+        let first = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        cache.reset()
+        let second = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        XCTAssertEqual(first.lowered, second.lowered)
+        XCTAssertEqual(first.statements, second.statements)
+        XCTAssertEqual(first.warnings, second.warnings)
+        let stats = cache.snapshotStats()
+        XCTAssertGreaterThan(stats.checkedProgramHits, 0)
+        XCTAssertGreaterThan(stats.diskHits, 0)
+    }
+
+    func testParsedFileCachePersistsToDiskAcrossMemoryReset() throws {
+        let fm = FileManager.default
+        let cache = LilaCompilationCache.shared
+        let previousEnabled = cache.isEnabled
+        let previousDisk = cache.currentDiskCacheDirectory()
+        let root = fm.temporaryDirectory.appendingPathComponent("lila-parse-disk-\(UUID().uuidString)")
+        cache.setDiskCacheDirectory(root)
+        cache.setEnabled(true)
+        cache.reset()
+        defer {
+            cache.setDiskCacheDirectory(previousDisk)
+            cache.setEnabled(previousEnabled)
+            cache.reset()
+            try? fm.removeItem(at: root)
+        }
+        let padding = String(repeating: "// padding for parsed-file disk cache\n", count: 80)
+        let source = padding + "fn main() {\n    println(42)\n}\n"
+        let first = try parseLilaWithSpans(source: source, fileName: "large_parse.lila")
+        cache.reset()
+        let second = try parseLilaWithSpans(source: source, fileName: "large_parse.lila")
+        XCTAssertEqual(first.statements, second.statements)
+        XCTAssertEqual(first.spans, second.spans)
+        XCTAssertEqual(first.tokens, second.tokens)
+        let stats = cache.snapshotStats()
+        XCTAssertGreaterThan(stats.parsedFileHits, 0)
+        XCTAssertGreaterThan(stats.diskHits, 0)
+    }
+
+    func testCheckedProgramCacheSkipsHostSensitiveComptime() throws {
+        let cache = LilaCompilationCache.shared
+        let previousEnabled = cache.isEnabled
+        let previousDisk = cache.currentDiskCacheDirectory()
+        cache.setDiskCacheDirectory(nil)
+        cache.setEnabled(true)
+        cache.setCheckedProgramCacheEnabled(true)
+        cache.reset()
+        defer {
+            cache.setCheckedProgramCacheEnabled(true)
+            cache.setDiskCacheDirectory(previousDisk)
+            cache.setEnabled(previousEnabled)
+            cache.reset()
+        }
+        let source = """
+        comptime {
+            Debug.println("host-sensitive")
+        }
+        fn main() {
+            println("main")
+        }
+        """
+        let parsed = try parseLilaWithSpans(source: source, fileName: "main.lila")
+        let file = LilaParsedFile(
+            name: "main.lila",
+            statements: parsed.statements,
+            spans: parsed.spans,
+            source: source,
+            tokens: parsed.tokens
+        )
+        _ = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        _ = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
+        let stats = cache.snapshotStats()
+        XCTAssertEqual(stats.checkedProgramHits, 0)
+        XCTAssertEqual(stats.checkedProgramEntries, 0)
+    }
 }

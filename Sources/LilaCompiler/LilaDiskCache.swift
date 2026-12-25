@@ -17,6 +17,8 @@ enum LilaDiskCacheTier: String, CaseIterable, Sendable {
     case typeSpecialization
     case functionSpecialization
     case bytecodeModule
+    case parsedFile
+    case checkedProgram
 }
 
 enum LilaDiskCacheLookupResult<Value> {

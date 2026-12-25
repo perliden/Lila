@@ -37,7 +37,7 @@ struct LilaStdlibDerivedMetadata: Sendable {
         }
         return LilaStdlibDerivedMetadata(
             declarationsByCanonical: declarations,
-            symbolIndex: ProgramSymbolIndex(tree: tree)
+            symbolIndex: ProgramSymbolIndex(tree: tree, markAsFrozenStdlib: true)
         )
     }
 }

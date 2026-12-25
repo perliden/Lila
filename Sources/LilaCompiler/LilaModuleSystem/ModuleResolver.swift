@@ -93,7 +93,14 @@ final class ModuleResolutionContext {
             self.nominalReferencesByCanonical = LilaReferenceTable(base: snapshot.nominalReferencesByCanonical)
         }
 
-        for scope in tree.openScopes {
+        // Frozen stdlib scopes keep their resolved bindings and their strictness
+        // is fixed in the snapshot; registering them into the fresh per-compile
+        // usage tracker only duplicates work and unused-open entries.
+        let frozenStdlibScopeCount = stdlibResolutionSnapshot?.stdlibTree.openScopes.count ?? 0
+        for (scopeIndex, scope) in tree.openScopes.enumerated() {
+            if stdlibResolutionSnapshot != nil && scopeIndex < frozenStdlibScopeCount {
+                continue
+            }
             if let minSub = newSubmoduleStartID {
                 if tree.nodes[scope.moduleID].isEntry || scope.moduleID < minSub {
                     continue

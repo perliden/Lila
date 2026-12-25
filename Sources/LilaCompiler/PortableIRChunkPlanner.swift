@@ -50,14 +50,17 @@ enum LilaIRChunkPlanner {
         var statementRefs: [Int: Set<String>] = [:]
         var indicesByName: [String: [Int]] = [:]
         for (idx, stmt) in statements.enumerated() {
+            // Only stdlib declarations can produce relocatable chunks, and
+            // stdlib declarations cannot depend on user declarations. Skip
+            // fingerprinting/reference collection for all user statements.
+            let origin = resolvedOrigins.indices.contains(idx) ? resolvedOrigins[idx] : nil
+            guard let origin, origin.isStdlib else { continue }
             let fingerprint = LilaLoweredDeclarationFingerprint.encodeStatement(
                 stmt,
                 exprTypes: program.exprTypes
             )
             ownFingerprints[idx] = fingerprint
-            if let name = resolvedOrigins.indices.contains(idx)
-                ? resolvedOrigins[idx].name
-                : statementName(stmt) {
+            if let name = origin.name ?? statementName(stmt) {
                 indicesByName[name, default: []].append(idx)
             }
             var refs = Set<String>()
@@ -207,10 +210,22 @@ extension LilaTypeChecker {
         resolved: ResolvedProgram
     ) -> [LilaLoweredStatementOrigin] {
         let tree = resolved.moduleTree
-        let stdlibPrefixes: [String] = tree.nodes.compactMap { node in
+        let stdlibPrefixSet: Set<String> = Set(tree.nodes.compactMap { node in
             guard node.isStdlib, !node.canonicalPrefix.isEmpty else { return nil }
             return node.canonicalPrefix
-        }.sorted()
+        })
+        func matchesStdlibPrefix(_ name: String) -> Bool {
+            if stdlibPrefixSet.contains(name) { return true }
+            var componentEnd = name.startIndex
+            while let dot = name[componentEnd...].firstIndex(of: ".") {
+                if dot > name.startIndex {
+                    let prefix = String(name[..<dot])
+                    if stdlibPrefixSet.contains(prefix) { return true }
+                }
+                componentEnd = name.index(after: dot)
+            }
+            return false
+        }
         func isStdlibName(_ rawName: String) -> (stdlib: Bool, specialization: Bool) {
             var name = rawName
             var isSpecialization = false
@@ -230,12 +245,8 @@ extension LilaTypeChecker {
                tree.nodes[info.ownerModule].isStdlib {
                 return (true, isSpecialization)
             }
-            for prefix in stdlibPrefixes {
-                if name == prefix
-                    || name.hasPrefix(prefix + ".")
-                    || name.hasPrefix(prefix + "__mono") {
-                    return (true, isSpecialization)
-                }
+            if matchesStdlibPrefix(name) {
+                return (true, isSpecialization)
             }
             return (false, isSpecialization)
         }

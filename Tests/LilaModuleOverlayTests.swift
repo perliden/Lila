@@ -6,9 +6,12 @@ final class LilaModuleOverlayTests: XCTestCase {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
+        let previousChecked = cache.isCheckedProgramCacheEnabled
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(enabled)
+        cache.setCheckedProgramCacheEnabled(false)
         defer {
+            cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
             cache.reset()

@@ -14,7 +14,10 @@ private struct PublicSignatureVisibilityChecker {
     func verifyAllDeclarations() throws {
         let visibilityEntries: [(canonicalName: String, info: DeclVisibilityInfo)]
         if let symbolIndex = env.symbolIndex {
-            visibilityEntries = symbolIndex.allPublicOrPrivateVisibilityEntries()
+            let trustedFrozenStdlib = symbolIndex.frozenStdlibCanonicalNames
+            visibilityEntries = symbolIndex.allPublicOrPrivateVisibilityEntries(
+                excluding: trustedFrozenStdlib
+            )
         } else {
             visibilityEntries = tree.declVisibilityMap
                 .filter { $0.value.visibility == .public || $0.value.visibility == .private }

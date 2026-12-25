@@ -6,10 +6,13 @@ final class LilaIncrementalCacheFollowupTests: XCTestCase {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
+        let previousChecked = cache.isCheckedProgramCacheEnabled
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(true)
+        cache.setCheckedProgramCacheEnabled(false)
         cache.reset()
         defer {
+            cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
             cache.reset()
