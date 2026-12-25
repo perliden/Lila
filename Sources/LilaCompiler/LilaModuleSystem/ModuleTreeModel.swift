@@ -30,7 +30,7 @@ public struct OpenOriginTag: Equatable, Hashable, Sendable {
 
 /// A raw module-scope `open` directive paired with its lexical target module.
 /// Frozen on stdlib module trees so overlays can reuse stdlib open resolution.
-struct ResolvedOpenDirective: Equatable, Sendable, Codable {
+struct ResolvedOpenDirective: Equatable, Sendable {
     let scopeIdx: Int
     let directiveIndex: Int
     let directive: RawOpenDirective

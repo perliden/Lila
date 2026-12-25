@@ -1491,6 +1491,13 @@ struct LilaCacheDeclVisibilityInfoDTO: Codable, Equatable, Hashable, Sendable {
     let fileID: Int?
 }
 
+struct LilaCacheResolvedOpenDirectiveDTO: Codable, Equatable, Hashable, Sendable {
+    let scopeIdx: Int
+    let directiveIndex: Int
+    let directive: LilaCacheRawOpenDirectiveDTO
+    let targetID: Int
+}
+
 struct LilaCacheLilaModuleTreeDTO: Codable, Equatable, Hashable, Sendable {
     let nodes: [LilaCacheLilaModuleNodeDTO]
     let openScopes: [LilaCacheLilaOpenScopeDTO]
@@ -1504,6 +1511,7 @@ struct LilaCacheLilaModuleTreeDTO: Codable, Equatable, Hashable, Sendable {
     let fileTokens: [String: [LilaCacheLilaTokenDTO]]
     let syntaxNodesByStatementSpan: [LilaCacheSourceSpanDTO: [LilaCacheSyntaxSpanNodeDTO]]
     let buildWarnings: [LilaCacheLilaCompileWarningDTO]
+    let resolvedOpenDirectives: [LilaCacheResolvedOpenDirectiveDTO]?
 }
 
 struct LilaCacheDeferredResolutionContextDTO: Codable, Equatable, Hashable, Sendable {
@@ -7020,7 +7028,30 @@ extension LilaModuleTree {
             fileSources: self.fileSources,
             fileTokens: Dictionary(uniqueKeysWithValues: (self.fileTokens).map { (__v421, __v422) in (__v421, (__v422).map { __v423 in (__v423).toCacheDTO() }) }),
             syntaxNodesByStatementSpan: Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan).map { (__v424, __v425) in ((__v424).toCacheDTO(), (__v425).map { __v426 in (__v426).toCacheDTO() }) }),
-            buildWarnings: (self.buildWarnings).map { __v427 in (__v427).toCacheDTO() }
+            buildWarnings: (self.buildWarnings).map { __v427 in (__v427).toCacheDTO() },
+            resolvedOpenDirectives: self.resolvedOpenDirectives?.map { $0.toCacheDTO() }
+        )
+    }
+}
+
+extension ResolvedOpenDirective {
+    func toCacheDTO() -> LilaCacheResolvedOpenDirectiveDTO {
+        LilaCacheResolvedOpenDirectiveDTO(
+            scopeIdx: scopeIdx,
+            directiveIndex: directiveIndex,
+            directive: directive.toCacheDTO(),
+            targetID: targetID
+        )
+    }
+}
+
+extension LilaCacheResolvedOpenDirectiveDTO {
+    func toModel() -> ResolvedOpenDirective {
+        ResolvedOpenDirective(
+            scopeIdx: scopeIdx,
+            directiveIndex: directiveIndex,
+            directive: directive.toModel(),
+            targetID: targetID
         )
     }
 }
@@ -7040,6 +7071,7 @@ extension LilaCacheLilaModuleTreeDTO {
         result.fileTokens = Dictionary(uniqueKeysWithValues: (self.fileTokens).map { (__v434, __v435) in (__v434, (__v435).map { __v436 in (__v436).toModel() }) })
         result.syntaxNodesByStatementSpan = Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan).map { (__v437, __v438) in ((__v437).toModel(), (__v438).map { __v439 in (__v439).toModel() }) })
         result.buildWarnings = (self.buildWarnings).map { __v440 in (__v440).toModel() }
+        result.resolvedOpenDirectives = self.resolvedOpenDirectives?.map { $0.toModel() }
         return result
     }
 }
