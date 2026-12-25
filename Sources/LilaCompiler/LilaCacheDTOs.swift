@@ -14,7 +14,7 @@ import Foundation
 
 enum LilaCacheDTOFormat {
     /// Bump whenever any DTO record changes its persisted shape.
-    static let version = 2
+    static let version = 3
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.
@@ -218,6 +218,7 @@ indirect enum LilaCacheIRTypeDescriptorDTO: Codable, Equatable, Hashable, Sendab
     case buffer(LilaCacheIRTypeDescriptorDTO)
     case channelHandle(LilaCacheIRTypeDescriptorDTO)
     case pipeControlHandle
+    case pendingHandle
     case pointer(LilaCacheIRPointerKindDTO, LilaCacheIRTypeDescriptorDTO)
     case associated(base: LilaCacheIRTypeDescriptorDTO, member: String)
     case tuple([LilaCacheIRTypeDescriptorDTO])
@@ -718,6 +719,7 @@ indirect enum LilaCacheLilaTypeDTO: Codable, Equatable, Hashable, Sendable {
     case buffer(LilaCacheLilaTypeDTO)
     case channelHandle(LilaCacheLilaTypeDTO)
     case pipeControlHandle
+    case pendingHandle
     case pointer(LilaCacheLilaPointerKindDTO, LilaCacheLilaTypeDTO)
     case associated(base: LilaCacheLilaTypeDTO, member: String)
     case tuple([LilaCacheLilaTypeDTO])
@@ -768,6 +770,7 @@ indirect enum LilaCacheIRTypeDTO: Codable, Equatable, Hashable, Sendable {
     case buffer(LilaCacheIRTypeDTO)
     case channelHandle(LilaCacheIRTypeDTO)
     case pipeControlHandle
+    case pendingHandle
     case pointer(LilaCacheIRPointerKindDTO, LilaCacheIRTypeDTO)
     case function(LilaCacheIRFunctionSignatureDTO)
     case invocation(LilaCacheIRFunctionSignatureDTO)
@@ -804,6 +807,7 @@ indirect enum LilaCacheIRDestructorABIDTO: Codable, Equatable, Hashable, Sendabl
     case captureCell
     case channelHandle
     case pipeControlHandle
+    case pendingHandle
     case invocationPayload
     case threadHandle
     case valueRecord
@@ -927,6 +931,7 @@ indirect enum LilaCacheIRBuiltinLayoutKindDTO: Codable, Equatable, Hashable, Sen
     case buffer
     case channelHandle
     case pipeControlHandle
+    case pendingHandle
     case invocationPayload
     case closure
     case captureCell
@@ -1198,6 +1203,43 @@ indirect enum LilaCacheIRIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
     case pipeCallSinkGuarded
     case pipeArrayTakeAt
     case pipeOptionalPush
+    case parallelOffload
+    case parallelRunInline
+    case parallelWait
+    case parallelHasTrap
+    case parallelRethrow
+    case parallelTakeResult
+    case parallelPendingDrop
+    case parallelWorkerCount
+    case parallelArrayTakeAt
+    case parallelScopedMapChunks
+    case parallelScopedMapChunksWith
+    case parallelScopedForEachChunkMut
+    case parallelScopedForEachChunkMutWith
+    case parallelScopedMap
+    case parallelScopedMapWith
+    case parallelScopedForEachMut
+    case parallelScopedForEachMutWith
+}
+
+indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
+    case parallelOffload
+    case parallelRunInline
+    case parallelWait
+    case parallelHasTrap
+    case parallelRethrow
+    case parallelTakeResult
+    case parallelPendingDrop
+    case parallelWorkerCount
+    case parallelArrayTakeAt
+    case parallelScopedMapChunks
+    case parallelScopedMapChunksWith
+    case parallelScopedForEachChunkMut
+    case parallelScopedForEachChunkMutWith
+    case parallelScopedMap
+    case parallelScopedMapWith
+    case parallelScopedForEachMut
+    case parallelScopedForEachMutWith
 }
 
 indirect enum LilaCacheIRPipeIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -2421,6 +2463,8 @@ extension IRTypeDescriptor {
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toCacheDTO(), (__p1).toCacheDTO())
         case .associated(base: let __p0, member: let __p1):
@@ -2486,6 +2530,8 @@ extension LilaCacheIRTypeDescriptorDTO {
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toModel(), (__p1).toModel())
         case .associated(base: let __p0, member: let __p1):
@@ -4265,6 +4311,8 @@ extension LilaType {
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toCacheDTO(), (__p1).toCacheDTO())
         case .associated(base: let __p0, member: let __p1):
@@ -4330,6 +4378,8 @@ extension LilaCacheLilaTypeDTO {
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toModel(), (__p1).toModel())
         case .associated(base: let __p0, member: let __p1):
@@ -4455,6 +4505,8 @@ extension IRType {
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toCacheDTO(), (__p1).toCacheDTO())
         case .function(let __p0):
@@ -4518,6 +4570,8 @@ extension LilaCacheIRTypeDTO {
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let __p0, let __p1):
             return .pointer((__p0).toModel(), (__p1).toModel())
         case .function(let __p0):
@@ -4627,6 +4681,8 @@ extension IRDestructorABI {
             return .channelHandle
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .invocationPayload:
             return .invocationPayload
         case .threadHandle:
@@ -4658,6 +4714,8 @@ extension LilaCacheIRDestructorABIDTO {
             return .channelHandle
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .invocationPayload:
             return .invocationPayload
         case .threadHandle:
@@ -5061,6 +5119,8 @@ extension IRBuiltinLayoutKind {
             return .channelHandle
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .invocationPayload:
             return .invocationPayload
         case .closure:
@@ -5090,6 +5150,8 @@ extension LilaCacheIRBuiltinLayoutKindDTO {
             return .channelHandle
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .invocationPayload:
             return .invocationPayload
         case .closure:
@@ -5743,6 +5805,40 @@ extension IRIntrinsic {
             return .pipeArrayTakeAt
         case .pipeOptionalPush:
             return .pipeOptionalPush
+        case .parallelOffload:
+            return .parallelOffload
+        case .parallelRunInline:
+            return .parallelRunInline
+        case .parallelWait:
+            return .parallelWait
+        case .parallelHasTrap:
+            return .parallelHasTrap
+        case .parallelRethrow:
+            return .parallelRethrow
+        case .parallelTakeResult:
+            return .parallelTakeResult
+        case .parallelPendingDrop:
+            return .parallelPendingDrop
+        case .parallelWorkerCount:
+            return .parallelWorkerCount
+        case .parallelArrayTakeAt:
+            return .parallelArrayTakeAt
+        case .parallelScopedMapChunks:
+            return .parallelScopedMapChunks
+        case .parallelScopedMapChunksWith:
+            return .parallelScopedMapChunksWith
+        case .parallelScopedForEachChunkMut:
+            return .parallelScopedForEachChunkMut
+        case .parallelScopedForEachChunkMutWith:
+            return .parallelScopedForEachChunkMutWith
+        case .parallelScopedMap:
+            return .parallelScopedMap
+        case .parallelScopedMapWith:
+            return .parallelScopedMapWith
+        case .parallelScopedForEachMut:
+            return .parallelScopedForEachMut
+        case .parallelScopedForEachMutWith:
+            return .parallelScopedForEachMutWith
         }
     }
 }
@@ -6006,6 +6102,88 @@ extension LilaCacheIRIntrinsicDTO {
             return .pipeArrayTakeAt
         case .pipeOptionalPush:
             return .pipeOptionalPush
+        case .parallelOffload:
+            return .parallelOffload
+        case .parallelRunInline:
+            return .parallelRunInline
+        case .parallelWait:
+            return .parallelWait
+        case .parallelHasTrap:
+            return .parallelHasTrap
+        case .parallelRethrow:
+            return .parallelRethrow
+        case .parallelTakeResult:
+            return .parallelTakeResult
+        case .parallelPendingDrop:
+            return .parallelPendingDrop
+        case .parallelWorkerCount:
+            return .parallelWorkerCount
+        case .parallelArrayTakeAt:
+            return .parallelArrayTakeAt
+        case .parallelScopedMapChunks:
+            return .parallelScopedMapChunks
+        case .parallelScopedMapChunksWith:
+            return .parallelScopedMapChunksWith
+        case .parallelScopedForEachChunkMut:
+            return .parallelScopedForEachChunkMut
+        case .parallelScopedForEachChunkMutWith:
+            return .parallelScopedForEachChunkMutWith
+        case .parallelScopedMap:
+            return .parallelScopedMap
+        case .parallelScopedMapWith:
+            return .parallelScopedMapWith
+        case .parallelScopedForEachMut:
+            return .parallelScopedForEachMut
+        case .parallelScopedForEachMutWith:
+            return .parallelScopedForEachMutWith
+        }
+    }
+}
+
+extension IRParallelIntrinsic {
+    func toCacheDTO() -> LilaCacheIRParallelIntrinsicDTO {
+        switch self {
+        case .parallelOffload: return .parallelOffload
+        case .parallelRunInline: return .parallelRunInline
+        case .parallelWait: return .parallelWait
+        case .parallelHasTrap: return .parallelHasTrap
+        case .parallelRethrow: return .parallelRethrow
+        case .parallelTakeResult: return .parallelTakeResult
+        case .parallelPendingDrop: return .parallelPendingDrop
+        case .parallelWorkerCount: return .parallelWorkerCount
+        case .parallelArrayTakeAt: return .parallelArrayTakeAt
+        case .parallelScopedMapChunks: return .parallelScopedMapChunks
+        case .parallelScopedMapChunksWith: return .parallelScopedMapChunksWith
+        case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
+        case .parallelScopedForEachChunkMutWith: return .parallelScopedForEachChunkMutWith
+        case .parallelScopedMap: return .parallelScopedMap
+        case .parallelScopedMapWith: return .parallelScopedMapWith
+        case .parallelScopedForEachMut: return .parallelScopedForEachMut
+        case .parallelScopedForEachMutWith: return .parallelScopedForEachMutWith
+        }
+    }
+}
+
+extension LilaCacheIRParallelIntrinsicDTO {
+    func toModel() -> IRParallelIntrinsic {
+        switch self {
+        case .parallelOffload: return .parallelOffload
+        case .parallelRunInline: return .parallelRunInline
+        case .parallelWait: return .parallelWait
+        case .parallelHasTrap: return .parallelHasTrap
+        case .parallelRethrow: return .parallelRethrow
+        case .parallelTakeResult: return .parallelTakeResult
+        case .parallelPendingDrop: return .parallelPendingDrop
+        case .parallelWorkerCount: return .parallelWorkerCount
+        case .parallelArrayTakeAt: return .parallelArrayTakeAt
+        case .parallelScopedMapChunks: return .parallelScopedMapChunks
+        case .parallelScopedMapChunksWith: return .parallelScopedMapChunksWith
+        case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
+        case .parallelScopedForEachChunkMutWith: return .parallelScopedForEachChunkMutWith
+        case .parallelScopedMap: return .parallelScopedMap
+        case .parallelScopedMapWith: return .parallelScopedMapWith
+        case .parallelScopedForEachMut: return .parallelScopedForEachMut
+        case .parallelScopedForEachMutWith: return .parallelScopedForEachMutWith
         }
     }
 }

@@ -217,6 +217,8 @@ final class CBackendContext {
             }
         case .pipeControlHandle:
             break
+        case .pendingHandle:
+            break
         case .function(let sig), .invocation(let sig), .threadHandle(let sig):
             for p in sig.params { recordType(p, visited: &visited) }
             recordType(sig.returnType, visited: &visited)
@@ -291,7 +293,7 @@ final class CBackendContext {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+             .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             break
@@ -341,7 +343,7 @@ final class CBackendContext {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .syncObjectType, .buffer, .channelHandle, .pipeControlHandle,
+             .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
              .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             break
@@ -372,6 +374,7 @@ final class CBackendContext {
         case .buffer: return "LilaBuffer*"
         case .channelHandle: return "LilaChannelEndpoint*"
         case .pipeControlHandle: return "LilaPipeControl*"
+        case .pendingHandle: return "LilaParallelTask*"
         case .pointer(let kind, let pointee):
             switch kind {
             case .single, .multiple(isMutable: false):
@@ -418,6 +421,7 @@ final class CBackendContext {
         case .buffer(let elem): return "buf_\(typeKey(for: elem))"
         case .channelHandle(let elem): return "ch_\(typeKey(for: elem))"
         case .pipeControlHandle: return "pctrl"
+        case .pendingHandle: return "ptask"
         case .pointer(let kind, let pointee):
             let tag: String
             switch kind {
@@ -466,7 +470,7 @@ final class CBackendContext {
             return "0.0"
         case .bool:
             return "false"
-        case .string, .buffer, .channelHandle, .pipeControlHandle, .pointer, .ref, .captureCell,
+        case .string, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .ref, .captureCell,
              .syncObjectType, .invocation, .threadHandle:
             return "NULL"
         case .void, .reflectDescriptor, .invocationInfo:
@@ -497,7 +501,7 @@ final class CBackendContext {
         case .float32: return "f32"
         case .float64: return "f64"
         case .string, .bool, .void, .structType, .objectType, .syncObjectType,
-             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
+             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return nil
@@ -508,7 +512,7 @@ final class CBackendContext {
         switch irType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64: return true
         case .float32, .float64, .string, .bool, .void, .structType, .objectType,
-             .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+             .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor,
              .invocationInfo, .ref, .captureCell:
             return false
@@ -528,7 +532,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .invocation, .threadHandle,
              .captureCell:
             return true
         }
@@ -567,7 +571,7 @@ final class CBackendContext {
                     || sig.captures.contains { visit($0.type) }
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void, .pipeControlHandle:
+                 .float32, .float64, .string, .bool, .void, .pipeControlHandle, .pendingHandle:
                 return false
             }
         }
@@ -583,7 +587,7 @@ final class CBackendContext {
         func visit(_ t: IRType) -> Bool {
             guard visited.insert(t).inserted else { return false }
             switch t {
-            case .string, .captureCell, .buffer, .function, .syncObjectType, .channelHandle, .pipeControlHandle:
+            case .string, .captureCell, .buffer, .function, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
                 return true
             case .pointer(let kind, _):
                 return kind == .multiple(isMutable: false)
@@ -619,7 +623,7 @@ final class CBackendContext {
     /// (RC-only aggregates, closures, synchronized object handles, and channel handles).
     func isCManagedRC(_ irType: IRType) -> Bool {
         switch irType {
-        case .function, .syncObjectType, .channelHandle, .pipeControlHandle:
+        case .function, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
             return true
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
@@ -639,7 +643,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return false
         }
@@ -666,7 +670,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .channelHandle, .pipeControlHandle, .pointer, .function, .invocation, .threadHandle,
+             .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return nil
         }
@@ -698,7 +702,7 @@ final class CBackendContext {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .syncObjectType, .channelHandle, .pipeControlHandle, .invocation, .threadHandle,
+                 .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle,
                  .reflectDescriptor, .invocationInfo:
                 return false
             }
@@ -766,7 +770,7 @@ final class CBackendContext {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+                 .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
                 break
             }
         }
@@ -854,7 +858,7 @@ final class CBackendContext {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+                 .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
                  .function, .invocation, .threadHandle,
                  .reflectDescriptor, .invocationInfo, .ref, .captureCell:
                 return nil

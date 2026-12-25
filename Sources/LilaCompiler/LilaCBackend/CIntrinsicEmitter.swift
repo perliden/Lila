@@ -10,6 +10,8 @@ final class CIntrinsicEmitter {
     private let ctx: CBackendContext
     private let freshTmp: () -> String
     private let emitAssign: (_ dst: IRReg, _ expr: String, _ type: IRType, _ retainNew: Bool, _ lines: inout [String]) -> Void
+    private(set) var helperDecls: [String] = []
+    private var parallelHelperCounter: Int = 0
 
     init(
         context: CBackendContext,
@@ -99,7 +101,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pipeControlHandle, .pointer, .function, .invocation, .threadHandle,
+             .buffer, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("expected channel endpoint handle, got '\(ty.displayName)'")
         }
@@ -110,7 +112,7 @@ final class CIntrinsicEmitter {
         switch ty {
         case .channelHandle(let elem), .pointer(_, .channelHandle(let elem)):
             return elem
-        case .pipeControlHandle:
+        case .pipeControlHandle, .pendingHandle:
             return .void
         case .pointer(_, .objectType(let oid)):
             if ctx.module.objects.indices.contains(oid) {
@@ -143,7 +145,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -604,6 +606,321 @@ final class CIntrinsicEmitter {
             try emitPipeArrayTakeAt(dst: dst, dstType: dstType, arrReg: args[0], idxReg: args[1], fn: fn, into: &lines)
         case .pipeOptionalPush:
             try emitPipeOptionalPush(dst: dst, optReg: args[0], arrReg: args[1], fn: fn, into: &lines)
+
+        // MARK: Non-Ambient Parallel (`std.parallel` Core & Layers 1-2)
+        case .parallelOffload:
+            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], cFn: "lila_parallel_offload", into: &lines)
+        case .parallelRunInline:
+            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], cFn: "lila_parallel_run_inline", into: &lines)
+        case .parallelWait:
+            lines.append("    lila_parallel_wait(\(ctx.regName(args[0])));")
+        case .parallelHasTrap:
+            lines.append("    \(d) = lila_parallel_has_trap(\(ctx.regName(args[0])));")
+        case .parallelRethrow:
+            lines.append("    lila_parallel_rethrow(\(ctx.regName(args[0])));")
+        case .parallelTakeResult:
+            let outTmp = freshTmp()
+            lines.append("    \(ctx.cTypeName(for: dstType)) \(outTmp) = \(ctx.zeroExpr(for: dstType));")
+            lines.append("    lila_parallel_take_result(\(ctx.regName(args[0])), &\(outTmp));")
+            emitAssign(dst, outTmp, dstType, false, &lines)
+        case .parallelPendingDrop:
+            lines.append("    lila_parallel_pending_drop(\(ctx.regName(args[0])));")
+        case .parallelWorkerCount:
+            lines.append("    \(d) = lila_parallel_worker_count();")
+        case .parallelArrayTakeAt:
+            try emitPipeArrayTakeAt(dst: dst, dstType: dstType, arrReg: args[0], idxReg: args[1], fn: fn, into: &lines)
+        case .parallelScopedMapChunks:
+            try emitParallelScoped(kind: .mapChunks, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedMapChunksWith:
+            try emitParallelScoped(kind: .mapChunks, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedForEachChunkMut:
+            try emitParallelScoped(kind: .forEachChunkMut, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedForEachChunkMutWith:
+            try emitParallelScoped(kind: .forEachChunkMut, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedMap:
+            try emitParallelScoped(kind: .map, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedMapWith:
+            try emitParallelScoped(kind: .map, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedForEachMut:
+            try emitParallelScoped(kind: .forEachMut, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedForEachMutWith:
+            try emitParallelScoped(kind: .forEachMut, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        }
+    }
+
+    private enum ParallelScopedKind {
+        case mapChunks
+        case forEachChunkMut
+        case map
+        case forEachMut
+    }
+
+    private func emitParallelLaunch(
+        dst: IRReg,
+        dstType: IRType,
+        invReg: IRReg,
+        cFn: String,
+        into lines: inout [String]
+    ) throws {
+        let invBox = ctx.regName(invReg)
+        let invTmp = freshTmp()
+        lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+        lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+        lines.append("    \(invBox)->value = NULL;")
+        lines.append("    \(invBox)->header.cleaned_up = 1;")
+        emitAssign(dst, "\(cFn)(\(invTmp))", dstType, false, &lines)
+        lines.append("    lila_invocation_drop(\(invTmp));")
+    }
+
+    private func emitParallelScoped(
+        kind: ParallelScopedKind,
+        withCtx: Bool,
+        dst: IRReg,
+        dstType: IRType,
+        args: [IRReg],
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let isMut = (kind == .forEachChunkMut || kind == .forEachMut)
+        let isMap = (kind == .mapChunks || kind == .map)
+        let dataReg = args[0]
+        let cbReg = args[1]
+        let ctxReg = withCtx ? args[2] : nil
+        let partsReg = withCtx ? args[3] : args[2]
+
+        let dataInfo = unwrapIfLocalPtr(reg: dataReg, in: fn)
+        guard case .objectType(let sliceOID) = dataInfo.valueType,
+              ctx.module.objects.indices.contains(sliceOID) else {
+            throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected Slice/MutSlice, got '\(dataInfo.valueType.displayName)'")
+        }
+        let sliceObj = ctx.module.objects[sliceOID]
+        guard let bIdx = sliceObj.fieldIndex(named: "buf"),
+              let oIdx = sliceObj.fieldIndex(named: "offset"),
+              let lIdx = sliceObj.fieldIndex(named: "len") else {
+            throw LilaCBackendError.unsupportedConstruct("Slice/MutSlice missing buf/offset/len fields")
+        }
+        let slicePtrCT = ctx.cTypeName(for: .objectType(sliceOID))
+        let bufFieldType = sliceObj.fields[bIdx].irType
+        let elemIRType: IRType
+        switch bufFieldType {
+        case .pointer(_, .buffer(let e)), .buffer(let e):
+            elemIRType = e
+        default:
+            throw LilaCBackendError.unsupportedConstruct("Slice/MutSlice buf field has unexpected type '\(bufFieldType.displayName)'")
+        }
+        let elemCT = ctx.cTypeName(for: elemIRType)
+
+        let cbType = localType(cbReg, in: fn)
+        let cbSig: IRFunctionSignature
+        let cbExpr: String
+        switch cbType {
+        case .function(let s):
+            cbSig = s
+            cbExpr = ctx.regName(cbReg)
+        case .pointer(.local, .function(let s)):
+            cbSig = s
+            cbExpr = "*\(ctx.regName(cbReg))"
+        case .pointer(.single, .function(let s)), .pointer(.multiple(isMutable: false), .function(let s)):
+            cbSig = s
+            cbExpr = "\(ctx.regName(cbReg))->value"
+        default:
+            throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected function callback, got '\(cbType.displayName)'")
+        }
+
+        let ctxIRType = ctxReg.map { localType($0, in: fn) }
+        let ctxCT = ctxIRType.map { ctx.cTypeName(for: $0) }
+
+        var outObjID: IRTypeID?
+        var outElemType: IRType?
+        var outElemCT: String?
+        var outStorageIdx: Int?
+        var outLenIdx: Int?
+        var outCapIdx: Int?
+        if isMap {
+            guard case .objectType(let oid) = dstType,
+                  ctx.module.objects.indices.contains(oid) else {
+                throw LilaCBackendError.unsupportedConstruct("parallel scoped map expected Array return type, got '\(dstType.displayName)'")
+            }
+            let arrObj = ctx.module.objects[oid]
+            guard let sIdx = arrObj.fieldIndex(named: "storage"),
+                  let lnIdx = arrObj.fieldIndex(named: "len"),
+                  let cpIdx = arrObj.fieldIndex(named: "cap"),
+                  case .buffer(let oe) = arrObj.fields[sIdx].irType else {
+                throw LilaCBackendError.unsupportedConstruct("Array output object missing storage/len/cap fields")
+            }
+            outObjID = oid
+            outElemType = oe
+            outElemCT = ctx.cTypeName(for: oe)
+            outStorageIdx = sIdx
+            outLenIdx = lnIdx
+            outCapIdx = cpIdx
+        }
+
+        let hid = parallelHelperCounter
+        parallelHelperCounter += 1
+        let ctxStructName = "LilaParCtx_\(hid)"
+        let runFnName = "lila_par_run_\(hid)"
+        let dropFnName = "lila_par_drop_\(hid)"
+
+        var helper: [String] = []
+        helper.append("typedef struct {")
+        helper.append("    LilaBuffer* buf;")
+        helper.append("    int64_t base_offset;")
+        helper.append("    int64_t total_len;")
+        helper.append("    int64_t chunk_count;")
+        helper.append("    int64_t base_chunk;")
+        helper.append("    int64_t rem_chunk;")
+        helper.append("    LilaClosure cb;")
+        if let ctxCT {
+            helper.append("    \(ctxCT) user_ctx;")
+        }
+        if isMap {
+            helper.append("    LilaBuffer* out_buf;")
+        }
+        helper.append("} \(ctxStructName);")
+
+        let fnParamTypes = (["LilaClosureEnv*"] + cbSig.params.map { ctx.cTypeName(for: $0) }).joined(separator: ", ")
+        let fnRetCT = ctx.cTypeName(for: cbSig.returnType, isReturn: true)
+
+        helper.append("static void \(runFnName)(void* raw, int64_t i) {")
+        helper.append("    \(ctxStructName)* c = (\(ctxStructName)*)raw;")
+        helper.append("    int64_t _clen = c->base_chunk + (i < c->rem_chunk ? 1 : 0);")
+        helper.append("    int64_t _cstart = i * c->base_chunk + (i < c->rem_chunk ? i : c->rem_chunk);")
+        helper.append("    int64_t _abs_start = c->base_offset + _cstart;")
+        helper.append("    LilaBuffer* _lbuf = c->buf;")
+
+        let isIRPointer: (IRType) -> Bool = { t in
+            if case .pointer = t { return true }
+            return false
+        }
+        let ctxArgSuffix = (ctxCT != nil) ? ", c->user_ctx" : ""
+        switch kind {
+        case .mapChunks:
+            let mapChunkArg = cbSig.params.first.map(isIRPointer) == true ? "&_sub" : "_sub"
+            helper.append("    \(slicePtrCT) _sub = { &_lbuf, _abs_start, _clen };")
+            helper.append("    \(outElemCT!) _res = ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, \(mapChunkArg)\(ctxArgSuffix));")
+            helper.append("    if (c->out_buf->elem_size > 0) memcpy((char*)c->out_buf->data + (size_t)i * c->out_buf->elem_size, &_res, c->out_buf->elem_size);")
+            helper.append("    c->out_buf->init_flags[i] = 1u;")
+        case .forEachChunkMut:
+            helper.append("    \(slicePtrCT) _sub = { &_lbuf, _abs_start, _clen };")
+            helper.append("    ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, &_sub\(ctxArgSuffix));")
+        case .map:
+            let mapElemExpr = cbSig.params.first.map(isIRPointer) == true ? "_ep" : "*_ep"
+            helper.append("    for (int64_t _off = 0; _off < _clen; ++_off) {")
+            helper.append("        int64_t _slot = _cstart + _off;")
+            helper.append("        \(elemCT)* _ep = (\(elemCT)*)lila_buffer_get_ptr(_lbuf, c->base_offset + _slot);")
+            helper.append("        \(outElemCT!) _res = ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, \(mapElemExpr)\(ctxArgSuffix));")
+            helper.append("        if (c->out_buf->elem_size > 0) memcpy((char*)c->out_buf->data + (size_t)_slot * c->out_buf->elem_size, &_res, c->out_buf->elem_size);")
+            helper.append("        c->out_buf->init_flags[_slot] = 1u;")
+            helper.append("    }")
+        case .forEachMut:
+            helper.append("    for (int64_t _off = 0; _off < _clen; ++_off) {")
+            helper.append("        \(elemCT)* _ep = (\(elemCT)*)((char*)_lbuf->data + (size_t)(_abs_start + _off) * _lbuf->elem_size);")
+            helper.append("        ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, _ep\(ctxArgSuffix));")
+            helper.append("    }")
+        }
+        helper.append("}")
+
+        if isMap {
+            helper.append("static void \(dropFnName)(void* raw, int64_t i) {")
+            helper.append("    \(ctxStructName)* c = (\(ctxStructName)*)raw;")
+            helper.append("    if (c->out_buf && c->out_buf->elem_drop_fn) {")
+            if kind == .mapChunks {
+                helper.append("        if (c->out_buf->init_flags[i]) {")
+                helper.append("            c->out_buf->elem_drop_fn((char*)c->out_buf->data + (size_t)i * c->out_buf->elem_size);")
+                helper.append("            c->out_buf->init_flags[i] = 0u;")
+                helper.append("        }")
+            } else {
+                helper.append("        int64_t _clen = c->base_chunk + (i < c->rem_chunk ? 1 : 0);")
+                helper.append("        int64_t _cstart = i * c->base_chunk + (i < c->rem_chunk ? i : c->rem_chunk);")
+                helper.append("        for (int64_t _off = _clen - 1; _off >= 0; --_off) {")
+                helper.append("            int64_t _slot = _cstart + _off;")
+                helper.append("            if (c->out_buf->init_flags[_slot]) {")
+                helper.append("                c->out_buf->elem_drop_fn((char*)c->out_buf->data + (size_t)_slot * c->out_buf->elem_size);")
+                helper.append("                c->out_buf->init_flags[_slot] = 0u;")
+                helper.append("            }")
+                helper.append("        }")
+            }
+            helper.append("    }")
+            helper.append("    if (i == 0 && c->out_buf) { lila_buffer_release(c->out_buf); c->out_buf = NULL; }")
+            helper.append("}")
+        }
+        helperDecls.append(contentsOf: helper)
+
+        // Emit call site
+        let partsExpr = unwrapIfLocalPtr(reg: partsReg, in: fn).expr
+        let nTmp = freshTmp()
+        let pTmp = freshTmp()
+        let kTmp = freshTmp()
+        let baseTmp = freshTmp()
+        let remTmp = freshTmp()
+        let bufTmp = freshTmp()
+        let offTmp = freshTmp()
+        let ctxTmp = freshTmp()
+        let slAccess = isIRPointer(localType(dataReg, in: fn)) ? "\(ctx.regName(dataReg))->" : "\(ctx.regName(dataReg))."
+
+        lines.append("    int64_t \(pTmp) = \(partsExpr);")
+        if kind == .mapChunks || kind == .forEachChunkMut {
+            lines.append("    if (\(pTmp) <= 0) lila_panic(\"parts must be >= 1\");")
+        } else {
+            lines.append("    if (\(pTmp) < 0) lila_panic(\"parts must be >= 0\");")
+            lines.append("    if (\(pTmp) == 0) \(pTmp) = lila_parallel_worker_count();")
+        }
+        lines.append("    int64_t \(nTmp) = \(slAccess)f\(lIdx);")
+        lines.append("    int64_t \(offTmp) = \(slAccess)f\(oIdx);")
+
+        if isMap, let oid = outObjID, let oe = outElemType, let oeCT = outElemCT,
+           let sIdx = outStorageIdx, let lnIdx = outLenIdx, let cpIdx = outCapIdx {
+            let eKey = ctx.typeKey(for: oe)
+            let retainFn = ctx.isCManagedRC(oe) ? "lila_retain_void_\(eKey)" : "NULL"
+            let dropFn = (ctx.module.typeNeedsDrop(oe) || ctx.needsCRelease(oe) || CBackendContext.isInvocationOrThreadHandle(oe)) ? "lila_drop_void_\(eKey)" : "NULL"
+            let traceFn = ctx.mayReachRegionSlot(oe) ? "lila_trace_\(eKey)" : "NULL"
+            let outCapTmp = freshTmp()
+            let outBufTmp = freshTmp()
+            let outArrTmp = freshTmp()
+            lines.append("    if (\(nTmp) == 0) {")
+            lines.append("        lila_obj_\(oid) \(outArrTmp) = {0};")
+            lines.append("        \(outArrTmp).f\(sIdx) = lila_buffer_alloc(0, sizeof(\(oeCT)), \(retainFn), \(dropFn), \(traceFn));")
+            lines.append("        \(outArrTmp).f\(lnIdx) = 0; \(outArrTmp).f\(cpIdx) = 0;")
+            emitAssign(dst, outArrTmp, dstType, false, &lines)
+            lines.append("    } else {")
+            lines.append("        int64_t \(kTmp) = \(pTmp) < \(nTmp) ? \(pTmp) : \(nTmp);")
+            lines.append("        int64_t \(baseTmp) = \(nTmp) / \(kTmp);")
+            lines.append("        int64_t \(remTmp) = \(nTmp) % \(kTmp);")
+            lines.append("        int64_t \(outCapTmp) = \(kind == .mapChunks ? kTmp : nTmp);")
+            lines.append("        LilaBuffer* \(outBufTmp) = lila_buffer_alloc(\(outCapTmp), sizeof(\(oeCT)), \(retainFn), \(dropFn), \(traceFn));")
+            lines.append("        LilaBuffer* \(bufTmp) = *(\(slAccess)f\(bIdx));")
+            lines.append("        \(ctxStructName) \(ctxTmp) = {0};")
+            lines.append("        \(ctxTmp).buf = \(bufTmp); \(ctxTmp).base_offset = \(offTmp); \(ctxTmp).total_len = \(nTmp);")
+            lines.append("        \(ctxTmp).chunk_count = \(kTmp); \(ctxTmp).base_chunk = \(baseTmp); \(ctxTmp).rem_chunk = \(remTmp);")
+            lines.append("        \(ctxTmp).cb = \(cbExpr); \(ctxTmp).out_buf = \(outBufTmp);")
+            if let ctxReg {
+                lines.append("        \(ctxTmp).user_ctx = \(ctx.regName(ctxReg));")
+            }
+            lines.append("        lila_parallel_scoped_run(\(kTmp), \(runFnName), \(dropFnName), &\(ctxTmp));")
+            lines.append("        lila_obj_\(oid) \(outArrTmp) = {0};")
+            lines.append("        \(outArrTmp).f\(sIdx) = \(outBufTmp); \(outArrTmp).f\(lnIdx) = \(outCapTmp); \(outArrTmp).f\(cpIdx) = \(outCapTmp);")
+            emitAssign(dst, outArrTmp, dstType, false, &lines)
+            lines.append("    }")
+        } else {
+            lines.append("    if (\(nTmp) > 0) {")
+            if isMut {
+                lines.append("        LilaBuffer* \(bufTmp) = lila_buffer_ensure_unique(\(slAccess)f\(bIdx));")
+            } else {
+                lines.append("        LilaBuffer* \(bufTmp) = *(\(slAccess)f\(bIdx));")
+            }
+            lines.append("        int64_t \(kTmp) = \(pTmp) < \(nTmp) ? \(pTmp) : \(nTmp);")
+            lines.append("        int64_t \(baseTmp) = \(nTmp) / \(kTmp);")
+            lines.append("        int64_t \(remTmp) = \(nTmp) % \(kTmp);")
+            lines.append("        \(ctxStructName) \(ctxTmp) = {0};")
+            lines.append("        \(ctxTmp).buf = \(bufTmp); \(ctxTmp).base_offset = \(offTmp); \(ctxTmp).total_len = \(nTmp);")
+            lines.append("        \(ctxTmp).chunk_count = \(kTmp); \(ctxTmp).base_chunk = \(baseTmp); \(ctxTmp).rem_chunk = \(remTmp);")
+            lines.append("        \(ctxTmp).cb = \(cbExpr);")
+            if let ctxReg {
+                lines.append("        \(ctxTmp).user_ctx = \(ctx.regName(ctxReg));")
+            }
+            lines.append("        lila_parallel_scoped_run(\(kTmp), \(runFnName), NULL, &\(ctxTmp));")
+            lines.append("    }")
         }
     }
 

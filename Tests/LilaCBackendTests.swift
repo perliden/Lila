@@ -1884,4 +1884,339 @@ final class LilaCBackendTests: XCTestCase {
         """
         try await assertTrapsLikeVM(sinkTrap, expectedStderrContains: "sink-boom")
     }
+
+    // MARK: - std.parallel Core & Layers 1–2 Differential Tests
+
+    private var parallelImports: String {
+        """
+        open std.parallel
+        open std.collections { Array, FixedArray }
+        """ + "\n"
+    }
+
+    func testParallelCoreOffloadCollectAndPendingDrop() async throws {
+        let source = parallelImports + """
+        struct Work { n: Int }
+
+        @sideEffects(Contained)
+        fn squareWork(take w: single mut ptr Work) -> Int = w.n * w.n
+
+        @sideEffects(Pure)
+        fn maybeTrap(x: Int) -> Int {
+            if x < 0 { panic("dropped-trap") }
+            return x * 10
+        }
+
+        fn main() {
+            var w: single mut ptr Work := Work(n: 9)
+            let p := offload(invocation squareWork(take w))
+            println(collect(take p))
+
+            {
+                let _ := offload(invocation maybeTrap(5))
+                let _ := offload(invocation maybeTrap(-1))
+            }
+            println("drop-ok")
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelLayer1Join2To4AndCollectAll() async throws {
+        let source = parallelImports + """
+        struct Item { id: Int }
+        struct Config { base: Int }
+
+        @sideEffects(Pure)
+        fn addCfg(cfg: multiple const ptr Config, x: Int) -> Int = cfg.base + x
+
+        @sideEffects(Contained)
+        fn makeItem(id: Int) -> single mut ptr Item = Item(id: id)
+
+        @sideEffects(Pure)
+        fn heavy(x: Int) -> Int = x * 10 + 1
+
+        @sideEffects(Pure)
+        fn ctPair(a: Int, b: Int) -> Int {
+            let (x, y) := join2(invocation heavy(a), invocation heavy(b))
+            let p := offload(invocation heavy(x + y))
+            return collect(take p)
+        }
+
+        fn main() {
+            let cfg: multiple const ptr Config := Config(base: 100)
+            let (a, b) := join2(invocation addCfg(cfg, 7), invocation makeItem(42))
+            println(a)
+            println(b.id)
+
+            let (c, d, e) := join3(invocation heavy(1), invocation heavy(2), invocation heavy(3))
+            println(c + d + e)
+
+            let (w, x, y, z) := join4(
+                invocation addCfg(cfg, 1),
+                invocation makeItem(5),
+                invocation heavy(2),
+                invocation addCfg(cfg, 9)
+            )
+            println(w + x.id + y + z)
+
+            let seeds: Array<Int> := [1, 2, 3, 4]
+            let handles: single mut ptr Array<single const ptr Pending<Int>> := []
+            for s in seeds {
+                handles.add(offload(invocation heavy(s)))
+            }
+            println(collectAll(take handles))
+
+            let empty := collectAll<Int>([])
+            println(empty.count())
+
+            let lit := collectAll([
+                offload(invocation heavy(5)),
+                offload(invocation heavy(6))
+            ])
+            println(lit)
+
+            let items := collectAll([
+                offload(invocation makeItem(10)),
+                offload(invocation makeItem(20))
+            ])
+            println(items.at(0).id + items.at(1).id)
+            println(comptime ctPair(2, 3))
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelLayer1TrapDeterminism() async throws {
+        let joinTrap = parallelImports + """
+        @sideEffects(Pure)
+        fn trapA() -> Int {
+            var z := 0
+            if z == 0 { panic("join-trap-A") }
+            return 1
+        }
+        @sideEffects(Pure)
+        fn trapB() -> Int {
+            var z := 0
+            if z == 0 { panic("join-trap-B") }
+            return 2
+        }
+        fn main() {
+            let (a, b) := join2(invocation trapA(), invocation trapB())
+            println(a + b)
+        }
+        """
+        try await assertTrapsLikeVM(joinTrap, expectedStderrContains: "join-trap-A")
+
+        let collectAllTrap = parallelImports + """
+        @sideEffects(Pure)
+        fn maybeFail(id: Int) -> Int {
+            if id == 1 { panic("collect-fail-1") }
+            if id == 2 { panic("collect-fail-2") }
+            return id
+        }
+        fn main() {
+            let handles: single mut ptr Array<single const ptr Pending<Int>> := [
+                offload(invocation maybeFail(0)),
+                offload(invocation maybeFail(1)),
+                offload(invocation maybeFail(2)),
+                offload(invocation maybeFail(3))
+            ]
+            let _ := collectAll(take handles)
+        }
+        """
+        try await assertTrapsLikeVM(collectAllTrap, expectedStderrContains: "collect-fail-1")
+    }
+
+    func testParallelLayer2SlicesFoldNestingAndNonCopyables() async throws {
+        let source = parallelImports + """
+        struct Acc { total: Int }
+        struct ScaleCfg { mul: Int, add: Int }
+        struct BigTable { bias: Int }
+
+        isolated object Cell {
+            var v: Int
+            @sideEffects(Contained)
+            public fn init(v: Int) { self.v := v }
+            @sideEffects(Contained)
+            public mutating fn scale(k: Int) { self.v := self.v * k }
+            @sideEffects(Pure)
+            public fn get() -> Int = self.v
+        }
+
+        @sideEffects(Pure)
+        fn chunkLen(c: local Slice<Int>) -> Int = c.count()
+
+        @sideEffects(Pure)
+        fn sumFloatChunk(c: local Slice<Float64>) -> Float64 {
+            var total := 0.0
+            for view x in c {
+                total := total * 1.0000001 + x
+            }
+            return total
+        }
+
+        @sideEffects(Pure)
+        fn combineFloat(a: Float64, b: Float64) -> Float64 = (a * 1.0000001) + b
+
+        @sideEffects(Pure)
+        fn parallelSum(nums: Array<Float64>) -> Float64 {
+            return foldChunks(nums.asSlice(), initial: 0.0, mapChunk: sumFloatChunk, combine: combineFloat, parts: 4)
+        }
+
+        @sideEffects(Contained)
+        fn sumToBox(chunk: local Slice<Int>) -> single mut ptr Acc {
+            var t := 0
+            for view x in chunk { t := t + x }
+            return Acc(total: t)
+        }
+
+        @sideEffects(Contained)
+        fn combineBox(take a: single mut ptr Acc, take b: single mut ptr Acc) -> single mut ptr Acc {
+            a.total := a.total + b.total
+            return take a
+        }
+
+        @sideEffects(Pure)
+        fn sumWithBias(chunk: local Slice<Int>, tbl: multiple const ptr BigTable) -> Int {
+            var t := 0
+            for view x in chunk { t := t + x + tbl.bias }
+            return t
+        }
+
+        @sideEffects(Pure)
+        fn addInt(a: Int, b: Int) -> Int = a + b
+
+        @sideEffects(Pure)
+        fn applyCfg(x: view Int, cfg: ScaleCfg) -> Int = (x * cfg.mul) + cfg.add
+
+        @sideEffects(Contained)
+        fn scaleChunk(chunk: mut MutSlice<Float64>, factor: Float64) {
+            for mut x in chunk {
+                x := x * factor
+            }
+        }
+
+        @sideEffects(Contained)
+        fn doubleElem(x: mut Int) {
+            x := x * 2
+        }
+
+        @sideEffects(Contained)
+        fn scaleCell(c: mut Cell) {
+            c.scale(3)
+        }
+
+        @sideEffects(Pure)
+        fn innerSquare(x: view Int) -> Int = x * x
+
+        @sideEffects(Pure)
+        fn outerMapRow(row: view Array<Int>) -> Int {
+            let sq := map(row.asSlice(), innerSquare, parts: 3)
+            var s := 0
+            for v in sq { s := s + v }
+            return s
+        }
+
+        @sideEffects(Pure)
+        fn fibStep(n: Int) -> Int = n * n
+
+        @sideEffects(Contained)
+        fn nestedJoin(x: view Int) -> Int {
+            let v := Int(x)
+            let (a, b) := join2(invocation fibStep(v), invocation fibStep(v + 1))
+            return a + b
+        }
+
+        fn main() {
+            let empty: Array<Int> := []
+            println(mapChunks(empty.asSlice(), chunkLen, parts: 4))
+            let ten: Array<Int> := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+            println(mapChunks(ten.asSlice(), chunkLen, parts: 4))
+
+            let fs: Array<Float64> := [1.0, 1.0e16, 1.0, -1.0e16, 0.5, 0.25, 0.125, 0.0625]
+            let runtimeRes := parallelSum(fs)
+            let comptimeRes := comptime parallelSum([1.0, 1.0e16, 1.0, -1.0e16, 0.5, 0.25, 0.125, 0.0625])
+            println(runtimeRes == comptimeRes)
+
+            let xs: Array<Int> := [1, 2, 3, 4, 5, 6]
+            let initAcc: single mut ptr Acc := Acc(total: 100)
+            let acc := foldChunks(xs.asSlice(), initial: take initAcc, mapChunk: sumToBox, combine: combineBox, parts: 3)
+            println(acc.total)
+
+            let tbl: multiple const ptr BigTable := BigTable(bias: 10)
+            println(foldChunksWith(xs.asSlice(), initial: 0, mapChunk: sumWithBias, combine: addInt, ctx: tbl, parts: 3))
+
+            println(mapWith(xs.asSlice(), applyCfg, ctx: ScaleCfg(mul: 10, add: 1)))
+
+            var fnums: Array<Float64> := [1.0, 2.0, 3.0, 4.0, 5.0]
+            {
+                var ms := fnums.asMutSlice()
+                forEachChunkMutWith(mut ms, scaleChunk, ctx: 2.0, parts: 3)
+            }
+            println(fnums)
+
+            var subNums: Array<Int> := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+            {
+                var sub := subNums.mutSlice(2, 8)
+                forEachMut(mut sub, doubleElem)
+            }
+            println(subNums)
+
+            var fixed: FixedArray<Int, 4> := [10, 20, 30, 40]
+            {
+                var fms := fixed.asMutSlice()
+                forEachMut(mut fms, doubleElem, parts: 2)
+            }
+            println(fixed)
+
+            var cells: Array<Cell> := [Cell(2), Cell(5), Cell(7)]
+            {
+                var cms := cells.asMutSlice()
+                forEachMut(mut cms, scaleCell, parts: 2)
+            }
+            println(cells.at(0).get() + cells.at(1).get() + cells.at(2).get())
+
+            let grid: Array<Array<Int>> := [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+            println(map(grid.asSlice(), outerMapRow, parts: 3))
+            println(map(xs.asSlice(), nestedJoin, parts: 6))
+        }
+        """
+        try await assertMatchesVM(source)
+    }
+
+    func testParallelLayer2TrapsAndPartsValidation() async throws {
+        let mapTrap = parallelImports + """
+        @sideEffects(Pure)
+        fn boom(x: view Int) -> Int {
+            let v := Int(x)
+            if v == 1 { panic("scoped-fail-1") }
+            if v == 2 { panic("scoped-fail-2") }
+            return v * 10
+        }
+        fn main() {
+            let xs: Array<Int> := [0, 1, 2, 3]
+            let _ := map(xs.asSlice(), boom, parts: 4)
+        }
+        """
+        try await assertTrapsLikeVM(mapTrap, expectedStderrContains: "scoped-fail-1")
+
+        let chunkPartsZero = parallelImports + """
+        @sideEffects(Pure) fn len(c: local Slice<Int>) -> Int = c.count()
+        fn main() {
+            let xs: Array<Int> := [1, 2, 3]
+            let _ := mapChunks(xs.asSlice(), len, parts: 0)
+        }
+        """
+        try await assertTrapsLikeVM(chunkPartsZero, expectedStderrContains: "parts must be >= 1")
+
+        let mapPartsNeg = parallelImports + """
+        @sideEffects(Pure) fn f(x: view Int) -> Int = Int(x)
+        fn main() {
+            let xs: Array<Int> := [1, 2, 3]
+            let _ := map(xs.asSlice(), f, parts: -1)
+        }
+        """
+        try await assertTrapsLikeVM(mapPartsNeg, expectedStderrContains: "parts must be >= 0")
+    }
 }

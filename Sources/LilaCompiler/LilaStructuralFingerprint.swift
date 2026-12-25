@@ -135,7 +135,7 @@ private func collectTypeReferences(
     case .int8, .int16, .int32, .int64,
          .uint8, .uint16, .uint32, .uint64,
          .float32, .float64, .string, .bool, .void,
-         .selfType, .pipeControlHandle, .reflectDescriptor, .inferred:
+         .selfType, .pipeControlHandle, .pendingHandle, .reflectDescriptor, .inferred:
         break
     }
 }
@@ -211,6 +211,7 @@ extension LilaCacheKeys {
         case .bool: return "bool"
         case .void: return "void"
         case .pipeControlHandle: return "pipeCtl"
+        case .pendingHandle: return "pending"
         case .selfType, .associated, .inferred:
             return nil
         case .reflectDescriptor(let r):

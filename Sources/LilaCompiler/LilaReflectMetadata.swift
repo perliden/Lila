@@ -181,6 +181,7 @@ enum ReflectMethodTable {
         desc("isConcrete", .typeTarget, .bool),
         desc("isInvocation", .typeTarget, .bool),
         desc("isThreadHandle", .typeTarget, .bool),
+        desc("isPending", .typeTarget, .bool),
         desc("typeOf", .typeTarget, .typeInfo),
         desc("fields", .typeTarget, .arrayFieldInfo),
         desc("variants", .typeTarget, .arrayVariantInfo),

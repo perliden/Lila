@@ -65,7 +65,8 @@ extension FunctionLowerer {
             return (emitConst(.bool(b), type: .bool), .bool)
 
         case .numericConvert(let target, let inner):
-            let (innerReg, _) = try lowerExpr(inner)
+            let (rawInnerReg, rawInnerType) = try lowerExpr(inner)
+            let (innerReg, _) = emitAutoDerefPrimitiveIfNeeded(rawInnerReg, irType: rawInnerType)
             let dstType = try lowerer.module.lowerType(target)
             let dst = allocReg(type: dstType)
             emit(.numericConvert(dst: dst, target: dstType, src: innerReg))
@@ -81,7 +82,8 @@ extension FunctionLowerer {
             return try lowerSelfRef()
 
         case .unary(let op, let operand):
-            let (opReg, opType) = try lowerExpr(operand)
+            let (rawOpReg, rawOpType) = try lowerExpr(operand)
+            let (opReg, opType) = emitAutoDerefPrimitiveIfNeeded(rawOpReg, irType: rawOpType)
             let resType: IRType = (op == .not) ? .bool : opType
             let dst = allocReg(type: resType)
             emit(.unary(dst: dst, op: IRUnaryOp(op), src: opReg))
@@ -255,10 +257,12 @@ extension FunctionLowerer {
         if op == .logicalAnd || op == .logicalOr {
             return try lowerShortCircuitBinary(op: op, lhsExpr: lhsExpr, rhsExpr: rhsExpr)
         }
-        let (lhsReg, lhsType) = try lowerExpr(lhsExpr)
+        let (rawLhsReg, rawLhsType) = try lowerExpr(lhsExpr)
+        let (lhsReg, lhsType) = emitAutoDerefPrimitiveIfNeeded(rawLhsReg, irType: rawLhsType)
         let partialSaved = activePartialTemps.count
-        pushPartialTempIfRvalue(lhsReg, expr: lhsExpr, irType: lhsType)
-        let (rhsReg, _) = try lowerExpr(rhsExpr)
+        pushPartialTempIfRvalue(rawLhsReg, expr: lhsExpr, irType: rawLhsType)
+        let (rawRhsReg, rawRhsType) = try lowerExpr(rhsExpr)
+        let (rhsReg, _) = emitAutoDerefPrimitiveIfNeeded(rawRhsReg, irType: rawRhsType)
         popPartialTemps(downTo: partialSaved)
 
         let resType: IRType
@@ -278,7 +282,8 @@ extension FunctionLowerer {
     }
 
     private func lowerShortCircuitBinary(op: LilaBinaryOp, lhsExpr: LoweredExpr, rhsExpr: LoweredExpr) throws -> (reg: IRReg, irType: IRType) {
-        let (lhsReg, _) = try lowerExpr(lhsExpr)
+        let (rawLhsReg, rawLhsType) = try lowerExpr(lhsExpr)
+        let (lhsReg, _) = emitAutoDerefPrimitiveIfNeeded(rawLhsReg, irType: rawLhsType)
         let resReg = allocReg(type: .bool)
         let rhsBlock = newBlock(label: op == .logicalAnd ? "and_rhs" : "or_rhs")
         let shortBlock = newBlock(label: op == .logicalAnd ? "and_false" : "or_true")
@@ -295,7 +300,8 @@ extension FunctionLowerer {
 
         switchToBlock(rhsBlock)
         pushTempFrame()
-        let (rhsReg, _) = try lowerExpr(rhsExpr)
+        let (rawRhsReg, rawRhsType) = try lowerExpr(rhsExpr)
+        let (rhsReg, _) = emitAutoDerefPrimitiveIfNeeded(rawRhsReg, irType: rawRhsType)
         emit(.copy(dst: resReg, src: rhsReg))
         flushCurrentTempFrame()
         terminate(.jump(endBlock))
@@ -1941,6 +1947,7 @@ extension FunctionLowerer {
         case .buffer(let e): return .buffer(inferLilaType(from: e))
         case .channelHandle(let e): return .channelHandle(inferLilaType(from: e))
         case .pipeControlHandle: return .pipeControlHandle
+        case .pendingHandle: return .pendingHandle
         case .pointer(let k, let p): return .pointer(k.lilaPointerKind, inferLilaType(from: p))
         case .function(let sig):
             return .function(
@@ -1971,7 +1978,7 @@ extension FunctionLowerer {
         case .uint32: return .uint32(1)
         case .uint64: return .uint64(1)
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
@@ -2066,6 +2073,25 @@ extension FunctionLowerer {
         return (reg, irType)
     }
 
+    func emitAutoDerefPrimitiveIfNeeded(_ reg: IRReg, irType: IRType) -> (IRReg, IRType) {
+        guard case .pointer(.local, let inner) = irType else {
+            return (reg, irType)
+        }
+        switch inner {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .string:
+            let deref = allocReg(type: inner)
+            emit(.derefPointer(dst: deref, ptr: reg))
+            return (deref, inner)
+        case .void, .structType, .objectType, .syncObjectType, .unionType,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .pointer, .function, .invocation, .threadHandle,
+             .reflectDescriptor, .invocationInfo, .ref, .captureCell:
+            return (reg, irType)
+        }
+    }
+
     func emitAutoDerefAll(reg: IRReg, irType: IRType) -> (IRReg, IRType) {
         var curReg = reg
         var curType = irType
@@ -2099,7 +2125,7 @@ extension FunctionLowerer {
             let f = obj.fields[fIdx]
             return (fIdx, (f.type.toLilaType(), f.irType))
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)

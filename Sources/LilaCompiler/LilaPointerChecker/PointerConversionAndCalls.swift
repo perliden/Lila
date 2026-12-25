@@ -73,7 +73,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
              .function, .reflectDescriptor, .constant, .inferred,
-             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle:
+             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle:
             return false
         case .string, .buffer, .tuple:
             return true
@@ -539,7 +539,7 @@ extension LilaTypeChecker {
         case .tuple,
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated,
+             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
              .function, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil
@@ -555,7 +555,7 @@ extension LilaTypeChecker {
         case .tuple,
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated,
+             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
              .function, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil
@@ -705,6 +705,9 @@ extension LilaTypeChecker {
                 let isBorrowOnlyReborrow = result.isBorrowOnlyReborrow
                 let capturedArgProvenance = argState.capturedProvenance
 
+                if (param.isTake || targetMode == .takeSingleConstPtr || targetMode == .takeSingleMutPtr || targetMode == .takeOptionalSinglePtr) && arg.marker != .take {
+                    try PureReadConditionValidator.forbidTake(ctx: ctx)
+                }
                 try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
 
                 if !targetMode.isLocal && !containsLocalType(param.type, ctx: ctx) {

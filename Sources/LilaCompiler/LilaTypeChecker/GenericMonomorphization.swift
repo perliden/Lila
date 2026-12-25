@@ -100,7 +100,7 @@ extension LilaTypeChecker {
         case .buffer(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
-        case .pipeControlHandle:
+        case .pipeControlHandle, .pendingHandle:
             return
         case .channelHandle(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
@@ -643,6 +643,9 @@ extension LilaTypeChecker {
                 if baseName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
                     ctx.callable.isInsideStdParallelPipeModule = true
                 }
+                if LilaStdlibNames.isDirectStdParallelSymbol(baseName) {
+                    ctx.callable.isInsideStdParallelModule = true
+                }
                 let isLinkBearingUnion = uDef.isIsolatedWhereType || ((uDef.isBuiltIn || ctx.program.env.stdlibCanonicalNames.contains(baseName))
                     && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }))
                 ctx.callable.isInsideIsolatedObject = isLinkBearingUnion
@@ -1096,6 +1099,9 @@ extension LilaTypeChecker {
                 }
                 if baseName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
                     ctx.callable.isInsideStdParallelPipeModule = true
+                }
+                if LilaStdlibNames.isDirectStdParallelSymbol(baseName) {
+                    ctx.callable.isInsideStdParallelModule = true
                 }
 
                 let isLinkBearingContainer = ctx.program.env.stdlibCanonicalNames.contains(baseName)
@@ -1822,7 +1828,7 @@ extension LilaTypeChecker {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
                  .selfType, .constant(_), .reflectDescriptor(_),
-                 .localComposite(_), .inferred, .pipeControlHandle:
+                 .localComposite(_), .inferred, .pipeControlHandle, .pendingHandle:
                 return true
             }
         }
@@ -1855,7 +1861,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant(_), .reflectDescriptor(_), .inferred, .pipeControlHandle:
+                 .selfType, .constant(_), .reflectDescriptor(_), .inferred, .pipeControlHandle, .pendingHandle:
                 return true
             case .localComposite(let inner):
                 return !containsAnyTypeParam(inner, [tpName])
@@ -1951,7 +1957,7 @@ extension LilaTypeChecker {
              .custom(_), .generic(_, _), .tuple(_), .buffer(_), .channelHandle(_), .pointer(_, _),
              .associated(_, _), .function(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
-             .localComposite(_), .inferred, .pipeControlHandle:
+             .localComposite(_), .inferred, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
@@ -2427,6 +2433,9 @@ extension LilaTypeChecker {
                     )
                 }
                 let tainted = ctx.lastExprContainsLocalAccess || paramAcceptsLocal || containsLocalType(cType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                if p.isTake && arg.marker != .take {
+                    try PureReadConditionValidator.forbidTake(ctx: ctx)
+                }
                 return ((cExpr, cType, cIso), cProv, tainted)
             }
             let (checked, cProv, tainted) = arg.isDefault
@@ -2681,6 +2690,16 @@ extension LilaTypeChecker {
             inherited: mergeProvenanceRoots(invProvenance),
             cursorLocks: mergeProvenanceRoots(invCursorLocks)
         )
+
+        if ctx.callable.isPure {
+            for p in resolvedParams {
+                try checkLocalValuePureDeinit(
+                    p.type,
+                    context: "invocation argument '\(p.name)'",
+                    ctx: ctx
+                )
+            }
+        }
 
         let resultType = LilaType.pointer(
             .single(isMutable: false),

@@ -111,6 +111,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
     public let isAbstractComptimeInvocation: Bool
     public let isTakeParam: Bool
     public let isWhereComptimeConst: Bool
+    public let isCapturingClosure: Bool
     public let comptimeMatchConstExpr: LilaExpr?
     public let comptimeMatchReflectType: LilaType?
     public let comptimeMatchVMValueID: Int?
@@ -127,6 +128,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         isAbstractComptimeInvocation: Bool = false,
         isTakeParam: Bool = false,
         isWhereComptimeConst: Bool = false,
+        isCapturingClosure: Bool = false,
         comptimeMatchConstExpr: LilaExpr? = nil,
         comptimeMatchReflectType: LilaType? = nil,
         comptimeMatchVMValueID: Int? = nil
@@ -142,6 +144,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         self.isAbstractComptimeInvocation = isAbstractComptimeInvocation
         self.isTakeParam = isTakeParam
         self.isWhereComptimeConst = isWhereComptimeConst
+        self.isCapturingClosure = isCapturingClosure
         self.comptimeMatchConstExpr = comptimeMatchConstExpr
         self.comptimeMatchReflectType = comptimeMatchReflectType
         self.comptimeMatchVMValueID = comptimeMatchVMValueID
@@ -160,6 +163,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
             isTakeParam: isTakeParam,
             isWhereComptimeConst: isWhereComptimeConst,
+            isCapturingClosure: isCapturingClosure,
             comptimeMatchConstExpr: comptimeMatchConstExpr,
             comptimeMatchReflectType: comptimeMatchReflectType,
             comptimeMatchVMValueID: comptimeMatchVMValueID
@@ -182,6 +186,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
             isTakeParam: isTakeParam,
             isWhereComptimeConst: isWhereComptimeConst,
+            isCapturingClosure: isCapturingClosure,
             comptimeMatchConstExpr: comptimeMatchConstExpr,
             comptimeMatchReflectType: comptimeMatchReflectType,
             comptimeMatchVMValueID: comptimeMatchVMValueID

@@ -654,7 +654,8 @@ extension LilaTypeChecker {
         if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
             return (checkedArg, targetType)
         }
-        if argType.isNumeric {
+        let effArgType = unwrapLocalPrimitiveBorrow(argType, ctx: ctx)
+        if effArgType.isNumeric {
             return (.numericConvert(target: targetType, expr: checkedArg), targetType)
         }
         throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: targetType.descriptionName)

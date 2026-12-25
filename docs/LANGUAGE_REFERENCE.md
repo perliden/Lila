@@ -17,7 +17,7 @@ This document describes the syntax, type system, typespecs, generics, ownership 
 9. [Scoped Borrowing, Local Views & `@lifetime`](#9-scoped-borrowing-local-views--lifetime)
 10. [Typespecs & Generics](#10-typespecs--generics)
 11. [Side Effects, Purity & `@strictness`](#11-side-effects-purity--strictness)
-12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel.pipe`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels-stdparallelpipe)
+12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels-stdparallel-stdparallelpipe)
 13. [Standard Library & Collections](#13-standard-library--collections)
 14. [Compile-Time Execution, Read-Only Reflection & Roadmap](#14-compile-time-execution-read-only-reflection--roadmap)
 
@@ -73,7 +73,7 @@ In interactive REPL mode (`lila`), statements and expressions execute directly l
 
 ### Modules, `open` & `std.prelude`
 
-LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
+LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.parallel`, `std.parallel.pipe`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
 
 * **Implicit Prelude (`std.prelude`):** Primitive types, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`, and core standard-library types and helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `StringSlice`, `emptyStringSlice`, `Range`, `ClosedRange`, `assert`, `assertEq`, `panic`, `print`, `println`) are automatically available without explicit `open` directives.
 * **Modules & `open`:** LILA has no `import` keyword—the compiler discovers `.lila` files from the provided inputs and standard library, merges files sharing the same `module` header, and uses `[public] open Module[.Submodule...] [as Alias | { item [as alias], ... }]` solely to bring exported symbols into unqualified scope (also permitted without `public` inside `where` blocks). Non-prelude modules such as `std.channels`, `std.fs`, and `std.time` are accessed via qualified paths or opened explicitly. See [docs/language/MODULES.md](language/MODULES.md).
@@ -1074,6 +1074,7 @@ fn main() {
 }
 ```
 * **Direct Local Borrow Aliases:** `let v: view T := <place>`, `let m: mut T := mut <place>`, and `let m: mut T := arr.atMut(0)` hold lexical borrow locks for the rest of the `let`'s block. `var` is forbidden on bare borrow bindings.
+* **Primitive Borrow Auto-Deref:** Local borrows (`view`/`mut`) of numeric primitives, `Bool`, and `String` auto-dereference in built-in arithmetic, comparison, logical, bitwise, concat, unary operators, and explicit numeric conversions (`Int(x)`, `Float64(x)`). Direct escape into a non-pointer target (such as `return v` where the return type is `Int`) remains forbidden.
 * **2-Level Nested Borrows:** `view/mut (single (const | mut) ptr U)`, `view/mut (multiple const ptr U)`, and `view/mut (link U)` (inside `isolated object`) are valid, disambiguated from `view (P) -> R` closures by `->` lookahead, and auto-dereference on member/method access. On `mut (single const ptr U)` and `mut (multiple const ptr U)`, the pointee `U` stays deeply immutable; traversing fields through `mut (link U)` downgrades to `view`. Whole-slot assignment/rebinding (`slot := rhs`) through bare `mut` bindings (including `mut (single (const|mut) ptr U)`, `mut (multiple const ptr U)`, and `mut (link U)`) is supported as a write through the borrow and drops the old owned pointee before storing the new one.
 
 ### Local Composite Views (`local object` / `local struct`)
@@ -1357,12 +1358,13 @@ See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language
 
 ---
 
-## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel.pipe`)
+## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`)
 
 ### Deferred Invocations (`invocation`, `Invocation<R>`, `execute`)
 
 * `invocation f(args...)` evaluates `args...` (including labeled arguments and omitted default parameter expressions) eagerly left-to-right — explicit arguments first, then omitted defaults in declaration order, before any `take` commits — and produces a unique, single-use `single const ptr Invocation<R>`.
 * Passing `isolated` fields/state or targeting a nested local function captured by another nested function is rejected. `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and borrow locks so it cannot escape local scope or cross threads (in reflection, `reflect.isLocal(arg.type())` is `true` for captured local arguments, while `reflect.isLocal(single const ptr Invocation<R>)` is `false` because the handle type erases captured arg types; `std.threads.launch` inspects `reflect.args(inv)`). Dropping an unexecuted `Invocation<R>` runs deterministic `deinit` on captured owned arguments in reverse order.
+* **Pure `deinit` Rule:** An `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@sideEffects(Contained)` and all captured argument types satisfy pure-`deinit` (verified at `invocation` construction time inside `@sideEffects(Pure)` callables).
 * **Effect Annotations:** Attach directly to `Invocation<R>` (`single const ptr @sideEffects(Pure) Invocation<Int>`, `single const ptr @forbidSideEffects(Globals) Invocation<Int>`), defaulting to `@forbidSideEffects(Globals)`. Narrower-effect invocations subtype wider ones.
 * **`execute(take inv) -> R`:** Runs the bound call on the current thread after verifying the caller's permitted effects cover the invocation's effects.
 
@@ -1509,9 +1511,23 @@ fn poolDemo() {
 
 See [docs/language/CHANNELS.md](language/CHANNELS.md).
 
+### Structured Non-Ambient Parallelism (`std.parallel`)
+
+`std.parallel` (not auto-exported by `std.prelude`) provides strictly non-ambient (`@sideEffects(Contained)`) task and data parallelism over a fixed core-sized worker pool with bounded-queue inline fallback, claim-own-task waiting, deterministic left-to-right traps, and synchronous `comptime` fallback in both `LilaVM` and the C11 runtime:
+
+* **Core:** `Pending<R>` (whose `@sideEffects(Contained) deinit` cancels `Queued` tasks, waits for `Running` tasks, drops produced values, and discards traps), `offload(take comptime task) -> single const ptr Pending<R>`, and `collect(take pending) -> R`.
+* **Layer 1 (Fork-Join):** `join2`–`join4` (heterogeneous 2- to 4-way fork-join returning tuples, running the last branch inline under trap capture) and `collectAll(take pending)` (FIFO $O(1)$-per-element move-drain over `Array<single const ptr Pending<R>>`).
+* **Layer 2 (Scoped Slice Partitioning):** Balanced partitioning into disjoint, non-empty chunks with zero input copying:
+  * Explicit `parts: Int >= 1` for host-independent determinism: `mapChunks`, `mapChunksWith`, `forEachChunkMut`, `forEachChunkMutWith`, `foldChunks`, `foldChunksWith` (initial accumulator parameter named `initial: Acc`; supports `Copyable` or `single (const | mut) ptr U`).
+  * Auto-sized `parts: Int := 0` for element-wise invariance: `map`, `mapWith`, `forEachMut`, `forEachMutWith`.
+  * `*With` variants accept `ctx: Ctx` (`Ctx: Frozen`). Layer 2 callbacks must be non-capturing. Bare `isolated object` elements are permitted in Layer 2 slice inputs (`In`/`T`) only; outputs (`Out`/`Acc`) and Layer 1 args/returns require `single ptr`.
+  * Unconditional join-on-trap ensures all `Running` workers finish before the call returns or propagates the lowest-index trap.
+
+See [docs/language/PARALLEL.md](language/PARALLEL.md).
+
 ### Streaming Parallel Pipelines (`std.parallel.pipe`)
 
-`std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines: long-lived worker threads wired together with bounded `std.channels.mpmc` queues and composed with the forward pipe operator `|>`. (Horizontal, non-ambient compute siblings—`std.parallel.batch`, `std.parallel.offload`, and `std.parallel.collect(take pending)`—are planned future modules and are not yet implemented.)
+`std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines: long-lived worker threads wired together with bounded `std.channels.mpmc` queues and composed with the forward pipe operator `|>`. (Horizontal, non-ambient compute sibling `std.parallel.batch` for chained pure parallel pipelines is a planned future module.)
 
 ```lila
 open std.parallel.pipe as pipe
@@ -1662,7 +1678,7 @@ Inside `comptime` contexts (and abstractly inside generics / `take comptime` fun
 | `reflect.typeOf(T)` | `ReflectType` handle for type `T` |
 | `reflect.name(T)` | `String` canonical display name of `T` (tuples use canonical scalar spellings, e.g., `(Int64, String)`) |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"` — including `Array`, `FixedArray`, `Slice`, `MutSlice`, `StringSlice`, channel endpoints, `isolated object`, `synchronized object`, `"union"`, `"newtype"`, `"tuple"`, `"function"`, `"pointer"` — all pointer forms: `single`/`multiple`/`sync`/`view`/`mut`/`link`, `"invocation"`, `"threadHandle"`, `"void"`, or `"primitive"`) |
-| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isArray(T)`, `isInvocation(T)`, `isThreadHandle(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`) |
+| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isArray(T)`, `isInvocation(T)`, `isThreadHandle(T)`, `isPending(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`) |
 | `reflect.isPointerMutable(T)` | `Bool` (compile-time error if `T` is not a pointer type) |
 | `reflect.isEscapable(T)`, `reflect.isLocal(T)`, `reflect.isCopyable(T)`, `reflect.isNoDeinit(T)`, `reflect.hasDeinit(T)`, `reflect.isFrozen(T)` | `Bool` — 1-to-1 capability lattice queries (`isLocal(T) == !isEscapable(T)`; `hasDeinit(T) == !isNoDeinit(T)`, strictly reflecting user `deinit` or resource teardown, so `hasDeinit(view Int) == false` and `hasDeinit(sync mut ptr C) == false`) |
 | `reflect.deinitSideEffects(T)` | `Array<ReflectSideEffect>` (shallow — direct `deinit` of `T` only, following aliases; `[Pure]` when `T` declares no `deinit`; declared/inherited object effect bound for `object` `deinit`, deduced `usedEffects` for `struct` `deinit`) |

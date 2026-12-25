@@ -3451,3 +3451,501 @@ LilaThreadHandle* lila_pipe_spawn(LilaPipeControl* ctrl, LilaInvocation* inv) {
     }
     return h;
 }
+
+/* ========================================================================= */
+/* Non-Ambient Parallel Worker Pool & Scoped Runner (std.parallel)           */
+/* ========================================================================= */
+
+typedef enum {
+    LILA_PAR_TASK_QUEUED = 0,
+    LILA_PAR_TASK_RUNNING = 1,
+    LILA_PAR_TASK_COMPLETED = 2,
+    LILA_PAR_TASK_COLLECTED = 3,
+    LILA_PAR_TASK_CANCELLED = 4
+} LilaParallelTaskState;
+
+struct LilaParallelTask {
+    _Atomic uint32_t rc;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    LilaParallelTaskState state;
+    bool is_scoped;
+    /* Invocation task fields */
+    void* payload;
+    void (*run_fn)(void* payload, void* out_result);
+    void (*drop_unconsumed_fn)(void* payload);
+    void (*drop_result_fn)(void* result_ptr);
+    size_t result_size;
+    void* result_buf;
+    /* Scoped chunk fields */
+    void (*run_chunk_fn)(void* ctx, int64_t chunk_idx);
+    void* chunk_ctx;
+    int64_t chunk_idx;
+    /* Trap capture */
+    bool has_trap;
+    char* trap_msg;
+};
+
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t not_empty;
+    bool initialized;
+    int64_t worker_count;
+    size_t queue_cap;
+    size_t head;
+    size_t count;
+    LilaParallelTask** queue;
+} LilaParallelPool;
+
+static LilaParallelPool g_lila_par_pool = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .not_empty = PTHREAD_COND_INITIALIZER,
+    .initialized = false,
+    .worker_count = 0,
+    .queue_cap = 0,
+    .head = 0,
+    .count = 0,
+    .queue = NULL
+};
+
+static int64_t lila_parallel_detect_cores(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0) ? (int64_t)n : 1;
+}
+
+static char* lila_parallel_strdup(const char* s) {
+    size_t len = strlen(s);
+    char* copy = (char*)lila_xmalloc(len + 1u);
+    memcpy(copy, s, len + 1u);
+    return copy;
+}
+
+static void lila_parallel_execute_task(LilaParallelTask* task) {
+    LilaTrapFrame trap;
+    bool failed = false;
+    char* msg = NULL;
+
+    lila_trap_push(&trap);
+    if (setjmp(trap.env) == 0) {
+        if (task->is_scoped) {
+            task->run_chunk_fn(task->chunk_ctx, task->chunk_idx);
+        } else {
+            task->run_fn(task->payload, task->result_buf);
+        }
+        lila_trap_pop(&trap);
+    } else {
+        lila_trap_pop(&trap);
+        failed = true;
+        msg = trap.message ? trap.message : lila_parallel_strdup("trap");
+    }
+
+    pthread_mutex_lock(&task->lock);
+    task->payload = NULL;
+    task->run_fn = NULL;
+    task->drop_unconsumed_fn = NULL;
+    task->has_trap = failed;
+    task->trap_msg = msg;
+    task->state = LILA_PAR_TASK_COMPLETED;
+    pthread_cond_broadcast(&task->cond);
+    pthread_mutex_unlock(&task->lock);
+}
+
+static bool lila_parallel_claim_task(LilaParallelTask* task) {
+    pthread_mutex_lock(&task->lock);
+    if (task->state != LILA_PAR_TASK_QUEUED) {
+        pthread_mutex_unlock(&task->lock);
+        return false;
+    }
+    task->state = LILA_PAR_TASK_RUNNING;
+    pthread_mutex_unlock(&task->lock);
+    return true;
+}
+
+static void* lila_parallel_worker_loop(void* unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&g_lila_par_pool.lock);
+        while (g_lila_par_pool.count == 0) {
+            pthread_cond_wait(&g_lila_par_pool.not_empty, &g_lila_par_pool.lock);
+        }
+        LilaParallelTask* task = g_lila_par_pool.queue[g_lila_par_pool.head];
+        g_lila_par_pool.queue[g_lila_par_pool.head] = NULL;
+        g_lila_par_pool.head = (g_lila_par_pool.head + 1) % g_lila_par_pool.queue_cap;
+        g_lila_par_pool.count--;
+        pthread_mutex_unlock(&g_lila_par_pool.lock);
+
+        if (lila_parallel_claim_task(task)) {
+            lila_parallel_execute_task(task);
+        }
+        lila_parallel_task_release(task);
+    }
+    return NULL;
+}
+
+static void lila_parallel_pool_ensure_started(void) {
+    pthread_mutex_lock(&g_lila_par_pool.lock);
+    if (g_lila_par_pool.initialized) {
+        pthread_mutex_unlock(&g_lila_par_pool.lock);
+        return;
+    }
+    int64_t cores = lila_parallel_detect_cores();
+    size_t cap = (size_t)cores * 16u;
+    if (cap < 64u) cap = 64u;
+    g_lila_par_pool.worker_count = cores;
+    g_lila_par_pool.queue_cap = cap;
+    g_lila_par_pool.head = 0;
+    g_lila_par_pool.count = 0;
+    g_lila_par_pool.queue = (LilaParallelTask**)lila_xcalloc(cap, sizeof(LilaParallelTask*));
+    g_lila_par_pool.initialized = true;
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    for (int64_t i = 0; i < cores; ++i) {
+        pthread_t tid;
+        if (pthread_create(&tid, &attr, lila_parallel_worker_loop, NULL) != 0) {
+            pthread_attr_destroy(&attr);
+            pthread_mutex_unlock(&g_lila_par_pool.lock);
+            lila_panic("failed to spawn std.parallel worker thread");
+        }
+    }
+    pthread_attr_destroy(&attr);
+    pthread_mutex_unlock(&g_lila_par_pool.lock);
+}
+
+static bool lila_parallel_pool_try_enqueue(LilaParallelTask* task) {
+    lila_parallel_pool_ensure_started();
+    pthread_mutex_lock(&g_lila_par_pool.lock);
+    if (g_lila_par_pool.count >= g_lila_par_pool.queue_cap) {
+        pthread_mutex_unlock(&g_lila_par_pool.lock);
+        return false;
+    }
+    size_t slot = (g_lila_par_pool.head + g_lila_par_pool.count) % g_lila_par_pool.queue_cap;
+    g_lila_par_pool.queue[slot] = lila_parallel_task_retain(task);
+    g_lila_par_pool.count++;
+    pthread_cond_signal(&g_lila_par_pool.not_empty);
+    pthread_mutex_unlock(&g_lila_par_pool.lock);
+    return true;
+}
+
+int64_t lila_parallel_worker_count(void) {
+    return lila_parallel_detect_cores();
+}
+
+LilaParallelTask* lila_parallel_task_retain(LilaParallelTask* task) {
+    if (task) {
+        atomic_fetch_add_explicit(&task->rc, 1u, memory_order_relaxed);
+    }
+    return task;
+}
+
+void lila_parallel_task_release(LilaParallelTask* task) {
+    if (!task) return;
+    if (atomic_fetch_sub_explicit(&task->rc, 1u, memory_order_acq_rel) == 1u) {
+        if (task->trap_msg) {
+            free(task->trap_msg);
+            task->trap_msg = NULL;
+        }
+        if (task->result_buf) {
+            free(task->result_buf);
+            task->result_buf = NULL;
+        }
+        pthread_cond_destroy(&task->cond);
+        pthread_mutex_destroy(&task->lock);
+        free(task);
+    }
+}
+
+static LilaParallelTask* lila_parallel_create_inv_task(LilaInvocation* inv) {
+    if (!inv) lila_panic("null invocation");
+    pthread_mutex_lock(&inv->lock);
+    if (inv->consumed) {
+        pthread_mutex_unlock(&inv->lock);
+        lila_panic("invocation has already been consumed");
+    }
+    inv->consumed = true;
+    void* payload = inv->payload;
+    void (*run_fn)(void*, void*) = inv->run_fn;
+    void (*drop_unconsumed_fn)(void*) = inv->drop_unconsumed_fn;
+    void (*drop_result_fn)(void*) = inv->drop_result_fn;
+    size_t res_size = inv->result_size;
+    inv->payload = NULL;
+    pthread_mutex_unlock(&inv->lock);
+
+    LilaParallelTask* task = (LilaParallelTask*)lila_xcalloc(1, sizeof(LilaParallelTask));
+    atomic_init(&task->rc, 1u);
+    pthread_mutex_init(&task->lock, NULL);
+    pthread_cond_init(&task->cond, NULL);
+    task->state = LILA_PAR_TASK_QUEUED;
+    task->is_scoped = false;
+    task->payload = payload;
+    task->run_fn = run_fn;
+    task->drop_unconsumed_fn = drop_unconsumed_fn;
+    task->drop_result_fn = drop_result_fn;
+    task->result_size = res_size;
+    task->result_buf = lila_xcalloc(1, res_size == 0 ? 1 : res_size);
+    return task;
+}
+
+LilaParallelTask* lila_parallel_offload(LilaInvocation* inv) {
+    LilaParallelTask* task = lila_parallel_create_inv_task(inv);
+    if (!lila_parallel_pool_try_enqueue(task)) {
+        if (lila_parallel_claim_task(task)) {
+            lila_parallel_execute_task(task);
+        }
+    }
+    return task;
+}
+
+LilaParallelTask* lila_parallel_run_inline(LilaInvocation* inv) {
+    LilaParallelTask* task = lila_parallel_create_inv_task(inv);
+    if (lila_parallel_claim_task(task)) {
+        lila_parallel_execute_task(task);
+    }
+    return task;
+}
+
+void lila_parallel_wait(LilaParallelTask* task) {
+    if (!task) lila_panic("null parallel task");
+    if (lila_parallel_claim_task(task)) {
+        lila_parallel_execute_task(task);
+        return;
+    }
+    pthread_mutex_lock(&task->lock);
+    while (task->state == LILA_PAR_TASK_RUNNING) {
+        pthread_cond_wait(&task->cond, &task->lock);
+    }
+    pthread_mutex_unlock(&task->lock);
+}
+
+bool lila_parallel_has_trap(LilaParallelTask* task) {
+    if (!task) return false;
+    pthread_mutex_lock(&task->lock);
+    bool flag = task->has_trap;
+    pthread_mutex_unlock(&task->lock);
+    return flag;
+}
+
+_Noreturn void lila_parallel_rethrow(LilaParallelTask* task) {
+    char* msg = NULL;
+    if (task) {
+        pthread_mutex_lock(&task->lock);
+        if (task->trap_msg) {
+            msg = task->trap_msg;
+            task->trap_msg = NULL;
+        }
+        task->has_trap = false;
+        if (task->state == LILA_PAR_TASK_COMPLETED) {
+            task->state = LILA_PAR_TASK_COLLECTED;
+        }
+        pthread_mutex_unlock(&task->lock);
+    }
+    if (msg) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s", msg);
+        free(msg);
+        lila_panic(buf);
+    }
+    lila_panic("parallel task trapped");
+}
+
+void lila_parallel_take_result(LilaParallelTask* task, void* out_result) {
+    if (!task) lila_panic("null parallel task");
+    pthread_mutex_lock(&task->lock);
+    if (task->state != LILA_PAR_TASK_COMPLETED || task->has_trap) {
+        pthread_mutex_unlock(&task->lock);
+        lila_panic("parallel task result already collected or trapped");
+    }
+    if (task->result_size > 0 && out_result && task->result_buf) {
+        memcpy(out_result, task->result_buf, task->result_size);
+        memset(task->result_buf, 0, task->result_size);
+    }
+    task->state = LILA_PAR_TASK_COLLECTED;
+    pthread_mutex_unlock(&task->lock);
+}
+
+void lila_parallel_pending_drop(LilaParallelTask* task) {
+    if (!task) return;
+    void* unconsumed_payload = NULL;
+    void (*drop_unconsumed)(void*) = NULL;
+    void (*drop_result)(void*) = NULL;
+    void* res_buf = NULL;
+    bool need_drop_result = false;
+
+    pthread_mutex_lock(&task->lock);
+    switch (task->state) {
+    case LILA_PAR_TASK_QUEUED:
+        unconsumed_payload = task->payload;
+        drop_unconsumed = task->drop_unconsumed_fn;
+        task->payload = NULL;
+        task->run_fn = NULL;
+        task->drop_unconsumed_fn = NULL;
+        task->state = LILA_PAR_TASK_CANCELLED;
+        pthread_cond_broadcast(&task->cond);
+        pthread_mutex_unlock(&task->lock);
+        if (drop_unconsumed && unconsumed_payload) {
+            drop_unconsumed(unconsumed_payload);
+        }
+        return;
+
+    case LILA_PAR_TASK_RUNNING:
+        while (task->state == LILA_PAR_TASK_RUNNING) {
+            pthread_cond_wait(&task->cond, &task->lock);
+        }
+        /* fall through to COMPLETED cleanup */
+        if (task->state == LILA_PAR_TASK_COMPLETED) {
+            if (!task->has_trap) {
+                drop_result = task->drop_result_fn;
+                res_buf = task->result_buf;
+                need_drop_result = (drop_result != NULL && res_buf != NULL);
+            }
+            if (task->trap_msg) {
+                free(task->trap_msg);
+                task->trap_msg = NULL;
+            }
+            task->has_trap = false;
+            task->state = LILA_PAR_TASK_COLLECTED;
+        }
+        pthread_mutex_unlock(&task->lock);
+        if (need_drop_result) {
+            drop_result(res_buf);
+        }
+        return;
+
+    case LILA_PAR_TASK_COMPLETED:
+        if (!task->has_trap) {
+            drop_result = task->drop_result_fn;
+            res_buf = task->result_buf;
+            need_drop_result = (drop_result != NULL && res_buf != NULL);
+        }
+        if (task->trap_msg) {
+            free(task->trap_msg);
+            task->trap_msg = NULL;
+        }
+        task->has_trap = false;
+        task->state = LILA_PAR_TASK_COLLECTED;
+        pthread_mutex_unlock(&task->lock);
+        if (need_drop_result) {
+            drop_result(res_buf);
+        }
+        return;
+
+    case LILA_PAR_TASK_COLLECTED:
+    case LILA_PAR_TASK_CANCELLED:
+        pthread_mutex_unlock(&task->lock);
+        return;
+    }
+}
+
+static bool lila_parallel_scoped_has_error_before(LilaParallelTask** tasks, int64_t limit) {
+    for (int64_t j = 0; j < limit; ++j) {
+        if (lila_parallel_has_trap(tasks[j])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void lila_parallel_scoped_run(
+    int64_t chunk_count,
+    void (*run_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*drop_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void* ctx
+) {
+    if (chunk_count <= 0) return;
+    if (chunk_count == 1) {
+        LilaTrapFrame trap;
+        lila_trap_push(&trap);
+        if (setjmp(trap.env) == 0) {
+            run_chunk_fn(ctx, 0);
+            lila_trap_pop(&trap);
+            return;
+        }
+        lila_trap_pop(&trap);
+        char msg_buf[512];
+        snprintf(msg_buf, sizeof(msg_buf), "%s", trap.message ? trap.message : "trap");
+        free(trap.message);
+        if (drop_chunk_fn) {
+            drop_chunk_fn(ctx, 0);
+        }
+        lila_panic(msg_buf);
+    }
+
+    LilaParallelTask** tasks = (LilaParallelTask**)lila_xcalloc((size_t)chunk_count, sizeof(LilaParallelTask*));
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        LilaParallelTask* t = (LilaParallelTask*)lila_xcalloc(1, sizeof(LilaParallelTask));
+        atomic_init(&t->rc, 1u);
+        pthread_mutex_init(&t->lock, NULL);
+        pthread_cond_init(&t->cond, NULL);
+        t->state = LILA_PAR_TASK_QUEUED;
+        t->is_scoped = true;
+        t->run_chunk_fn = run_chunk_fn;
+        t->chunk_ctx = ctx;
+        t->chunk_idx = i;
+        tasks[i] = t;
+    }
+
+    for (int64_t i = 0; i < chunk_count - 1; ++i) {
+        if (!lila_parallel_pool_try_enqueue(tasks[i])) {
+            if (lila_parallel_claim_task(tasks[i])) {
+                lila_parallel_execute_task(tasks[i]);
+            }
+        }
+    }
+
+    /* Run final chunk inline on calling thread under trap capture. */
+    if (lila_parallel_claim_task(tasks[chunk_count - 1])) {
+        lila_parallel_execute_task(tasks[chunk_count - 1]);
+    }
+
+    /* Unconditionally join every running worker before returning or re-raising. */
+    for (int64_t i = 0; i < chunk_count - 1; ++i) {
+        LilaParallelTask* t = tasks[i];
+        if (lila_parallel_scoped_has_error_before(tasks, i)) {
+            pthread_mutex_lock(&t->lock);
+            if (t->state == LILA_PAR_TASK_QUEUED) {
+                t->state = LILA_PAR_TASK_CANCELLED;
+                pthread_cond_broadcast(&t->cond);
+                pthread_mutex_unlock(&t->lock);
+                continue;
+            }
+            while (t->state == LILA_PAR_TASK_RUNNING) {
+                pthread_cond_wait(&t->cond, &t->lock);
+            }
+            pthread_mutex_unlock(&t->lock);
+        } else {
+            lila_parallel_wait(t);
+        }
+    }
+
+    int64_t first_err = -1;
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        if (lila_parallel_has_trap(tasks[i])) {
+            first_err = i;
+            break;
+        }
+    }
+
+    if (first_err >= 0) {
+        char msg_buf[512];
+        pthread_mutex_lock(&tasks[first_err]->lock);
+        snprintf(msg_buf, sizeof(msg_buf), "%s", tasks[first_err]->trap_msg ? tasks[first_err]->trap_msg : "trap");
+        pthread_mutex_unlock(&tasks[first_err]->lock);
+
+        if (drop_chunk_fn) {
+            for (int64_t i = chunk_count - 1; i >= 0; --i) {
+                drop_chunk_fn(ctx, i);
+            }
+        }
+        for (int64_t i = 0; i < chunk_count; ++i) {
+            lila_parallel_task_release(tasks[i]);
+        }
+        free(tasks);
+        lila_panic(msg_buf);
+    }
+
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        lila_parallel_task_release(tasks[i]);
+    }
+    free(tasks);
+}

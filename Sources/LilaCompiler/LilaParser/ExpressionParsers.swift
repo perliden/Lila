@@ -445,7 +445,7 @@ private struct PostfixParser: Parser {
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
-        "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isEscapable", "isLocal",
+        "isInvocation", "isThreadHandle", "isPending", "isSynchronized", "isIsolated", "isEscapable", "isLocal",
         "isCopyable", "hasDeinit", "isNoDeinit", "isFrozen", "deinitSideEffects", "typeOf",
         "isTuple", "tupleArity", "tupleElement",
         "fields", "variants", "params", "args", "returnType",

@@ -1,0 +1,693 @@
+module std.parallel
+
+open std.collections { Array, arrayWithCapacity }
+
+// ============================================================================
+// Internal Compile-Time Non-Ambient Sendability Validation
+// ============================================================================
+
+fileprivate comptime fn arrayContainsString(items: Array<String>, target: String) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if items.get(i) == target {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+fileprivate comptime fn cloneAndAppend(items: Array<String>, extra: String) -> Array<String> {
+    var next := Array<String>()
+    var i := 0
+    while i < items.count() {
+        next.add(items.get(i))
+        i := i + 1
+    }
+    next.add(extra)
+    return next
+}
+
+fileprivate comptime fn hasAmbientEffect(effects: Array<ReflectSideEffect>) -> Bool {
+    var i := 0
+    while i < effects.count() {
+        let eff := effects.get(i)
+        if eff != ReflectSideEffect.Pure and eff != ReflectSideEffect.Contained {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+fileprivate comptime fn validateParallelValueType(
+    t: ReflectType,
+    allowBareIsolated: Bool,
+    sealedIsolated: Bool,
+    visited: Array<String>,
+    context: String
+) -> Void {
+    let tName := t.name()
+    if arrayContainsString(visited, tName) {
+        return
+    }
+    if reflect.isVoid(t) {
+        compileError("type 'Void' cannot be used in std.parallel " ++ context)
+    }
+    if reflect.isPending(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": Pending handles cannot cross task boundaries")
+    }
+    if reflect.isInvocation(t) or reflect.isThreadHandle(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": invocation/thread handles cannot cross task boundaries")
+    }
+    if reflect.isLocal(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": local borrow cannot cross task boundaries")
+    }
+    if hasAmbientEffect(reflect.deinitSideEffects(t)) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": 'deinit' with ambient side effects cannot run on worker pool")
+    }
+    if reflect.isPointer(t) {
+        let acc := reflect.pointerAccess(t)
+        let pointee := reflect.pointee(t)
+        if reflect.isFunction(pointee) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": capturing closure cannot cross task boundaries")
+        }
+        var nextAllowBareIso := allowBareIsolated
+        var nextSealedIso := sealedIsolated
+        match acc {
+            ReflectPointerAccess.Local => {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": local borrow cannot cross task boundaries")
+            }
+            ReflectPointerAccess.Multiple => {
+                if reflect.isPointerMutable(t) {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": mutable multiple ptr cannot cross task boundaries")
+                }
+                nextAllowBareIso := false
+                nextSealedIso := false
+            }
+            ReflectPointerAccess.Sync => {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": 'sync' pointers are not supported in std.parallel")
+            }
+            ReflectPointerAccess.Isolated => {
+                if not sealedIsolated {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": unsealed internal 'link' pointer cannot cross task boundaries")
+                }
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.Single => {
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.NotAPointer => {}
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateParallelValueType(pointee, nextAllowBareIso, nextSealedIso, nextVisited, context)
+        return
+    }
+    if reflect.isFunction(t) {
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": function type permitting ambient effects cannot cross task boundaries")
+        }
+        return
+    }
+    if reflect.isTuple(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        var i := 0
+        let arity := reflect.tupleArity(t)
+        while i < arity {
+            validateParallelValueType(reflect.tupleElement(t, i), allowBareIsolated, sealedIsolated, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isArray(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateParallelValueType(reflect.elementType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isNewtype(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateParallelValueType(reflect.underlyingType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isStruct(t) or reflect.isObject(t) {
+        var nextSealedIso := sealedIsolated
+        if reflect.isIsolated(t) {
+            if not allowBareIsolated {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": isolated object must be transferred via 'single (const | mut) ptr'")
+            }
+            nextSealedIso := true
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        let fields := reflect.fields(t)
+        var i := 0
+        while i < fields.count() {
+            validateParallelValueType(fields[i].type(), allowBareIsolated, nextSealedIso, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isUnion(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        let variants := reflect.variants(t)
+        var i := 0
+        while i < variants.count() {
+            let v := variants[i]
+            var j := 0
+            while j < v.fieldCount() {
+                validateParallelValueType(v.fieldTypeHandle(j), allowBareIsolated, sealedIsolated, nextVisited, context)
+                j := j + 1
+            }
+            i := i + 1
+        }
+        return
+    }
+}
+
+fileprivate comptime fn validateInvocationEffects(
+    effs: Array<ReflectSideEffect>,
+    context: String
+) -> Void {
+    if hasAmbientEffect(effs) {
+        compileError("invocation in " ++ context ++ " cannot have ambient side effects")
+    }
+}
+
+fileprivate comptime fn validateFoldAccType(acc: ReflectType, context: String) -> Void {
+    validateParallelValueType(acc, false, false, Array<String>(), context)
+    if not reflect.isCopyable(acc) and reflect.pointerAccess(acc) != ReflectPointerAccess.Single {
+        compileError("accumulator type '" ++ acc.name() ++ "' in " ++ context ++ " must be Copyable or 'single (const | mut) ptr U'")
+    }
+}
+
+// ============================================================================
+// Core: Pending<R>, offload, collect
+// ============================================================================
+
+/// Handle representing a non-ambient task submitted to the `std.parallel` worker pool.
+///
+/// Dropping an uncollected `Pending<R>` cancels queued work, waits for running work
+/// to finish, drops any produced value, and discards any captured trap.
+@sideEffects(Contained)
+public object Pending<R> {
+    private let handle: __PendingHandle
+
+    @sideEffects(Pure)
+    private fn init(handle: __PendingHandle) {
+        self.handle := handle
+    }
+
+    @sideEffects(Pure)
+    private fn rawHandle() -> __PendingHandle {
+        return self.handle
+    }
+
+    @sideEffects(Contained)
+    deinit {
+        __parallelPendingDrop<R>(self.handle)
+    }
+}
+
+/// Submits a non-ambient deferred invocation to the fixed core-sized worker pool.
+/// Falls back to inline execution if the bounded pool queue is saturated.
+@sideEffects(Contained)
+public fn offload<R>(
+    take comptime task: single const ptr @sideEffects(Contained) Invocation<R>
+) -> single const ptr Pending<R> {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(task), "offload")
+        let invArgs := reflect.args(task)
+        var i := 0
+        while i < invArgs.count() {
+            validateParallelValueType(invArgs[i].type(), false, false, Array<String>(), "offload")
+            i := i + 1
+        }
+        validateParallelValueType(reflect.returnType(task), false, false, Array<String>(), "offload")
+    }
+    let h := __parallelOffload<R>(take task)
+    return Pending<R>(handle: h)
+}
+
+/// Waits for a submitted `Pending<R>` task (claiming queued work inline) and returns its result.
+/// Re-raises any captured trap deterministically on the calling thread.
+@sideEffects(Contained)
+public fn collect<R>(take pending: single const ptr Pending<R>) -> R {
+    comptime {
+        validateParallelValueType(reflect.typeOf(R), false, false, Array<String>(), "collect")
+    }
+    let h := pending.rawHandle()
+    __parallelWait(h)
+    let trapped := __parallelHasTrap(h)
+    if trapped {
+        __parallelRethrow(h)
+    }
+    return __parallelTakeResult<R>(h)
+}
+
+// ============================================================================
+// Layer 1: Multi-Task Fork-Join (join2–join4 & collectAll)
+// ============================================================================
+
+/// Heterogeneous 2-way fork-join returning a tuple `(R1, R2)`.
+/// Submits `a` to the worker pool and executes `b` inline under trap capture.
+/// Traps resolve strictly left-to-right (`a` before `b`).
+@sideEffects(Contained)
+public fn join2<R1, R2>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+) -> (R1, R2) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "join2")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join2")
+            ai := ai + 1
+        }
+        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join2")
+        validateInvocationEffects(reflect.sideEffects(b), "join2")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join2")
+            bi := bi + 1
+        }
+        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join2")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelRunInline<R2>(take b)
+    __parallelWait(h0)
+    let err0 := __parallelHasTrap(h0)
+    if err0 {
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    let err1 := __parallelHasTrap(h1)
+    if err1 {
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    return (__parallelTakeResult<R1>(h0), __parallelTakeResult<R2>(h1))
+}
+
+/// Heterogeneous 3-way fork-join returning a tuple `(R1, R2, R3)`.
+/// Submits `a` and `b` to the worker pool and executes `c` inline under trap capture.
+/// Traps resolve strictly left-to-right (`a`, `b`, `c`).
+@sideEffects(Contained)
+public fn join3<R1, R2, R3>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>
+) -> (R1, R2, R3) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "join3")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join3")
+            ai := ai + 1
+        }
+        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join3")
+        validateInvocationEffects(reflect.sideEffects(b), "join3")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join3")
+            bi := bi + 1
+        }
+        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join3")
+        validateInvocationEffects(reflect.sideEffects(c), "join3")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateParallelValueType(cArgs[ci].type(), false, false, Array<String>(), "join3")
+            ci := ci + 1
+        }
+        validateParallelValueType(reflect.returnType(c), false, false, Array<String>(), "join3")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelOffload<R2>(take b)
+    let h2 := __parallelRunInline<R3>(take c)
+    __parallelWait(h0)
+    let err0 := __parallelHasTrap(h0)
+    if err0 {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    let err1 := __parallelHasTrap(h1)
+    if err1 {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    let err2 := __parallelHasTrap(h2)
+    if err2 {
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h2)
+    }
+    return (
+        __parallelTakeResult<R1>(h0),
+        __parallelTakeResult<R2>(h1),
+        __parallelTakeResult<R3>(h2)
+    )
+}
+
+/// Heterogeneous 4-way fork-join returning a tuple `(R1, R2, R3, R4)`.
+/// Submits `a`, `b`, and `c` to the worker pool and executes `d` inline under trap capture.
+/// Traps resolve strictly left-to-right (`a`, `b`, `c`, `d`).
+@sideEffects(Contained)
+public fn join4<R1, R2, R3, R4>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>,
+    take comptime d: single const ptr @sideEffects(Contained) Invocation<R4>
+) -> (R1, R2, R3, R4) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "join4")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join4")
+            ai := ai + 1
+        }
+        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(b), "join4")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join4")
+            bi := bi + 1
+        }
+        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(c), "join4")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateParallelValueType(cArgs[ci].type(), false, false, Array<String>(), "join4")
+            ci := ci + 1
+        }
+        validateParallelValueType(reflect.returnType(c), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(d), "join4")
+        let dArgs := reflect.args(d)
+        var di := 0
+        while di < dArgs.count() {
+            validateParallelValueType(dArgs[di].type(), false, false, Array<String>(), "join4")
+            di := di + 1
+        }
+        validateParallelValueType(reflect.returnType(d), false, false, Array<String>(), "join4")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelOffload<R2>(take b)
+    let h2 := __parallelOffload<R3>(take c)
+    let h3 := __parallelRunInline<R4>(take d)
+    __parallelWait(h0)
+    let err0 := __parallelHasTrap(h0)
+    if err0 {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    let err1 := __parallelHasTrap(h1)
+    if err1 {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    let err2 := __parallelHasTrap(h2)
+    if err2 {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h2)
+    }
+    __parallelWait(h3)
+    let err3 := __parallelHasTrap(h3)
+    if err3 {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h3)
+    }
+    return (
+        __parallelTakeResult<R1>(h0),
+        __parallelTakeResult<R2>(h1),
+        __parallelTakeResult<R3>(h2),
+        __parallelTakeResult<R4>(h3)
+    )
+}
+
+/// Drains a homogeneous array of `Pending<R>` handles in strict FIFO order.
+/// On trap, cancels/drops remaining handles, drops already-collected values in reverse order,
+/// and re-raises the lowest-index failing task's trap.
+@sideEffects(Contained)
+public fn collectAll<R>(
+    take pending: single mut ptr Array<single const ptr Pending<R>>
+) -> Array<R> {
+    comptime {
+        validateParallelValueType(reflect.typeOf(R), false, false, Array<String>(), "collectAll")
+    }
+    let n := pending.count()
+    var out := arrayWithCapacity<R>(n)
+    if n == 0 {
+        return out
+    }
+    var i := 0
+    while i < n {
+        let p := __parallelArrayTakeAt<single const ptr Pending<R>>(mut pending, i)
+        let h := p.rawHandle()
+        __parallelWait(h)
+        let trapped := __parallelHasTrap(h)
+        if trapped {
+            var j := i + 1
+            while j < n {
+                let rem := __parallelArrayTakeAt<single const ptr Pending<R>>(mut pending, j)
+                let remH := rem.rawHandle()
+                __parallelPendingDrop<R>(remH)
+                j := j + 1
+            }
+            var k := out.count() - 1
+            while k >= 0 {
+                let _ := __parallelArrayTakeAt<R>(mut out, k)
+                k := k - 1
+            }
+            __parallelRethrow(h)
+        }
+        out.add(__parallelTakeResult<R>(h))
+        i := i + 1
+    }
+    return out
+}
+
+// ============================================================================
+// Layer 2: Scoped Slice Partitioning
+// ============================================================================
+
+/// Maps each non-empty balanced chunk of `data` in parallel using explicit `parts >= 1`.
+/// Returns one `Out` value per non-empty chunk in exact chunk order.
+@sideEffects(Contained)
+public fn mapChunks<In, Out>(
+    data: local Slice<In>,
+    f: @sideEffects(Contained) (local Slice<In>) -> Out,
+    parts: Int
+) -> Array<Out> {
+    comptime {
+        validateParallelValueType(reflect.typeOf(In), true, false, Array<String>(), "mapChunks")
+        validateParallelValueType(reflect.typeOf(Out), false, false, Array<String>(), "mapChunks")
+    }
+    return __parallelScopedMapChunks<In, Out>(data, f, parts)
+}
+
+/// Maps each non-empty balanced chunk of `data` in parallel with shared `Frozen` context `ctx`.
+@sideEffects(Contained)
+public fn mapChunksWith<In, Out, Ctx: Frozen>(
+    data: local Slice<In>,
+    f: @sideEffects(Contained) (local Slice<In>, Ctx) -> Out,
+    ctx: Ctx,
+    parts: Int
+) -> Array<Out> {
+    comptime {
+        validateParallelValueType(reflect.typeOf(In), true, false, Array<String>(), "mapChunksWith")
+        validateParallelValueType(reflect.typeOf(Out), false, false, Array<String>(), "mapChunksWith")
+        validateParallelValueType(reflect.typeOf(Ctx), false, false, Array<String>(), "mapChunksWith")
+    }
+    return __parallelScopedMapChunksWith<In, Out, Ctx>(data, f, ctx, parts)
+}
+
+/// Mutates disjoint balanced chunks of `data` in place in parallel using explicit `parts >= 1`.
+@sideEffects(Contained)
+public fn forEachChunkMut<T>(
+    data: mut MutSlice<T>,
+    f: @sideEffects(Contained) (mut MutSlice<T>) -> Void,
+    parts: Int
+) {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "forEachChunkMut")
+    }
+    __parallelScopedForEachChunkMut<T>(mut data, f, parts)
+}
+
+/// Mutates disjoint balanced chunks of `data` in place in parallel with shared `Frozen` context `ctx`.
+@sideEffects(Contained)
+public fn forEachChunkMutWith<T, Ctx: Frozen>(
+    data: mut MutSlice<T>,
+    f: @sideEffects(Contained) (mut MutSlice<T>, Ctx) -> Void,
+    ctx: Ctx,
+    parts: Int
+) {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "forEachChunkMutWith")
+        validateParallelValueType(reflect.typeOf(Ctx), false, false, Array<String>(), "forEachChunkMutWith")
+    }
+    __parallelScopedForEachChunkMutWith<T, Ctx>(mut data, f, ctx, parts)
+}
+
+/// Maps each non-empty balanced chunk of `data` via `mapChunk` in parallel, then folds
+/// `initial` with each chunk result strictly left-to-right using `combine`.
+/// `Acc` must be `Copyable` or `single (const | mut) ptr U`.
+@sideEffects(Contained)
+public fn foldChunks<T, Acc>(
+    data: local Slice<T>,
+    initial: Acc,
+    mapChunk: @sideEffects(Contained) (local Slice<T>) -> Acc,
+    combine: @sideEffects(Contained) (Acc, Acc) -> Acc,
+    parts: Int
+) -> Acc {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "foldChunks")
+        validateFoldAccType(reflect.typeOf(Acc), "foldChunks")
+    }
+    var chunkAccs := __parallelScopedMapChunks<T, Acc>(data, mapChunk, parts)
+    let k := chunkAccs.count()
+    comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single {
+        var acc := take initial
+        var i := 0
+        while i < k {
+            let next := __parallelArrayTakeAt<Acc>(mut chunkAccs, i)
+            acc := combine(take acc, take next)
+            i := i + 1
+        }
+        return take acc
+    } else if reflect.isCopyable(Acc) {
+        var acc := initial
+        var i := 0
+        while i < k {
+            let next := __parallelArrayTakeAt<Acc>(mut chunkAccs, i)
+            acc := combine(acc, next)
+            i := i + 1
+        }
+        return acc
+    } else {
+        compileError("accumulator type '" ++ reflect.typeOf(Acc).name() ++ "' in foldChunks must be Copyable or 'single (const | mut) ptr U'")
+    }
+}
+
+/// Maps each non-empty balanced chunk of `data` via `mapChunk` in parallel with shared
+/// `Frozen` context `ctx`, then folds `initial` with each chunk result strictly left-to-right.
+@sideEffects(Contained)
+public fn foldChunksWith<T, Acc, Ctx: Frozen>(
+    data: local Slice<T>,
+    initial: Acc,
+    mapChunk: @sideEffects(Contained) (local Slice<T>, Ctx) -> Acc,
+    combine: @sideEffects(Contained) (Acc, Acc) -> Acc,
+    ctx: Ctx,
+    parts: Int
+) -> Acc {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "foldChunksWith")
+        validateFoldAccType(reflect.typeOf(Acc), "foldChunksWith")
+        validateParallelValueType(reflect.typeOf(Ctx), false, false, Array<String>(), "foldChunksWith")
+    }
+    var chunkAccs := __parallelScopedMapChunksWith<T, Acc, Ctx>(data, mapChunk, ctx, parts)
+    let k := chunkAccs.count()
+    comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single {
+        var acc := take initial
+        var i := 0
+        while i < k {
+            let next := __parallelArrayTakeAt<Acc>(mut chunkAccs, i)
+            acc := combine(take acc, take next)
+            i := i + 1
+        }
+        return take acc
+    } else if reflect.isCopyable(Acc) {
+        var acc := initial
+        var i := 0
+        while i < k {
+            let next := __parallelArrayTakeAt<Acc>(mut chunkAccs, i)
+            acc := combine(acc, next)
+            i := i + 1
+        }
+        return acc
+    } else {
+        compileError("accumulator type '" ++ reflect.typeOf(Acc).name() ++ "' in foldChunksWith must be Copyable or 'single (const | mut) ptr U'")
+    }
+}
+
+/// Maps each element of `data` in parallel preserving exact input order.
+/// `parts := 0` auto-sizes to the worker pool width.
+@sideEffects(Contained)
+public fn map<In, Out>(
+    data: local Slice<In>,
+    f: @sideEffects(Contained) (view In) -> Out,
+    parts: Int := 0
+) -> Array<Out> {
+    comptime {
+        validateParallelValueType(reflect.typeOf(In), true, false, Array<String>(), "map")
+        validateParallelValueType(reflect.typeOf(Out), false, false, Array<String>(), "map")
+    }
+    return __parallelScopedMap<In, Out>(data, f, parts)
+}
+
+/// Maps each element of `data` in parallel with shared `Frozen` context `ctx`.
+@sideEffects(Contained)
+public fn mapWith<In, Out, Ctx: Frozen>(
+    data: local Slice<In>,
+    f: @sideEffects(Contained) (view In, Ctx) -> Out,
+    ctx: Ctx,
+    parts: Int := 0
+) -> Array<Out> {
+    comptime {
+        validateParallelValueType(reflect.typeOf(In), true, false, Array<String>(), "mapWith")
+        validateParallelValueType(reflect.typeOf(Out), false, false, Array<String>(), "mapWith")
+        validateParallelValueType(reflect.typeOf(Ctx), false, false, Array<String>(), "mapWith")
+    }
+    return __parallelScopedMapWith<In, Out, Ctx>(data, f, ctx, parts)
+}
+
+/// Mutates each element of `data` in place in parallel.
+/// `parts := 0` auto-sizes to the worker pool width.
+@sideEffects(Contained)
+public fn forEachMut<T>(
+    data: mut MutSlice<T>,
+    f: @sideEffects(Contained) (mut T) -> Void,
+    parts: Int := 0
+) {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "forEachMut")
+    }
+    __parallelScopedForEachMut<T>(mut data, f, parts)
+}
+
+/// Mutates each element of `data` in place in parallel with shared `Frozen` context `ctx`.
+@sideEffects(Contained)
+public fn forEachMutWith<T, Ctx: Frozen>(
+    data: mut MutSlice<T>,
+    f: @sideEffects(Contained) (mut T, Ctx) -> Void,
+    ctx: Ctx,
+    parts: Int := 0
+) {
+    comptime {
+        validateParallelValueType(reflect.typeOf(T), true, false, Array<String>(), "forEachMutWith")
+        validateParallelValueType(reflect.typeOf(Ctx), false, false, Array<String>(), "forEachMutWith")
+    }
+    __parallelScopedForEachMutWith<T, Ctx>(mut data, f, ctx, parts)
+}

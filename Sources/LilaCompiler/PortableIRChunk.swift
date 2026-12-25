@@ -31,6 +31,7 @@ public indirect enum PortableIRType: Equatable, Hashable, Sendable {
     case buffer(PortableIRType)
     case channelHandle(PortableIRType)
     case pipeControlHandle
+    case pendingHandle
     case pointer(IRPointerKind, PortableIRType)
     case function(PortableIRFunctionSignature)
     case invocation(PortableIRFunctionSignature)
@@ -626,6 +627,7 @@ struct PortableIRSymbolizationContext {
         case .buffer(let elem): return .buffer(try symbolizeType(elem))
         case .channelHandle(let elem): return .channelHandle(try symbolizeType(elem))
         case .pipeControlHandle: return .pipeControlHandle
+        case .pendingHandle: return .pendingHandle
         case .pointer(let kind, let pointee): return .pointer(kind, try symbolizeType(pointee))
         case .function(let sig): return .function(try symbolizeSignature(sig))
         case .invocation(let sig): return .invocation(try symbolizeSignature(sig))
@@ -1108,6 +1110,7 @@ struct PortableIRResolutionContext {
         case .buffer(let elem): return .buffer(try resolveType(elem))
         case .channelHandle(let elem): return .channelHandle(try resolveType(elem))
         case .pipeControlHandle: return .pipeControlHandle
+        case .pendingHandle: return .pendingHandle
         case .pointer(let kind, let pointee): return .pointer(kind, try resolveType(pointee))
         case .function(let sig): return .function(try resolveSignature(sig))
         case .invocation(let sig): return .invocation(try resolveSignature(sig))

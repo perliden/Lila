@@ -167,7 +167,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             collectType(element)
         case .channelHandle(let element):
             collectType(element)
-        case .pipeControlHandle:
+        case .pipeControlHandle, .pendingHandle:
             break
         case .associated(let base, _):
             collectType(base)
@@ -428,7 +428,7 @@ extension LilaModuleSystem {
             return prefix + [member]
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .generic, .buffer, .channelHandle, .pipeControlHandle, .pointer, .function, .invocation, .threadHandle,
+             .generic, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }

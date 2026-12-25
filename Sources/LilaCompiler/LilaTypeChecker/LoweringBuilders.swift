@@ -954,7 +954,8 @@ extension LilaTypeChecker {
             )
             ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
                 type: closureType,
-                isMutable: false
+                isMutable: false,
+                isCapturingClosure: LilaTypeChecker.isCapturingClosureExpr(loweredClosure, ctx: ctx)
             )
             ctx.program.strictness.registerLocal(
                 scopeDepth: scopeIdx,

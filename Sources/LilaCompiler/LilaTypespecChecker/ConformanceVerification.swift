@@ -905,6 +905,8 @@ extension LilaTypeChecker {
             return .channelHandle(resolveAssocWithMap(elem, selfType: selfType, assocMap: assocMap))
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let kind, let pointee):
             return .pointer(kind, resolveAssocWithMap(pointee, selfType: selfType, assocMap: assocMap))
         case .function(let params, let returnType, let effects):
@@ -956,7 +958,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
@@ -996,7 +998,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }
@@ -1059,7 +1061,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
@@ -1120,7 +1122,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }

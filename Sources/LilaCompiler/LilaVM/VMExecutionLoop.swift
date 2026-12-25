@@ -90,7 +90,7 @@ struct RegionGCMarker {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle:
+             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle, .pendingHandle:
             break
         case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
             for f in fields {
@@ -311,7 +311,7 @@ extension LilaVM {
             return module.objects.indices.contains(tid) && module.objects[tid].needsDrop
         case .unionVal(let tid, _, _):
             return module.unions.indices.contains(tid) && module.unions[tid].needsDrop
-        case .buffer, .channelHandle, .pipeControlHandle, .closure, .invocation, .threadHandle:
+        case .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .closure, .invocation, .threadHandle:
             return true
         case .pointer(let kind, _):
             return kind.isSingle
@@ -527,9 +527,6 @@ extension LilaVM {
                 frame.registers[dst] = oldVal
 
             case .makeLocalPtrFromRef(let dst, let kind, let refReg):
-                if mode.isComptime {
-                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
-                }
                 let r = try requireRef(frame.registers[refReg])
                 frame.registers[dst] = .pointer(kind: kind.lilaPointerKind, target: .ref(r))
 
@@ -857,8 +854,8 @@ extension LilaVM {
     }
 
     private func executeAllocPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg, frame: VMCallFrame) throws {
-        if mode.isComptime {
-            throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+        if mode.isComptime && (kind.isSync || kind.isLink) {
+            throw LilaCompileError.comptimeUnsupportedOperation("'\(kind.modifierDescription)' pointers cannot be evaluated at compile time")
         }
         let inner = frame.registers[src]
         if case .multiple(isMutable: true) = kind {
@@ -872,8 +869,8 @@ extension LilaVM {
     }
 
     private func executeConvertPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg, frame: VMCallFrame) throws {
-        if mode.isComptime {
-            throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+        if mode.isComptime && (kind.isSync || kind.isLink) {
+            throw LilaCompileError.comptimeUnsupportedOperation("'\(kind.modifierDescription)' pointers cannot be evaluated at compile time")
         }
         let pointer = try requirePointer(frame.registers[src])
         if case .multiple(isMutable: true) = kind, case .single(isMutable: true) = pointer.kind {
@@ -939,9 +936,6 @@ extension LilaVM {
         argRegs: [IRReg],
         frame: VMCallFrame
     ) throws {
-        if mode.isComptime {
-            throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
-        }
         let caps: [VMCaptureCell] = try capRegs.map {
             try requireCaptureCell(frame.registers[$0], message: "expected capture cell for invocation")
         }
@@ -1195,7 +1189,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .channelHandle, .pipeControlHandle, .ref, .captureCell,
+             .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo:
             return false
@@ -1234,7 +1228,7 @@ extension LilaVM {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle,
+             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
 

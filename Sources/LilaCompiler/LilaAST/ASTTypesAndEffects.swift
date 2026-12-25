@@ -68,6 +68,41 @@ public enum LilaStdlibNames {
         parallelPipePrefix + "forEach",
         parallelPipePrefix + "toReceiver",
     ]
+    public static let parallelModule = "std.parallel"
+    public static let parallelPrefix = "std.parallel."
+    public static let pendingType = "std.parallel.Pending"
+    public static let parallelOffload = "std.parallel.offload"
+    public static let parallelJoin2 = "std.parallel.join2"
+    public static let parallelJoin3 = "std.parallel.join3"
+    public static let parallelJoin4 = "std.parallel.join4"
+    public static let parallelInvocationTakeComptimeFunctions: Set<String> = [
+        parallelOffload,
+        parallelJoin2,
+        parallelJoin3,
+        parallelJoin4,
+    ]
+    public static let parallelLayer2CallbackFunctions: Set<String> = [
+        "mapChunks",
+        "mapChunksWith",
+        "forEachChunkMut",
+        "forEachChunkMutWith",
+        "foldChunks",
+        "foldChunksWith",
+        "map",
+        "mapWith",
+        "forEachMut",
+        "forEachMutWith",
+    ]
+
+    public static func isDirectStdParallelSymbol(_ name: String) -> Bool {
+        name.hasPrefix(parallelPrefix) && !name.hasPrefix(parallelPipePrefix)
+    }
+
+    public static func isDirectStdParallelLayer2Callback(_ canonicalName: String) -> Bool {
+        guard canonicalName.hasPrefix(parallelPrefix) else { return false }
+        let suffix = String(canonicalName.dropFirst(parallelPrefix.count))
+        return parallelLayer2CallbackFunctions.contains(suffix)
+    }
 }
 
 /// Built-in compile-time ambient side-effect categories in hierarchical order.
@@ -594,6 +629,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case channelHandle(LilaType)
     /// Stdlib-private opaque pipeline cancellation/trap control handle.
     case pipeControlHandle
+    /// Stdlib-private opaque `std.parallel.Pending<R>` task handle.
+    case pendingHandle
     case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
     /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
@@ -627,7 +664,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return false
         case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             return try predicate(inner)
@@ -649,7 +686,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             break
         case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
             try body(inner)
@@ -672,7 +709,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return self
         case .pointer(let kind, let pointee):
             return .pointer(kind, try transform(pointee))
@@ -779,6 +816,8 @@ extension LilaType {
             return "ChannelHandle<\(elem.descriptionName)>"
         case .pipeControlHandle:
             return "__PipeControlHandle"
+        case .pendingHandle:
+            return "__PendingHandle"
         case .pointer(let kind, let pointee):
             if kind.isLocal, case .pointer = pointee {
                 return "\(kind.modifierDescription) (\(pointee.descriptionName))"
@@ -982,6 +1021,8 @@ extension LilaType {
             return "__ChannelHandle$\(elem.mangledName)"
         case .pipeControlHandle:
             return "__PipeControlHandle"
+        case .pendingHandle:
+            return "__PendingHandle"
         case .pointer(let kind, let pointee):
             let kindTag: String
             switch kind {

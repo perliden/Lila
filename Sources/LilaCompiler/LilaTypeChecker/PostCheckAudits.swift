@@ -54,7 +54,7 @@ extension LilaTypeChecker {
         switch expr {
         case .compileError:
             return true
-        case .intrinsicCall(let name, _, _) where name == "__trap":
+        case .intrinsicCall(let name, _, _) where name == "__trap" || name == "__parallelRethrow":
             return true
         case .call(let name, _) where name == LilaStdlibNames.assertPanic:
             return true

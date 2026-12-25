@@ -346,7 +346,7 @@ extension LilaVM {
 
     // MARK: - Array Move-Drain & Optional Move-Push Helpers
 
-    private func pipeArrayTakeAt(arrayArg: VMValue, indexArg: VMValue) throws -> VMValue {
+    func pipeArrayTakeAt(arrayArg: VMValue, indexArg: VMValue) throws -> VMValue {
         guard case .int64(let idx) = indexArg else {
             throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: indexArg.typeName(in: module))
         }

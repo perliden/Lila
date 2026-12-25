@@ -33,6 +33,8 @@ enum IntrinsicResultShape: Sendable {
     case channelHandle
     case channelHandlePair
     case pipeControlHandle
+    case pendingHandle
+    case arrayOfSecondTypeArg
     case namedUnion(String)
 }
 
@@ -185,7 +187,14 @@ extension IRIntrinsic {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return nil
         }
     }
@@ -254,7 +263,14 @@ extension IRIntrinsic {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return nil
         }
     }
@@ -302,7 +318,14 @@ extension IRIntrinsic {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return true
         }
     }
@@ -313,7 +336,7 @@ extension IRIntrinsic {
     /// nondeterminism (host IO/env/time/random/fs/threads/channels/pipelines).
     /// Pure scalar intrinsics (including deterministic SplitMix64 helpers) stay false.
     var isHostSensitiveOrNondeterministic: Bool {
-        if channelKind != nil || pipeKind != nil {
+        if channelKind != nil || pipeKind != nil || parallelKind != nil {
             return true
         }
         if let signature = scalarSignature {
@@ -339,7 +362,14 @@ extension IRIntrinsic {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return true
         case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
@@ -489,6 +519,21 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .pointerToThreadHandle, bufferArgumentMode: nil)
         case .pipeArrayTakeAt:
             return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
+        case .parallelOffload, .parallelRunInline:
+            return IntrinsicDescriptor(result: .pendingHandle, bufferArgumentMode: nil)
+        case .parallelWait, .parallelRethrow, .parallelPendingDrop,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+            return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
+        case .parallelHasTrap:
+            return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
+        case .parallelTakeResult, .parallelArrayTakeAt:
+            return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
+        case .parallelWorkerCount:
+            return IntrinsicDescriptor(result: .int64, bufferArgumentMode: nil)
+        case .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedMap, .parallelScopedMapWith:
+            return IntrinsicDescriptor(result: .arrayOfSecondTypeArg, bufferArgumentMode: nil)
         }
     }
 
@@ -544,6 +589,17 @@ extension IRIntrinsic {
             return .tuple([handle, handle])
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
+        case .arrayOfSecondTypeArg:
+            guard typeArgs.count >= 2 else {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: rawValue,
+                    expected: 2,
+                    actual: typeArgs.count
+                )
+            }
+            return .generic(name: LilaStdlibNames.array, args: [typeArgs[1]])
         case .namedUnion(let baseName):
             return .generic(name: baseName, args: [try requireElementType(typeArgs)])
         }

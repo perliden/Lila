@@ -2,7 +2,7 @@
 
 `std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines wired together with bounded `std.channels.mpmc` queues and the forward pipe operator `|>`. It is not auto-exported by `std.prelude`; access it via `open std.parallel.pipe as pipe` or qualified paths.
 
-*(Note: Horizontal, non-ambient compute pipelines — `std.parallel.batch`, `std.parallel.offload`, and `std.parallel.collect(take pending)` — are planned future siblings in `std.parallel`.)*
+*(Note: For structured, non-ambient `std.parallel` Core + Layers 1 & 2 — `offload`, `collect`, `Pending<R>`, `join2`–`join4`, `collectAll`, and scoped slice partitioning — see [PARALLEL.md](PARALLEL.md). `std.parallel.batch` remains a planned future sibling for chained pure parallel pipelines.)*
 
 ---
 

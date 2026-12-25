@@ -120,7 +120,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return true
         case .tuple(let elements):
             return elements.allSatisfy { isConcreteReflectType($0) }
@@ -198,7 +198,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .void, .uninitialized, .structVal, .objectVal,
-             .syncObject, .unionVal, .buffer, .channelHandle, .pipeControlHandle, .pointer,
+             .syncObject, .unionVal, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .invocation, .threadHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType:
@@ -579,6 +579,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             if case .pointer = t { return .string("pointer") }
             if case .invocation = t { return .string("invocation") }
             if case .threadHandle = t { return .string("threadHandle") }
+            if case .pendingHandle = t { return .string("pendingHandle") }
             if case .void = t { return .string("void") }
             if case .tuple = t { return .string("tuple") }
             return .string("primitive")
@@ -668,6 +669,30 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         case "isThreadHandle":
             if case .threadHandle = try resolveReflectTypeValue() { return .bool(true) }
             return .bool(false)
+        case "isPending":
+            var t = try resolveReflectTypeValue()
+            var visited = Set<LilaType>()
+            while visited.insert(t).inserted {
+                if case .custom(let n) = t, let aliased = reflectMetadata.lookupTypeAlias(n) {
+                    t = aliased
+                    continue
+                }
+                if case .localComposite(let inner) = t {
+                    t = inner
+                    continue
+                }
+                break
+            }
+            switch t {
+            case .pendingHandle:
+                return .bool(true)
+            case .generic(let name, _):
+                return .bool(name == LilaStdlibNames.pendingType)
+            case .custom(let name):
+                return .bool(name == LilaStdlibNames.pendingType || name.hasPrefix("\(LilaStdlibNames.pendingType)__mono<"))
+            default:
+                return .bool(false)
+            }
         case "isVoid":
             return .bool(try resolveReflectTypeValue() == .void)
         case "isConcrete":
@@ -883,7 +908,7 @@ public enum LilaVMComptimeEvaluator {
                 return (l, v)
             }
             let lowerer = LilaIRLowerer(
-                specializedInvocationParams: typeEnv.specializedInvocationParams.dictionary,
+                specializedInvocationParams: [:],
                 comptimeInvocationLiterals: typeEnv.comptimeInvocationLiterals.dictionary
             )
             // Sort dictionary-backed declarations by key so lowering and emitted IR stay deterministic.
@@ -1333,7 +1358,7 @@ public enum LilaVMComptimeEvaluator {
         case .unionVal(let tid, let vIdx, let fieldValues):
             return try unionValueToExpr(typeID: tid, variantIndex: vIdx, fields: fieldValues, module: module)
 
-        case .pointer, .invocation, .threadHandle, .syncObject, .channelHandle, .pipeControlHandle, .ref, .captureCell:
+        case .pointer, .invocation, .threadHandle, .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell:
             throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }

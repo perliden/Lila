@@ -47,6 +47,8 @@ extension LilaTypeChecker {
 
         case .pipeControlHandle:
             return concrete == .pipeControlHandle
+        case .pendingHandle:
+            return concrete == .pendingHandle
 
         case .tuple(let pElements):
             guard case .tuple(let cElements) = concrete,
@@ -133,7 +135,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
         case .generic, .tuple, .buffer, .channelHandle, .pointer, .associated,
              .function, .invocation, .threadHandle, .localComposite:
@@ -213,7 +215,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
 
         case .generic, .tuple, .buffer, .channelHandle, .pointer, .function,

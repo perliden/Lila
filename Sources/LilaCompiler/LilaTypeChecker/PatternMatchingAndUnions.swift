@@ -1555,7 +1555,7 @@ extension LilaTypeChecker {
         switch type {
         case .function, .invocation, .threadHandle:
             return true
-        case .pipeControlHandle:
+        case .pipeControlHandle, .pendingHandle:
             return false
         case .tuple(let elements):
             return elements.contains { containsFunctionType($0, env: env, visited: &visited) }

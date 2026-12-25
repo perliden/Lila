@@ -123,6 +123,11 @@ public final class LilaVM {
         case pipeRecvAbortable(control: VMPipeControlBox, endpoint: VMChannelEndpoint, typeArgs: [LilaType], dstReg: IRReg)
         case pipeRecvAbortablePush(control: VMPipeControlBox, endpoint: VMChannelEndpoint, arrayArg: VMValue, typeArgs: [LilaType], dstReg: IRReg)
         case pipeCallSink(control: VMPipeControlBox, sink: VMValue, item: VMValue, dstReg: IRReg)
+        case parallelOffload(task: VMParallelTaskBox, dstReg: IRReg)
+        case parallelRunInline(task: VMParallelTaskBox, dstReg: IRReg)
+        case parallelWait(task: VMParallelTaskBox, dstReg: IRReg)
+        case parallelPendingDrop(task: VMParallelTaskBox, dstReg: IRReg)
+        case parallelScoped(request: VMParallelScopedRequest, dstReg: IRReg)
     }
 
     enum StepResult {
@@ -264,6 +269,31 @@ public final class LilaVM {
                 sink: sink,
                 item: item
             )
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .parallelOffload(let task, let dstReg):
+            let result = await executeParallelOffloadSuspension(task: task)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .parallelRunInline(let task, let dstReg):
+            let result = await executeParallelRunInlineSuspension(task: task)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .parallelWait(let task, let dstReg):
+            await executeParallelWaitSuspension(task: task)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = .void
+            }
+        case .parallelPendingDrop(let task, let dstReg):
+            await executeParallelPendingDropSuspension(task: task)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = .void
+            }
+        case .parallelScoped(let request, let dstReg):
+            let result = try await executeParallelScopedSuspension(request: request)
             if let frame = callStack.last {
                 frame.registers[dstReg] = result
             }

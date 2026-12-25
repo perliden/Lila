@@ -740,7 +740,7 @@ private enum LilaDeclarationReferenceCollector {
             if case .function(let name) = value { refs.insert(name) }
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .pipeControlHandle, .reflectDescriptor, .inferred:
+             .pipeControlHandle, .pendingHandle, .reflectDescriptor, .inferred:
             break
         }
     }

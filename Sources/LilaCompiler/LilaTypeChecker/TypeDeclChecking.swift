@@ -155,6 +155,9 @@ extension LilaTypeChecker {
             if name.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
                 ctx.callable.isInsideStdParallelPipeModule = true
             }
+            if LilaStdlibNames.isDirectStdParallelSymbol(name) {
+                ctx.callable.isInsideStdParallelModule = true
+            }
             if !def.typeParams.isEmpty {
                 ctx.bindTypeParams(def.typeParams)
             }

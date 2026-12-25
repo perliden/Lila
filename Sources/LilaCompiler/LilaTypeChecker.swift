@@ -220,6 +220,7 @@ public enum LilaTypeChecker {
         var isInsideStdlib: Bool = false
         var isInsideStdThreadsModule: Bool = false
         var isInsideStdParallelPipeModule: Bool = false
+        var isInsideStdParallelModule: Bool = false
         var strictness: LilaStrictnessLevel = .easy
         var methodMutatedSelf: Bool = false
         var isCheckingMonomorphizedCopy: Bool = false
@@ -1340,6 +1341,8 @@ extension LilaTypeChecker {
             return .channelHandle(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let kind, let pointee):
             return .pointer(kind, eraseToRuntimeType(pointee, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .invocation(let returnType, let effects):

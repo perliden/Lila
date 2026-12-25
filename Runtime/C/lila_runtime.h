@@ -871,6 +871,26 @@ void lila_pipe_control_attach_last_receiver_cancel(LilaPipeControl* ctrl, LilaCh
 LilaChanRecvStatus lila_channel_recv_abortable(LilaPipeControl* ctrl, LilaChannelEndpoint* ep, void* out_elem);
 LilaThreadHandle* lila_pipe_spawn(LilaPipeControl* ctrl, LilaInvocation* inv);
 
+/* Non-ambient parallel worker pool & scoped runner (std.parallel Core & Layers 1-2). */
+typedef struct LilaParallelTask LilaParallelTask;
+
+int64_t lila_parallel_worker_count(void);
+LilaParallelTask* lila_parallel_task_retain(LilaParallelTask* task);
+void lila_parallel_task_release(LilaParallelTask* task);
+LilaParallelTask* lila_parallel_offload(LilaInvocation* inv);
+LilaParallelTask* lila_parallel_run_inline(LilaInvocation* inv);
+void lila_parallel_wait(LilaParallelTask* task);
+bool lila_parallel_has_trap(LilaParallelTask* task);
+_Noreturn void lila_parallel_rethrow(LilaParallelTask* task);
+void lila_parallel_take_result(LilaParallelTask* task, void* out_result);
+void lila_parallel_pending_drop(LilaParallelTask* task);
+void lila_parallel_scoped_run(
+    int64_t chunk_count,
+    void (*run_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*drop_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void* ctx
+);
+
 #ifdef __cplusplus
 }
 #endif

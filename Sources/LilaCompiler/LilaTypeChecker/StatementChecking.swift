@@ -1638,6 +1638,9 @@ extension LilaTypeChecker {
             if sig.canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
                 ctx.callable.isInsideStdParallelPipeModule = true
             }
+            if LilaStdlibNames.isDirectStdParallelSymbol(sig.canonicalName) {
+                ctx.callable.isInsideStdParallelModule = true
+            }
 
             ctx.callable.abstractTypespecMethodCalls = []
             let isAbstractComptimeCallable = !sig.typeParams.isEmpty || sig.params.contains(where: \.isComptime)
@@ -2431,6 +2434,7 @@ extension LilaTypeChecker {
             }
         } else {
             let isWhereComptimeConst = (ctx.whereCheckContext != nil && !isMutable)
+            let isCapturing = isCapturingClosureExpr(loweredVal, ctx: ctx)
             ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
                 type: finalType,
                 isMutable: isMutable,
@@ -2441,7 +2445,8 @@ extension LilaTypeChecker {
                 containsLocalAccess: valContainsLocal,
                 derivedThroughLink: valDerivedThroughLink,
                 isAbstractComptimeInvocation: valIsAbstractComptime,
-                isWhereComptimeConst: isWhereComptimeConst
+                isWhereComptimeConst: isWhereComptimeConst,
+                isCapturingClosure: isCapturing
             )
             BorrowLockValidator.recordLock(
                 ownerScopeDepth: scopeIdx,
@@ -2450,7 +2455,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             if case .intrinsicCall(let intrName, _, _) = loweredVal,
-               (intrName == "__bufTake" || intrName == "__pipeArrayTakeAt") {
+               (intrName == "__bufTake" || intrName == "__pipeArrayTakeAt" || intrName == "__parallelArrayTakeAt") {
                 ctx.flow.bufTakeVariables.insert(VarKey(scopeDepth: scopeIdx, name: name))
             }
             if let origin = valIsolation {

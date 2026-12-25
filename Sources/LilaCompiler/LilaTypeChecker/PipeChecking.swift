@@ -27,9 +27,14 @@ extension LilaTypeChecker {
         if ctx.callable.objectType == objName {
             return true
         }
-        return ctx.callable.isInsideStdlib
+        if ctx.callable.isInsideStdlib
             && ctx.callable.isInsideStdParallelPipeModule
-            && (objName == LilaStdlibNames.pipeType || objName.hasPrefix("\(LilaStdlibNames.pipeType)__mono<"))
+            && (objName == LilaStdlibNames.pipeType || objName.hasPrefix("\(LilaStdlibNames.pipeType)__mono<")) {
+            return true
+        }
+        return ctx.callable.isInsideStdlib
+            && ctx.callable.isInsideStdParallelModule
+            && (objName == LilaStdlibNames.pendingType || objName.hasPrefix("\(LilaStdlibNames.pendingType)__mono<"))
     }
 
     static func requireStdParallelPipeModuleIntrinsic(_ name: String, ctx: CheckContext) throws {

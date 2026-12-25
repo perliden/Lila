@@ -30,7 +30,7 @@ extension LilaVM {
         observer.recordHostSensitiveStateObservation()
     }
 
-    private func trapOrComptime(_ message: String) -> Error {
+    func trapOrComptime(_ message: String) -> Error {
         comptimeOrRuntime(message, runtime: LilaRuntimeError.trap(message))
     }
 
@@ -123,6 +123,15 @@ extension LilaVM {
         if let pipeOp = op.pipeKind {
             return try handlePipeIntrinsic(
                 op: pipeOp,
+                typeArgs: typeArgs,
+                args: args,
+                dstReg: dstReg,
+                frame: frame
+            )
+        }
+        if let parallelOp = op.parallelKind {
+            return try handleParallelIntrinsic(
+                op: parallelOp,
                 typeArgs: typeArgs,
                 args: args,
                 dstReg: dstReg,
@@ -335,6 +344,16 @@ extension LilaVM {
              .pipeArrayTakeAt, .pipeOptionalPush:
             // Pipe-family intrinsics are dispatched above via `op.pipeKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled pipe intrinsic '\(op.rawValue)'")
+
+        case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+            // Parallel-family intrinsics are dispatched above via `op.parallelKind`.
+            throw LilaRuntimeError.invalidControlFlow("unhandled parallel intrinsic '\(op.rawValue)'")
 
         case .strLen, .strByteLen, .strCharAt, .strSlice,
              .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
@@ -559,7 +578,7 @@ extension LilaVM {
              .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
              .pointer, .invocation, .threadHandle, .ref, .captureCell,
              .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .pipeControlHandle:
+             .reflectType, .invocationInfo, .pipeControlHandle, .pendingHandle:
             throw LilaRuntimeError.typeMismatch(
                 expected: "scalar intrinsic argument",
                 actual: unwrapped.typeName(in: module)
@@ -727,7 +746,14 @@ extension LilaVM {
                  .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
                  .pipeRecvAbortable, .pipeRecvAbortablePush,
                  .pipeSpawn, .pipeCallSinkGuarded,
-                 .pipeArrayTakeAt, .pipeOptionalPush:
+                 .pipeArrayTakeAt, .pipeOptionalPush,
+                 .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+                 .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+                 .parallelWorkerCount, .parallelArrayTakeAt,
+                 .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+                 .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+                 .parallelScopedMap, .parallelScopedMapWith,
+                 .parallelScopedForEachMut, .parallelScopedForEachMutWith:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

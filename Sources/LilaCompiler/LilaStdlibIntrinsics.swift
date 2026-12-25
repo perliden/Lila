@@ -828,7 +828,14 @@ public enum LilaStdlibIntrinsics {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return nil
         }
     }
@@ -946,7 +953,14 @@ public enum LilaStdlibIntrinsics {
              .pipeControlRegisterChannel, .pipeControlAttachLastReceiverCancel,
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
-             .pipeArrayTakeAt, .pipeOptionalPush:
+             .pipeArrayTakeAt, .pipeOptionalPush,
+             .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
+             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
+             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
+             .parallelScopedMap, .parallelScopedMapWith,
+             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
             return nil
         }
     }

@@ -8,6 +8,38 @@ import Foundation
 extension LilaTypeChecker {
     // MARK: Call / Constructor / Conversion Checking
 
+    static func isCapturingClosureExpr(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
+        switch expr {
+        case .loweredClosure(_, _, let caps, _, _, _):
+            return !caps.isEmpty
+        case .allocPointer(_, let inner), .convertPointer(_, let inner):
+            return isCapturingClosureExpr(inner, ctx: ctx)
+        case .variable(let varName):
+            return ctx.program.env.lookupVariable(varName)?.isCapturingClosure == true
+        default:
+            return false
+        }
+    }
+
+    private static func rejectCapturingClosureInParallelLayer2(
+        canonicalName: String,
+        displayName: String,
+        params: [LilaParam],
+        loweredArgs: [LilaCallArg],
+        ctx: CheckContext
+    ) throws {
+        guard LilaStdlibNames.isDirectStdParallelLayer2Callback(canonicalName) else { return }
+        for (idx, param) in params.enumerated() where idx < loweredArgs.count {
+            let base = param.type.pointeeType ?? param.type
+            guard case .function = base else { continue }
+            if isCapturingClosureExpr(loweredArgs[idx].expr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "capturing closures cannot be passed to std.parallel '\(displayName)'; use a non-capturing function and pass shared read-only state via '*With' and 'Ctx: Frozen'"
+                )
+            }
+        }
+    }
+
     static func resolveCallGenericArg(
         _ type: LilaType,
         ctx: inout CheckContext
@@ -578,7 +610,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         }
         switch type {
-        case .function, .invocation, .threadHandle, .pipeControlHandle:
+        case .function, .invocation, .threadHandle, .pipeControlHandle, .pendingHandle:
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         case .pointer(let kind, let pointee):
             if kind.isLink {
@@ -832,6 +864,14 @@ extension LilaTypeChecker {
         if let pipeOp = IRPipeIntrinsic(rawValue: name) {
             return try checkPipeIntrinsicCall(
                 op: pipeOp,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                ctx: &ctx
+            )
+        }
+        if let parallelOp = IRParallelIntrinsic(rawValue: name) {
+            return try checkParallelIntrinsicCall(
+                op: parallelOp,
                 explicitTypeArgs: explicitTypeArgs,
                 args: args,
                 ctx: &ctx
@@ -1600,6 +1640,13 @@ extension LilaTypeChecker {
             defaultContext: .forFunction(sig),
             ctx: &ctx
         )
+        try rejectCapturingClosureInParallelLayer2(
+            canonicalName: sig.canonicalName,
+            displayName: sig.canonicalName.replacingOccurrences(of: LilaStdlibNames.parallelPrefix, with: ""),
+            params: subParams,
+            loweredArgs: loweredArgs,
+            ctx: ctx
+        )
         if checkEffectsAtCallSite && allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: subParams,
             args: fullArgs,
@@ -1688,7 +1735,8 @@ extension LilaTypeChecker {
                     "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
                 )
             }
-            if sig.canonicalName == LilaStdlibNames.threadsLaunch {
+            if sig.canonicalName == LilaStdlibNames.threadsLaunch
+                || LilaStdlibNames.parallelInvocationTakeComptimeFunctions.contains(sig.canonicalName) {
                 if (meta.containsLocal || desc.containsLocalAccess) && desc.args.allSatisfy({ $0.access != "local" }) {
                     throw LilaCompileError.pointerError("invocation containing local access cannot cross threads")
                 }
@@ -1932,6 +1980,9 @@ extension LilaTypeChecker {
             if sig.canonicalName.hasPrefix(LilaStdlibNames.parallelPipePrefix) {
                 ctx.callable.isInsideStdParallelPipeModule = true
             }
+            if LilaStdlibNames.isDirectStdParallelSymbol(sig.canonicalName) {
+                ctx.callable.isInsideStdParallelModule = true
+            }
 
             let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
             let subBodyRaw = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
@@ -2095,7 +2146,7 @@ struct LocalNominalRenamer: LilaASTRewriter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
         case .buffer, .channelHandle, .pointer, .function, .invocation,
              .threadHandle, .associated, .localComposite, .tuple:

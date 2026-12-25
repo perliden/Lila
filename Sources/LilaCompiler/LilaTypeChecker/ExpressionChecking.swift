@@ -52,6 +52,20 @@ extension LilaTypeChecker {
         return false
     }
 
+    static func unwrapLocalPrimitiveBorrow(_ type: LilaType, ctx: CheckContext) -> LilaType {
+        guard case .pointer(.local, let pt) = type else { return type }
+        if pt.isNumeric || pt == .bool || pt == .string {
+            return pt
+        }
+        if isAbstractType(pt, ctx: ctx) {
+            let caps = capabilities(for: pt, ctx: ctx)
+            if caps.isNumeric || caps.isBool {
+                return pt
+            }
+        }
+        return type
+    }
+
     private static func isBoolOrAbstractBool(_ type: LilaType, ctx: CheckContext) -> Bool {
         type == .bool || (isAbstractType(type, ctx: ctx) && capabilities(for: type, ctx: ctx).isBool)
     }
@@ -132,12 +146,14 @@ extension LilaTypeChecker {
 
         if !lhsUntyped && rhsUntyped {
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
-            let hint = isNumericOrAbstractNumeric(lType, ctx: ctx) ? lType : expectedHint
+            let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+            let hint = isNumericOrAbstractNumeric(effLType, ctx: ctx) ? effLType : expectedHint
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: hint, ctx: &ctx)
             return (lExpr, lType, lIso, rExpr, rType, rIso)
         } else if lhsUntyped && !rhsUntyped {
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
-            let hint = isNumericOrAbstractNumeric(rType, ctx: ctx) ? rType : expectedHint
+            let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+            let hint = isNumericOrAbstractNumeric(effRType, ctx: ctx) ? effRType : expectedHint
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: hint, ctx: &ctx)
             return (lExpr, lType, lIso, rExpr, rType, rIso)
         } else if lhsUntyped && rhsUntyped {
@@ -918,15 +934,16 @@ extension LilaTypeChecker {
             ) {
                 return custom
             }
-            if isIntegerOrAbstractInteger(operandType, ctx: ctx) {
+            let effOpType = unwrapLocalPrimitiveBorrow(operandType, ctx: ctx)
+            if isIntegerOrAbstractInteger(effOpType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The 'not' operator requires a 'Bool' operand (found '\(operandType.descriptionName)'). For bitwise NOT on integers, use 'bitNot'."
                 )
             }
-            guard isBoolOrAbstractBool(operandType, ctx: ctx) else {
+            guard isBoolOrAbstractBool(effOpType, ctx: ctx) else {
                 throw LilaCompileError.typeMismatch(expected: "Bool", actual: operandType.descriptionName)
             }
-            return (.unary(op: .not, expr: loweredOperand), operandType, nil)
+            return (.unary(op: .not, expr: loweredOperand), effOpType, nil)
 
         case .bitNot:
             let (loweredOperand, operandType, operandIso) = try checkExprFull(operandExpr, expectedType: expectedType, ctx: &ctx)
@@ -940,17 +957,18 @@ extension LilaTypeChecker {
             ) {
                 return custom
             }
-            if isBoolOrAbstractBool(operandType, ctx: ctx) {
+            let effOpType = unwrapLocalPrimitiveBorrow(operandType, ctx: ctx)
+            if isBoolOrAbstractBool(effOpType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The 'bitNot' operator requires an integer operand (found '\(operandType.descriptionName)'). For Boolean negation, use 'not'."
                 )
             }
-            guard isIntegerOrAbstractInteger(operandType, ctx: ctx) else {
+            guard isIntegerOrAbstractInteger(effOpType, ctx: ctx) else {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The 'bitNot' operator requires an integer operand (found '\(operandType.descriptionName)')."
                 )
             }
-            return (.unary(op: .bitNot, expr: loweredOperand), operandType, nil)
+            return (.unary(op: .bitNot, expr: loweredOperand), effOpType, nil)
 
         case .negate:
             if case .intLiteral(let raw) = operandExpr, !raw.hasPrefix("-") {
@@ -980,10 +998,11 @@ extension LilaTypeChecker {
             ) {
                 return custom
             }
-            guard isSignedNumericOrAbstract(operandType, ctx: ctx) else {
+            let effOpType = unwrapLocalPrimitiveBorrow(operandType, ctx: ctx)
+            guard isSignedNumericOrAbstract(effOpType, ctx: ctx) else {
                 throw LilaCompileError.typeMismatch(expected: "signed numeric type", actual: operandType.descriptionName)
             }
-            return (.unary(op: .negate, expr: loweredOperand), operandType, nil)
+            return (.unary(op: .negate, expr: loweredOperand), effOpType, nil)
         }
     }
 
@@ -1247,6 +1266,13 @@ extension LilaTypeChecker {
                 )
                 return (expr, resultType, nil)
             }
+            if let op = IRIntrinsic(rawValue: name), op.isParallelFamily {
+                let resultType = try op.resultLilaType(
+                    typeArgs: typeArgs,
+                    firstArgIsPointer: false
+                )
+                return (expr, resultType, nil)
+            }
             if let sig = stdlibIntrinsicTable[name] {
                 try ensureTypeReady(sig.returnType, ctx: &ctx)
                 return (expr, sig.returnType, nil)
@@ -1460,21 +1486,23 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        guard isNumericOrAbstractNumeric(lType, ctx: ctx) && isNumericOrAbstractNumeric(rType, ctx: ctx) else {
-            if !isNumericOrAbstractNumeric(lType, ctx: ctx) {
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        guard isNumericOrAbstractNumeric(effLType, ctx: ctx) && isNumericOrAbstractNumeric(effRType, ctx: ctx) else {
+            if !isNumericOrAbstractNumeric(effLType, ctx: ctx) {
                 throw LilaCompileError.typeMismatch(expected: "numeric", actual: lType.descriptionName)
             } else {
-                throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
+                throw LilaCompileError.typeMismatch(expected: effLType.descriptionName, actual: rType.descriptionName)
             }
         }
-        guard lType == rType else {
+        guard effLType == effRType else {
             throw LilaCompileError.mixedTypeArithmetic(
                 op: op.symbol,
-                lhs: lType.descriptionName,
-                rhs: rType.descriptionName
+                lhs: effLType.descriptionName,
+                rhs: effRType.descriptionName
             )
         }
-        return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
+        return (.binary(op: op, lhs: lExpr, rhs: rExpr), effLType, nil)
     }
 
     private static func checkDivideBinaryExpr(
@@ -1492,20 +1520,22 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        let lIsFloat = isFloatOrAbstractFloat(lType, ctx: ctx)
-        let rIsFloat = isFloatOrAbstractFloat(rType, ctx: ctx)
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        let lIsFloat = isFloatOrAbstractFloat(effLType, ctx: ctx)
+        let rIsFloat = isFloatOrAbstractFloat(effRType, ctx: ctx)
         if lIsFloat && rIsFloat {
-            guard lType == rType else {
+            guard effLType == effRType else {
                 throw LilaCompileError.mixedTypeArithmetic(
                     op: "/",
-                    lhs: lType.descriptionName,
-                    rhs: rType.descriptionName
+                    lhs: effLType.descriptionName,
+                    rhs: effRType.descriptionName
                 )
             }
-            return (.binary(op: .divide, lhs: lExpr, rhs: rExpr), lType, nil)
+            return (.binary(op: .divide, lhs: lExpr, rhs: rExpr), effLType, nil)
         }
-        let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
-        let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+        let lIsInt = isIntegerOrAbstractInteger(effLType, ctx: ctx)
+        let rIsInt = isIntegerOrAbstractInteger(effRType, ctx: ctx)
         if lIsInt && rIsInt {
             throw LilaCompileError.invalidOperatorOperands(
                 """
@@ -1563,19 +1593,21 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
-        let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        let lIsInt = isIntegerOrAbstractInteger(effLType, ctx: ctx)
+        let rIsInt = isIntegerOrAbstractInteger(effRType, ctx: ctx)
         guard lIsInt && rIsInt else {
-            let lIsFloat = isFloatOrAbstractFloat(lType, ctx: ctx)
-            let rIsFloat = isFloatOrAbstractFloat(rType, ctx: ctx)
+            let lIsFloat = isFloatOrAbstractFloat(effLType, ctx: ctx)
+            let rIsFloat = isFloatOrAbstractFloat(effRType, ctx: ctx)
             if op == .intDivide && lIsFloat && rIsFloat {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The 'div' operator requires integer operands (both operands are floating-point: '\(lType.descriptionName)' and '\(rType.descriptionName)'). For floating-point division, use '/'."
                 )
             }
-            if lType == rType && isAbstractType(lType, ctx: ctx) {
+            if effLType == effRType && isAbstractType(effLType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
-                    "The '\(op.symbol)' operator requires integer operands (type '\(lType.descriptionName)' is not constrained to 'Integer')."
+                    "The '\(op.symbol)' operator requires integer operands (type '\(effLType.descriptionName)' is not constrained to 'Integer')."
                 )
             }
             let hint = (op == .intDivide && (lIsFloat || rIsFloat)) ? " For floating-point division, use '/'." : ""
@@ -1583,14 +1615,14 @@ extension LilaTypeChecker {
                 "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)').\(hint)"
             )
         }
-        guard lType == rType else {
+        guard effLType == effRType else {
             throw LilaCompileError.mixedTypeArithmetic(
                 op: op.symbol,
-                lhs: lType.descriptionName,
-                rhs: rType.descriptionName
+                lhs: effLType.descriptionName,
+                rhs: effRType.descriptionName
             )
         }
-        return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
+        return (.binary(op: op, lhs: lExpr, rhs: rExpr), effLType, nil)
     }
 
     private static func checkBitwiseBinaryExpr(
@@ -1609,10 +1641,12 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
-        let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        let lIsInt = isIntegerOrAbstractInteger(effLType, ctx: ctx)
+        let rIsInt = isIntegerOrAbstractInteger(effRType, ctx: ctx)
         guard lIsInt && rIsInt else {
-            if lType == .bool || rType == .bool {
+            if effLType == .bool || effRType == .bool {
                 let boolAlt: String
                 if op == .bitAnd { boolAlt = " For Boolean logic, use 'and'." }
                 else if op == .bitOr { boolAlt = " For Boolean logic, use 'or'." }
@@ -1622,23 +1656,23 @@ extension LilaTypeChecker {
                     "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)').\(boolAlt)"
                 )
             }
-            if lType == rType && isAbstractType(lType, ctx: ctx) {
+            if effLType == effRType && isAbstractType(effLType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
-                    "The '\(op.symbol)' operator requires integer operands (type '\(lType.descriptionName)' is not constrained to 'Integer')."
+                    "The '\(op.symbol)' operator requires integer operands (type '\(effLType.descriptionName)' is not constrained to 'Integer')."
                 )
             }
             throw LilaCompileError.invalidOperatorOperands(
                 "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)')."
             )
         }
-        guard lType == rType else {
+        guard effLType == effRType else {
             throw LilaCompileError.mixedTypeArithmetic(
                 op: op.symbol,
-                lhs: lType.descriptionName,
-                rhs: rType.descriptionName
+                lhs: effLType.descriptionName,
+                rhs: effRType.descriptionName
             )
         }
-        return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
+        return (.binary(op: op, lhs: lExpr, rhs: rExpr), effLType, nil)
     }
 
     private static func checkConcatBinaryExpr(
@@ -1656,10 +1690,10 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        guard lType == .string else {
+        guard unwrapLocalPrimitiveBorrow(lType, ctx: ctx) == .string else {
             throw LilaCompileError.typeMismatch(expected: "String", actual: lType.descriptionName)
         }
-        guard rType == .string else {
+        guard unwrapLocalPrimitiveBorrow(rType, ctx: ctx) == .string else {
             throw LilaCompileError.typeMismatch(expected: "String", actual: rType.descriptionName)
         }
         return (.binary(op: .concat, lhs: lExpr, rhs: rExpr), .string, nil)
@@ -1722,6 +1756,14 @@ extension LilaTypeChecker {
                 "equality operator '\(op.symbol)' is not supported for non-copyable tuple type '\(lType.descriptionName)'"
             )
         }
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        if effLType != lType || effRType != rType {
+            guard effLType == effRType else {
+                throw LilaCompileError.typeMismatch(expected: effLType.descriptionName, actual: effRType.descriptionName)
+            }
+            return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
+        }
         guard lType == rType else {
             throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
         }
@@ -1743,11 +1785,13 @@ extension LilaTypeChecker {
         ) {
             return custom
         }
-        guard isNumericOrAbstractNumeric(lType, ctx: ctx) else {
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        guard isNumericOrAbstractNumeric(effLType, ctx: ctx) else {
             throw LilaCompileError.typeMismatch(expected: "numeric", actual: lType.descriptionName)
         }
-        guard lType == rType else {
-            throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
+        guard effLType == effRType else {
+            throw LilaCompileError.typeMismatch(expected: effLType.descriptionName, actual: rType.descriptionName)
         }
         return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
     }
@@ -1759,8 +1803,9 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: .bool, ctx: &ctx)
-        if !isBoolOrAbstractBool(lType, ctx: ctx) {
-            if isIntegerOrAbstractInteger(lType, ctx: ctx) {
+        let effLType = unwrapLocalPrimitiveBorrow(lType, ctx: ctx)
+        if !isBoolOrAbstractBool(effLType, ctx: ctx) {
+            if isIntegerOrAbstractInteger(effLType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The '\(op.symbol)' operator requires 'Bool' operands (found '\(lType.descriptionName)'). For bitwise operations on integers, use 'bitAnd', 'bitOr', or 'bitXor'."
                 )
@@ -1779,8 +1824,9 @@ extension LilaTypeChecker {
         } else {
             (rExpr, rType) = try checkExpr(rhsExpr, expectedType: .bool, ctx: &ctx)
         }
-        if !isBoolOrAbstractBool(rType, ctx: ctx) {
-            if isIntegerOrAbstractInteger(rType, ctx: ctx) {
+        let effRType = unwrapLocalPrimitiveBorrow(rType, ctx: ctx)
+        if !isBoolOrAbstractBool(effRType, ctx: ctx) {
+            if isIntegerOrAbstractInteger(effRType, ctx: ctx) {
                 throw LilaCompileError.invalidOperatorOperands(
                     "The '\(op.symbol)' operator requires 'Bool' operands (found '\(rType.descriptionName)'). For bitwise operations on integers, use 'bitAnd', 'bitOr', or 'bitXor'."
                 )

@@ -464,6 +464,7 @@ public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
     case buffer(IRTypeDescriptor)
     case channelHandle(IRTypeDescriptor)
     case pipeControlHandle
+    case pendingHandle
     case pointer(IRPointerKind, IRTypeDescriptor)
     case associated(base: IRTypeDescriptor, member: String)
     case tuple([IRTypeDescriptor])

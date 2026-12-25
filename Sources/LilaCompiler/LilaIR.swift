@@ -57,6 +57,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case buffer(IRType)
     case channelHandle(IRType)
     case pipeControlHandle
+    case pendingHandle
     case pointer(IRPointerKind, IRType)
     case function(IRFunctionSignature)
     case invocation(IRFunctionSignature)
@@ -90,6 +91,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .buffer(let elem): return "buf<\(elem.displayName)>"
         case .channelHandle(let elem): return "chan_handle<\(elem.displayName)>"
         case .pipeControlHandle: return "pipe_ctrl"
+        case .pendingHandle: return "pending_handle"
         case .pointer(let kind, let pointee): return "ptr(\(kind.modifierDescription))<\(pointee.displayName)>"
         case .function(let sig): return "fn(\(sig.params.map(\.displayName).joined(separator: ",")))->\(sig.returnType.displayName)"
         case .invocation(let sig): return "invocation->\(sig.returnType.displayName)"
@@ -117,6 +119,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .buffer(let elem): return "__Buffer<\(elem.displayName(in: layouts))>"
         case .channelHandle(let elem): return "__ChannelHandle<\(elem.displayName(in: layouts))>"
         case .pipeControlHandle: return "__PipeControlHandle"
+        case .pendingHandle: return "__PendingHandle"
         case .pointer(let kind, let pointee):
             return "\(kind.modifierDescription) \(pointee.displayName(in: layouts))"
         case .function(let sig):
@@ -161,6 +164,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .buffer(let elem): return "__Buffer$\(elem.mangledName(in: layouts))"
         case .channelHandle(let elem): return "__ChannelHandle$\(elem.mangledName(in: layouts))"
         case .pipeControlHandle: return "__PipeControlHandle"
+        case .pendingHandle: return "__PendingHandle"
         case .pointer(let kind, let pointee):
             let tag: String
             switch kind {
@@ -204,7 +208,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+             .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             break
         }
     }
@@ -255,6 +259,7 @@ public enum IRDestructorABI: String, Equatable, Hashable, Sendable {
     case captureCell
     case channelHandle
     case pipeControlHandle
+    case pendingHandle
     case invocationPayload
     case threadHandle
     case valueRecord
@@ -521,6 +526,7 @@ public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIter
     case buffer
     case channelHandle
     case pipeControlHandle
+    case pendingHandle
     case invocationPayload
     case closure
     case captureCell
@@ -1173,6 +1179,54 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     var isPipeFamily: Bool {
         pipeKind != nil
     }
+
+    // Non-ambient parallel runtime (`std.parallel` Core & Layers 1-2) intrinsics
+    case parallelOffload = "__parallelOffload"
+    case parallelRunInline = "__parallelRunInline"
+    case parallelWait = "__parallelWait"
+    case parallelHasTrap = "__parallelHasTrap"
+    case parallelRethrow = "__parallelRethrow"
+    case parallelTakeResult = "__parallelTakeResult"
+    case parallelPendingDrop = "__parallelPendingDrop"
+    case parallelWorkerCount = "__parallelWorkerCount"
+    case parallelArrayTakeAt = "__parallelArrayTakeAt"
+    case parallelScopedMapChunks = "__parallelScopedMapChunks"
+    case parallelScopedMapChunksWith = "__parallelScopedMapChunksWith"
+    case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
+    case parallelScopedForEachChunkMutWith = "__parallelScopedForEachChunkMutWith"
+    case parallelScopedMap = "__parallelScopedMap"
+    case parallelScopedMapWith = "__parallelScopedMapWith"
+    case parallelScopedForEachMut = "__parallelScopedForEachMut"
+    case parallelScopedForEachMutWith = "__parallelScopedForEachMutWith"
+
+    var parallelKind: IRParallelIntrinsic? {
+        IRParallelIntrinsic(rawValue: rawValue)
+    }
+
+    var isParallelFamily: Bool {
+        parallelKind != nil
+    }
+}
+
+/// Non-ambient parallel runtime subset of `IRIntrinsic` used for exhaustive dispatch.
+public enum IRParallelIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
+    case parallelOffload = "__parallelOffload"
+    case parallelRunInline = "__parallelRunInline"
+    case parallelWait = "__parallelWait"
+    case parallelHasTrap = "__parallelHasTrap"
+    case parallelRethrow = "__parallelRethrow"
+    case parallelTakeResult = "__parallelTakeResult"
+    case parallelPendingDrop = "__parallelPendingDrop"
+    case parallelWorkerCount = "__parallelWorkerCount"
+    case parallelArrayTakeAt = "__parallelArrayTakeAt"
+    case parallelScopedMapChunks = "__parallelScopedMapChunks"
+    case parallelScopedMapChunksWith = "__parallelScopedMapChunksWith"
+    case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
+    case parallelScopedForEachChunkMutWith = "__parallelScopedForEachChunkMutWith"
+    case parallelScopedMap = "__parallelScopedMap"
+    case parallelScopedMapWith = "__parallelScopedMapWith"
+    case parallelScopedForEachMut = "__parallelScopedForEachMut"
+    case parallelScopedForEachMutWith = "__parallelScopedForEachMutWith"
 }
 
 /// Pipe-family subset of `IRIntrinsic` used for exhaustive dispatch.
@@ -1671,6 +1725,7 @@ public extension IRLayoutTable {
             IRBuiltinLayout(kind: .buffer, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .bufferStorage, needsDrop: true, destructorABI: .bufferElements),
             IRBuiltinLayout(kind: .channelHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .channelHandle),
             IRBuiltinLayout(kind: .pipeControlHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .pipeControlHandle),
+            IRBuiltinLayout(kind: .pendingHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .pendingHandle),
             IRBuiltinLayout(kind: .closure, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .closureEnv, needsDrop: true, destructorABI: .closureCaptures),
             IRBuiltinLayout(kind: .captureCell, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .captureCell, needsDrop: false, destructorABI: .captureCell),
             IRBuiltinLayout(kind: .invocation, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .heapBox, needsDrop: true, destructorABI: .invocationPayload),
@@ -1794,7 +1849,7 @@ public extension IRLayoutTable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+             .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             break
         }
     }
@@ -1818,7 +1873,7 @@ public extension IRLayoutTable {
                 return (8, 8)
             case .void:
                 return (0, 1)
-            case .string, .pointer, .ref, .captureCell, .channelHandle, .pipeControlHandle, .function, .invocation, .threadHandle, .invocationInfo:
+            case .string, .pointer, .ref, .captureCell, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .invocation, .threadHandle, .invocationInfo:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
             case .buffer:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
@@ -1994,7 +2049,7 @@ public extension IRLayoutTable {
             guard unions.indices.contains(uid) else { return (0, 1) }
             return (unions[uid].size, unions[uid].alignment)
         case .buffer, .pointer, .function, .invocation, .threadHandle,
-             .channelHandle, .pipeControlHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string:
+             .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string:
             return (IRABI.pointerSize, IRABI.pointerAlignment)
         }
     }
@@ -2043,6 +2098,8 @@ public extension IRLayoutTable {
             return IRDestructorRecord(abi: .channelHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .pipeControlHandle:
             return IRDestructorRecord(abi: .pipeControlHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .pendingHandle:
+            return IRDestructorRecord(abi: .pendingHandle, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .invocation:
             return IRDestructorRecord(abi: .invocationPayload, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .threadHandle:
@@ -2066,7 +2123,7 @@ public extension IRLayoutTable {
         case .syncObjectType:
             return .sharedHandle
         case .buffer: return .bufferStorage
-        case .channelHandle, .pipeControlHandle, .threadHandle: return .sharedHandle
+        case .channelHandle, .pipeControlHandle, .pendingHandle, .threadHandle: return .sharedHandle
         case .function: return .closureEnv
         case .captureCell: return .captureCell
         case .invocation: return .heapBox
@@ -2094,6 +2151,7 @@ public extension IRLayoutTable {
         case .buffer: return builtinLayout(for: .buffer)
         case .channelHandle: return builtinLayout(for: .channelHandle)
         case .pipeControlHandle: return builtinLayout(for: .pipeControlHandle)
+        case .pendingHandle: return builtinLayout(for: .pendingHandle)
         case .function: return builtinLayout(for: .closure)
         case .captureCell: return builtinLayout(for: .captureCell)
         case .invocation: return builtinLayout(for: .invocation)
@@ -2144,7 +2202,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pointer, .associated, .function,
+             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -2163,7 +2221,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return false
         case .function:
             return true
-        case .channelHandle, .pipeControlHandle:
+        case .channelHandle, .pipeControlHandle, .pendingHandle:
             return true
         case .pointer(let kind, _):
             if case .single = kind { return true }
@@ -2209,7 +2267,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .reflectDescriptor, .invocationInfo,
              .ref, .captureCell, .syncObjectType:
             return false
-        case .function, .channelHandle, .pipeControlHandle, .invocation, .threadHandle:
+        case .function, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle:
             return true
         case .pointer(let kind, _):
             return kind.isSingle
@@ -2259,7 +2317,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+             .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
@@ -2300,7 +2358,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
@@ -2319,7 +2377,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
              .function, .reflectDescriptor, .invocationInfo,
-             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle,
+             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
         case .string, .buffer:
@@ -2346,7 +2404,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+             .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
@@ -2365,7 +2423,7 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .associated, .function,
-             .invocation, .threadHandle, .constant, .channelHandle, .pipeControlHandle,
+             .invocation, .threadHandle, .constant, .channelHandle, .pipeControlHandle, .pendingHandle,
              .reflectDescriptor, .inferred:
             return false
         }
@@ -2392,7 +2450,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
@@ -2410,7 +2468,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
              .function, .reflectDescriptor, .constant, .inferred,
-             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle:
+             .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle:
             return false
         case .string, .buffer, .tuple:
             return true
@@ -2445,6 +2503,9 @@ public struct IRLayoutTable: Equatable, Sendable {
             }
         }
         if case .pipeControlHandle = lilaType {
+            return .sharedPointer
+        }
+        if case .pendingHandle = lilaType {
             return .sharedPointer
         }
         if isTake {
@@ -2506,6 +2567,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return .channelHandle(try lowerType(elem))
         case .pipeControlHandle:
             return .pipeControlHandle
+        case .pendingHandle:
+            return .pendingHandle
         case .pointer(let kind, let pointee):
             if kind.isSync {
                 return try lowerType(pointee)
@@ -2566,6 +2629,7 @@ public extension IRTypeDescriptor {
         case .buffer(let e): return e.primitiveIRType.map { .buffer($0) }
         case .channelHandle(let e): return e.primitiveIRType.map { .channelHandle($0) }
         case .pipeControlHandle: return .pipeControlHandle
+        case .pendingHandle: return .pendingHandle
         case .pointer(let k, let p): return p.primitiveIRType.map { .pointer(k, $0) }
         case .localComposite(let inner): return inner.primitiveIRType
         default: return nil
@@ -2731,7 +2795,7 @@ public struct IRModule: Equatable, Sendable {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .reflectDescriptor, .invocationInfo, .pipeControlHandle:
+                 .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
                 break
             }
         }
