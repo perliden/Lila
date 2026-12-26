@@ -651,6 +651,7 @@ extension LilaTypeChecker {
                 ctx.callable.isInsideIsolatedObject = isLinkBearingUnion
                 ctx.callable.allowLinkInCurrentTypeDecl = isLinkBearingUnion
                 ctx.callable.strictness = ctx.program.declStrictness[baseName] ?? .easy
+                ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[baseName] ?? .empty).union(uDef.annotations.allowedWarnings)
 
                 let loweredMethods = try lowerMonomorphizedUnionMethods(
                     methods,
@@ -1227,7 +1228,8 @@ extension LilaTypeChecker {
                 isMutable: field.isMutable,
                 name: field.name,
                 type: ctx.program.env.eraseToRuntimeType(field.type),
-                defaultValue: loweredDefault
+                defaultValue: loweredDefault,
+                allowedWarnings: field.allowedWarnings
             ))
         }
         return fieldsOut
@@ -1670,7 +1672,8 @@ extension LilaTypeChecker {
                 defaultValue: try field.defaultValue.map {
                     try substituteExpr($0, map: map, selfType: selfType, ctx: ctx)
                 },
-                docComment: field.docComment
+                docComment: field.docComment,
+                allowedWarnings: field.allowedWarnings
             )
         }
     }

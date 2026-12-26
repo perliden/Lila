@@ -57,6 +57,7 @@ struct LilaCacheLilaTypeCheckerTemplateStrictnessAggregateDTO: Codable, Equatabl
     let violatesPurity: Bool
     let invokedEffectAgnosticRequirement: Bool
     let specializationCount: Int
+    let allowedWarnings: UInt32
 }
 
 struct LilaCacheLilaCompileWarningDTO: Codable, Equatable, Hashable, Sendable {
@@ -256,6 +257,7 @@ struct LilaCacheLilaStdlibResolutionSnapshotDTO: Codable, Equatable, Hashable, S
     let resolutionWarnings: [LilaCacheLilaCompileWarningDTO]
     let usedWherePrefixes: Set<String>
     let declStrictness: [String: LilaCacheLilaStrictnessLevelDTO]
+    let declAllowedWarnings: [String: UInt32]
     let deferredResolutionContexts: [Int: LilaCacheDeferredResolutionContextDTO]
     let nextDeferredContextID: Int
     let deferredComptimeModules: Set<Int>
@@ -459,7 +461,8 @@ extension LilaTypeChecker.TemplateStrictnessAggregate {
             usedEffects: (self.usedEffects).toCacheDTO(),
             violatesPurity: self.violatesPurity,
             invokedEffectAgnosticRequirement: self.invokedEffectAgnosticRequirement,
-            specializationCount: self.specializationCount
+            specializationCount: self.specializationCount,
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -482,7 +485,8 @@ extension LilaCacheLilaTypeCheckerTemplateStrictnessAggregateDTO {
             usedEffects: (self.usedEffects).toModel(),
             violatesPurity: self.violatesPurity,
             invokedEffectAgnosticRequirement: self.invokedEffectAgnosticRequirement,
-            specializationCount: self.specializationCount
+            specializationCount: self.specializationCount,
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }
@@ -1026,6 +1030,7 @@ extension LilaStdlibResolutionSnapshot {
             resolutionWarnings: (self.resolutionWarnings).map { __v609 in (__v609).toCacheDTO() },
             usedWherePrefixes: self.usedWherePrefixes,
             declStrictness: Dictionary(uniqueKeysWithValues: (self.declStrictness).map { (__v610, __v611) in (__v610, (__v611).toCacheDTO()) }),
+            declAllowedWarnings: Dictionary(uniqueKeysWithValues: self.declAllowedWarnings.map { ($0.key, $0.value.rawValue) }),
             deferredResolutionContexts: Dictionary(uniqueKeysWithValues: (self.deferredResolutionContexts).map { (__v612, __v613) in (__v612, (__v613).toCacheDTO()) }),
             nextDeferredContextID: self.nextDeferredContextID,
             deferredComptimeModules: self.deferredComptimeModules
@@ -1048,6 +1053,7 @@ extension LilaCacheLilaStdlibResolutionSnapshotDTO {
             resolutionWarnings: (self.resolutionWarnings).map { __v620 in (__v620).toModel() },
             usedWherePrefixes: self.usedWherePrefixes,
             declStrictness: Dictionary(uniqueKeysWithValues: (self.declStrictness).map { (__v621, __v622) in (__v621, (__v622).toModel()) }),
+            declAllowedWarnings: Dictionary(uniqueKeysWithValues: self.declAllowedWarnings.map { ($0.key, LilaAllowedWarnings(rawValue: $0.value)) }),
             deferredResolutionContexts: Dictionary(uniqueKeysWithValues: (self.deferredResolutionContexts).map { (__v623, __v624) in (__v623, (__v624).toModel()) }),
             nextDeferredContextID: self.nextDeferredContextID,
             deferredComptimeModules: self.deferredComptimeModules

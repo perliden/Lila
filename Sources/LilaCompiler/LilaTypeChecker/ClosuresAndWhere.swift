@@ -691,7 +691,8 @@ extension LilaTypeChecker {
                     name: capBinding.name,
                     callable: nameHint ?? closureFnName,
                     type: capBinding.type,
-                    level: suppressUnused ? .easy : bodyCtx.callable.strictness
+                    level: suppressUnused ? .easy : bodyCtx.callable.strictness,
+                    allowedWarnings: bodyCtx.callable.allowedWarnings
                 )
             }
 
@@ -707,7 +708,8 @@ extension LilaTypeChecker {
                     name: param.name,
                     callable: nameHint ?? closureFnName,
                     type: param.type,
-                    level: bodyCtx.callable.strictness
+                    level: bodyCtx.callable.strictness,
+                    allowedWarnings: bodyCtx.callable.allowedWarnings
                 )
             }
 
@@ -795,7 +797,8 @@ extension LilaTypeChecker {
         ctx.program.strictness.checkRedundantSideEffects(
             annotations: annotations,
             level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            allowedWarnings: ctx.callable.allowedWarnings.union(annotations.allowedWarnings)
         )
 
         let closureAllowedEffects: LilaEffectSet = annotations.sideEffects ?? .unannotatedDefault
@@ -867,21 +870,23 @@ extension LilaTypeChecker {
         let closureFnName = ctx.freshSyntheticName(for: "__closure")
 
         // Type-check closure body in isolated state
-        let bodyResult = try checkClosureBody(
-            annotations: annotations,
-            resolvedParams: resolvedParams,
-            resolvedExplicitReturnType: resolvedExplicitReturnType,
-            capturedBindings: captureState.capturedBindings,
-            capturedPathMap: captureState.capturedPathMap,
-            capturedVarNames: captureState.capturedVarNames,
-            closureAllowedEffects: closureAllowedEffects,
-            whereDecls: whereDecls,
-            body: body,
-            isLocalArg: isLocalArg,
-            nameHint: nameHint,
-            closureFnName: closureFnName,
-            ctx: &ctx
-        )
+        let bodyResult = try ctx.withAllowedWarnings(annotations.allowedWarnings) { ctx in
+            try checkClosureBody(
+                annotations: annotations,
+                resolvedParams: resolvedParams,
+                resolvedExplicitReturnType: resolvedExplicitReturnType,
+                capturedBindings: captureState.capturedBindings,
+                capturedPathMap: captureState.capturedPathMap,
+                capturedVarNames: captureState.capturedVarNames,
+                closureAllowedEffects: closureAllowedEffects,
+                whereDecls: whereDecls,
+                body: body,
+                isLocalArg: isLocalArg,
+                nameHint: nameHint,
+                closureFnName: closureFnName,
+                ctx: &ctx
+            )
+        }
 
         let builtClosure = ClosureLifter.buildLoweredClosure(
             name: closureFnName,
@@ -1033,7 +1038,8 @@ extension LilaTypeChecker {
             isEntryGlobal: (scopeIdx == 0),
             type: resolvedType,
             level: ctx.callable.strictness,
-            trackUnexaminedResult: false
+            trackUnexaminedResult: false,
+            allowedWarnings: ctx.callable.allowedWarnings
         )
         ctx.program.strictness.markVariableRead(scopeDepth: scopeIdx, name: pending.mangledName)
 

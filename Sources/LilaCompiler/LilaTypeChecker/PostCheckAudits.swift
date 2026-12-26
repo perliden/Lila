@@ -38,6 +38,8 @@ extension LilaTypeChecker {
             return statementsAlwaysExit(body, mode: mode)
         case .stmtWithWhere(let inner, _):
             return stmtAlwaysExits(inner, mode: mode)
+        case .allowWarnings(let payload):
+            return stmtAlwaysExits(payload.stmt, mode: mode)
         case .expr(let expr):
             return exprAlwaysDiverges(expr)
         case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
@@ -105,6 +107,8 @@ extension LilaTypeChecker {
                 return containsTopLevelLoopBreak(body)
             case .stmtWithWhere(let inner, _):
                 return stmtContainsTopLevelLoopBreak(inner)
+            case .allowWarnings(let payload):
+                return stmtContainsTopLevelLoopBreak(payload.stmt)
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
                  .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .whileLoop, .forLoop, .forRangeLoop,
@@ -149,7 +153,9 @@ extension LilaTypeChecker {
                         case .easy:
                             break
                         case .moderate:
-                            strictness.recordWarning(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+                            if !entry.allowedWarnings.contains(.unusedOpen) {
+                                strictness.recordWarning(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+                            }
                         case .laborious:
                             throw LilaCompileError.strictnessUnusedOpen(description: entry.description)
                         }

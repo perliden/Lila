@@ -194,7 +194,7 @@ public enum LilaModuleSystem {
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (prelude: ResolvedProgram?, turn: ResolvedProgram) {
         for rawStmt in statements {
-            let stmt = rawStmt.unwrappingDoc.stmt
+            let stmt = rawStmt.unwrappingDocAndAllow.stmt
             if case .moduleHeader(_, let path) = stmt {
                 throw LilaCompileError.invalidTopLevelStatement("module \(path.joined(separator: "."))")
             }

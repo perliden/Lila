@@ -132,6 +132,7 @@ indirect enum LilaCacheLilaStmtDTO: Codable, Equatable, Hashable, Sendable {
     case comptimeMatch(LilaCacheComptimeMatchPayloadDTO)
     case closureDecl(annotations: LilaCacheLilaAnnotationsDTO, name: String, captures: [LilaCacheLilaCaptureSpecDTO], params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO?, isSingleExprBody: Bool, body: [LilaCacheLilaStmtDTO], whereDecls: [LilaCacheLilaStmtDTO])
     case stmtWithWhere(stmt: LilaCacheLilaStmtDTO, whereDecls: [LilaCacheLilaStmtDTO])
+    case allowWarnings(allowedWarnings: UInt32, stmt: LilaCacheLilaStmtDTO)
     case expr(LilaCacheLilaExprDTO)
 }
 
@@ -229,6 +230,7 @@ struct LilaCacheLilaAnnotationsDTO: Codable, Equatable, Hashable, Sendable {
     let duplicateTierTokens: [String]
     let lifetime: [LilaCacheLilaLifetimeSourceDTO]?
     let rawNames: [String]
+    let allowedWarnings: UInt32
 }
 
 indirect enum LilaCacheLilaStrictnessLevelDTO: Codable, Equatable, Hashable, Sendable {
@@ -696,6 +698,8 @@ extension LilaStmt {
             return .closureDecl(annotations: (__p0).toCacheDTO(), name: __p1, captures: (__p2).map { __v235 in (__v235).toCacheDTO() }, params: (__p3).map { __v236 in (__v236).toCacheDTO() }, returnType: (__p4).map { __v237 in (__v237).toCacheDTO() }, isSingleExprBody: __p5, body: (__p6).map { __v238 in (__v238).toCacheDTO() }, whereDecls: (__p7).map { __v239 in (__v239).toCacheDTO() })
         case .stmtWithWhere(stmt: let __p0, whereDecls: let __p1):
             return .stmtWithWhere(stmt: (__p0).toCacheDTO(), whereDecls: (__p1).map { __v240 in (__v240).toCacheDTO() })
+        case .allowWarnings(let payload):
+            return .allowWarnings(allowedWarnings: payload.allowedWarnings.rawValue, stmt: payload.stmt.toCacheDTO())
         case .expr(let __p0):
             return .expr((__p0).toCacheDTO())
         }
@@ -777,6 +781,8 @@ extension LilaCacheLilaStmtDTO {
             return .closureDecl(annotations: (__p0).toModel(), name: __p1, captures: (__p2).map { __v287 in (__v287).toModel() }, params: (__p3).map { __v288 in (__v288).toModel() }, returnType: (__p4).map { __v289 in (__v289).toModel() }, isSingleExprBody: __p5, body: (__p6).map { __v290 in (__v290).toModel() }, whereDecls: (__p7).map { __v291 in (__v291).toModel() })
         case .stmtWithWhere(stmt: let __p0, whereDecls: let __p1):
             return .stmtWithWhere(stmt: (__p0).toModel(), whereDecls: (__p1).map { __v292 in (__v292).toModel() })
+        case .allowWarnings(let allowedWarnings, let stmt):
+            return .allowWarnings(AllowWarningsPayload(allowedWarnings: LilaAllowedWarnings(rawValue: allowedWarnings), stmt: stmt.toModel()))
         case .expr(let __p0):
             return .expr((__p0).toModel())
         }
@@ -1139,7 +1145,8 @@ extension LilaAnnotations {
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v296 in (__v296).map { __v297 in (__v297).toCacheDTO() } },
             duplicateTierTokens: self.duplicateTierTokens,
             lifetime: (self.lifetime).map { __v298 in (__v298).map { __v299 in (__v299).toCacheDTO() } },
-            rawNames: self.rawNames
+            rawNames: self.rawNames,
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -1152,7 +1159,8 @@ extension LilaCacheLilaAnnotationsDTO {
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v303 in (__v303).map { __v304 in (__v304).toModel() } },
             duplicateTierTokens: self.duplicateTierTokens,
             lifetime: (self.lifetime).map { __v305 in (__v305).map { __v306 in (__v306).toModel() } },
-            rawNames: self.rawNames
+            rawNames: self.rawNames,
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }

@@ -207,7 +207,7 @@ private struct AtomicParser: Parser {
                 throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be used as an expression")
             }
             let annPos = input
-            let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+            let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
             if annotations.isForbidSideEffects {
                 throw LilaSyntaxError(
                     "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'",

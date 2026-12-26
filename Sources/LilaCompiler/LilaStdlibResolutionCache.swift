@@ -45,6 +45,7 @@ struct LilaStdlibResolutionSnapshot: Sendable {
     let resolutionWarnings: [LilaCompileWarning]
     let usedWherePrefixes: Set<String>
     let declStrictness: [String: LilaStrictnessLevel]
+    let declAllowedWarnings: [String: LilaAllowedWarnings]
     let deferredResolutionContexts: [Int: DeferredResolutionContext]
     let nextDeferredContextID: Int
     let deferredComptimeModules: Set<ModuleID>
@@ -200,6 +201,7 @@ extension LilaModuleSystem {
             resolutionWarnings: resolutionWarnings,
             usedWherePrefixes: context.usedWherePrefixes,
             declStrictness: context.declStrictness,
+            declAllowedWarnings: context.declAllowedWarnings,
             deferredResolutionContexts: context.deferredResolutionContexts,
             nextDeferredContextID: context.nextDeferredContextID,
             deferredComptimeModules: context.deferredComptimeModules

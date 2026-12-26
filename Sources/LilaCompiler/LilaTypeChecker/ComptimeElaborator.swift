@@ -45,6 +45,7 @@ extension LilaTypeChecker {
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
         var specializationCount: Int = 0
+        var allowedWarnings: LilaAllowedWarnings = .empty
     }
 
     // MARK: - AST Detection
@@ -476,11 +477,63 @@ extension LilaTypeChecker {
             innerCtx.callable.isInComptimeBlockOrExpr = false
             let declKey = key.hasPrefix("type:") ? String(key.dropFirst(5)) : key
             innerCtx.callable.strictness = innerCtx.program.declStrictness[declKey] ?? innerCtx.program.entryStrictness
+            innerCtx.callable.allowedWarnings = innerCtx.program.declAllowedWarnings[declKey] ?? .empty
             return try checkStatement(rawStmt, ctx: &innerCtx)
         }
     }
 
     // MARK: - Isolated VM Evaluation
+
+    private static func tryFastEvalPureSelector(_ expr: LilaExpr) -> VMValue? {
+        if case .boolean(let b) = expr {
+            return .bool(b)
+        }
+        if case .string(let s) = expr {
+            return .string(s)
+        }
+        if case .reflectCall(let method, let targetType, let args) = expr,
+           let targetType,
+           args.isEmpty {
+            if method == "name" {
+                return .string(targetType.descriptionName)
+            }
+            if method == "typeOf" {
+                return .reflectType(targetType)
+            }
+            return nil
+        }
+        if case .unary(.not, let inner) = expr,
+           let val = tryFastEvalPureSelector(inner),
+           case .bool(let b) = val {
+            return .bool(!b)
+        }
+        if case .binary(let op, let lhs, let rhs) = expr,
+           let lVal = tryFastEvalPureSelector(lhs),
+           let rVal = tryFastEvalPureSelector(rhs) {
+            if op == .logicalAnd, case .bool(let a) = lVal, case .bool(let b) = rVal {
+                return .bool(a && b)
+            }
+            if op == .logicalOr, case .bool(let a) = lVal, case .bool(let b) = rVal {
+                return .bool(a || b)
+            }
+            if op == .equal || op == .notEqual {
+                let eq: Bool?
+                if case .string(let a) = lVal, case .string(let b) = rVal {
+                    eq = (a == b)
+                } else if case .bool(let a) = lVal, case .bool(let b) = rVal {
+                    eq = (a == b)
+                } else if case .reflectType(let a) = lVal, case .reflectType(let b) = rVal {
+                    eq = (a == b)
+                } else {
+                    eq = nil
+                }
+                if let eq {
+                    return .bool(op == .equal ? eq : !eq)
+                }
+            }
+        }
+        return nil
+    }
 
     static func evaluateSelectorExpr(
         _ expr: LilaExpr,
@@ -489,6 +542,9 @@ extension LilaTypeChecker {
         preseededVMValues: [(name: String, type: LilaType, value: VMValue)] = [],
         ctx: inout CheckContext
     ) throws -> (value: VMValue, module: BytecodeModule) {
+        if preseededVMValues.isEmpty, let fastVal = tryFastEvalPureSelector(expr) {
+            return (fastVal, BytecodeModule())
+        }
         try ensureReachableDeclarationsLowered(from: expr, ctx: &ctx)
         let cacheKey: String? = ctx.program.comptimeMemoIdentity.isEmpty
             || ctx.program.comptimeObservedHostSensitiveState
@@ -1068,7 +1124,8 @@ extension LilaTypeChecker {
                 isEntryGlobal: false,
                 type: binding.type,
                 level: ctx.callable.strictness,
-                trackUnexaminedResult: true
+                trackUnexaminedResult: true,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
     }
@@ -1106,11 +1163,21 @@ extension LilaTypeChecker {
             throw LilaCompileError.comptimeError("internal error: missing module tree for winning branch elaboration")
         }
 
+        let effectiveDeferred = DeferredResolutionContext(
+            moduleID: deferred.moduleID,
+            openScopeID: deferred.openScopeID,
+            activeTypeParams: deferred.activeTypeParams,
+            activeAssocNames: deferred.activeAssocNames,
+            strictness: deferred.strictness,
+            allowedWarnings: deferred.allowedWarnings.union(ctx.callable.allowedWarnings),
+            lookupScopes: deferred.lookupScopes,
+            inTopLevelComptimeBlock: deferred.inTopLevelComptimeBlock
+        )
         let boundNames = Set(matchBindings.map(\.name))
         let live = collectLiveLocals(from: ctx.program.env, extraValues: boundNames)
         var resolvedStmts = try resolver.resolveDeferredBlock(
             rawStmts,
-            context: deferred,
+            context: effectiveDeferred,
             liveValueLocals: live.values,
             liveTypeLocals: live.types
         )
@@ -1220,11 +1287,13 @@ extension LilaTypeChecker {
                 paramNames: params.map(\.name),
                 isMutatingMethod: isMutatingMethod,
                 objectName: objectName,
-                requiresMutatingViaTypespec: requiresMutatingViaTypespec
+                requiresMutatingViaTypespec: requiresMutatingViaTypespec,
+                allowedWarnings: annotations.allowedWarnings.union(ctx.callable.allowedWarnings)
             )
             ctx.program.templateStrictnessOrder.append(templateKey)
         }
         var agg = ctx.program.templateStrictnessAggregates[templateKey]!
+        agg.allowedWarnings = agg.allowedWarnings.union(ctx.callable.allowedWarnings)
         agg.specializationCount += 1
         for param in params {
             if let usage = paramUsage[param.name] {
@@ -1258,7 +1327,8 @@ extension LilaTypeChecker {
                     strictness.emitAggregatedUnusedParameter(
                         name: pName,
                         callable: agg.displayName,
-                        level: agg.level
+                        level: agg.level,
+                        allowedWarnings: agg.allowedWarnings
                     )
                 }
             }
@@ -1273,7 +1343,8 @@ extension LilaTypeChecker {
                     didMutateSelf: agg.didMutateSelf,
                     requiresMutatingViaTypespec: agg.requiresMutatingViaTypespec,
                     level: agg.level,
-                    suppress: false
+                    suppress: false,
+                    allowedWarnings: agg.allowedWarnings
                 )
             }
             strictness.checkCallableSideEffectStrictness(
@@ -1285,7 +1356,8 @@ extension LilaTypeChecker {
                 isExempt: agg.isExempt,
                 level: agg.level,
                 suppress: false,
-                suppressBroadWarning: agg.invokedEffectAgnosticRequirement
+                suppressBroadWarning: agg.invokedEffectAgnosticRequirement,
+                allowedWarnings: agg.allowedWarnings
             )
         }
     }

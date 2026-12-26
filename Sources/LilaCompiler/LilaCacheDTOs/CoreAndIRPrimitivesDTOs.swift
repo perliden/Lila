@@ -161,6 +161,7 @@ struct LilaCacheIRAnnotationsDTO: Codable, Equatable, Hashable, Sendable {
     let duplicateTierTokens: [String]
     let lifetime: [LilaCacheIRLifetimeSourceDTO]?
     let rawNames: [String]
+    let allowedWarnings: UInt32
 }
 
 indirect enum LilaCacheIRUnaryOpDTO: Codable, Equatable, Hashable, Sendable {
@@ -597,7 +598,8 @@ extension IRAnnotations {
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v6 in (__v6).map { __v7 in (__v7).toCacheDTO() } },
             duplicateTierTokens: self.duplicateTierTokens,
             lifetime: (self.lifetime).map { __v8 in (__v8).map { __v9 in (__v9).toCacheDTO() } },
-            rawNames: self.rawNames
+            rawNames: self.rawNames,
+            allowedWarnings: self.allowedWarnings
         )
     }
 }
@@ -610,7 +612,8 @@ extension LilaCacheIRAnnotationsDTO {
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v13 in (__v13).map { __v14 in (__v14).toModel() } },
             duplicateTierTokens: self.duplicateTierTokens,
             lifetime: (self.lifetime).map { __v15 in (__v15).map { __v16 in (__v16).toModel() } },
-            rawNames: self.rawNames
+            rawNames: self.rawNames,
+            allowedWarnings: self.allowedWarnings
         )
     }
 }

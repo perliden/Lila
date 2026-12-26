@@ -52,6 +52,7 @@ extension ModuleResolutionContext {
         activeTypeParams: Set<String>,
         assocNames: Set<String> = [],
         strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         registerLocalName: String? = nil
     ) throws -> (params: [LilaParam], returnType: LilaType?, body: [LilaStmt]) {
         let resParams = try resolveParams(
@@ -88,7 +89,16 @@ extension ModuleResolutionContext {
             }
         }
         bodyScopes.append(LocalScope(valueLocals: closureLocals))
-        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, activeAssocNames: assocNames, strictness: strictness)
+        let resBody = try resolveBlockStatements(
+            body,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: bodyScopes,
+            activeTypeParams: activeTypeParams,
+            activeAssocNames: assocNames,
+            strictness: strictness,
+            allowedWarnings: allowedWarnings
+        )
         return (resParams, resRet, resBody)
     }
 
@@ -313,6 +323,9 @@ extension ModuleResolutionContext {
         assocNames: Set<String> = []
     ) throws -> LilaExpr {
         let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        if activeTypeParams.contains(name) {
+            return .call(name: name, args: resArgs)
+        }
         switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
         case .localBinding:
             return .call(name: name, args: resArgs)

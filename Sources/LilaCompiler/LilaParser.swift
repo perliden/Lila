@@ -26,6 +26,19 @@ struct LilaSyntaxError: Error {
     }
 }
 
+/// Internal error carrying a typed `LilaCompileError` and exact parser source indices.
+struct LilaLocatedCompileError: Error {
+    let error: LilaCompileError
+    let position: Substring.Index
+    let end: Substring.Index?
+
+    init(_ error: LilaCompileError, at input: Substring, end: Substring.Index? = nil) {
+        self.error = error
+        self.position = input.startIndex
+        self.end = end
+    }
+}
+
 /// Public error with a human friendly location (1-based line and column) and optional file/span.
 public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertible {
     public let message: String
@@ -85,19 +98,33 @@ private func validateModuleHeaderPlacement(
         )
     }
     let sawStrictnessAtZero: Bool = {
-        guard allowLeadingHeader, let first = statements.first?.unwrappingDoc.stmt else { return false }
+        guard allowLeadingHeader, let first = statements.first?.unwrappingDocAndAllow.stmt else { return false }
         if case .strictnessDirective = first { return true }
         return false
     }()
 
     for (idx, rawStmt) in statements.enumerated() {
-        let stmt = rawStmt.unwrappingDoc.stmt
+        let (_, allowed, stmt) = rawStmt.unwrappingDocAndAllow
         switch stmt {
         case .strictnessDirective:
+            if !allowed.isEmpty {
+                let lineIndex = SourceLineIndex(source: source)
+                let span = lineIndex.span(from: statementStartIndices[idx], to: statementStartIndices[idx], in: source, file: file)
+                throw LilaCompileError.allowNotAllowed(
+                    "'@allow(...)' cannot be used at file level; apply it to a specific declaration or statement"
+                ).withSpan(span)
+            }
             guard allowLeadingHeader && idx == 0 else {
                 throw LilaCompileError.strictnessNotAllowed(strictnessPlacementErrorMessage())
             }
         case .moduleHeader(_, let path):
+            if !allowed.isEmpty {
+                let lineIndex = SourceLineIndex(source: source)
+                let span = lineIndex.span(from: statementStartIndices[idx], to: statementStartIndices[idx], in: source, file: file)
+                throw LilaCompileError.allowNotAllowed(
+                    "'@allow(...)' cannot be used at file level; apply it to a specific declaration or statement"
+                ).withSpan(span)
+            }
             let allowedIdx = sawStrictnessAtZero ? 1 : 0
             guard allowLeadingHeader && idx == allowedIdx else {
                 throw LilaParseError(
@@ -107,9 +134,8 @@ private func validateModuleHeaderPlacement(
                     file: file
                 )
             }
-        case .documented:
-            // `unwrappingDoc` above peels the single doc wrapper the parser produces;
-            // nested doc wrappers are never generated.
+        case .documented, .allowWarnings:
+            // `unwrappingDocAndAllow` above peels all doc/allow wrappers.
             break
         case .moduleDecl:
             // Inline module bodies are validated while parsing (BlockParser /
@@ -162,6 +188,17 @@ private func translateParserError(
     fallbackIndex: String.Index,
     fileName: String?
 ) -> Error {
+    if let located = error as? LilaLocatedCompileError {
+        let lineIndex = SourceLineIndex(source: source)
+        let span: SourceSpan
+        if let end = located.end {
+            span = lineIndex.span(from: located.position, to: end, in: source, file: fileName)
+        } else {
+            let pos = lineIndex.position(at: located.position, in: source)
+            span = SourceSpan(file: fileName, line: pos.line, column: pos.column, utf8Offset: pos.utf8Offset)
+        }
+        return located.error.withSpan(span)
+    }
     if error is LilaParseError || error is LilaCompileError {
         return error
     }

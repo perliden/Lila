@@ -357,7 +357,8 @@ extension LilaTypeChecker {
                 from: actual.descriptionName,
                 to: expected.descriptionName,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         case .error:
             throw LilaCompileError.strictnessImplicitNewtypeConversion(

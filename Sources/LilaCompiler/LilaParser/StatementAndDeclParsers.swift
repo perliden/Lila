@@ -256,6 +256,9 @@ private struct IfStatementParser: Parser {
 
         var afterElse = restAfterElse
         try Spaces().parse(&afterElse)
+        if afterElse.first == "@" {
+            throw LilaSyntaxError("annotations (including '@allow(...)') cannot be placed on 'else if'; place them on the enclosing 'if', a block, or a statement inside the branch", at: afterElse)
+        }
         if let (ifWord, _) = LilaLexicon.peekWord(afterElse), ifWord == "if" {
             let elseIfStmt = try IfStatementParser(isElseIf: true).parse(&afterElse)
             input = afterElse
@@ -813,6 +816,21 @@ private func parseOptionalWhereClause(_ input: inout Substring) throws -> [LilaS
     try parseOptionalWhereBlock(&input, ownerKind: "declaration", itemParser: WhereDeclarationParser())
 }
 
+private func wrapWhereWithAllowAndDoc(
+    _ stmt: LilaStmt,
+    allowedWarnings: LilaAllowedWarnings,
+    docComment: String?
+) -> LilaStmt {
+    var result = stmt
+    if !allowedWarnings.isEmpty {
+        result = .allowWarnings(AllowWarningsPayload(allowedWarnings: allowedWarnings, stmt: result))
+    }
+    if let doc = docComment, isDocumentableStatement(result) {
+        result = .documented(doc: doc, stmt: result)
+    }
+    return result
+}
+
 /// Parses one declaration inside a `where` module, enabling type inference on non-generic helpers
 /// and rejecting direct visibility modifiers (`public`/`private`/`isolated`).
 private struct WhereDeclarationParser: Parser {
@@ -828,41 +846,59 @@ private struct WhereDeclarationParser: Parser {
                 _ = try parseStrictnessAnnotation(&probe)
                 throw LilaCompileError.strictnessNotAllowed("'@strictness' is not allowed inside a 'where' module")
             }
-            let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
+            let block = try AnnotationListParser(allowNewlinesBetween: true).parseWithDoc(&probe)
+            let annotations = block.annotations
             input = probe
             if let (visWord, _) = LilaLexicon.peekWord(input),
                visWord == "public" || visWord == "private" || visWord == "fileprivate" {
+                if !annotations.isEmpty {
+                    throw LilaSyntaxError("annotations cannot precede forbidden visibility modifier '\(visWord)'", at: input)
+                }
                 throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(visWord)'")
             }
             guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
                   let (targetWord, rest) = LilaLexicon.peekWord(input) else {
-                throw LilaSyntaxError("expected 'fn', 'comptime fn', or 'object' after annotation", at: input)
+                throw LilaSyntaxError("expected declaration after annotation", at: input)
             }
             switch targetWord {
             case "fn":
-                return try FuncDeclarationParser(annotations: annotations, isComptime: false, inWhereModule: true).parse(&input)
+                let stmt = try FuncDeclarationParser(annotations: annotations, isComptime: false, inWhereModule: true).parse(&input)
+                return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
             case "comptime":
                 var afterComptime = rest
                 try Spaces().parse(&afterComptime)
-                guard LilaLexicon.peekWord(afterComptime)?.word == "fn" else {
-                    throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
+                if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
+                    let stmt = try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
+                    return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
                 }
-                return try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
+                if !annotations.hasNonAllowAnnotations, afterComptime.first == LilaLexicon.blockOpen {
+                    input = afterComptime
+                    return wrapWhereWithAllowAndDoc(.comptimeBlock(try BlockParser().parse(&input)), allowedWarnings: annotations.allowedWarnings, docComment: block.docComment)
+                }
+                throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
             case "object":
-                return try ObjectDeclarationParser(annotations: annotations).parse(&input)
+                let stmt = try ObjectDeclarationParser(annotations: annotations).parse(&input)
+                return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
             case "local":
-                return try parseAfterLocalKeyword(visibility: .private, annotations: annotations, input: &input)
+                let stmt = try parseAfterLocalKeyword(visibility: .private, annotations: annotations, input: &input)
+                return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: annotations.hasNonAllowAnnotations ? .empty : annotations.allowedWarnings, docComment: block.docComment)
             case "synchronized":
-                return try parseAfterSynchronizedKeyword(visibility: .private, annotations: annotations, input: &input)
+                let stmt = try parseAfterSynchronizedKeyword(visibility: .private, annotations: annotations, input: &input)
+                return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
             case "isolated":
                 var afterIso = rest
                 try Spaces().parse(&afterIso)
                 let nextAfterIso = LilaLexicon.peekWord(afterIso)?.word
                 if nextAfterIso == "object" || nextAfterIso == "synchronized" {
-                    return try parseAfterIsolatedKeyword(visibility: .private, annotations: annotations, input: &input)
+                    let stmt = try parseAfterIsolatedKeyword(visibility: .private, annotations: annotations, input: &input)
+                    return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
                 }
                 throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier 'isolated'")
             default:
+                if !annotations.hasNonAllowAnnotations {
+                    let inner = try StatementParser().parse(&input)
+                    return wrapWhereWithAllowAndDoc(inner, allowedWarnings: annotations.allowedWarnings, docComment: block.docComment)
+                }
                 throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
             }
         }
@@ -927,7 +963,8 @@ private struct StatementWhereDeclarationParser: Parser {
                 _ = try parseStrictnessAnnotation(&probe)
                 throw LilaCompileError.strictnessNotAllowed("'@strictness' is not allowed inside a 'where' clause")
             }
-            let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
+            let block = try AnnotationListParser(allowNewlinesBetween: true).parseWithDoc(&probe)
+            let annotations = block.annotations
             input = probe
             if let (visWord, _) = LilaLexicon.peekWord(input),
                visWord == "public" || visWord == "private" || visWord == "fileprivate" {
@@ -936,7 +973,8 @@ private struct StatementWhereDeclarationParser: Parser {
             guard let (targetWord, _) = LilaLexicon.peekWord(input), targetWord == "fn" else {
                 throw LilaSyntaxError("statement-level 'where' only supports 'fn' declarations in v1", at: input)
             }
-            return try FuncDeclarationParser(annotations: annotations, isComptime: false, inStatementWhere: true).parse(&input)
+            let stmt = try FuncDeclarationParser(annotations: annotations, isComptime: false, inStatementWhere: true).parse(&input)
+            return wrapWhereWithAllowAndDoc(stmt, allowedWarnings: .empty, docComment: block.docComment)
         }
 
         if LilaLexicon.isIdentifierStart(first), let (word, _) = LilaLexicon.peekWord(probe) {
@@ -1229,7 +1267,7 @@ private func parseAssociatedTypeBindingMember(
     seenAssocTypes: inout Set<String>,
     input: inout Substring
 ) throws -> LilaAssociatedTypeBinding {
-    if !annotations.isEmpty {
+    if annotations.hasNonAllowAnnotations {
         throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
     }
     if explicitVisibility != nil {
@@ -1250,7 +1288,7 @@ private func parseAssociatedTypeBindingMember(
     input = input.dropFirst()
     try Spaces().parse(&input)
     let boundType = try TypeAnnotation().parse(&input)
-    return LilaAssociatedTypeBinding(name: assocName, type: boundType)
+    return LilaAssociatedTypeBinding(name: assocName, type: boundType, allowedWarnings: annotations.allowedWarnings)
 }
 
 private func parseOperatorDeclarationMember(
@@ -1314,7 +1352,7 @@ private func parseObjectFieldMember(
     docComment: String?,
     input: inout Substring
 ) throws -> LilaObjectField {
-    if !annotations.isEmpty {
+    if annotations.hasNonAllowAnnotations {
         throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
     }
     input = kwProbe
@@ -1356,7 +1394,8 @@ private func parseObjectFieldMember(
         name: fieldName,
         type: fieldType,
         defaultValue: defaultValue,
-        docComment: docComment
+        docComment: docComment,
+        allowedWarnings: annotations.allowedWarnings
     )
 }
 
@@ -1390,6 +1429,9 @@ private func parseObjectCallableMember(
         isMutating = true
         input = kwProbe
         try Spaces().parse(&input)
+        if input.first == "@" {
+            throw LilaSyntaxError("annotations must appear before 'mutating' (e.g. '@allow(...) mutating fn ...')", at: input)
+        }
         if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
             throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
         }
@@ -1570,8 +1612,13 @@ private struct ObjectDeclarationParser: Parser {
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
             var memberAnnotations = LilaAnnotations.empty
+            var memberDoc = pendingDoc
             if input.first == "@" {
-                memberAnnotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&input)
+                let parsedAnn = try AnnotationListParser(allowNewlinesBetween: true).parseWithDoc(&input)
+                memberAnnotations = parsedAnn.annotations
+                if let trailingDoc = parsedAnn.docComment {
+                    memberDoc = trailingDoc
+                }
                 try Spaces().parse(&input)
             }
 
@@ -1590,6 +1637,9 @@ private struct ObjectDeclarationParser: Parser {
                 }
                 input = rest
                 try Spaces().parse(&input)
+                if input.first == "@" {
+                    throw LilaSyntaxError("annotations must appear before '\(firstWord)' (e.g. '@allow(...) \(firstWord) ...')", at: input)
+                }
             }
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
@@ -1628,7 +1678,7 @@ private struct ObjectDeclarationParser: Parser {
                     explicitVisibility: explicitVisibility,
                     fieldIndex: fields.count,
                     seenMembers: &seenMembers,
-                    docComment: pendingDoc,
+                    docComment: memberDoc,
                     input: &input
                 ))
 
@@ -1644,7 +1694,7 @@ private struct ObjectDeclarationParser: Parser {
                     isSynchronized: isSynchronized,
                     hasExistingInitializer: initializer != nil,
                     seenMembers: &seenMembers,
-                    docComment: pendingDoc,
+                    docComment: memberDoc,
                     input: &input
                 ) {
                 case .initializer(let initDecl):
@@ -1675,7 +1725,7 @@ private struct ObjectDeclarationParser: Parser {
                     annotations: memberAnnotations,
                     explicitVisibility: explicitVisibility,
                     seenOperators: &seenOperators,
-                    docComment: pendingDoc,
+                    docComment: memberDoc,
                     input: &input
                 ))
 
@@ -2201,8 +2251,13 @@ private struct UnionDeclarationParser: Parser {
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
             var memberAnnotations = LilaAnnotations.empty
+            var memberDoc = pendingDoc
             if input.first == "@" {
-                memberAnnotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&input)
+                let parsedAnn = try AnnotationListParser(allowNewlinesBetween: true).parseWithDoc(&input)
+                memberAnnotations = parsedAnn.annotations
+                if let trailingDoc = parsedAnn.docComment {
+                    memberDoc = trailingDoc
+                }
                 try Spaces().parse(&input)
             }
 
@@ -2222,6 +2277,9 @@ private struct UnionDeclarationParser: Parser {
                 }
                 input = rest
                 try Spaces().parse(&input)
+                if input.first == "@" {
+                    throw LilaSyntaxError("annotations must appear before '\(firstWord)' (e.g. '@allow(...) \(firstWord) ...')", at: input)
+                }
             }
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
@@ -2268,7 +2326,7 @@ private struct UnionDeclarationParser: Parser {
                     annotations: memberAnnotations,
                     explicitVisibility: explicitVisibility,
                     seenMembers: &seenMembers,
-                    docComment: pendingDoc,
+                    docComment: memberDoc,
                     input: &input
                 ))
 
@@ -2280,7 +2338,7 @@ private struct UnionDeclarationParser: Parser {
                     annotations: memberAnnotations,
                     explicitVisibility: explicitVisibility,
                     seenOperators: &seenOperators,
-                    docComment: pendingDoc,
+                    docComment: memberDoc,
                     input: &input
                 ))
 
@@ -2358,6 +2416,9 @@ private struct PatternParser: Parser {
         try Spaces(includesLineBreaks: multiline).parse(&input)
         guard let first = input.first else {
             throw LilaSyntaxError("expected pattern", at: input)
+        }
+        if first == "@" {
+            throw LilaSyntaxError("annotations (including '@allow(...)') are not allowed on patterns; place '@allow(...)' on the 'match' statement or arm body", at: input)
         }
         if first == "(" {
             return try parseTuplePattern(&input)
@@ -2589,7 +2650,7 @@ private func parseObjectModifierKeyword(
             isLocal: isLocal
         ).parse(&input)
     case "struct" where allowStruct:
-        if !annotations.isEmpty {
+        if annotations.hasNonAllowAnnotations {
             throw LilaSyntaxError("annotations cannot be applied to 'struct' declarations", at: input)
         }
         return try StructDeclarationParser(visibility: visibility, isLocal: isLocal).parse(&input)
@@ -2663,12 +2724,12 @@ private func isAnonymousClosureStart(afterFn: Substring) -> Bool {
 }
 
 private func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
-    switch stmt {
+    switch stmt.unwrappingAllow.stmt {
     case .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .expr:
         return true
     case .returnStmt(let expr):
         return expr != nil
-    case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+    case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
          .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
          .breakStmt, .continueStmt, .funcDecl, .block, .structDecl, .unionDecl,
          .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
@@ -2733,8 +2794,9 @@ struct StatementParser: Parser {
             startProbe = input
         }
         let parsed = try parseCore(&input, afterSpaces: skipped ? startProbe : nil)
+        let (_, _, unwrapped) = parsed.unwrappingDocAndAllow
         if !allowsTopLevelDirectives {
-            switch parsed {
+            switch unwrapped {
             case .moduleHeader(_, let path):
                 throw LilaSyntaxError(misplacedBracelessModuleMessage(path), at: startProbe)
             case .strictnessDirective:
@@ -2746,15 +2808,23 @@ struct StatementParser: Parser {
         if allowStatementWhere && isStatementWhereEligible(parsed) {
             let whereDecls = try parseOptionalStatementWhereClause(&input)
             if !whereDecls.isEmpty {
-                return .stmtWithWhere(stmt: parsed, whereDecls: whereDecls)
+                switch parsed {
+                case .allowWarnings(let payload):
+                    return .allowWarnings(AllowWarningsPayload(
+                        allowedWarnings: payload.allowedWarnings,
+                        stmt: .stmtWithWhere(stmt: payload.stmt, whereDecls: whereDecls)
+                    ))
+                default:
+                    return .stmtWithWhere(stmt: parsed, whereDecls: whereDecls)
+                }
             }
         }
-        switch parsed {
+        switch unwrapped {
         case .comptimeIf, .comptimeMatch:
             var whereProbe = input
             try Spaces(includesLineBreaks: true).parse(&whereProbe)
             if let (nextWord, _) = LilaLexicon.peekWord(whereProbe), nextWord == "where" {
-                let kind = (parsed.isComptimeIf) ? "comptime if" : "comptime match"
+                let kind = (unwrapped.isComptimeIf) ? "comptime if" : "comptime match"
                 throw LilaSyntaxError(
                     "'where' cannot be attached directly to '\(kind)'; attach 'where' to the enclosing declaration or to a statement inside a branch",
                     at: whereProbe
@@ -2813,6 +2883,16 @@ struct StatementParser: Parser {
             if LilaLexicon.peekWord(sameLineProbe.dropFirst())?.word == "strictness" {
                 throw LilaSyntaxError("duplicate '@strictness' annotation", at: sameLineProbe)
             }
+            if LilaLexicon.peekWord(sameLineProbe.dropFirst())?.word == "allow" {
+                var afterAllow = sameLineProbe
+                let block = try AnnotationListParser(allowNewlinesBetween: true, stopAtStrictness: true).parseWithDoc(&afterAllow)
+                if isInlineBracedModuleHeader(afterAllow), !block.annotations.hasNonAllowAnnotations {
+                    input = afterAllow
+                    let visibility = try parseOptionalDeclarationVisibility(&input)
+                    let modStmt = try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
+                    return wrapAnnotatedStmt(modStmt, allowedWarnings: block.annotations.allowedWarnings, docComment: block.docComment)
+                }
+            }
             throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be combined with declaration annotations")
         }
 
@@ -2828,6 +2908,18 @@ struct StatementParser: Parser {
             return try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
         }
 
+        if nextProbe.first == "@", LilaLexicon.peekWord(nextProbe.dropFirst())?.word == "allow" {
+            var afterAllow = nextProbe
+            let block = try AnnotationListParser(allowNewlinesBetween: true, stopAtStrictness: true).parseWithDoc(&afterAllow)
+            if isInlineBracedModuleHeader(afterAllow), !block.annotations.hasNonAllowAnnotations {
+                input = afterAllow
+                let visibility = try parseOptionalDeclarationVisibility(&input)
+                let modStmt = try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
+                return wrapAnnotatedStmt(modStmt, allowedWarnings: block.annotations.allowedWarnings, docComment: block.docComment)
+            }
+            // Otherwise `@strictness(...)` is the file-level directive and `@allow(...)` attaches to the following decl.
+        }
+
         if let slFirst = sameLineProbe.first, !slFirst.isNewline, slFirst != ";", slFirst != LilaLexicon.blockClose {
             throw LilaCompileError.strictnessNotAllowed(
                 "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"
@@ -2838,10 +2930,158 @@ struct StatementParser: Parser {
         return .strictnessDirective(level)
     }
 
+    private func wrapAnnotatedStmt(
+        _ stmt: LilaStmt,
+        allowedWarnings: LilaAllowedWarnings,
+        docComment: String?
+    ) -> LilaStmt {
+        var result = stmt
+        if !allowedWarnings.isEmpty {
+            result = .allowWarnings(AllowWarningsPayload(allowedWarnings: allowedWarnings, stmt: result))
+        }
+        if let doc = docComment, isDocumentableStatement(result) {
+            result = .documented(doc: doc, stmt: result)
+        }
+        return result
+    }
+
+    private func parseAllowOnlyTarget(
+        _ input: inout Substring,
+        block: ParsedAnnotationBlock,
+        annotationStart: Substring
+    ) throws -> LilaStmt {
+        let allowed = block.annotations.allowedWarnings
+        let doc = block.docComment
+
+        // File-level or empty `@allow(...)`
+        if input.isEmpty || input.first == ";" || input.first == LilaLexicon.blockClose {
+            throw LilaLocatedCompileError(
+                .allowNotAllowed("'@allow(...)' cannot be used at file level; apply it to a specific declaration or statement"),
+                at: annotationStart,
+                end: input.startIndex
+            )
+        }
+
+        // Check `@allow(...)` followed by `@strictness(...)`
+        if input.first == "@", LilaLexicon.peekWord(input.dropFirst())?.word == "strictness" {
+            var strictCursor = input
+            let level = try parseStrictnessAnnotation(&strictCursor)
+            var afterStrict = strictCursor
+            let sep = LilaLexicon.scanStatementSeparatorsCapturingDoc(&afterStrict, allowSameLineDoc: true)
+            if let errPos = sep.errorPos {
+                throw LilaSyntaxError("unterminated block comment", at: afterStrict[errPos...])
+            }
+            if afterStrict.first == "@", LilaLexicon.peekWord(afterStrict.dropFirst())?.word == "strictness" {
+                throw LilaSyntaxError("duplicate '@strictness' annotation", at: afterStrict)
+            }
+            if isInlineBracedModuleHeader(afterStrict) {
+                input = afterStrict
+                let visibility = try parseOptionalDeclarationVisibility(&input)
+                let modStmt = try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
+                return wrapAnnotatedStmt(modStmt, allowedWarnings: allowed, docComment: sep.docComment ?? doc)
+            }
+            throw LilaLocatedCompileError(
+                .allowNotAllowed("'@allow(...)' cannot be used at file level; apply it to a specific declaration or statement"),
+                at: annotationStart,
+                end: strictCursor.startIndex
+            )
+        }
+
+        // Check braceless `module <path>` header
+        var headerProbe = input
+        if let (visW, afterVis) = LilaLexicon.peekWord(headerProbe),
+           visW == "public" || visW == "private" || visW == "fileprivate" {
+            headerProbe = afterVis
+            try Spaces().parse(&headerProbe)
+        }
+        if LilaLexicon.peekWord(headerProbe)?.word == "module", !isInlineBracedModuleHeader(input) {
+            throw LilaLocatedCompileError(
+                .allowNotAllowed("'@allow(...)' cannot be used on a file-level 'module' header; apply it to a specific declaration, statement, or inline braced 'module Name { ... }'"),
+                at: annotationStart,
+                end: input.startIndex
+            )
+        }
+
+        // Check anonymous closure expression
+        if let (tw, afterFn) = LilaLexicon.peekWord(input), tw == "fn", isAnonymousClosureStart(afterFn: afterFn) {
+            throw LilaSyntaxError("'@allow(...)' is not allowed on anonymous closure expressions", at: annotationStart)
+        }
+
+        // Declarations whose AST node carries `LilaAnnotations` directly get `allowedWarnings` merged in.
+        if let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) {
+            var visCursor = input
+            let explicitVis = try parseOptionalDeclarationVisibility(&visCursor)
+            let visibility = explicitVis ?? .private
+            if let (targetWord, rest) = LilaLexicon.peekWord(visCursor) {
+                switch targetWord {
+                case "fn":
+                    input = visCursor
+                    let fnStmt = try FuncDeclarationParser(
+                        visibility: visibility,
+                        annotations: block.annotations,
+                        isComptime: false,
+                        allowClosure: explicitVis == nil
+                    ).parse(&input)
+                    return wrapAnnotatedStmt(fnStmt, allowedWarnings: .empty, docComment: doc)
+                case "comptime":
+                    var afterComptime = rest
+                    try Spaces().parse(&afterComptime)
+                    if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
+                        input = visCursor
+                        let fnStmt = try FuncDeclarationParser(visibility: visibility, annotations: block.annotations, isComptime: true).parse(&input)
+                        return wrapAnnotatedStmt(fnStmt, allowedWarnings: .empty, docComment: doc)
+                    }
+                case "object":
+                    input = visCursor
+                    let objStmt = try ObjectDeclarationParser(visibility: visibility, annotations: block.annotations).parse(&input)
+                    return wrapAnnotatedStmt(objStmt, allowedWarnings: .empty, docComment: doc)
+                case "union":
+                    input = visCursor
+                    let unionStmt = try UnionDeclarationParser(visibility: visibility, annotations: block.annotations).parse(&input)
+                    return wrapAnnotatedStmt(unionStmt, allowedWarnings: .empty, docComment: doc)
+                case "synchronized":
+                    input = visCursor
+                    let objStmt = try parseAfterSynchronizedKeyword(visibility: visibility, annotations: block.annotations, input: &input)
+                    return wrapAnnotatedStmt(objStmt, allowedWarnings: .empty, docComment: doc)
+                case "isolated":
+                    input = visCursor
+                    let objStmt = try parseAfterIsolatedKeyword(visibility: visibility, annotations: block.annotations, input: &input)
+                    return wrapAnnotatedStmt(objStmt, allowedWarnings: .empty, docComment: doc)
+                case "local":
+                    var afterLocal = rest
+                    try Spaces().parse(&afterLocal)
+                    if LilaLexicon.peekWord(afterLocal)?.word != "struct" {
+                        input = visCursor
+                        let objStmt = try parseAfterLocalKeyword(visibility: visibility, annotations: block.annotations, input: &input)
+                        return wrapAnnotatedStmt(objStmt, allowedWarnings: .empty, docComment: doc)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        // All other declarations (including `[public] open`, `struct`, `local struct`, `newtype`,
+        // `alias`, `typespec`, `sealed typespec`, inline braced `module Name { ... }`) and statements.
+        let inner = try StatementParser(allowStatementWhere: allowStatementWhere, allowsTopLevelDirectives: false).parse(&input)
+        return wrapAnnotatedStmt(inner, allowedWarnings: allowed, docComment: doc)
+    }
+
     private func parseAnnotatedDeclarationStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt? {
         let savedInput = input
         var annotationCursor = probe
-        let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&annotationCursor)
+        let block = try AnnotationListParser(allowNewlinesBetween: true, stopAtStrictness: true).parseWithDoc(&annotationCursor)
+        let annotations = block.annotations
+
+        if !annotations.hasNonAllowAnnotations {
+            input = annotationCursor
+            return try parseAllowOnlyTarget(&input, block: block, annotationStart: probe)
+        }
+
+        if annotationCursor.first == "@", LilaLexicon.peekWord(annotationCursor.dropFirst())?.word == "strictness" {
+            throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be combined with declaration annotations")
+        }
+
         var checkTarget = annotationCursor
         var hasExplicitVis = false
         if let (visWord, afterVis) = LilaLexicon.peekWord(checkTarget),
@@ -2866,9 +3106,10 @@ struct StatementParser: Parser {
               let (targetWord, rest) = LilaLexicon.peekWord(input) else {
             throw LilaSyntaxError("expected 'fn', 'comptime fn', 'object', or 'union' after annotation", at: input)
         }
+        let declStmt: LilaStmt
         switch targetWord {
         case "fn":
-            return try FuncDeclarationParser(
+            declStmt = try FuncDeclarationParser(
                 visibility: visibility,
                 annotations: annotations,
                 isComptime: false,
@@ -2883,23 +3124,24 @@ struct StatementParser: Parser {
                     at: input
                 )
             }
-            return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
+            declStmt = try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
         case "object":
-            return try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
+            declStmt = try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
         case "union":
-            return try UnionDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
+            declStmt = try UnionDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
         case "synchronized":
-            return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
+            declStmt = try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
         case "isolated":
-            return try parseAfterIsolatedKeyword(visibility: visibility, annotations: annotations, input: &input)
+            declStmt = try parseAfterIsolatedKeyword(visibility: visibility, annotations: annotations, input: &input)
         case "local":
-            return try parseAfterLocalKeyword(visibility: visibility, annotations: annotations, input: &input)
+            declStmt = try parseAfterLocalKeyword(visibility: visibility, annotations: annotations, input: &input)
         default:
             throw LilaSyntaxError(
                 "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations",
                 at: input
             )
         }
+        return wrapAnnotatedStmt(declStmt, allowedWarnings: .empty, docComment: block.docComment)
     }
 
     private func parseIdentifierStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt? {

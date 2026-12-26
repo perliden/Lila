@@ -512,7 +512,10 @@ extension LilaTypeChecker {
         )
         ctx.lastExprProvenance = .empty
         if ctx.program.buildMode == .release {
-            ctx.program.strictness.recordDebugPrintInReleaseWarning(suppress: ctx.callable.isCheckingMonomorphizedCopy)
+            ctx.program.strictness.recordDebugPrintInReleaseWarning(
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings
+            )
             return (.intrinsicCall(name: IRIntrinsic.debugNoOp.rawValue, typeArgs: [], args: []), .void, nil)
         }
         let formatted: LilaExpr = .intrinsicCall(

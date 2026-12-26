@@ -138,12 +138,12 @@ extension LilaModuleSystem {
             var remaining = statements[...]
             var strippedCount = 0
             var explicitStrictness: LilaStrictnessLevel? = nil
-            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDoc.stmt {
+            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDocAndAllow.stmt {
                 explicitStrictness = lvl
                 remaining = remaining.dropFirst()
                 strippedCount += 1
             }
-            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDoc.stmt {
+            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDocAndAllow.stmt {
                 strippedCount += 1
                 return (explicitStrictness, (vis, path), Array(remaining.dropFirst()), strippedCount)
             }
@@ -261,12 +261,12 @@ extension LilaModuleSystem {
             var remaining = statements[...]
             var strippedCount = 0
             var explicitStrictness: LilaStrictnessLevel? = nil
-            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDoc.stmt {
+            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDocAndAllow.stmt {
                 explicitStrictness = lvl
                 remaining = remaining.dropFirst()
                 strippedCount += 1
             }
-            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDoc.stmt {
+            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDocAndAllow.stmt {
                 strippedCount += 1
                 return (explicitStrictness, (vis, path), Array(remaining.dropFirst()), strippedCount)
             }
@@ -643,8 +643,13 @@ extension LilaModuleSystem {
             let stmtSyntaxContext = stmtSpan.flatMap {
                 syntaxDiagnosticContext(forStatementSpan: $0, in: tree)
             } ?? syntaxDiagnosticContext(forRawStatement: rawStmt, in: tree)
-            let (doc, stmt) = rawStmt.unwrappingDoc
+            let (doc, stmtAllow, stmt) = rawStmt.unwrappingDocAndAllow
             let hasDoc = isNonEmptyLilaDocComment(doc)
+            let scopeAllow = tree.openScopes[openScopeID].allowedWarnings
+            let effectiveAllow = scopeAllow.union(stmtAllow)
+            let storedStmt: LilaStmt = stmtAllow.isEmpty
+                ? stmt
+                : .allowWarnings(AllowWarningsPayload(allowedWarnings: stmtAllow, stmt: stmt))
             do {
             switch stmt {
             case .strictnessDirective:
@@ -652,7 +657,7 @@ extension LilaModuleSystem {
                     "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"
                 )
 
-            case .documented:
+            case .documented, .allowWarnings:
                 break
 
             case .moduleHeader:
@@ -660,7 +665,9 @@ extension LilaModuleSystem {
                 break
 
             case .openDecl(let isPublic, let path, let kind):
-                tree.openScopes[openScopeID].rawOpens.append(RawOpenDirective(isPublic: isPublic, path: path, kind: kind))
+                tree.openScopes[openScopeID].rawOpens.append(
+                    RawOpenDirective(isPublic: isPublic, path: path, kind: kind, allowedWarnings: effectiveAllow)
+                )
 
             case .moduleDecl(let visibility, let path, let body, let explicitStrictness):
                 let target = try declareInlineModulePath(
@@ -670,6 +677,7 @@ extension LilaModuleSystem {
                     from: moduleID,
                     openScopeID: openScopeID,
                     explicitStrictness: explicitStrictness,
+                    allowedWarnings: effectiveAllow,
                     effectiveFileID: effectiveFileID,
                     tree: &tree
                 )
@@ -687,11 +695,12 @@ extension LilaModuleSystem {
                     throw LilaCompileError.moduleLevelVarNotSupported(name)
                 }
                 try recordDeclaredStatement(
-                    stmt,
+                    storedStmt,
                     name: name,
                     kind: .varDecl,
                     visibility: .private,
                     hasDoc: hasDoc,
+                    allowedWarnings: effectiveAllow,
                     stmtSpan: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
@@ -700,8 +709,8 @@ extension LilaModuleSystem {
 
             case .letDecl(let vis, let name, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .letDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .letDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow, stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
@@ -715,47 +724,48 @@ extension LilaModuleSystem {
                         visibility: vis,
                         unionVariants: [],
                         hasDocComment: hasDoc,
+                        allowedWarnings: effectiveAllow,
                         span: stmtSpan,
                         into: moduleID,
                         openScopeID: openScopeID,
                         tree: &tree
                     )
                 }
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(storedStmt, openScopeID: openScopeID))
 
-            case .funcDecl(let vis, _, _, let name, _, _, _, _, _, _):
+            case .funcDecl(let vis, let ann, _, let name, _, _, _, _, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .funcDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .funcDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow.union(ann.allowedWarnings), stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
             case .structDecl(let vis, _, let name, _, _, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .structDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .structDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow, stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
-            case .unionDecl(let vis, _, let name, _, _, let variants, _, _, _):
+            case .unionDecl(let vis, let ann, let name, _, _, let variants, _, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .unionDecl, visibility: vis,
+                    storedStmt, name: name, kind: .unionDecl, visibility: vis,
                     unionVariants: variants.map(\.name),
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow.union(ann.allowedWarnings), stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
-            case .objectDecl(let vis, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
+            case .objectDecl(let vis, let ann, _, _, _, let name, _, _, _, _, _, _, _, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .objectDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .objectDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow.union(ann.allowedWarnings), stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
             case .newtypeDecl(let vis, let name, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .newtypeDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .newtypeDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow, stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
@@ -763,53 +773,53 @@ extension LilaModuleSystem {
                  .aliasTypeDecl(let vis, let name, _),
                  .genericAliasDecl(let vis, let name, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .aliasDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .aliasDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow, stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
             case .typespecDecl(let vis, let name, _, _, _, _):
                 try recordDeclaredStatement(
-                    stmt, name: name, kind: .typespecDecl, visibility: vis,
-                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    storedStmt, name: name, kind: .typespecDecl, visibility: vis,
+                    hasDoc: hasDoc, allowedWarnings: effectiveAllow, stmtSpan: stmtSpan,
                     into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
 
             case .comptimeBlock:
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(storedStmt, openScopeID: openScopeID))
             case .comptimeIf:
-                try recordInteractiveStatement(stmt, label: "comptime if", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "comptime if", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .comptimeMatch:
-                try recordInteractiveStatement(stmt, label: "comptime match", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "comptime match", stmtSpan: stmtSpan, isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
 
             case .ifElse:
-                try recordInteractiveStatement(stmt, label: "if", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "if", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .matchStmt:
-                try recordInteractiveStatement(stmt, label: "match", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "match", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .whileLoop:
-                try recordInteractiveStatement(stmt, label: "while", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "while", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop:
-                try recordInteractiveStatement(stmt, label: "for", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "for", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .breakStmt:
-                try recordInteractiveStatement(stmt, label: "break", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "break", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .continueStmt:
-                try recordInteractiveStatement(stmt, label: "continue", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "continue", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .closureDecl:
-                try recordInteractiveStatement(stmt, label: "closure", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "closure", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .stmtWithWhere:
-                try recordInteractiveStatement(stmt, label: "where", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "where", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .returnStmt:
-                try recordInteractiveStatement(stmt, label: "return", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "return", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .block:
-                try recordInteractiveStatement(stmt, label: "block", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "block", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .assignment(let name, _):
-                try recordInteractiveStatement(stmt, label: "assignment to '\(name)'", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "assignment to '\(name)'", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .memberAssignment:
-                try recordInteractiveStatement(stmt, label: "member assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "member assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .subscriptAssignment:
-                try recordInteractiveStatement(stmt, label: "subscript assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "subscript assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .expr:
-                try recordInteractiveStatement(stmt, label: "expression statement", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
+                try recordInteractiveStatement(storedStmt, label: "expression statement", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             }
             } catch let error as LilaCompileError {
                 throw attachParserDiagnosticSpanIfNeeded(error, context: stmtSyntaxContext)
@@ -825,6 +835,7 @@ extension LilaModuleSystem {
         visibility: LilaVisibility,
         unionVariants: [String] = [],
         hasDoc: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         stmtSpan: SourceSpan?,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
@@ -836,6 +847,7 @@ extension LilaModuleSystem {
             visibility: visibility,
             unionVariants: unionVariants,
             hasDocComment: hasDoc,
+            allowedWarnings: allowedWarnings,
             span: stmtSpan,
             into: moduleID,
             openScopeID: openScopeID,
@@ -869,6 +881,7 @@ extension LilaModuleSystem {
         from moduleID: ModuleID,
         openScopeID: OpenScopeID,
         explicitStrictness: LilaStrictnessLevel?,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         effectiveFileID: FileID?,
         tree: inout LilaModuleTree
     ) throws -> InlineModuleTarget {
@@ -907,6 +920,7 @@ extension LilaModuleSystem {
                     scopeFileID: fid,
                     hasDoc: hasDoc,
                     strictness: resolvedInlineStrictness,
+                    allowedWarnings: allowedWarnings,
                     tree: &tree
                 )
                 curParent = created.moduleID
@@ -923,12 +937,14 @@ extension LilaModuleSystem {
                 tree.nodes[existingID].hasInlineDeclaration = true
                 tree.nodes[existingID].hasDocComment = tree.nodes[existingID].hasDocComment || hasDoc
                 tree.nodes[existingID].strictness = resolvedInlineStrictness
+                tree.nodes[existingID].allowedWarnings = tree.nodes[existingID].allowedWarnings.union(allowedWarnings)
                 tree.openScopes[curOpenScope].inlineChildModules[seg] = existingID
                 let nextOpenScope = tree.createOpenScope(
                     moduleID: existingID,
                     parent: curOpenScope,
                     fileID: effectiveFileID,
-                    strictness: resolvedInlineStrictness
+                    strictness: resolvedInlineStrictness,
+                    allowedWarnings: allowedWarnings
                 )
                 curOpenScope = nextOpenScope
                 curParent = existingID
@@ -946,6 +962,7 @@ extension LilaModuleSystem {
                     scopeFileID: effectiveFileID,
                     hasDoc: hasDoc,
                     strictness: resolvedInlineStrictness,
+                    allowedWarnings: allowedWarnings,
                     tree: &tree
                 )
                 curParent = created.moduleID
@@ -981,6 +998,7 @@ extension LilaModuleSystem {
         scopeFileID: FileID?,
         hasDoc: Bool,
         strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         tree: inout LilaModuleTree
     ) throws -> InlineModuleTarget {
         if visibility == .fileprivate && ownerFileID == nil {
@@ -1004,11 +1022,13 @@ extension LilaModuleSystem {
         )
         node.hasDocComment = hasDoc
         node.strictness = strictness
+        node.allowedWarnings = allowedWarnings
         let nextOpenScope = tree.createOpenScope(
             moduleID: newID,
             parent: parentOpenScopeID,
             fileID: scopeFileID,
-            strictness: strictness
+            strictness: strictness,
+            allowedWarnings: allowedWarnings
         )
         tree.nodes.append(node)
         if visibility == .fileprivate, let fid = ownerFileID {
@@ -1038,6 +1058,7 @@ extension LilaModuleSystem {
         visibility: LilaVisibility,
         unionVariants: [String],
         hasDocComment: Bool = false,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         span: SourceSpan? = nil,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
@@ -1072,7 +1093,8 @@ extension LilaModuleSystem {
             ownerModule: moduleID,
             fileID: (visibility == .fileprivate) ? fileID : nil,
             unionVariantNames: unionVariants,
-            hasDocComment: hasDocComment
+            hasDocComment: hasDocComment,
+            allowedWarnings: allowedWarnings
         )
         if visibility == .fileprivate {
             guard let fid = fileID else {
@@ -1584,6 +1606,7 @@ extension LilaModuleSystem {
         struct Entry: Equatable, Sendable {
             let description: String
             let strictness: LilaStrictnessLevel
+            let allowedWarnings: LilaAllowedWarnings
             var isUsed: Bool = false
         }
 
@@ -1593,23 +1616,24 @@ extension LilaModuleSystem {
         private func appendEntries(
             path: [String],
             kind: LilaOpenKind,
-            strictness: LilaStrictnessLevel
+            strictness: LilaStrictnessLevel,
+            allowedWarnings: LilaAllowedWarnings
         ) -> [(itemIndex: Int?, id: Int)] {
             let pathStr = path.joined(separator: ".")
             switch kind {
             case .all:
                 let id = entries.count
-                entries.append(Entry(description: "open \(pathStr)", strictness: strictness))
+                entries.append(Entry(description: "open \(pathStr)", strictness: strictness, allowedWarnings: allowedWarnings))
                 return [(nil, id)]
             case .moduleAlias(let alias):
                 let id = entries.count
-                entries.append(Entry(description: "open \(pathStr) as \(alias)", strictness: strictness))
+                entries.append(Entry(description: "open \(pathStr) as \(alias)", strictness: strictness, allowedWarnings: allowedWarnings))
                 return [(nil, id)]
             case .selective(let items):
                 return items.enumerated().map { itemIdx, item in
                     let itemDesc = item.alias.map { "\(item.name) as \($0)" } ?? item.name
                     let id = entries.count
-                    entries.append(Entry(description: "open \(pathStr) { \(itemDesc) }", strictness: strictness))
+                    entries.append(Entry(description: "open \(pathStr) { \(itemDesc) }", strictness: strictness, allowedWarnings: allowedWarnings))
                     return (itemIdx, id)
                 }
             }
@@ -1618,15 +1642,21 @@ extension LilaModuleSystem {
         func registerModuleScope(_ scope: LilaOpenScope, isInteractiveEntry: Bool) {
             if isInteractiveEntry { return }
             for (dirIdx, dir) in scope.rawOpens.enumerated() where !dir.isPublic {
-                for (itemIdx, id) in appendEntries(path: dir.path, kind: dir.kind, strictness: scope.strictness) {
+                let effectiveAllow = scope.allowedWarnings.union(dir.allowedWarnings)
+                for (itemIdx, id) in appendEntries(path: dir.path, kind: dir.kind, strictness: scope.strictness, allowedWarnings: effectiveAllow) {
                     let tag = OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: itemIdx)
                     moduleTagToEntryIDs[tag, default: []].append(id)
                 }
             }
         }
 
-        func registerDirective(path: [String], kind: LilaOpenKind, strictness: LilaStrictnessLevel) -> [Int] {
-            appendEntries(path: path, kind: kind, strictness: strictness).map(\.id)
+        func registerDirective(
+            path: [String],
+            kind: LilaOpenKind,
+            strictness: LilaStrictnessLevel,
+            allowedWarnings: LilaAllowedWarnings = .empty
+        ) -> [Int] {
+            appendEntries(path: path, kind: kind, strictness: strictness, allowedWarnings: allowedWarnings).map(\.id)
         }
 
         fileprivate func markModuleTags(_ tags: [OpenOriginTag]) {

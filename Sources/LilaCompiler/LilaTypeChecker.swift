@@ -129,6 +129,7 @@ public enum LilaTypeChecker {
         /// True when stdlib declaration headers were preloaded from the front-end snapshot.
         var preloadedStdlibHeaders: Bool = false
         var declStrictness: [String: LilaStrictnessLevel] = [:]
+        var declAllowedWarnings: [String: LilaAllowedWarnings] = [:]
         var topLevelComptimeStrictness: [Int: LilaStrictnessLevel] = [:]
         var strictness = LilaStrictnessTracker()
         var emittedMonoDeclsByDepth = LilaJournaledDictionary<Int, [LilaStmt]>(.emittedMonoDeclsByDepth)
@@ -256,6 +257,7 @@ public enum LilaTypeChecker {
         var isInsideStdParallelPipeModule: Bool = false
         var isInsideStdParallelModule: Bool = false
         var strictness: LilaStrictnessLevel = .easy
+        var allowedWarnings: LilaAllowedWarnings = .empty
         var methodMutatedSelf: Bool = false
         var isCheckingMonomorphizedCopy: Bool = false
         var isDeferredComptimeTemplateSpecialization: Bool = false
@@ -422,6 +424,16 @@ public enum LilaTypeChecker {
         /// Captures speculative state with lightweight field snapshots and a
         /// journal frame for touched environment/program maps, avoiding full
         /// environment copies and O(cache-size) capability snapshots.
+        mutating func withAllowedWarnings<R>(
+            _ extra: LilaAllowedWarnings,
+            _ body: (inout CheckContext) throws -> R
+        ) rethrows -> R {
+            let saved = callable.allowedWarnings
+            callable.allowedWarnings = saved.union(extra)
+            defer { callable.allowedWarnings = saved }
+            return try body(&self)
+        }
+
         mutating func captureSpeculativeState() -> SpeculativeStateSnapshot {
             let coordinator = program.journalCoordinator
             let frameID = coordinator.begin()
@@ -435,6 +447,7 @@ public enum LilaTypeChecker {
                 envSymbolIndex: program.env.symbolIndex,
                 entryStrictness: program.entryStrictness,
                 declStrictness: program.declStrictness,
+                declAllowedWarnings: program.declAllowedWarnings,
                 topLevelComptimeStrictness: program.topLevelComptimeStrictness,
                 strictness: program.strictness,
                 activeMonoKeys: program.activeMonoKeys,
@@ -458,6 +471,7 @@ public enum LilaTypeChecker {
             program.env.symbolIndex = snapshot.envSymbolIndex
             program.entryStrictness = snapshot.entryStrictness
             program.declStrictness = snapshot.declStrictness
+            program.declAllowedWarnings = snapshot.declAllowedWarnings
             program.topLevelComptimeStrictness = snapshot.topLevelComptimeStrictness
             program.strictness = snapshot.strictness
             program.activeMonoKeys = snapshot.activeMonoKeys
@@ -541,6 +555,7 @@ public enum LilaTypeChecker {
         let envSymbolIndex: ProgramSymbolIndex?
         let entryStrictness: LilaStrictnessLevel
         let declStrictness: [String: LilaStrictnessLevel]
+        let declAllowedWarnings: [String: LilaAllowedWarnings]
         let topLevelComptimeStrictness: [Int: LilaStrictnessLevel]
         let strictness: LilaStrictnessTracker
         let activeMonoKeys: [String]
@@ -726,7 +741,7 @@ public enum LilaTypeChecker {
         }
         let headerAnchorType: LilaType? = {
             if let rawStatement {
-                switch rawStatement.unwrappingDoc.stmt {
+                switch rawStatement.unwrappingDocAndAllow.stmt {
                 case .letDecl(_, _, let type, _), .varDecl(_, let type, _):
                     return type
                 case .letDestructure(_, _, let type, _):
@@ -850,6 +865,8 @@ public enum LilaTypeChecker {
         switch stmt {
         case .documented(_, let inner):
             return topLevelStatementSpan(inner, tree: tree, index: index)
+        case .allowWarnings(let payload):
+            return topLevelStatementSpan(payload.stmt, tree: tree, index: index)
         case .letDecl(_, let name, _, _):
             return lookup(name)
         case .letDestructure(_, let pattern, _, _):
@@ -1062,6 +1079,7 @@ public enum LilaTypeChecker {
         env.stdlibCanonicalNames = resolved.stdlibCanonicalNames
         var ctx = CheckContext(env: env)
         ctx.program.declStrictness = resolved.declStrictness
+        ctx.program.declAllowedWarnings = resolved.declAllowedWarnings
         ctx.program.entryStrictness = resolved.entryStrictness
         ctx.program.buildMode = buildMode
         ctx.program.stdlibSnapshotID = resolved.stdlibSnapshotID
@@ -1338,6 +1356,7 @@ public enum LilaTypeChecker {
         }
         ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan.dictionary
         ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
+        ctx.program.declAllowedWarnings.merge(program.declAllowedWarnings) { _, new in new }
         ctx.program.entryStrictness = program.entryStrictness
         ctx.program.deferredResolutionContexts.merge(program.deferredResolutionContexts) { _, new in new }
         ctx.program.nextDeferredResolutionContextID = max(ctx.program.nextDeferredResolutionContextID, program.nextDeferredContextID)

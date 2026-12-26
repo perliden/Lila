@@ -443,6 +443,10 @@ extension LilaTypeChecker {
         switch stmt {
         case .moduleHeader, .strictnessDirective, .documented:
             throw LilaCompileError.invalidTopLevelStatement("module header")
+        case .allowWarnings(let payload):
+            return try ctx.withAllowedWarnings(payload.allowedWarnings) { ctx in
+                try checkStatementInner(payload.stmt, ctx: &ctx)
+            }
         case .moduleDecl(_, let path, _, _):
             throw LilaCompileError.moduleInsideFunction(path.joined(separator: "."))
         case .openDecl:
@@ -521,7 +525,8 @@ extension LilaTypeChecker {
                     isEntryGlobal: false,
                     type: startType,
                     level: ctx.callable.strictness,
-                    trackUnexaminedResult: false
+                    trackUnexaminedResult: false,
+                    allowedWarnings: ctx.callable.allowedWarnings
                 )
             }
             return .forLoop(varName: varName, start: loweredStart, end: loweredEnd, body: loweredBody)
@@ -685,7 +690,8 @@ extension LilaTypeChecker {
                 ctx.program.strictness.recordDiscardedResultStmt(
                     type: exprType,
                     level: ctx.callable.strictness,
-                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                    allowedWarnings: ctx.callable.allowedWarnings
                 )
                 ctx.program.strictness.consumeResultValueIfVariable(expr, env: ctx.program.env)
             }
@@ -1336,7 +1342,8 @@ extension LilaTypeChecker {
                 isEntryGlobal: false,
                 type: startType,
                 level: ctx.callable.strictness,
-                trackUnexaminedResult: false
+                trackUnexaminedResult: false,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
         return .forRangeLoop(varName: varName, start: checkedStart, end: checkedEnd, isInclusive: isInclusive, body: loweredBody)
@@ -1526,6 +1533,7 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = nil
             ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
+            ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[name] ?? .empty).union(ctx.callable.allowedWarnings)
             if ctx.program.env.stdlibCanonicalNames.contains(name) {
                 ctx.callable.isInsideStdlib = true
             }
@@ -1591,12 +1599,14 @@ extension LilaTypeChecker {
             ctx.program.strictness.recordNestedNonCapturingFunction(
                 name: name,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings.union(sig.annotations.allowedWarnings)
             )
         }
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
             ctx.callable.strictness = ctx.program.declStrictness[sig.canonicalName] ?? ctx.callable.strictness
+            ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[sig.canonicalName] ?? ctx.callable.allowedWarnings).union(sig.annotations.allowedWarnings)
             let fnKey = "func:\(sig.callGraphID)"
             ctx.callable.key = fnKey
             if ctx.callable.isInsideSyncContext {
@@ -1776,7 +1786,8 @@ extension LilaTypeChecker {
             isExempt: isComptime || isTopLevelMain || isWhereHelper,
             level: ctx.callable.strictness,
             suppress: ctx.callable.isCheckingMonomorphizedCopy,
-            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement
+            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement,
+            allowedWarnings: ctx.callable.allowedWarnings
         )
     }
 
@@ -2477,7 +2488,8 @@ extension LilaTypeChecker {
                     isEntryGlobal: (scopeIdx == 0),
                     type: finalType,
                     level: ctx.callable.strictness,
-                    trackUnexaminedResult: (scopeIdx > 0)
+                    trackUnexaminedResult: (scopeIdx > 0),
+                    allowedWarnings: ctx.callable.allowedWarnings
                 )
             }
         }

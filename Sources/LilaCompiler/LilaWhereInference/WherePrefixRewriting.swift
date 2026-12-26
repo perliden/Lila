@@ -103,7 +103,7 @@ extension LilaTypeChecker {
                 return .typespecDecl(visibility: vis, name: rename(name), isSealed: isSealed, typeParams: tp, permittedTypes: perm?.map(rename), body: body)
             // Remaining statements carry no `where`-scope declaration name of
             // their own; all child references were rewritten by `mapChildren`.
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl,
                  .openDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop,
                  .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,

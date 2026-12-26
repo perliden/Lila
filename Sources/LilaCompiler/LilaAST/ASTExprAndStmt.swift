@@ -508,7 +508,24 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     /// Expression-bearing statement with an attached statement-level `where` clause.
     case stmtWithWhere(stmt: LilaStmt, whereDecls: [LilaStmt])
+    /// Indirect boxed `@allow(...)` warning-suppression wrapper on a declaration or statement.
+    case allowWarnings(AllowWarningsPayload)
     case expr(LilaExpr)
+}
+
+/// Indirect boxed payload for `@allow(...)` warning suppression on a statement or declaration.
+public final class AllowWarningsPayload: Equatable, Sendable {
+    public let allowedWarnings: LilaAllowedWarnings
+    public let stmt: LilaStmt
+
+    public init(allowedWarnings: LilaAllowedWarnings, stmt: LilaStmt) {
+        self.allowedWarnings = allowedWarnings
+        self.stmt = stmt
+    }
+
+    public static func == (lhs: AllowWarningsPayload, rhs: AllowWarningsPayload) -> Bool {
+        lhs.allowedWarnings == rhs.allowedWarnings && lhs.stmt == rhs.stmt
+    }
 }
 
 extension LilaStmt {
@@ -524,6 +541,36 @@ extension LilaStmt {
             return (doc, inner)
         }
         return (nil, self)
+    }
+
+    /// Peels any nested `.allowWarnings` wrappers, unioning their warning bitsets.
+    public var unwrappingAllow: (allowedWarnings: LilaAllowedWarnings, stmt: LilaStmt) {
+        var allowed = LilaAllowedWarnings.empty
+        var current = self
+        while case .allowWarnings(let payload) = current {
+            allowed.formUnion(payload.allowedWarnings)
+            current = payload.stmt
+        }
+        return (allowed, current)
+    }
+
+    /// Peels `.documented` and `.allowWarnings` wrappers in either nesting order.
+    public var unwrappingDocAndAllow: (doc: String?, allowedWarnings: LilaAllowedWarnings, stmt: LilaStmt) {
+        var doc: String? = nil
+        var allowed = LilaAllowedWarnings.empty
+        var current = self
+        while true {
+            switch current {
+            case .documented(let d, let inner):
+                if doc == nil { doc = d }
+                current = inner
+            case .allowWarnings(let payload):
+                allowed.formUnion(payload.allowedWarnings)
+                current = payload.stmt
+            default:
+                return (doc, allowed, current)
+            }
+        }
     }
 
     public var isComptimeIf: Bool {

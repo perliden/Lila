@@ -1090,7 +1090,7 @@ public enum LilaVMComptimeEvaluator {
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
                  .closureDecl:
                 return try stmt.mapChildren(&self)
-            case .documented, .stmtWithWhere:
+            case .documented, .allowWarnings, .stmtWithWhere:
                 return try stmt.mapChildrenRemovable(&self)
             case .comptimeIf, .comptimeMatch:
                 throw LilaCompileError.comptimeError("internal error: unelaborated 'comptime if'/'comptime match' reached comptime evaluation pass")

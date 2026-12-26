@@ -220,3 +220,151 @@ public fn parseFloat(s: String) -> Result<Float, ParseError> {
     }
     return Ok(__parseFloatValue(trimmed))
 }
+
+public union NumericConversionError implements Equatable =
+    | OutOfRange
+    | NotANumber
+    | Infinite
+
+@sideEffects(Pure)
+public fn tryConvert<From: Number, To: Number>(value: From) -> Result<To, NumericConversionError> {
+    comptime if reflect.name(From) == reflect.name(To) or (reflect.name(From) == "Float32" and reflect.name(To) == "Float64") or (reflect.name(To) == "Float32" and reflect.name(From) != "Float64") or (reflect.name(To) == "Float64") or (reflect.name(From) == "Int8" and (reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int16" and (reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int32" and reflect.name(To) == "Int64") or (reflect.name(From) == "UInt8" and (reflect.name(To) == "UInt16" or reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt16" and (reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt32" and (reflect.name(To) == "UInt64" or reflect.name(To) == "Int64")) {
+        @allow(trappingNumericConversion)
+        return Ok(To(value))
+    } else if reflect.name(From) == "Float64" and reflect.name(To) == "Float32" {
+        if value != value or (value - value) != 0.0 {
+            @allow(trappingNumericConversion)
+            return Ok(To(value))
+        }
+        if value <= -340282356779733661637539395458142568448.0 or value >= 340282356779733661637539395458142568448.0 {
+            return Err(NumericConversionError.OutOfRange)
+        }
+        @allow(trappingNumericConversion)
+        return Ok(To(value))
+    } else if reflect.name(From) == "Float32" or reflect.name(From) == "Float64" {
+        let d := Float64(value)
+        if d != d {
+            return Err(NumericConversionError.NotANumber)
+        }
+        if (d - d) != 0.0 {
+            return Err(NumericConversionError.Infinite)
+        }
+        comptime match reflect.name(To) {
+            "Int8" => { if d <= -129.0 or d >= 128.0 { return Err(NumericConversionError.OutOfRange) } }
+            "Int16" => { if d <= -32769.0 or d >= 32768.0 { return Err(NumericConversionError.OutOfRange) } }
+            "Int32" => { if d <= -2147483649.0 or d >= 2147483648.0 { return Err(NumericConversionError.OutOfRange) } }
+            "Int64" => { if d < -9223372036854775808.0 or d >= 9223372036854775808.0 { return Err(NumericConversionError.OutOfRange) } }
+            "UInt8" => { if d < 0.0 or d >= 256.0 { return Err(NumericConversionError.OutOfRange) } }
+            "UInt16" => { if d < 0.0 or d >= 65536.0 { return Err(NumericConversionError.OutOfRange) } }
+            "UInt32" => { if d < 0.0 or d >= 4294967296.0 { return Err(NumericConversionError.OutOfRange) } }
+            "UInt64" => { if d < 0.0 or d >= 18446744073709551616.0 { return Err(NumericConversionError.OutOfRange) } }
+            _ => {}
+        }
+        @allow(trappingNumericConversion)
+        return Ok(To(d))
+    } else if reflect.name(From) == "Int8" or reflect.name(From) == "Int16" or reflect.name(From) == "Int32" or reflect.name(From) == "Int64" {
+        comptime if reflect.name(To) == "Int8" {
+            if value < From(-128) or value > From(127) { return Err(NumericConversionError.OutOfRange) }
+        } else if reflect.name(To) == "Int16" {
+            if value < From(-32768) or value > From(32767) { return Err(NumericConversionError.OutOfRange) }
+        } else if reflect.name(To) == "Int32" {
+            if value < From(-2147483648) or value > From(2147483647) { return Err(NumericConversionError.OutOfRange) }
+        } else {
+            if value < From(0) {
+                return Err(NumericConversionError.OutOfRange)
+            }
+            comptime if reflect.name(To) == "UInt8" and reflect.name(From) != "Int8" {
+                if value > From(255) { return Err(NumericConversionError.OutOfRange) }
+            } else if reflect.name(To) == "UInt16" and (reflect.name(From) == "Int32" or reflect.name(From) == "Int64") {
+                if value > From(65535) { return Err(NumericConversionError.OutOfRange) }
+            } else if reflect.name(To) == "UInt32" and reflect.name(From) == "Int64" {
+                if value > From(4294967295) { return Err(NumericConversionError.OutOfRange) }
+            }
+        }
+        @allow(trappingNumericConversion)
+        return Ok(To(value))
+    } else {
+        comptime match reflect.name(To) {
+            "UInt8" => { if value > From(255) { return Err(NumericConversionError.OutOfRange) } }
+            "UInt16" => { if value > From(65535) { return Err(NumericConversionError.OutOfRange) } }
+            "UInt32" => { if value > From(4294967295) { return Err(NumericConversionError.OutOfRange) } }
+            "Int8" => { if value > From(127) { return Err(NumericConversionError.OutOfRange) } }
+            "Int16" => { if value > From(32767) { return Err(NumericConversionError.OutOfRange) } }
+            "Int32" => { if value > From(2147483647) { return Err(NumericConversionError.OutOfRange) } }
+            "Int64" => { if value > From(9223372036854775807) { return Err(NumericConversionError.OutOfRange) } }
+            _ => {}
+        }
+        @allow(trappingNumericConversion)
+        return Ok(To(value))
+    }
+}
+
+@sideEffects(Pure) public fn tryInt8<From: Number>(value: From) -> Result<Int8, NumericConversionError> { return tryConvert<From, Int8>(value) }
+@sideEffects(Pure) public fn tryInt16<From: Number>(value: From) -> Result<Int16, NumericConversionError> { return tryConvert<From, Int16>(value) }
+@sideEffects(Pure) public fn tryInt32<From: Number>(value: From) -> Result<Int32, NumericConversionError> { return tryConvert<From, Int32>(value) }
+@sideEffects(Pure) public fn tryInt64<From: Number>(value: From) -> Result<Int64, NumericConversionError> { return tryConvert<From, Int64>(value) }
+@sideEffects(Pure) public fn tryUInt8<From: Number>(value: From) -> Result<UInt8, NumericConversionError> { return tryConvert<From, UInt8>(value) }
+@sideEffects(Pure) public fn tryUInt16<From: Number>(value: From) -> Result<UInt16, NumericConversionError> { return tryConvert<From, UInt16>(value) }
+@sideEffects(Pure) public fn tryUInt32<From: Number>(value: From) -> Result<UInt32, NumericConversionError> { return tryConvert<From, UInt32>(value) }
+@sideEffects(Pure) public fn tryUInt64<From: Number>(value: From) -> Result<UInt64, NumericConversionError> { return tryConvert<From, UInt64>(value) }
+@sideEffects(Pure) public fn tryFloat32<From: Number>(value: From) -> Result<Float32, NumericConversionError> { return tryConvert<From, Float32>(value) }
+@sideEffects(Pure) public fn tryFloat64<From: Number>(value: From) -> Result<Float64, NumericConversionError> { return tryConvert<From, Float64>(value) }
+
+public alias tryInt = tryInt64
+public alias tryFloat = tryFloat64
+
+@sideEffects(Pure)
+public fn saturatingConvert<From: Integer, To: Integer>(value: From) -> To {
+    comptime if reflect.name(From) == reflect.name(To) or (reflect.name(From) == "Int8" and (reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int16" and (reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int32" and reflect.name(To) == "Int64") or (reflect.name(From) == "UInt8" and (reflect.name(To) == "UInt16" or reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt16" and (reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt32" and (reflect.name(To) == "UInt64" or reflect.name(To) == "Int64")) {
+        @allow(trappingNumericConversion)
+        return To(value)
+    } else if reflect.name(From) == "Int8" or reflect.name(From) == "Int16" or reflect.name(From) == "Int32" or reflect.name(From) == "Int64" {
+        comptime if reflect.name(To) == "Int8" {
+            if value < From(-128) { return To(-128) }
+            if value > From(127) { return To(127) }
+        } else if reflect.name(To) == "Int16" {
+            if value < From(-32768) { return To(-32768) }
+            if value > From(32767) { return To(32767) }
+        } else if reflect.name(To) == "Int32" {
+            if value < From(-2147483648) { return To(-2147483648) }
+            if value > From(2147483647) { return To(2147483647) }
+        } else {
+            if value < From(0) {
+                return To(0)
+            }
+            comptime if reflect.name(To) == "UInt8" and reflect.name(From) != "Int8" {
+                if value > From(255) { return To(255) }
+            } else if reflect.name(To) == "UInt16" and (reflect.name(From) == "Int32" or reflect.name(From) == "Int64") {
+                if value > From(65535) { return To(65535) }
+            } else if reflect.name(To) == "UInt32" and reflect.name(From) == "Int64" {
+                if value > From(4294967295) { return To(4294967295) }
+            }
+        }
+        @allow(trappingNumericConversion)
+        return To(value)
+    } else {
+        comptime match reflect.name(To) {
+            "UInt8" => { if value > From(255) { return To(255) } }
+            "UInt16" => { if value > From(65535) { return To(65535) } }
+            "UInt32" => { if value > From(4294967295) { return To(4294967295) } }
+            "Int8" => { if value > From(127) { return To(127) } }
+            "Int16" => { if value > From(32767) { return To(32767) } }
+            "Int32" => { if value > From(2147483647) { return To(2147483647) } }
+            "Int64" => { if value > From(9223372036854775807) { return To(9223372036854775807) } }
+            _ => {}
+        }
+        @allow(trappingNumericConversion)
+        return To(value)
+    }
+}
+
+@sideEffects(Pure) public fn saturatingInt8<From: Integer>(value: From) -> Int8 { return saturatingConvert<From, Int8>(value) }
+@sideEffects(Pure) public fn saturatingInt16<From: Integer>(value: From) -> Int16 { return saturatingConvert<From, Int16>(value) }
+@sideEffects(Pure) public fn saturatingInt32<From: Integer>(value: From) -> Int32 { return saturatingConvert<From, Int32>(value) }
+@sideEffects(Pure) public fn saturatingInt64<From: Integer>(value: From) -> Int64 { return saturatingConvert<From, Int64>(value) }
+@sideEffects(Pure) public fn saturatingUInt8<From: Integer>(value: From) -> UInt8 { return saturatingConvert<From, UInt8>(value) }
+@sideEffects(Pure) public fn saturatingUInt16<From: Integer>(value: From) -> UInt16 { return saturatingConvert<From, UInt16>(value) }
+@sideEffects(Pure) public fn saturatingUInt32<From: Integer>(value: From) -> UInt32 { return saturatingConvert<From, UInt32>(value) }
+@sideEffects(Pure) public fn saturatingUInt64<From: Integer>(value: From) -> UInt64 { return saturatingConvert<From, UInt64>(value) }
+
+public alias saturatingInt = saturatingInt64

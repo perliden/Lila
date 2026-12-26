@@ -32,8 +32,37 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 - `@sideEffects(Contained)`: `compare<T: Comparable>(a, b) -> Ordering`, `min<T: Comparable>(a, b) -> T`, `max<T: Comparable>(a, b) -> T`, `clamp<T: Comparable>(value, low, high) -> T`.
 
 ### `std.convert`
-- `union ParseError`
+- `union ParseError` (`EmptyInput | InvalidFormat(input: String) | Overflow(input: String)`)
 - `@sideEffects(Pure)`: `toString<local? T>(value: T)`, `boolToString`, `floatToString`, `intToString`, `uintToString`, `parseBool`, `parseInt`, `parseInt32`, `parseUInt64`, `parseFloat` (returning `Result<..., ParseError>`).
+- `public union NumericConversionError implements Equatable = | OutOfRange | NotANumber | Infinite`
+  - Explicitly implements `Equatable` so it works with generic `T: Equatable` helpers (such as `std.assert.assertEq`) as well as `==`/`!=`.
+- **Checked numeric conversions (`Number -> Number`, `@sideEffects(Pure)`):**
+  - `tryConvert<From: Number, To: Number>(value: From) -> Result<To, NumericConversionError>`
+  - Typed helpers: `tryInt8`, `tryInt16`, `tryInt32`, `tryInt64`, `tryUInt8`, `tryUInt16`, `tryUInt32`, `tryUInt64`, `tryFloat32`, `tryFloat64`
+  - Aliases: `public alias tryInt = tryInt64`, `public alias tryFloat = tryFloat64`
+  - Exact 1-to-1 parity with trapping `TargetType(expr)` in VM, `comptime`, and C codegen: returns `Ok(To(value))` iff `To(value)` succeeds without trapping, and `Err(...)` iff `To(value)` would trap.
+  - Lossless/identity pairs (including `Float32 -> Float64` and any `Integer -> Float`) always return `Ok(To(value))`.
+  - Float → integer widens `Float32` to `Float64` first, checks `d != d` (`Err(NotANumber)`) strictly before `(d - d) != 0.0` (`Err(Infinite)`), rejects `d < 0.0` for unsigned targets (`-0.0` yields `Ok(0)`), and checks exact pre-truncation bounds (`Int8`: `(-129.0, 128.0)`, `Int16`: `(-32769.0, 32768.0)`, `Int32`: `(-2147483649.0, 2147483648.0)`, `Int64`: `[-9223372036854775808.0, 9223372036854775808.0)`, `UInt8`: `[0.0, 256.0)`, `UInt16`: `[0.0, 65536.0)`, `UInt32`: `[0.0, 4294967296.0)`, `UInt64`: `[0.0, 18446744073709551616.0)`).
+  - `Float64 -> Float32` preserves `NaN`, `+inf`, and `-inf` as `Ok(Float32(value))`. Finite values strictly within the IEEE 754 overflow midpoint `±(2 - 2^-24) * 2^127` (`±340282356779733661637539395458142568448.0`) round to nearest, ties-to-even (returning `Ok(Float32(value))`); values at or beyond the midpoint return `Err(OutOfRange)`.
+- **Saturating integer conversions (`Integer -> Integer`, `@sideEffects(Pure)`):**
+  - `saturatingConvert<From: Integer, To: Integer>(value: From) -> To`
+  - Typed helpers: `saturatingInt8`, `saturatingInt16`, `saturatingInt32`, `saturatingInt64`, `saturatingUInt8`, `saturatingUInt16`, `saturatingUInt32`, `saturatingUInt64`
+  - Alias: `public alias saturatingInt = saturatingInt64`
+  - Clamps out-of-range values to `To`'s minimum or maximum bound (e.g., `saturatingUInt8(-5) == UInt8(0)`, `saturatingUInt8(300) == UInt8(255)`). Floating-point types are intentionally excluded so `NaN` never silently maps to an integer.
+
+```lila
+open std.convert { NumericConversionError, tryInt8, tryUInt8, saturatingUInt8 }
+
+@sideEffects(Pure)
+fn parseByte(x: Int) -> Result<UInt8, NumericConversionError> {
+    return tryUInt8(x)
+}
+
+@sideEffects(Pure)
+fn clampByte(x: Int) -> UInt8 {
+    return saturatingUInt8(x) // -5 -> 0, 300 -> 255
+}
+```
 
 ### `std.math`
 - Constants: `PI`, `TAU`, `E`, `SQRT2`, `LN2` (`Float`).

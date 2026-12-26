@@ -489,6 +489,14 @@ extension LilaTypeChecker {
                 if case .constant(.function(let functionName))? = map[name] {
                     return .callValue(callee: .functionRef(functionName), args: subArgs)
                 }
+                if let substituted = map[name] {
+                    if substituted.isNumeric {
+                        return .call(name: substituted.descriptionName, args: subArgs)
+                    }
+                    if case .custom(let newName) = substituted {
+                        return .call(name: newName, args: subArgs)
+                    }
+                }
                 return .call(name: name, args: subArgs)
             }
             if case .methodCall(let target, let method, let args) = expr {
@@ -539,6 +547,9 @@ extension LilaTypeChecker {
             switch stmt {
             case .moduleHeader, .moduleDecl, .openDecl, .strictnessDirective, .documented:
                 return stmt
+
+            case .allowWarnings:
+                return try stmt.mapChildren(&self)
 
             case .funcDecl(let visibility, let annotations, let isComptime, let name,
                            let typeParams, let params, let returnType, let isSingleExprBody,
@@ -772,7 +783,8 @@ extension LilaTypeChecker {
                     name: $0.name,
                     type: try LilaTypeChecker.substituteType(
                         $0.type, map: innerMap, selfType: nil, ctx: ctx
-                    )
+                    ),
+                    allowedWarnings: $0.allowedWarnings
                 )
             }
             let (subMethods, subOperators) = try LilaTypeChecker.substituteMethodsAndOperators(
@@ -821,7 +833,8 @@ extension LilaTypeChecker {
                     name: $0.name,
                     type: try LilaTypeChecker.substituteType(
                         $0.type, map: innerMap, selfType: nil, ctx: ctx
-                    )
+                    ),
+                    allowedWarnings: $0.allowedWarnings
                 )
             }
             let subFields = try fields.map {
@@ -836,7 +849,9 @@ extension LilaTypeChecker {
                         try LilaTypeChecker.substituteExpr(
                             $0, map: innerMap, selfType: nil, ctx: ctx
                         )
-                    }
+                    },
+                    docComment: $0.docComment,
+                    allowedWarnings: $0.allowedWarnings
                 )
             }
             let subInit: LilaObjectInit? = try initializer.map {

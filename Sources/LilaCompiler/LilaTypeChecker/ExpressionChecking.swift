@@ -19,7 +19,7 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func isNumericOrAbstractNumeric(_ type: LilaType, ctx: CheckContext) -> Bool {
+    static func isNumericOrAbstractNumeric(_ type: LilaType, ctx: CheckContext) -> Bool {
         if type.isNumeric { return true }
         if isAbstractType(type, ctx: ctx) {
             return capabilities(for: type, ctx: ctx).isNumeric

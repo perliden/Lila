@@ -267,6 +267,12 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if ctx.callable.activeTypeParams.keys.contains(name), comptimeParamType(name, ctx: ctx) == nil {
+            if capabilities(for: .custom(name), ctx: ctx).isNumeric {
+                if let explicit = explicitTypeArgs {
+                    throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: explicit.count)
+                }
+                return try checkNumericTypeCall(targetType: .custom(name), args: args, ctx: &ctx)
+            }
             throw LilaCompileError.undefinedFunction(name)
         }
 
@@ -1951,6 +1957,7 @@ extension LilaTypeChecker {
             ctx.callable.isCheckingComptimeFn = sig.isComptime
             ctx.callable.activeComptimeParamDescriptors = comptimeParamDescriptors
             ctx.callable.strictness = ctx.program.declStrictness[sig.canonicalName] ?? ctx.program.entryStrictness
+            ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[sig.canonicalName] ?? .empty).union(sig.annotations.allowedWarnings)
             let baseAllowed = sig.isComptime
                 ? sig.annotations.effectiveEffects(default: .contained)
                 : sig.annotations.effectiveEffects(default: .unannotatedDefault)

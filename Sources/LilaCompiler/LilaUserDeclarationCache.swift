@@ -53,6 +53,8 @@ extension LilaCacheKeys {
         switch stmt {
         case .documented(_, let inner):
             return declarationBindingNames(in: inner)
+        case .allowWarnings(let payload):
+            return declarationBindingNames(in: payload.stmt)
         case .letDestructure(_, let pattern, _, _):
             var names: [String] = []
             func visit(_ pattern: LilaPattern) {

@@ -15,6 +15,14 @@ public struct RawOpenDirective: Equatable, Sendable {
     public let isPublic: Bool
     public let path: [String]
     public let kind: LilaOpenKind
+    public let allowedWarnings: LilaAllowedWarnings
+
+    public init(isPublic: Bool, path: [String], kind: LilaOpenKind, allowedWarnings: LilaAllowedWarnings = .empty) {
+        self.isPublic = isPublic
+        self.path = path
+        self.kind = kind
+        self.allowedWarnings = allowedWarnings
+    }
 }
 
 public enum ResolvedOpenTarget: Equatable, Sendable {
@@ -54,6 +62,7 @@ public struct LilaOpenScope: Equatable, Sendable {
     public let parent: OpenScopeID?
     public let fileID: FileID?
     public var strictness: LilaStrictnessLevel = .easy
+    public var allowedWarnings: LilaAllowedWarnings = .empty
     public var rawOpens: [RawOpenDirective] = []
     public var bindings: OpenBindings<OpenOriginTag> = OpenBindings()
     public var declaredNames: Set<String> = []
@@ -90,6 +99,7 @@ public struct ModuleDeclEntry: Equatable, Sendable {
     public let fileID: FileID?
     public let unionVariantNames: [String]
     public let hasDocComment: Bool
+    public let allowedWarnings: LilaAllowedWarnings
 
     public init(
         name: String,
@@ -99,7 +109,8 @@ public struct ModuleDeclEntry: Equatable, Sendable {
         ownerModule: ModuleID,
         fileID: FileID?,
         unionVariantNames: [String],
-        hasDocComment: Bool = false
+        hasDocComment: Bool = false,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         self.name = name
         self.canonicalName = canonicalName
@@ -109,6 +120,7 @@ public struct ModuleDeclEntry: Equatable, Sendable {
         self.fileID = fileID
         self.unionVariantNames = unionVariantNames
         self.hasDocComment = hasDocComment
+        self.allowedWarnings = allowedWarnings
     }
 }
 
@@ -126,6 +138,7 @@ public struct LilaModuleNode: Equatable, Sendable {
     public var hasFileLevelContribution: Bool = false
     public var hasDocComment: Bool = false
     public var strictness: LilaStrictnessLevel? = nil
+    public var allowedWarnings: LilaAllowedWarnings = .empty
     public var childModules: [String: ModuleID] = [:]
     public var fileprivateChildModules: [FileID: [String: ModuleID]] = [:]
     public var declarations: [String: ModuleDeclEntry] = [:]
@@ -219,10 +232,13 @@ public struct LilaModuleTree: Equatable, Sendable {
         moduleID: ModuleID,
         parent: OpenScopeID?,
         fileID: FileID?,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) -> OpenScopeID {
         let id = openScopes.count
-        openScopes.append(LilaOpenScope(id: id, moduleID: moduleID, parent: parent, fileID: fileID, strictness: strictness))
+        var scope = LilaOpenScope(id: id, moduleID: moduleID, parent: parent, fileID: fileID, strictness: strictness)
+        scope.allowedWarnings = allowedWarnings
+        openScopes.append(scope)
         return id
     }
 
@@ -344,6 +360,7 @@ struct DeferredResolutionContext: Equatable, Sendable {
     let activeTypeParams: Set<String>
     let activeAssocNames: Set<String>
     let strictness: LilaStrictnessLevel
+    let allowedWarnings: LilaAllowedWarnings
     let lookupScopes: [LilaModuleSystem.LocalScope]
     let inTopLevelComptimeBlock: Bool
 }
@@ -358,6 +375,7 @@ public struct ResolvedProgram: Sendable {
     public let stdlibCanonicalNames: Set<String>
     public let warnings: [LilaCompileWarning]
     public let declStrictness: [String: LilaStrictnessLevel]
+    public let declAllowedWarnings: [String: LilaAllowedWarnings]
     public let entryStrictness: LilaStrictnessLevel
     public let comptimeBlockStrictness: [Int: LilaStrictnessLevel]
     /// Content-derived identity of the stdlib snapshot used to resolve this program.
@@ -376,6 +394,7 @@ public struct ResolvedProgram: Sendable {
         stdlibCanonicalNames: Set<String> = [],
         warnings: [LilaCompileWarning] = [],
         declStrictness: [String: LilaStrictnessLevel] = [:],
+        declAllowedWarnings: [String: LilaAllowedWarnings] = [:],
         entryStrictness: LilaStrictnessLevel = .easy,
         comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:]
     ) {
@@ -388,6 +407,7 @@ public struct ResolvedProgram: Sendable {
         self.stdlibCanonicalNames = stdlibCanonicalNames
         self.warnings = warnings
         self.declStrictness = declStrictness
+        self.declAllowedWarnings = declAllowedWarnings
         self.entryStrictness = entryStrictness
         self.comptimeBlockStrictness = comptimeBlockStrictness
         self.deferredResolutionContexts = [:]
@@ -405,6 +425,7 @@ public struct ResolvedProgram: Sendable {
         stdlibCanonicalNames: Set<String> = [],
         warnings: [LilaCompileWarning] = [],
         declStrictness: [String: LilaStrictnessLevel] = [:],
+        declAllowedWarnings: [String: LilaAllowedWarnings] = [:],
         entryStrictness: LilaStrictnessLevel = .easy,
         comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:],
         deferredResolutionContexts: [Int: DeferredResolutionContext],
@@ -420,6 +441,7 @@ public struct ResolvedProgram: Sendable {
         self.stdlibCanonicalNames = stdlibCanonicalNames
         self.warnings = warnings
         self.declStrictness = declStrictness
+        self.declAllowedWarnings = declAllowedWarnings
         self.entryStrictness = entryStrictness
         self.comptimeBlockStrictness = comptimeBlockStrictness
         self.deferredResolutionContexts = deferredResolutionContexts

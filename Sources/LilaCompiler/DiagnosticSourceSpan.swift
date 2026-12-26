@@ -490,6 +490,8 @@ final class DiagnosticSourceIndex: Sendable {
         switch stmt {
         case .documented(_, let inner):
             return anchors(for: inner)
+        case .allowWarnings(let payload):
+            return anchors(for: payload.stmt)
         case .letDecl(_, let name, _, let value):
             return [DiagnosticAnchor(.word(name))] + anchors(for: value)
         case .letDestructure(_, let pattern, _, let value):

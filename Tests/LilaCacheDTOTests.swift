@@ -138,6 +138,7 @@ final class LilaCacheDTOTests: LilaTestCase {
             activeTypeParams: ["T"],
             activeAssocNames: ["Item"],
             strictness: .moderate,
+            allowedWarnings: .empty,
             lookupScopes: [localScope],
             inTopLevelComptimeBlock: true
         )
@@ -167,6 +168,7 @@ final class LilaCacheDTOTests: LilaTestCase {
             resolutionWarnings: [LilaCompileWarning(message: "resolution warning", span: span)],
             usedWherePrefixes: ["std."],
             declStrictness: ["std.identity": .laborious],
+            declAllowedWarnings: ["std.identity": LilaAllowedWarnings([.trappingNumericConversion])],
             deferredResolutionContexts: [0: deferred],
             nextDeferredContextID: 4,
             deferredComptimeModules: [0]

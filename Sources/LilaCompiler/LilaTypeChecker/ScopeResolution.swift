@@ -144,20 +144,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         if !isTopLevelProgram && !isInteractiveRoot {
-            let hasDecls = statements.contains { stmt in
-                switch stmt {
-                case .typespecDecl, .structDecl, .unionDecl, .objectDecl, .funcDecl,
-                     .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl:
-                    return true
-                case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
-                     .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
-                     .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
-                     .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
-                     .returnStmt, .block, .matchStmt, .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl,
-                     .stmtWithWhere, .expr:
-                    return false
-                }
-            }
+            let hasDecls = statements.contains { stmtIsLocalDeclaration($0) }
             if !hasDecls {
                 return try checkExecutableStatementsOnly(statements, ctx: &ctx)
             }
@@ -169,6 +156,23 @@ extension LilaTypeChecker {
             statementSpans: statementSpans,
             ctx: &ctx
         )
+    }
+
+    private static func stmtIsLocalDeclaration(_ stmt: LilaStmt) -> Bool {
+        switch stmt {
+        case .typespecDecl, .structDecl, .unionDecl, .objectDecl, .funcDecl,
+             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl:
+            return true
+        case .allowWarnings(let payload):
+            return stmtIsLocalDeclaration(payload.stmt)
+        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+             .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+             .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+             .returnStmt, .block, .matchStmt, .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl,
+             .stmtWithWhere, .expr:
+            return false
+        }
     }
 
     static func checkExecutableStatementsOnly(
@@ -488,10 +492,20 @@ extension LilaTypeChecker {
         // All local function signatures are committed; stop deferring function-constant instantiation.
         ctx.program.deferFunctionConstants = savedDeferFunctionConstants
         try finalizeGenericFunctionAliasComptimeArgs(raw: raw, scopeIdx: scopeIdx, ctx: &ctx)
-        if ctx.program.didDeferInstantiation {
+        let preloadedStdlibGroups: PreloadedStdlibSignatureGroups? =
+            (isTopLevelProgram && ctx.program.preloadedStdlibHeaders && !stopAfterSignatures)
+            ? collectPreloadedStdlibSignatureGroups(statements, ctx: ctx)
+            : nil
+        if ctx.program.didDeferInstantiation || preloadedStdlibGroups != nil {
             ctx.program.didDeferInstantiation = false
             // Function constants are now resolvable; complete any instantiation postponed above.
-            try retryDeferredInstantiations(raw: raw, rawLookup: rawLookup, scopeIdx: scopeIdx, ctx: &ctx)
+            try retryDeferredInstantiations(
+                raw: raw,
+                rawLookup: rawLookup,
+                scopeIdx: scopeIdx,
+                preloadedStdlibGroups: preloadedStdlibGroups,
+                ctx: &ctx
+            )
         }
 
         ctx.program.typeQueryGeneration &+= 1
@@ -571,18 +585,19 @@ extension LilaTypeChecker {
         }
 
         for stmt in statements {
+            let rawStmt = stmt.unwrappingAllow.stmt
             if ctx.program.preloadedStdlibHeaders,
                ctx.program.env.scopes.count == 1,
-               let preloadedName = emittedDeclarationName(stmt),
+               let preloadedName = emittedDeclarationName(rawStmt),
                ctx.program.env.stdlibCanonicalNames.contains(preloadedName) {
                 continue
             }
             let syntaxContext = syntaxDiagnosticContext(
-                forRawStatement: stmt,
+                forRawStatement: rawStmt,
                 in: ctx.program.env.moduleTree
             ) ?? ctx.syntaxContext
             do {
-            switch stmt {
+            switch rawStmt {
             case .typespecDecl(_, let name, let isSealed, let typeParams, let permittedTypes, let body):
                 try registerSymbol(name)
                 raw.typespecs[name] = RawTypespecDecl(
@@ -689,7 +704,7 @@ extension LilaTypeChecker {
                     raw.varNames.insert(name)
                 }
 
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
                  .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
@@ -1258,7 +1273,8 @@ extension LilaTypeChecker {
                     isMutable: field.isMutable,
                     name: field.name,
                     type: t,
-                    defaultValue: field.defaultValue
+                    defaultValue: field.defaultValue,
+                    allowedWarnings: field.allowedWarnings
                 )
             }
             resolvedFields.append(resolvedField)
@@ -1641,14 +1657,15 @@ extension LilaTypeChecker {
     private static func checkTypespecRedundantSideEffects(
         in expr: LilaTypespecExpr,
         level: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings,
         ctx: inout CheckContext
     ) {
         switch expr {
         case .named:
             return
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
-            checkTypespecRedundantSideEffects(in: lhs, level: level, ctx: &ctx)
-            checkTypespecRedundantSideEffects(in: rhs, level: level, ctx: &ctx)
+            checkTypespecRedundantSideEffects(in: lhs, level: level, ownerAllowedWarnings: ownerAllowedWarnings, ctx: &ctx)
+            checkTypespecRedundantSideEffects(in: rhs, level: level, ownerAllowedWarnings: ownerAllowedWarnings, ctx: &ctx)
         case .behavioral(let members):
             for member in members {
                 switch member {
@@ -1656,7 +1673,8 @@ extension LilaTypeChecker {
                     ctx.program.strictness.checkRedundantSideEffects(
                         annotations: annotations,
                         level: level,
-                        suppress: ctx.callable.isInsideStdlib
+                        suppress: ctx.callable.isInsideStdlib,
+                        allowedWarnings: ownerAllowedWarnings.union(annotations.allowedWarnings)
                     )
                 case .associatedType, .field:
                     break
@@ -1684,7 +1702,8 @@ extension LilaTypeChecker {
                 if let body = tsDef.body {
                     try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
                     let level = ctx.program.declStrictness[tsName] ?? ctx.callable.strictness
-                    checkTypespecRedundantSideEffects(in: body, level: level, ctx: &ctx)
+                    let allow = ctx.program.declAllowedWarnings[tsName] ?? ctx.callable.allowedWarnings
+                    checkTypespecRedundantSideEffects(in: body, level: level, ownerAllowedWarnings: allow, ctx: &ctx)
                 }
             }
         }
@@ -2330,8 +2349,12 @@ extension LilaTypeChecker {
         raw: RawScopeDecls,
         rawLookup: RawDeclLookup,
         scopeIdx: Int,
+        preloadedStdlibGroups: PreloadedStdlibSignatureGroups? = nil,
         ctx: inout CheckContext
     ) throws {
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.funcs, ctx: &ctx)
+        }
         for funcName in raw.funcOrder {
             guard let sig = ctx.program.env.scopes[scopeIdx].functions[funcName] else { continue }
             try ctx.withSavedState { ctx in
@@ -2342,6 +2365,9 @@ extension LilaTypeChecker {
                 }
             }
         }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.structs, ctx: &ctx)
+        }
         for structName in raw.structOrder {
             if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
                 try ctx.withSavedState { ctx in
@@ -2349,6 +2375,9 @@ extension LilaTypeChecker {
                     for f in st.fields { try ensureTypeReady(f.type, ctx: &ctx) }
                 }
             }
+        }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.unions, ctx: &ctx)
         }
         for unionName in raw.unionOrder {
             if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
@@ -2370,6 +2399,9 @@ extension LilaTypeChecker {
                     }
                 }
             }
+        }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.objects, ctx: &ctx)
         }
         for objectName in raw.objectOrder {
             if let obj = ctx.program.env.scopes[scopeIdx].objects[objectName] {
@@ -2393,10 +2425,16 @@ extension LilaTypeChecker {
                 }
             }
         }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.newtypes, ctx: &ctx)
+        }
         for ntName in raw.newtypeOrder {
             if let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] {
                 try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
             }
+        }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.genericAliases, ctx: &ctx)
         }
         for gaName in raw.genericAliasOrder {
             if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
@@ -2405,6 +2443,9 @@ extension LilaTypeChecker {
                     try ensureTypeReady(ga.target, ctx: &ctx)
                 }
             }
+        }
+        if let g = preloadedStdlibGroups {
+            try ensurePreloadedStdlibSignatureGroupReady(g.aliasTypes, ctx: &ctx)
         }
         for aliasTypeName in raw.aliasTypeOrder {
             if let aliasType = rawLookup.resolvedAliasTypes[aliasTypeName] {
@@ -2422,12 +2463,12 @@ extension LilaTypeChecker {
     private static func partitionEmittedMonoDecls(_ monos: [LilaStmt]) -> MonoDeclBuckets {
         var buckets = MonoDeclBuckets()
         for m in monos {
-            switch m {
+            switch m.unwrappingAllow.stmt {
             case .letDecl, .letDestructure:
                 buckets.lets.append(m)
             case .comptimeBlock:
                 buckets.comptimes.append(m)
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
                  .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .ifElse,
                  .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
                  .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
@@ -2449,10 +2490,12 @@ extension LilaTypeChecker {
         var loweredModuleConsts: [LilaStmt] = []
         var loweredEntryGlobals: [LilaStmt] = []
         let savedTopStrictness = ctx.callable.strictness
+        let savedTopAllowedWarnings = ctx.callable.allowedWarnings
         let savedRegion = ctx.currentRegionSpan
         let savedSearchStart = ctx.diagnosticSearchStartOffset
         defer {
             ctx.callable.strictness = savedTopStrictness
+            ctx.callable.allowedWarnings = savedTopAllowedWarnings
             ctx.currentRegionSpan = savedRegion
             ctx.diagnosticSearchStartOffset = savedSearchStart
         }
@@ -2492,6 +2535,7 @@ extension LilaTypeChecker {
                     isModuleConst = false
                 }
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
+                ctx.callable.allowedWarnings = ctx.program.declAllowedWarnings[name] ?? .empty
                 if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     if isModuleConst {
                         loweredModuleConsts.append(lowered)
@@ -2509,6 +2553,7 @@ extension LilaTypeChecker {
                     isModuleConst = false
                 }
                 ctx.callable.strictness = ctx.program.declStrictness[firstName] ?? ctx.program.entryStrictness
+                ctx.callable.allowedWarnings = ctx.program.declAllowedWarnings[firstName] ?? .empty
                 if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: firstName, ctx: &ctx) {
                     if isModuleConst {
                         loweredModuleConsts.append(lowered)
@@ -2518,10 +2563,11 @@ extension LilaTypeChecker {
                 }
             case .varDecl(let name, _, _):
                 ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
+                ctx.callable.allowedWarnings = ctx.program.declAllowedWarnings[name] ?? .empty
                 if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredEntryGlobals.append(lowered)
                 }
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
                  .breakStmt, .continueStmt, .funcDecl, .returnStmt, .block, .structDecl,
@@ -2532,6 +2578,7 @@ extension LilaTypeChecker {
             }
         }
         ctx.callable.strictness = savedTopStrictness
+        ctx.callable.allowedWarnings = savedTopAllowedWarnings
         var loweredDecls: [LilaStmt] = []
         var loweredComptimeBlocks: [LilaStmt] = []
         // Lower top-level structs first so every non-generic struct's `deinitEffects`
@@ -2600,6 +2647,17 @@ extension LilaTypeChecker {
                 } else if let lowered = try checkTopLevelStdlibDeclCached(stmt, name: name, ctx: &ctx) {
                     loweredDecls.append(lowered)
                 }
+            case .allowWarnings(let payload):
+                if case .comptimeBlock = payload.stmt.unwrappingAllow.stmt {
+                    let prevStrictness = ctx.callable.strictness
+                    ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
+                    defer { ctx.callable.strictness = prevStrictness }
+                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                        loweredComptimeBlocks.append(lowered)
+                    }
+                } else if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredDecls.append(lowered)
+                }
             case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
                  .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
                  .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop,
@@ -2642,7 +2700,7 @@ extension LilaTypeChecker {
                     ctx.syntaxContext = makeSyntaxContext(for: span, ctx: ctx)
                 }
             }
-            if isInteractiveRoot, case .comptimeBlock = stmt {
+            if isInteractiveRoot, case .comptimeBlock = stmt.unwrappingAllow.stmt {
                 ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
             }
             defer { ctx.callable.strictness = prevStrictness }

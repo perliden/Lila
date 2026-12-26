@@ -18,6 +18,7 @@ private struct ObjectWhereResolution {
 private struct WhereModuleDeclCollection {
     let entries: [String: ModuleDeclEntry]
     let declaredNames: [String]
+    let declAllowedWarnings: [String: LilaAllowedWarnings]
     let openScope: LilaModuleSystem.LocalScope
     let hasOpens: Bool
 }
@@ -31,6 +32,7 @@ private struct WhereDeclResolutionContext {
     let typeParamNames: Set<String>
     let assocNames: Set<String>
     let strictness: LilaStrictnessLevel
+    let allowedWarnings: LilaAllowedWarnings
 
     func canonicalName(for name: String) throws -> String {
         guard let entry = entries[name] else {
@@ -60,14 +62,16 @@ extension ModuleResolutionContext {
         signatureScopes: [LocalScope]? = nil,
         whereOuterScopes: [LocalScope],
         outerAssocNames: Set<String> = [],
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> (Set<String>, [LilaAssociatedTypeBinding], [LilaObjectMethod], [LilaOperatorDecl]) {
         let memberSignatureScopes = signatureScopes ?? bodyScopes
         let assocNames = Set(associatedTypes.map(\.name)).union(outerAssocNames)
         let resAssoc = try associatedTypes.map {
             LilaAssociatedTypeBinding(
                 name: $0.name,
-                type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: memberSignatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: memberSignatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                allowedWarnings: $0.allowedWarnings
             )
         }
         let resMethods = try methods.map {
@@ -82,7 +86,8 @@ extension ModuleResolutionContext {
                 whereOuterScopes: whereOuterScopes,
                 in: moduleID,
                 openScopeID: openScopeID,
-                strictness: strictness
+                strictness: strictness,
+                ownerAllowedWarnings: allowedWarnings
             )
         }
         let resOps = try operators.map {
@@ -97,7 +102,8 @@ extension ModuleResolutionContext {
                 whereOuterScopes: whereOuterScopes,
                 in: moduleID,
                 openScopeID: openScopeID,
-                strictness: strictness
+                strictness: strictness,
+                ownerAllowedWarnings: allowedWarnings
             )
         }
         return (assocNames, resAssoc, resMethods, resOps)
@@ -119,7 +125,8 @@ extension ModuleResolutionContext {
         bodyBaseScopes: [LocalScope],
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        enclosingStrictness: LilaStrictnessLevel
+        enclosingStrictness: LilaStrictnessLevel,
+        enclosingAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> ResolvedCallableBody {
         if !whereDecls.isEmpty {
             let resolved = try resolveWhereModule(
@@ -134,7 +141,8 @@ extension ModuleResolutionContext {
                 outerScopes: whereOuterScopes,
                 in: moduleID,
                 openScopeID: openScopeID,
-                enclosingStrictness: enclosingStrictness
+                enclosingStrictness: enclosingStrictness,
+                enclosingAllowedWarnings: enclosingAllowedWarnings
             )
             return ResolvedCallableBody(whereDecls: resolved.resolvedWhere, body: resolved.resolvedBody)
         }
@@ -149,7 +157,8 @@ extension ModuleResolutionContext {
             localScopes: bodyScopes,
             activeTypeParams: enclosingTypeParamNames,
             activeAssocNames: enclosingAssocNames,
-            strictness: enclosingStrictness
+            strictness: enclosingStrictness,
+            allowedWarnings: enclosingAllowedWarnings
         )
         return ResolvedCallableBody(whereDecls: [], body: resolvedBody)
     }
@@ -165,7 +174,8 @@ extension ModuleResolutionContext {
         whereOuterScopes: [LocalScope],
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaObjectMethod {
         // Isolated member signatures resolve against body scopes, which include
         // the enclosing type's `where` declarations.
@@ -185,7 +195,8 @@ extension ModuleResolutionContext {
             bodyBaseScopes: bodyScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: strictness
+            enclosingStrictness: strictness,
+            enclosingAllowedWarnings: ownerAllowedWarnings.union(m.annotations.allowedWarnings)
         )
         return LilaObjectMethod(
             annotations: m.annotations,
@@ -212,7 +223,8 @@ extension ModuleResolutionContext {
         whereOuterScopes: [LocalScope],
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaOperatorDecl {
         let resParams = try resolveParams(op.params, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
         let resRet = try resolveType(op.returnType, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
@@ -229,7 +241,8 @@ extension ModuleResolutionContext {
             bodyBaseScopes: bodyScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: strictness
+            enclosingStrictness: strictness,
+            enclosingAllowedWarnings: ownerAllowedWarnings.union(op.annotations.allowedWarnings)
         )
         return LilaOperatorDecl(
             annotations: op.annotations,
@@ -259,7 +272,8 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope],
         outerTypeParams: Set<String>,
         outerAssocNames: Set<String> = [],
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaStmt {
         let (resTp, uTypeParams) = try resolveTypeParams(typeParams, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, outerTypeParams: outerTypeParams)
         let uComptimeNames = Set(resTp.filter(\.isComptime).map(\.name))
@@ -279,7 +293,8 @@ extension ModuleResolutionContext {
             bodyScopes: uBaseScopes,
             whereOuterScopes: localScopes,
             outerAssocNames: outerAssocNames,
-            strictness: strictness
+            strictness: strictness,
+            allowedWarnings: allowedWarnings
         )
         let resConf = try resolveConformances(conformances, in: moduleID, openScopeID: openScopeID, localScopes: uBaseScopes, activeTypeParams: uTypeParams)
         let resVariants = try variants.map { v in
@@ -328,7 +343,8 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope],
         outerTypeParams: Set<String>,
         outerAssocNames: Set<String> = [],
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaStmt {
         let (resTp, objTypeParams) = try resolveTypeParams(typeParams, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, outerTypeParams: outerTypeParams)
         let objComptimeNames = Set(resTp.filter(\.isComptime).map(\.name))
@@ -348,7 +364,8 @@ extension ModuleResolutionContext {
             openScopeID: openScopeID,
             localScopes: localScopes,
             outerAssocNames: outerAssocNames,
-            strictness: strictness
+            strictness: strictness,
+            allowedWarnings: allowedWarnings
         )
         let resWhereDecls = objectWhere.resolvedDecls
 
@@ -375,7 +392,8 @@ extension ModuleResolutionContext {
             signatureScopes: objSigScopes,
             whereOuterScopes: objWhereOuterScopes,
             outerAssocNames: outerAssocNames,
-            strictness: strictness
+            strictness: strictness,
+            allowedWarnings: allowedWarnings
         )
         let resConf = try resolveConformances(conformances, in: moduleID, openScopeID: openScopeID, localScopes: objSigScopes, activeTypeParams: objTypeParams)
         let resFields = try fields.map { f in
@@ -387,7 +405,8 @@ extension ModuleResolutionContext {
                 defaultValue: try f.defaultValue.map {
                     try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: objBodyScopes, activeTypeParams: objTypeParams)
                 },
-                docComment: f.docComment
+                docComment: f.docComment,
+                allowedWarnings: f.allowedWarnings
             )
         }
         let resInit = try initializer.map {
@@ -402,7 +421,8 @@ extension ModuleResolutionContext {
                 assocNames: assocNames,
                 in: moduleID,
                 openScopeID: openScopeID,
-                strictness: strictness
+                strictness: strictness,
+                ownerAllowedWarnings: allowedWarnings
             )
         }
         let resDeinit = try deinitDecl.map {
@@ -416,7 +436,8 @@ extension ModuleResolutionContext {
                 assocNames: assocNames,
                 in: moduleID,
                 openScopeID: openScopeID,
-                strictness: strictness
+                strictness: strictness,
+                ownerAllowedWarnings: allowedWarnings
             )
         }
         return .objectDecl(
@@ -449,7 +470,8 @@ extension ModuleResolutionContext {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         outerAssocNames: Set<String>,
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> ObjectWhereResolution {
         guard !whereDecls.isEmpty else {
             return ObjectWhereResolution(resolvedDecls: [], whereScope: nil)
@@ -469,7 +491,8 @@ extension ModuleResolutionContext {
             outerScopes: localScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: strictness
+            enclosingStrictness: strictness,
+            enclosingAllowedWarnings: allowedWarnings
         )
         return ObjectWhereResolution(
             resolvedDecls: resolvedWhere,
@@ -488,7 +511,8 @@ extension ModuleResolutionContext {
         assocNames: Set<String>,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaObjectInit {
         let resParams = try resolveParams(initDef.params, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
         let resolved = try resolveCallableBody(
@@ -504,7 +528,8 @@ extension ModuleResolutionContext {
             bodyBaseScopes: bodyBaseScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: strictness
+            enclosingStrictness: strictness,
+            enclosingAllowedWarnings: ownerAllowedWarnings.union(initDef.annotations.allowedWarnings)
         )
         return LilaObjectInit(
             annotations: initDef.annotations,
@@ -526,7 +551,8 @@ extension ModuleResolutionContext {
         assocNames: Set<String>,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaObjectDeinit {
         let resolved = try resolveCallableBody(
             whereDecls: d.whereDecls,
@@ -541,7 +567,8 @@ extension ModuleResolutionContext {
             bodyBaseScopes: bodyBaseScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: strictness
+            enclosingStrictness: strictness,
+            enclosingAllowedWarnings: ownerAllowedWarnings.union(d.annotations.allowedWarnings)
         )
         return LilaObjectDeinit(
             annotations: d.annotations,
@@ -562,7 +589,8 @@ extension ModuleResolutionContext {
         outerScopes: [LocalScope],
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        enclosingStrictness: LilaStrictnessLevel
+        enclosingStrictness: LilaStrictnessLevel,
+        enclosingAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> (resolvedWhere: [LilaStmt], resolvedBody: [LilaStmt]) {
         let (rw, rb, _) = try resolveWhereModuleWithEntries(
             whereDecls: whereDecls,
@@ -576,7 +604,8 @@ extension ModuleResolutionContext {
             outerScopes: outerScopes,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: enclosingStrictness
+            enclosingStrictness: enclosingStrictness,
+            enclosingAllowedWarnings: enclosingAllowedWarnings
         )
         return (rw, rb)
     }
@@ -593,7 +622,8 @@ extension ModuleResolutionContext {
         outerScopes: [LocalScope],
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        enclosingStrictness: LilaStrictnessLevel
+        enclosingStrictness: LilaStrictnessLevel,
+        enclosingAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> (resolvedWhere: [LilaStmt], resolvedBody: [LilaStmt], whereEntries: [String: ModuleDeclEntry]) {
         // 1. Validate permitted constructs and collect `open` directives + declared entries.
         let collection = try collectWhereModuleEntries(
@@ -603,13 +633,16 @@ extension ModuleResolutionContext {
             enclosingParamNames: enclosingParamNames,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: enclosingStrictness
+            enclosingStrictness: enclosingStrictness,
+            enclosingAllowedWarnings: enclosingAllowedWarnings
         )
         let whereEntries = collection.entries
 
         // 2. Check module collisions and emit shadowing warnings against outer declarations.
         try checkWhereShadowingWarnings(
             declaredNames: collection.declaredNames,
+            declAllowedWarnings: collection.declAllowedWarnings,
+            enclosingAllowedWarnings: enclosingAllowedWarnings,
             outerScopes: outerScopes,
             whereOpenScope: collection.hasOpens ? collection.openScope : nil,
             enclosingDisplayName: enclosingDisplayName,
@@ -636,7 +669,8 @@ extension ModuleResolutionContext {
             enclosingAssocNames: enclosingAssocNames,
             in: moduleID,
             openScopeID: openScopeID,
-            enclosingStrictness: enclosingStrictness
+            enclosingStrictness: enclosingStrictness,
+            enclosingAllowedWarnings: enclosingAllowedWarnings
         )
 
         // 4. Resolve enclosing body: inner locals -> params -> `where` decls -> outer scopes.
@@ -654,7 +688,8 @@ extension ModuleResolutionContext {
             localScopes: bodyScopes,
             activeTypeParams: enclosingTypeParamNames,
             activeAssocNames: enclosingAssocNames,
-            strictness: enclosingStrictness
+            strictness: enclosingStrictness,
+            allowedWarnings: enclosingAllowedWarnings
         )
         return (resolvedWhereDecls, resolvedBody, whereEntries)
     }
@@ -666,15 +701,22 @@ extension ModuleResolutionContext {
         enclosingParamNames: Set<String>,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        enclosingStrictness: LilaStrictnessLevel
+        enclosingStrictness: LilaStrictnessLevel,
+        enclosingAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> WhereModuleDeclCollection {
         var whereOpenScope = LocalScope()
         var hasWhereOpens = false
         var whereEntries: [String: ModuleDeclEntry] = [:]
         var declaredNames: [String] = []
+        var whereDeclAllowByName: [String: LilaAllowedWarnings] = [:]
         let viewerFileID = openScopeID.flatMap { tree.openScopes[$0].fileID }
 
-        func registerWhereDecl(name: String, kind: ModuleDeclKind, unionVariants: [String] = []) throws {
+        func registerWhereDecl(
+            name: String,
+            kind: ModuleDeclKind,
+            unionVariants: [String] = [],
+            allowedWarnings: LilaAllowedWarnings
+        ) throws {
             if LilaType.builtInTypeNames.contains(name) {
                 throw LilaCompileError.cannotRedefineBuiltInType(name)
             }
@@ -695,6 +737,7 @@ extension ModuleResolutionContext {
                 stdlibCanonicalNames.insert(canon)
             }
             declStrictness[canon] = enclosingStrictness
+            declAllowedWarnings[canon] = allowedWarnings
             let entry = ModuleDeclEntry(
                 name: name,
                 canonicalName: canon,
@@ -702,14 +745,17 @@ extension ModuleResolutionContext {
                 visibility: .private,
                 ownerModule: moduleID,
                 fileID: nil,
-                unionVariantNames: unionVariants
+                unionVariantNames: unionVariants,
+                allowedWarnings: allowedWarnings
             )
             whereEntries[name] = entry
             declaredNames.append(name)
+            whereDeclAllowByName[name] = allowedWarnings
         }
 
         for rawDecl in whereDecls {
-            let decl = rawDecl.unwrappingDoc.stmt
+            let (_, stmtAllow, decl) = rawDecl.unwrappingDocAndAllow
+            let baseAllow = enclosingAllowedWarnings.union(stmtAllow)
             switch decl {
             case .openDecl(let isPublic, let path, let kind):
                 if isPublic {
@@ -723,26 +769,27 @@ extension ModuleResolutionContext {
                     in: moduleID,
                     viewerFileID: viewerFileID,
                     strictness: enclosingStrictness,
+                    allowedWarnings: baseAllow,
                     into: &whereOpenScope
                 )
-            case .funcDecl(_, _, _, let name, _, _, _, _, _, _):
-                try registerWhereDecl(name: name, kind: .funcDecl)
+            case .funcDecl(_, let ann, _, let name, _, _, _, _, _, _):
+                try registerWhereDecl(name: name, kind: .funcDecl, allowedWarnings: baseAllow.union(ann.allowedWarnings))
             case .letDecl(_, let name, _, _):
-                try registerWhereDecl(name: name, kind: .letDecl)
+                try registerWhereDecl(name: name, kind: .letDecl, allowedWarnings: baseAllow)
             case .letDestructure:
                 throw LilaCompileError.whereDeclNotAllowed(kind: "destructuring 'let' declaration")
             case .structDecl(_, _, let name, _, _, _, _):
-                try registerWhereDecl(name: name, kind: .structDecl)
-            case .unionDecl(_, _, let name, _, _, let variants, _, _, _):
-                try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name))
-            case .objectDecl(_, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
-                try registerWhereDecl(name: name, kind: .objectDecl)
+                try registerWhereDecl(name: name, kind: .structDecl, allowedWarnings: baseAllow)
+            case .unionDecl(_, let ann, let name, _, _, let variants, _, _, _):
+                try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name), allowedWarnings: baseAllow.union(ann.allowedWarnings))
+            case .objectDecl(_, let ann, _, _, _, let name, _, _, _, _, _, _, _, _, _):
+                try registerWhereDecl(name: name, kind: .objectDecl, allowedWarnings: baseAllow.union(ann.allowedWarnings))
             case .newtypeDecl(_, let name, _, _):
-                try registerWhereDecl(name: name, kind: .newtypeDecl)
+                try registerWhereDecl(name: name, kind: .newtypeDecl, allowedWarnings: baseAllow)
             case .aliasDecl(_, let name, _), .aliasTypeDecl(_, let name, _), .genericAliasDecl(_, let name, _, _):
-                try registerWhereDecl(name: name, kind: .aliasDecl)
+                try registerWhereDecl(name: name, kind: .aliasDecl, allowedWarnings: baseAllow)
             case .typespecDecl(_, let name, _, _, _, _):
-                try registerWhereDecl(name: name, kind: .typespecDecl)
+                try registerWhereDecl(name: name, kind: .typespecDecl, allowedWarnings: baseAllow)
             case .comptimeBlock:
                 break
             case .varDecl:
@@ -751,7 +798,7 @@ extension ModuleResolutionContext {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "'module' declaration")
             case .comptimeIf, .comptimeMatch:
                 throw LilaCompileError.whereDeclNotAllowed(kind: "compile-time conditional statement")
-            case .documented, .assignment, .memberAssignment, .subscriptAssignment,
+            case .documented, .allowWarnings, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
                  .matchStmt, .closureDecl, .stmtWithWhere, .expr:
@@ -762,6 +809,7 @@ extension ModuleResolutionContext {
         return WhereModuleDeclCollection(
             entries: whereEntries,
             declaredNames: declaredNames,
+            declAllowedWarnings: whereDeclAllowByName,
             openScope: whereOpenScope,
             hasOpens: hasWhereOpens
         )
@@ -769,6 +817,8 @@ extension ModuleResolutionContext {
 
     private func checkWhereShadowingWarnings(
         declaredNames: [String],
+        declAllowedWarnings: [String: LilaAllowedWarnings],
+        enclosingAllowedWarnings: LilaAllowedWarnings,
         outerScopes: [LocalScope],
         whereOpenScope: LocalScope?,
         enclosingDisplayName: String,
@@ -781,13 +831,16 @@ extension ModuleResolutionContext {
         }
         for name in declaredNames {
             try LilaModuleSystem.checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, openScopeID: openScopeID, localScopes: checkOuterScopes, tree: tree)
+            if enclosingAllowedWarnings.contains(.whereShadowing) || (declAllowedWarnings[name]?.contains(.whereShadowing) ?? false) {
+                continue
+            }
             // Warning is best-effort; an ambiguous outer lookup must not fail compilation here.
             if let outerLookup = try? LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: checkOuterScopes, tree: tree) {
                 switch outerLookup {
                 case .localBinding, .declaration, .unionVariants, .patternOrVariant:
                     warnings.append(
                         LilaCompileWarning(
-                            message: "'\(name)' in 'where' module of '\(enclosingDisplayName)' shadows an outer declaration"
+                            message: "[whereShadowing] '\(name)' in 'where' module of '\(enclosingDisplayName)' shadows an outer declaration"
                         )
                     )
                 case .module, .none:
@@ -805,7 +858,8 @@ extension ModuleResolutionContext {
         enclosingAssocNames: Set<String>,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        enclosingStrictness: LilaStrictnessLevel
+        enclosingStrictness: LilaStrictnessLevel,
+        enclosingAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> [LilaStmt] {
         let ctx = WhereDeclResolutionContext(
             moduleID: moduleID,
@@ -814,20 +868,25 @@ extension ModuleResolutionContext {
             innerScopes: innerScopes,
             typeParamNames: enclosingTypeParamNames,
             assocNames: enclosingAssocNames,
-            strictness: enclosingStrictness
+            strictness: enclosingStrictness,
+            allowedWarnings: enclosingAllowedWarnings
         )
         var whereConsts: [(canonicalName: String, stmt: LilaStmt)] = []
         var whereOtherDecls: [LilaStmt] = []
 
         for rawDecl in whereDecls {
-            let decl = rawDecl.unwrappingDoc.stmt
+            let (_, stmtAllow, decl) = rawDecl.unwrappingDocAndAllow
+            let declAllow = enclosingAllowedWarnings.union(stmtAllow)
             switch decl {
             case .openDecl:
                 break
 
             case .letDecl(_, let name, let rawType, let val):
                 let resolved = try resolveWhereLetDecl(name: name, rawType: rawType, value: val, in: ctx)
-                whereConsts.append((canonicalName: resolved.canonicalName, stmt: resolved.stmt))
+                let wrapped: LilaStmt = stmtAllow.isEmpty
+                    ? resolved.stmt
+                    : .allowWarnings(AllowWarningsPayload(allowedWarnings: stmtAllow, stmt: resolved.stmt))
+                whereConsts.append((canonicalName: resolved.canonicalName, stmt: wrapped))
 
             case .letDestructure:
                 throw LilaCompileError.whereDeclNotAllowed(kind: "destructuring 'let' declaration")
@@ -843,6 +902,7 @@ extension ModuleResolutionContext {
                     isSingleExprBody: isSingleExprBody,
                     body: body,
                     nestedWhere: nestedWhere,
+                    allowedWarnings: declAllow.union(ann.allowedWarnings),
                     in: ctx
                 ))
 
@@ -854,6 +914,7 @@ extension ModuleResolutionContext {
                     conformances: conf,
                     fields: fields,
                     deinitBody: deinitBody,
+                    allowedWarnings: declAllow,
                     in: ctx
                 )
                 recordNominalReferences(for: resolved)
@@ -876,7 +937,8 @@ extension ModuleResolutionContext {
                     localScopes: innerScopes,
                     outerTypeParams: enclosingTypeParamNames,
                     outerAssocNames: enclosingAssocNames,
-                    strictness: enclosingStrictness
+                    strictness: enclosingStrictness,
+                    allowedWarnings: declAllow.union(ann.allowedWarnings)
                 )
                 recordNominalReferences(for: resolved)
                 whereOtherDecls.append(resolved)
@@ -905,7 +967,8 @@ extension ModuleResolutionContext {
                     localScopes: innerScopes,
                     outerTypeParams: enclosingTypeParamNames,
                     outerAssocNames: enclosingAssocNames,
-                    strictness: enclosingStrictness
+                    strictness: enclosingStrictness,
+                    allowedWarnings: declAllow.union(ann.allowedWarnings)
                 )
                 recordNominalReferences(for: resolved)
                 whereOtherDecls.append(resolved)
@@ -947,20 +1010,24 @@ extension ModuleResolutionContext {
                 whereOtherDecls.append(.typespecDecl(visibility: .private, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
             case .comptimeBlock(let body):
-                let resBody = try resolveBlockStatements(
+                let rawBody = try resolveBlockStatements(
                     body,
                     in: moduleID,
                     openScopeID: openScopeID,
                     localScopes: innerScopes,
                     activeTypeParams: enclosingTypeParamNames,
                     activeAssocNames: enclosingAssocNames,
-                    strictness: enclosingStrictness
+                    strictness: enclosingStrictness,
+                    allowedWarnings: declAllow
                 )
+                let resBody = stmtAllow.isEmpty
+                    ? rawBody
+                    : rawBody.map { .allowWarnings(AllowWarningsPayload(allowedWarnings: stmtAllow, stmt: $0)) }
                 whereOtherDecls.append(.comptimeBlock(resBody))
 
             // Rejected in pass 1; listed explicitly to keep this switch exhaustive.
             case .varDecl, .moduleDecl, .moduleHeader, .strictnessDirective,
-                 .documented, .assignment, .memberAssignment, .subscriptAssignment,
+                 .documented, .allowWarnings, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
                  .matchStmt, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
@@ -1009,6 +1076,7 @@ extension ModuleResolutionContext {
         isSingleExprBody: Bool,
         body: [LilaStmt],
         nestedWhere: [LilaStmt],
+        allowedWarnings: LilaAllowedWarnings,
         in ctx: WhereDeclResolutionContext
     ) throws -> LilaStmt {
         let canon = try ctx.canonicalName(for: name)
@@ -1032,7 +1100,8 @@ extension ModuleResolutionContext {
                 outerScopes: ctx.innerScopes,
                 in: ctx.moduleID,
                 openScopeID: ctx.openScopeID,
-                enclosingStrictness: ctx.strictness
+                enclosingStrictness: ctx.strictness,
+                enclosingAllowedWarnings: allowedWarnings
             )
             resNestedWhere = resolved.resolvedWhere
             resBody = resolved.resolvedBody
@@ -1047,7 +1116,8 @@ extension ModuleResolutionContext {
                 localScopes: fnScopes,
                 activeTypeParams: fnTypeParams,
                 activeAssocNames: ctx.assocNames,
-                strictness: ctx.strictness
+                strictness: ctx.strictness,
+                allowedWarnings: allowedWarnings
             )
         }
         var refs = (vars: Set<String>(), calls: Set<String>())
@@ -1075,6 +1145,7 @@ extension ModuleResolutionContext {
         conformances: [LilaTypespecRef],
         fields: [LilaStructField],
         deinitBody: [LilaStmt]?,
+        allowedWarnings: LilaAllowedWarnings,
         in ctx: WhereDeclResolutionContext
     ) throws -> LilaStmt {
         let canon = try ctx.canonicalName(for: name)
@@ -1096,7 +1167,8 @@ extension ModuleResolutionContext {
                 localScopes: deinitScopes,
                 activeTypeParams: stParams,
                 activeAssocNames: ctx.assocNames,
-                strictness: ctx.strictness
+                strictness: ctx.strictness,
+                allowedWarnings: allowedWarnings
             )
         }
         return .structDecl(

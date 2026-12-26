@@ -501,6 +501,8 @@ extension ModuleResolutionContext {
                 try scanDefaultStmtsForParamOrSelf(whereDecls, paramName: paramName, allParamNames: allParamNames, shadowed: &wS)
             case .documented(_, let inner):
                 try scanDefaultStmtsForParamOrSelf([inner], paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
+            case .allowWarnings(let payload):
+                try scanDefaultStmtsForParamOrSelf([payload.stmt], paramName: paramName, allParamNames: allParamNames, shadowed: &blockShadowed)
             case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
                  .breakStmt, .continueStmt, .funcDecl, .structDecl, .unionDecl,
                  .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,

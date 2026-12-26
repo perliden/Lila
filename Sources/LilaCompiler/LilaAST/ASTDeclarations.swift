@@ -183,6 +183,7 @@ public struct LilaObjectField: Equatable, Sendable {
     public let type: LilaType
     public let defaultValue: LilaExpr?
     public let docComment: String?
+    public let allowedWarnings: LilaAllowedWarnings
 
     public init(
         visibility: LilaVisibility = .isolated,
@@ -190,7 +191,8 @@ public struct LilaObjectField: Equatable, Sendable {
         name: String,
         type: LilaType,
         defaultValue: LilaExpr? = nil,
-        docComment: String? = nil
+        docComment: String? = nil,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         self.visibility = visibility
         self.isMutable = isMutable
@@ -198,6 +200,7 @@ public struct LilaObjectField: Equatable, Sendable {
         self.type = type
         self.defaultValue = defaultValue
         self.docComment = docComment
+        self.allowedWarnings = allowedWarnings
     }
 }
 
@@ -395,10 +398,16 @@ public struct LilaTypeParam: Equatable, Hashable, Sendable {
 public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
+    public let allowedWarnings: LilaAllowedWarnings
 
-    public init(name: String, type: LilaType) {
+    public init(
+        name: String,
+        type: LilaType,
+        allowedWarnings: LilaAllowedWarnings = .empty
+    ) {
         self.name = name
         self.type = type
+        self.allowedWarnings = allowedWarnings
     }
 }
 

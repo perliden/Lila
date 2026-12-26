@@ -454,7 +454,8 @@ extension LilaTypeChecker {
                     isEntryGlobal: false,
                     type: rangeElemType,
                     level: ctx.callable.strictness,
-                    trackUnexaminedResult: false
+                    trackUnexaminedResult: false,
+                    allowedWarnings: ctx.callable.allowedWarnings
                 )
             }
             return .ifElse(
@@ -695,7 +696,8 @@ extension LilaTypeChecker {
                         isEntryGlobal: false,
                         type: elemType,
                         level: ctx.callable.strictness,
-                        trackUnexaminedResult: false
+                        trackUnexaminedResult: false,
+                        allowedWarnings: ctx.callable.allowedWarnings
                     )
                     if let iterPath {
                         ctx.flow.iteratedPaths.append(iterPath)
@@ -964,7 +966,8 @@ extension LilaTypeChecker {
                 isEntryGlobal: (scopeIdx == 0),
                 type: closureType,
                 level: ctx.callable.strictness,
-                trackUnexaminedResult: false
+                trackUnexaminedResult: false,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
             let erasedType = ctx.program.env.eraseToRuntimeType(closureType)
             return .letDecl(name: name, type: erasedType, value: loweredClosure)

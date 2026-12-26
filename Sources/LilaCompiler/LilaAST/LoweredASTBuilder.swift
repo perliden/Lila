@@ -255,6 +255,8 @@ public enum LoweredASTBuilder {
                 }
             case .documented(_, let inner):
                 seedDirectDecl(inner)
+            case .allowWarnings(let payload):
+                seedDirectDecl(payload.stmt)
             case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
                  .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
@@ -636,7 +638,7 @@ public enum LoweredASTBuilder {
             case .expr(let expr):
                 return .expr(try convertExpr(expr))
 
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
                  .subscriptAssignment, .forEachLoop, .forEachPatternLoop, .newtypeDecl,
                  .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
                  .closureDecl, .stmtWithWhere, .comptimeIf, .comptimeMatch:

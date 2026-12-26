@@ -10,6 +10,7 @@ struct LilaCacheRawOpenDirectiveDTO: Codable, Equatable, Hashable, Sendable {
     let isPublic: Bool
     let path: [String]
     let kind: LilaCacheLilaOpenKindDTO
+    let allowedWarnings: UInt32
 }
 
 indirect enum LilaCacheResolvedOpenTargetDTO: Codable, Equatable, Hashable, Sendable {
@@ -29,6 +30,7 @@ struct LilaCacheLilaOpenScopeDTO: Codable, Equatable, Hashable, Sendable {
     let parent: Int?
     let fileID: Int?
     let strictness: LilaCacheLilaStrictnessLevelDTO
+    let allowedWarnings: UInt32
     let rawOpens: [LilaCacheRawOpenDirectiveDTO]
     let bindings: LilaCacheOpenBindingsDTO<LilaCacheOpenOriginTagDTO>
     let declaredNames: Set<String>
@@ -56,6 +58,7 @@ struct LilaCacheModuleDeclEntryDTO: Codable, Equatable, Hashable, Sendable {
     let fileID: Int?
     let unionVariantNames: [String]
     let hasDocComment: Bool
+    let allowedWarnings: UInt32
 }
 
 struct LilaCacheLilaModuleNodeDTO: Codable, Equatable, Hashable, Sendable {
@@ -72,6 +75,7 @@ struct LilaCacheLilaModuleNodeDTO: Codable, Equatable, Hashable, Sendable {
     let hasFileLevelContribution: Bool
     let hasDocComment: Bool
     let strictness: LilaCacheLilaStrictnessLevelDTO?
+    let allowedWarnings: UInt32
     let childModules: [String: Int]
     let fileprivateChildModules: [Int: [String: Int]]
     let declarations: [String: LilaCacheModuleDeclEntryDTO]
@@ -122,6 +126,7 @@ struct LilaCacheDeferredResolutionContextDTO: Codable, Equatable, Hashable, Send
     let activeTypeParams: Set<String>
     let activeAssocNames: Set<String>
     let strictness: LilaCacheLilaStrictnessLevelDTO
+    let allowedWarnings: UInt32
     let lookupScopes: [LilaCacheLilaModuleSystemLocalScopeDTO]
     let inTopLevelComptimeBlock: Bool
 }
@@ -172,7 +177,8 @@ extension RawOpenDirective {
         LilaCacheRawOpenDirectiveDTO(
             isPublic: self.isPublic,
             path: self.path,
-            kind: (self.kind).toCacheDTO()
+            kind: (self.kind).toCacheDTO(),
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -182,7 +188,8 @@ extension LilaCacheRawOpenDirectiveDTO {
         RawOpenDirective(
             isPublic: self.isPublic,
             path: self.path,
-            kind: (self.kind).toModel()
+            kind: (self.kind).toModel(),
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }
@@ -237,6 +244,7 @@ extension LilaOpenScope {
             parent: self.parent,
             fileID: self.fileID,
             strictness: (self.strictness).toCacheDTO(),
+            allowedWarnings: self.allowedWarnings.rawValue,
             rawOpens: (self.rawOpens).map { __v391 in (__v391).toCacheDTO() },
             bindings: (self.bindings).toCacheDTO { __v392 in (__v392).toCacheDTO() },
             declaredNames: self.declaredNames,
@@ -253,6 +261,7 @@ extension LilaCacheLilaOpenScopeDTO {
             parent: self.parent,
             fileID: self.fileID,
             strictness: (self.strictness).toModel(),
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings),
             rawOpens: (self.rawOpens).map { __v393 in (__v393).toModel() },
             bindings: OpenBindings<OpenOriginTag>.fromCacheDTO(self.bindings) { __v394 in (__v394).toModel() },
             declaredNames: self.declaredNames,
@@ -321,7 +330,8 @@ extension ModuleDeclEntry {
             ownerModule: self.ownerModule,
             fileID: self.fileID,
             unionVariantNames: self.unionVariantNames,
-            hasDocComment: self.hasDocComment
+            hasDocComment: self.hasDocComment,
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -336,7 +346,8 @@ extension LilaCacheModuleDeclEntryDTO {
             ownerModule: self.ownerModule,
             fileID: self.fileID,
             unionVariantNames: self.unionVariantNames,
-            hasDocComment: self.hasDocComment
+            hasDocComment: self.hasDocComment,
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }
@@ -357,6 +368,7 @@ extension LilaModuleNode {
             hasFileLevelContribution: self.hasFileLevelContribution,
             hasDocComment: self.hasDocComment,
             strictness: (self.strictness).map { __v395 in (__v395).toCacheDTO() },
+            allowedWarnings: self.allowedWarnings.rawValue,
             childModules: self.childModules,
             fileprivateChildModules: self.fileprivateChildModules,
             declarations: Dictionary(uniqueKeysWithValues: (self.declarations).map { (__v396, __v397) in (__v396, (__v397).toCacheDTO()) }),
@@ -384,6 +396,7 @@ extension LilaCacheLilaModuleNodeDTO {
             hasFileLevelContribution: self.hasFileLevelContribution,
             hasDocComment: self.hasDocComment,
             strictness: (self.strictness).map { __v405 in (__v405).toModel() },
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings),
             childModules: self.childModules,
             fileprivateChildModules: self.fileprivateChildModules,
             declarations: Dictionary(uniqueKeysWithValues: (self.declarations).map { (__v406, __v407) in (__v406, (__v407).toModel()) }),
@@ -509,6 +522,7 @@ extension DeferredResolutionContext {
             activeTypeParams: self.activeTypeParams,
             activeAssocNames: self.activeAssocNames,
             strictness: (self.strictness).toCacheDTO(),
+            allowedWarnings: self.allowedWarnings.rawValue,
             lookupScopes: (self.lookupScopes).map { __v441 in (__v441).toCacheDTO() },
             inTopLevelComptimeBlock: self.inTopLevelComptimeBlock
         )
@@ -523,6 +537,7 @@ extension LilaCacheDeferredResolutionContextDTO {
             activeTypeParams: self.activeTypeParams,
             activeAssocNames: self.activeAssocNames,
             strictness: (self.strictness).toModel(),
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings),
             lookupScopes: (self.lookupScopes).map { __v442 in (__v442).toModel() },
             inTopLevelComptimeBlock: self.inTopLevelComptimeBlock
         )

@@ -139,7 +139,8 @@ extension LilaTypeChecker {
                     isMutable: $0.isMutable,
                     name: $0.name,
                     type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx),
-                    defaultValue: $0.defaultValue
+                    defaultValue: $0.defaultValue,
+                    allowedWarnings: $0.allowedWarnings
                 )
             }
             let subInit: LilaObjectInit? = try objDef.initializer.map { initDef in
@@ -621,8 +622,9 @@ extension LilaTypeChecker {
         }
     }
 
-    /// Numeric type calls (`Int(x)`, `UInt64(1)`, ...): literal parsing and numeric conversion.
-    private static func checkNumericTypeCall(
+    /// Numeric type calls (`Int(x)`, `UInt64(1)`, `To(x)`, ...): literal parsing,
+    /// bounded-generic conversions, and `[trappingNumericConversion]` lint emission.
+    static func checkNumericTypeCall(
         targetType: LilaType,
         args: [LilaCallArg],
         ctx: inout CheckContext
@@ -655,10 +657,207 @@ extension LilaTypeChecker {
             return (checkedArg, targetType)
         }
         let effArgType = unwrapLocalPrimitiveBorrow(argType, ctx: ctx)
-        if effArgType.isNumeric {
+        if isNumericOrAbstractNumeric(effArgType, ctx: ctx) {
+            maybeWarnTrappingNumericConversion(
+                rawArgExpr: argExpr,
+                fromType: effArgType,
+                toType: targetType,
+                ctx: &ctx
+            )
             return (.numericConvert(target: targetType, expr: checkedArg), targetType)
         }
         throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: targetType.descriptionName)
+    }
+
+    private static let float64ToFloat32OverflowMidpoint: Double = 340282356779733661637539395458142568448.0
+
+    private static func maybeWarnTrappingNumericConversion(
+        rawArgExpr: LilaExpr,
+        fromType: LilaType,
+        toType: LilaType,
+        ctx: inout CheckContext
+    ) {
+        guard LilaStrictnessTracker.trappingNumericConversionSeverity(for: ctx.callable.strictness) == .warning,
+              !ctx.callable.isCheckingMonomorphizedCopy,
+              !ctx.callable.allowedWarnings.contains(.trappingNumericConversion),
+              let fromCandidates = concreteNumericCandidates(for: fromType, ctx: ctx),
+              let toCandidates = concreteNumericCandidates(for: toType, ctx: ctx) else {
+            return
+        }
+        if isLosslessNumericConversion(fromCandidates: fromCandidates, toCandidates: toCandidates) {
+            return
+        }
+        if isStaticallyInRangeUntypedLiteral(rawArgExpr, toCandidates: toCandidates) {
+            return
+        }
+        let canSuggestSaturating = fromCandidates.allSatisfy(\.isInteger) && toCandidates.allSatisfy(\.isInteger)
+        let fromName = fromType.descriptionName
+        let toName = toType.descriptionName
+        let message: String
+        if case .custom = toType {
+            if canSuggestSaturating {
+                message = "[trappingNumericConversion] converting '\(fromName)' to '\(toName)' may trap on overflow; use 'std.convert.tryConvert<\(fromName), \(toName)>(...)', 'std.convert.saturatingConvert<\(fromName), \(toName)>(...)', or suppress with '@allow(trappingNumericConversion)'"
+            } else {
+                message = "[trappingNumericConversion] converting '\(fromName)' to '\(toName)' may trap on overflow; use 'std.convert.tryConvert<\(fromName), \(toName)>(...)' or suppress with '@allow(trappingNumericConversion)'"
+            }
+        } else if canSuggestSaturating {
+            message = "[trappingNumericConversion] converting '\(fromName)' to '\(toName)' may trap on overflow; use 'std.convert.try\(toName)(...)', 'std.convert.saturating\(toName)(...)', or suppress with '@allow(trappingNumericConversion)'"
+        } else {
+            message = "[trappingNumericConversion] converting '\(fromName)' to '\(toName)' may trap on overflow; use 'std.convert.try\(toName)(...)' or suppress with '@allow(trappingNumericConversion)'"
+        }
+        ctx.program.strictness.recordTrappingNumericConversionWarning(
+            message: message,
+            level: ctx.callable.strictness,
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            allowedWarnings: ctx.callable.allowedWarnings
+        )
+    }
+
+    private static func concreteNumericCandidates(
+        for type: LilaType,
+        ctx: CheckContext
+    ) -> [LilaType]? {
+        if type.isNumeric {
+            return [type]
+        }
+        guard case .custom = type else { return nil }
+        let caps = capabilities(for: type, ctx: ctx)
+        guard caps.isNumeric else { return nil }
+        if caps.isSignedInteger {
+            return [.int8, .int16, .int32, .int64]
+        }
+        if caps.isUnsignedInteger {
+            return [.uint8, .uint16, .uint32, .uint64]
+        }
+        if caps.isInteger {
+            return [.int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64]
+        }
+        if caps.isFloat {
+            return [.float32, .float64]
+        }
+        return [.int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64]
+    }
+
+    private static func integerBitWidth(_ type: LilaType) -> Int? {
+        switch type {
+        case .int8, .uint8: return 8
+        case .int16, .uint16: return 16
+        case .int32, .uint32: return 32
+        case .int64, .uint64: return 64
+        default: return nil
+        }
+    }
+
+    private static func isLosslessConcreteNumericConversion(from: LilaType, to: LilaType) -> Bool {
+        if from == to { return true }
+        if to.isFloat {
+            if from.isInteger { return true }
+            return from == .float32 && to == .float64
+        }
+        guard let fromWidth = integerBitWidth(from), let toWidth = integerBitWidth(to) else {
+            return false
+        }
+        if from.isSignedInteger && to.isSignedInteger {
+            return fromWidth < toWidth
+        }
+        if from.isUnsignedInteger && to.isUnsignedInteger {
+            return fromWidth < toWidth
+        }
+        if from.isUnsignedInteger && to.isSignedInteger {
+            return fromWidth < toWidth
+        }
+        return false
+    }
+
+    private static func isLosslessNumericConversion(
+        fromCandidates: [LilaType],
+        toCandidates: [LilaType]
+    ) -> Bool {
+        for f in fromCandidates {
+            for t in toCandidates {
+                if !isLosslessConcreteNumericConversion(from: f, to: t) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private static func isStaticallyInRangeUntypedLiteral(
+        _ expr: LilaExpr,
+        toCandidates: [LilaType]
+    ) -> Bool {
+        var current = expr
+        var isNegated = false
+        while case .unary(let op, let inner) = current {
+            guard op == .negate else { return false }
+            isNegated.toggle()
+            current = inner
+        }
+        switch current {
+        case .intLiteral(let raw):
+            let effectiveRaw = isNegated ? "-\(raw)" : raw
+            if let signed = LilaNumericLiteralParser.parseSigned(effectiveRaw, as: Int64.self) {
+                return toCandidates.allSatisfy { intFitsInType(signed: signed, target: $0) }
+            }
+            if !isNegated, let unsigned = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) {
+                return toCandidates.allSatisfy { uintFitsInType(unsigned: unsigned, target: $0) }
+            }
+            return false
+        case .floatLiteral(let raw):
+            guard let parsed = LilaNumericLiteralParser.parseDouble(raw) else { return false }
+            let d = isNegated ? -parsed : parsed
+            guard d.isFinite else { return false }
+            return toCandidates.allSatisfy { doubleFitsInType(d, target: $0) }
+        default:
+            return false
+        }
+    }
+
+    private static func intFitsInType(signed value: Int64, target: LilaType) -> Bool {
+        switch target {
+        case .int8: return value >= Int64(Int8.min) && value <= Int64(Int8.max)
+        case .int16: return value >= Int64(Int16.min) && value <= Int64(Int16.max)
+        case .int32: return value >= Int64(Int32.min) && value <= Int64(Int32.max)
+        case .int64: return true
+        case .uint8: return value >= 0 && value <= Int64(UInt8.max)
+        case .uint16: return value >= 0 && value <= Int64(UInt16.max)
+        case .uint32: return value >= 0 && value <= Int64(UInt32.max)
+        case .uint64: return value >= 0
+        case .float32, .float64: return true
+        default: return false
+        }
+    }
+
+    private static func uintFitsInType(unsigned value: UInt64, target: LilaType) -> Bool {
+        switch target {
+        case .int8: return value <= UInt64(Int8.max)
+        case .int16: return value <= UInt64(Int16.max)
+        case .int32: return value <= UInt64(Int32.max)
+        case .int64: return value <= UInt64(Int64.max)
+        case .uint8: return value <= UInt64(UInt8.max)
+        case .uint16: return value <= UInt64(UInt16.max)
+        case .uint32: return value <= UInt64(UInt32.max)
+        case .uint64: return true
+        case .float32, .float64: return true
+        default: return false
+        }
+    }
+
+    private static func doubleFitsInType(_ d: Double, target: LilaType) -> Bool {
+        switch target {
+        case .int8: return d > -129.0 && d < 128.0
+        case .int16: return d > -32769.0 && d < 32768.0
+        case .int32: return d > -2147483649.0 && d < 2147483648.0
+        case .int64: return d >= -9223372036854775808.0 && d < 9223372036854775808.0
+        case .uint8: return d >= 0.0 && d < 256.0
+        case .uint16: return d >= 0.0 && d < 65536.0
+        case .uint32: return d >= 0.0 && d < 4294967296.0
+        case .uint64: return d >= 0.0 && d < 18446744073709551616.0
+        case .float32: return abs(d) < float64ToFloat32OverflowMidpoint
+        case .float64: return true
+        default: return false
+        }
     }
 
     /// Attempts newtype-unwrapping conversion for `StructName(value)` / `ObjectName(value)` / union

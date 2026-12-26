@@ -196,8 +196,25 @@ fn numericDemo() {
 
 * **Conversion Overflow:**
   * Integer-to-integer and float-to-integer conversions trap with a runtime conversion overflow error if out of range.
-  * Float-to-integer truncates toward zero before range checking, except any negative float (`< 0.0`, e.g., `-0.5`) overflows when converting to an unsigned integer; `NaN`, `+inf`, and `-inf` always overflow when converting to any integer.
-  * Finite `Float64` outside `Float32` finite range traps on conversion; non-finite `Float64` (`NaN`, `+inf`, `-inf`) converts to the matching `Float32` value. Within range, `Float64 -> Float32` uses IEEE 754 round-to-nearest, ties-to-even.
+  * Float-to-integer truncates toward zero before range checking, except any negative float (`< 0.0`, e.g., `-0.5`) overflows when converting to an unsigned integer (`-0.0` succeeds and yields `0`); `NaN`, `+inf`, and `-inf` always overflow when converting to any integer.
+  * `Float32 -> Float64` is always lossless (including `-0.0`, subnormals, `NaN`, `+inf`, and `-inf`).
+  * Finite `Float64` values strictly within the IEEE 754 overflow midpoint `±(2 - 2^-24) * 2^127` (`±340282356779733661637539395458142568448.0`) convert to `Float32` using round-to-nearest, ties-to-even; finite values at or beyond the midpoint trap on conversion. Non-finite `Float64` (`NaN`, `+inf`, `-inf`) converts to the matching `Float32` value.
+* **Bounded-Generic Numeric Conversions:** Inside generic functions constrained by numeric typespecs (`Number`, `Integer`, `SignedInt`, `UnsignedInt`, `FloatingPoint`), `TargetType(expr)` supports abstract source and/or target types (for example, `fn widen<T: SignedInt>(x: T) -> Int64 = Int64(x)` or `fn cast<From: Number, To: Number>(x: From) -> To = To(x)`).
+* **Checked & Saturating Conversions (`std.convert`):**
+  * Use `std.convert.tryConvert<From: Number, To: Number>(value)` or typed helpers (`tryInt8`…`tryInt64`, `tryUInt8`…`tryUInt64`, `tryFloat32`, `tryFloat64`, `tryInt`, `tryFloat`) to obtain `Result<To, NumericConversionError>` with exact 1-to-1 parity with trapping `TargetType(expr)`.
+  * Use `std.convert.saturatingConvert<From: Integer, To: Integer>(value)` or typed helpers (`saturatingInt8`…`saturatingUInt64`, `saturatingInt`) to clamp out-of-range integers to the destination minimum or maximum. Floating-point types are intentionally excluded from saturating conversions so `NaN` never silently maps to an integer.
+
+```lila
+open std.convert { NumericConversionError, tryInt8, tryUInt8, saturatingUInt8 }
+
+@sideEffects(Pure)
+fn safeConversions(x: Int, f: Float) -> (Result<Int8, NumericConversionError>, Result<UInt8, NumericConversionError>, UInt8) {
+    let checkedInt := tryInt8(x)        // Ok(Int8(x)) or Err(NumericConversionError.OutOfRange)
+    let checkedFloat := tryUInt8(f)     // Err(NotANumber) / Err(Infinite) / Err(OutOfRange) / Ok(...)
+    let clamped := saturatingUInt8(x)   // -5 -> 0, 300 -> 255
+    return (checkedInt, checkedFloat, clamped)
+}
+```
 * **Checked Integer Arithmetic:** All integer `+`, `-`, `*`, `div`, `mod`, and unary `-` are always overflow-checked in every build configuration. Overflow or unsigned underflow traps at runtime; silent wrapping is never permitted.
 * **Division (`/` vs. `div` & `mod`):**
   * `/` operates strictly on `Float32` / `Float64` (integers emit a diagnostic directing to `div` and `mod`).
@@ -1350,9 +1367,44 @@ module my.app.core
 | Unannotated functions & method-bearing objects/unions (`missingSideEffects`) | Silent | Warning with canonical suggestion (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Compile error (includes `= expr`; preserves `where`, annotated-parent, `synchronized object`, field-only/variant-only types, and `fn main()` exemptions) |
 | Duplicate or subsumed effects / full-universe `@forbidSideEffects` (`redundantSideEffects`) | Silent | Warning | Warning |
 | Overly broad explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` (`broadSideEffects`) | Silent | Silent | Warning (suppressed on generics calling effect-agnostic typespecs, `@forbidSideEffects` headers, and `fn main()`) |
+| Potentially trapping `TargetType(expr)` numeric conversion (`trappingNumericConversion`; lossless concrete/bounded-generic pairs, statically in-range untyped literals, and `newtype` wrap/unwrap exempt) | Silent | Warning | Warning |
+| Declaration in a `where` module shadows an outer declaration (`whereShadowing`) | Warning | Warning | Warning |
 
 * Explicit `@forbidSideEffects(...)` on a type header satisfies `[missingSideEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis. Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
 * **Generic Callables with `comptime if` / `comptime match`:** Template-level lints (`unusedParameter`, `unnecessaryMutability` on `mutating fn`, `missingSideEffects`, `broadSideEffects`) are aggregated across all instantiated specializations so a parameter, mutating receiver, or effect used in one specialization is not falsely flagged because another pruned that branch; body-local lints (`unusedLocal`, `discardedResult`, `unexaminedResult`, `tryForbidden`, `debugPrintInRelease`) run per specialization strictly on the elaborated winning body.
+
+### Warning Suppression (`@allow(...)`)
+
+`@allow(id, ...)` suppresses active **warning-level** diagnostics lexically within an annotated declaration, statement, or block. It **never** suppresses compile-time errors — including escalating diagnostics when they become errors under `@strictness(laborious)` or error-only rules (`tryForbidden`, `unexaminedResult`).
+
+* **Placement:** Allowed on declarations (including `[public] open`, `local struct`, `sealed typespec`, object `let`/`var` fields, associated type bindings, behavioral `typespec` requirements, `fn init`, `deinit`, `operator`, and `where` declarations), inline braced `[public|private|fileprivate] module Name { ... }` (in either order with `@strictness(...)`), and statements (including single-statement match arms and statement-level `where` clauses).
+* **Ordering & reflection:** Parses before visibility/modifiers (`public @allow(...) fn` is a parse error). Doc comments (`///` and `/** ... */`) may appear before, between, or after prefix `@...` attributes. Multiple `@allow(...)` annotations union their IDs; duplicates deduplicate silently; unused `@allow(...)` stays silent. Excluded from `reflect.annotations` and `reflect.hasAnnotation`.
+* **Forbidden positions:** File-level `@allow(...)` (before a braceless `module` header or standalone at position `0`), `else if`-level, parameter-level, pattern-level, expression-level, closure expressions, function types, and `Invocation<R>` types.
+* **Always-warning IDs:** `trappingNumericConversion`, `broadSideEffects`, `nestedNonCapturingFunction`, `redundantSideEffects`, `debugPrintInRelease`, `whereShadowing`.
+* **Escalating IDs** (suppressed only when `Warning`, never when `Error` in `laborious`): `unusedLocal`, `unusedParameter`, `discardedResult`, `unusedOpen`, `unnecessaryMutability`, `missingDocumentation`, `implicitNewtypeConversion`, `missingSideEffects`.
+
+```lila
+@allow(unusedOpen)
+open std.math { sqrt }
+
+@allow(missingDocumentation)
+@strictness(laborious)
+public module Helpers {
+    @sideEffects(Pure)
+    public fn narrow(x: Int) -> Int8 {
+        @allow(trappingNumericConversion)
+        return Int8(x)
+    }
+
+    @sideEffects(Pure)
+    public fn pick(opt: Optional<Int>) -> Int32 {
+        match opt {
+            Some(v) => @allow(trappingNumericConversion) return Int32(v)
+            None => return 0
+        }
+    }
+}
+```
 
 See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language/STRICTNESS_LEVELS.md](language/STRICTNESS_LEVELS.md).
 
@@ -1627,6 +1679,7 @@ fn arrayDemo() {
   * Free generic helpers `tryAt` (`@sideEffects(Contained)`), `tryAtMut` (`@sideEffects(Contained)`), `iter` (`@sideEffects(Contained) @lifetime(c)`), and `iterMut` (`@sideEffects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
 * **`StringSlice` (`std.string`, `std.prelude`):** Zero-copy UTF-8 byte window created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte, endByte) -> local StringSlice`, and `toString() -> String` (traps on invalid range or mid-code-point split). It formats as its logical UTF-8 text, and `==`/`!=` compare logical byte content across slices with different backing strings or offsets.
 * **`Range<T>`, `ClosedRange<T>` & Bracket Slicing Sugar:** `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]`, `c[start..]`, `c[..<end]`, `c[..end]`, `c[..]`) returning `local Slice<T>` under a Read lock. Non-`Int` ranges, assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String`/`StringSlice` are compile errors.
+* **`std.convert` Numeric Conversions:** `public union NumericConversionError implements Equatable = | OutOfRange | NotANumber | Infinite`; `@sideEffects(Pure)` checked conversions (`tryConvert<From: Number, To: Number>`, `tryInt8`…`tryInt64`, `tryUInt8`…`tryUInt64`, `tryFloat32`, `tryFloat64`, `tryInt`, `tryFloat`) with exact 1-to-1 parity with trapping `TargetType(expr)`; and `@sideEffects(Pure)` saturating integer conversions (`saturatingConvert<From: Integer, To: Integer>`, `saturatingInt8`…`saturatingUInt64`, `saturatingInt`).
 * **Other Standard Library Modules:** `std.collections` also includes `Deque<T>`, `Map<K: Hashable & Equatable, V>`, `Set<T: Hashable & Equatable>`, and algorithms (`contains`, `indexOf`, `map`, `filter`, `fold`, `any`); `std.string` includes `StringBuilder`; additional modules cover `std.assert`, `std.cmp`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.result`, `std.threads`, and `std.time`. See [docs/language/STANDARD_LIBRARY.md](language/STANDARD_LIBRARY.md).
 
 ---

@@ -861,7 +861,8 @@ extension LilaTypeChecker {
                 isEntryGlobal: false,
                 type: bindType,
                 level: ctx.callable.strictness,
-                trackUnexaminedResult: true
+                trackUnexaminedResult: true,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
         return borrowedMap

@@ -23,6 +23,7 @@ extension LilaTypeChecker {
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
             ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
+            ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[name] ?? ctx.callable.allowedWarnings).union(annotations.allowedWarnings)
             if ctx.program.env.stdlibCanonicalNames.contains(name) {
                 ctx.callable.isInsideStdlib = true
             }
@@ -42,7 +43,8 @@ extension LilaTypeChecker {
             ctx.program.strictness.checkRedundantSideEffects(
                 annotations: annotations,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
             var combinedUsedEffects: LilaEffectSet = .pure
             var combinedViolatesPurity = false
@@ -146,6 +148,7 @@ extension LilaTypeChecker {
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
             ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
+            ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[name] ?? ctx.callable.allowedWarnings).union(annotations.allowedWarnings)
             if ctx.program.env.stdlibCanonicalNames.contains(name) {
                 ctx.callable.isInsideStdlib = true
             }
@@ -217,7 +220,8 @@ extension LilaTypeChecker {
             ctx.program.strictness.checkRedundantSideEffects(
                 annotations: annotations,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
             var combinedUsedEffects: LilaEffectSet = .pure
             var combinedViolatesPurity = false
@@ -357,7 +361,8 @@ extension LilaTypeChecker {
         ctx.program.strictness.checkRedundantSideEffects(
             annotations: annotations,
             level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            allowedWarnings: ctx.callable.allowedWarnings
         )
         ctx.program.strictness.checkBroadUmbrellaWarning(
             name: displayName,
@@ -366,7 +371,8 @@ extension LilaTypeChecker {
             violatesPurity: ctx.callable.violatesPurity,
             level: ctx.callable.strictness,
             suppress: ctx.callable.isCheckingMonomorphizedCopy,
-            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement
+            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement,
+            allowedWarnings: ctx.callable.allowedWarnings
         )
     }
 
@@ -389,7 +395,8 @@ extension LilaTypeChecker {
                 isExempt: isExempt,
                 level: ctx.callable.strictness,
                 suppress: ctx.callable.isCheckingMonomorphizedCopy,
-                suppressBroadWarning: suppressBroadWarning
+                suppressBroadWarning: suppressBroadWarning,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         } else {
             ctx.program.strictness.checkBroadUmbrellaWarning(
@@ -399,7 +406,8 @@ extension LilaTypeChecker {
                 violatesPurity: violatesPurity,
                 level: ctx.callable.strictness,
                 suppress: ctx.callable.isCheckingMonomorphizedCopy,
-                suppressBroadWarning: suppressBroadWarning
+                suppressBroadWarning: suppressBroadWarning,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
     }
@@ -419,6 +427,9 @@ extension LilaTypeChecker {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
         let displayName = "\(name).\(methodDef.name)"
         let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(methodDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
@@ -513,6 +524,9 @@ extension LilaTypeChecker {
         guard let opDef = def.operators[key] else { return nil }
         let displayName = "\(name).operator \(opDef.op.rawValue)"
         let opKey = "op:\(def.callGraphID).\(opDef.op.mangledName)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(opDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = opKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
@@ -569,6 +583,9 @@ extension LilaTypeChecker {
         for field in def.fields {
             var loweredDefault: LilaExpr? = nil
             if let defaultExpr = field.defaultValue {
+                let savedFieldAllow = ctx.callable.allowedWarnings
+                ctx.callable.allowedWarnings = savedFieldAllow.union(field.allowedWarnings)
+                defer { ctx.callable.allowedWarnings = savedFieldAllow }
                 let fieldInitKey = "fieldInit:\(def.callGraphID).\(field.name)"
                 ctx.callable.key = fieldInitKey
                 ctx.callable.isInsideSyncContext = def.isSynchronized
@@ -608,7 +625,8 @@ extension LilaTypeChecker {
                 isMutable: field.isMutable,
                 name: field.name,
                 type: ctx.program.env.eraseToRuntimeType(field.type),
-                defaultValue: loweredDefault
+                defaultValue: loweredDefault,
+                allowedWarnings: field.allowedWarnings
             ))
         }
         return loweredFields
@@ -628,6 +646,9 @@ extension LilaTypeChecker {
         guard let initDef = def.initializer else { return nil }
         let displayName = "\(name).init"
         let initKey = "init:\(def.callGraphID)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(initDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = initKey
         ctx.callable.isInsideSyncContext = def.isSynchronized
         ctx.callable.syncObjectName = def.isSynchronized ? name : nil
@@ -719,6 +740,9 @@ extension LilaTypeChecker {
         guard let deinitDef = def.deinitDecl else { return nil }
         let displayName = "\(name).deinit"
         let deinitKey = "deinit:\(def.callGraphID)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(deinitDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = deinitKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
@@ -781,6 +805,9 @@ extension LilaTypeChecker {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
         let displayName = "\(name).\(methodDef.name)"
         let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(methodDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = def.isSynchronized
         ctx.callable.syncObjectName = def.isSynchronized ? name : nil
@@ -863,7 +890,8 @@ extension LilaTypeChecker {
                 didMutateSelf: ctx.callable.methodMutatedSelf,
                 requiresMutatingViaTypespec: reqMut,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
         return LilaObjectMethod(
@@ -893,6 +921,9 @@ extension LilaTypeChecker {
         guard let opDef = def.operators[key] else { return nil }
         let displayName = "\(name).operator \(opDef.op.rawValue)"
         let opKey = "op:\(def.callGraphID).\(opDef.op.mangledName)"
+        let savedMemberAllow = ctx.callable.allowedWarnings
+        ctx.callable.allowedWarnings = savedMemberAllow.union(opDef.annotations.allowedWarnings)
+        defer { ctx.callable.allowedWarnings = savedMemberAllow }
         ctx.callable.key = opKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil

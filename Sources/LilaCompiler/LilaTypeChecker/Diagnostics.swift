@@ -187,6 +187,9 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
         case strictnessUnexaminedResult(reason: String)
         case strictnessImplicitNewtypeConversion(from: String, to: String)
         case strictnessMissingSideEffects(target: String, detail: String)
+        case unknownAllowWarning(id: String, validIDs: [String])
+        case allowErrorOnlyDiagnostic(id: String)
+        case allowNotAllowed(String)
 
         // Closures
         case closureError(String)
@@ -359,6 +362,9 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
     public static func strictnessUnexaminedResult(reason: String) -> LilaCompileError { LilaCompileError(kind: .strictnessUnexaminedResult(reason: reason)) }
     public static func strictnessImplicitNewtypeConversion(from: String, to: String) -> LilaCompileError { LilaCompileError(kind: .strictnessImplicitNewtypeConversion(from: from, to: to)) }
     public static func strictnessMissingSideEffects(target: String, detail: String) -> LilaCompileError { LilaCompileError(kind: .strictnessMissingSideEffects(target: target, detail: detail)) }
+    public static func unknownAllowWarning(id: String, validIDs: [String]) -> LilaCompileError { LilaCompileError(kind: .unknownAllowWarning(id: id, validIDs: validIDs)) }
+    public static func allowErrorOnlyDiagnostic(id: String) -> LilaCompileError { LilaCompileError(kind: .allowErrorOnlyDiagnostic(id: id)) }
+    public static func allowNotAllowed(_ value: String) -> LilaCompileError { LilaCompileError(kind: .allowNotAllowed(value)) }
     public static func closureError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .closureError(value)) }
     public static func pureReadConditionViolation(_ value: String) -> LilaCompileError { LilaCompileError(kind: .pureReadConditionViolation(value)) }
     public static func missingReturn(function: String, expectedReturnType: String) -> LilaCompileError { LilaCompileError(kind: .missingReturn(function: function, expectedReturnType: expectedReturnType)) }
@@ -711,6 +717,12 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
                 "compile error: [implicitNewtypeConversion] implicit conversion from '\(from)' to '\(to)' is not permitted in 'laborious' strictness mode; use explicit '\(to)(...)' conversion"
         case .strictnessMissingSideEffects(let target, let detail):
             return "compile error: [missingSideEffects] '\(target)' \(detail)"
+        case .unknownAllowWarning(let id, let validIDs):
+            return "compile error: unknown diagnostic ID '\(id)' in '@allow(...)'; valid warning IDs: \(validIDs.joined(separator: ", "))"
+        case .allowErrorOnlyDiagnostic(let id):
+            return "compile error: '\(id)' is an error-only diagnostic and cannot be suppressed with '@allow(...)'"
+        case .allowNotAllowed(let message):
+            return "compile error: \(message)"
         case .closureError(let message):
             return "compile error: \(message)"
         case .pureReadConditionViolation(let message):

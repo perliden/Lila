@@ -53,7 +53,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
 
     mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
         switch stmt {
-        case .strictnessDirective, .moduleHeader, .openDecl, .documented, .moduleDecl,
+        case .strictnessDirective, .moduleHeader, .openDecl, .documented, .allowWarnings, .moduleDecl,
              .assignment, .memberAssignment, .subscriptAssignment,
              .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
              .returnStmt, .block, .comptimeBlock, .stmtWithWhere, .expr,
@@ -324,7 +324,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
         switch stmt {
         case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
              .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
-             .subscriptAssignment, .returnStmt, .documented, .expr:
+             .subscriptAssignment, .returnStmt, .documented, .allowWarnings, .expr:
             return true
 
         case .ifElse(let condition, let thenBranch, let elseBranch, _):
@@ -631,7 +631,7 @@ extension LilaModuleSystem {
     ) -> (name: String, refs: (vars: Set<String>, calls: Set<String>))? {
         var refs = (vars: Set<String>(), calls: Set<String>())
         let name: String
-        switch stmt.unwrappingDoc.stmt {
+        switch stmt.unwrappingDocAndAllow.stmt {
         case .structDecl(_, _, let declName, _, _, _, let deinitBody):
             name = declName
             if let deinitBody {
@@ -671,7 +671,7 @@ extension LilaModuleSystem {
              .matchStmt, .funcDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
              .genericAliasDecl, .typespecDecl, .comptimeBlock, .comptimeIf, .comptimeMatch, .block, .closureDecl,
              .stmtWithWhere, .moduleDecl, .expr, .strictnessDirective, .moduleHeader,
-             .openDecl, .breakStmt, .continueStmt, .documented:
+             .openDecl, .breakStmt, .continueStmt, .documented, .allowWarnings:
             return nil
         }
         return (name, refs)

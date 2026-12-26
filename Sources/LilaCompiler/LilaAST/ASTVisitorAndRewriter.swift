@@ -127,7 +127,8 @@ extension LilaASTRewriter {
             name: field.name,
             type: try rewriteType(field.type),
             defaultValue: try field.defaultValue.map { try rewriteExpr($0) },
-            docComment: field.docComment
+            docComment: field.docComment,
+            allowedWarnings: field.allowedWarnings
         )
     }
 
@@ -285,6 +286,9 @@ extension LilaStmt {
         case .documented(_, let inner):
             try visitor.walk(inner)
 
+        case .allowWarnings(let payload):
+            try visitor.walk(payload.stmt)
+
         case .moduleDecl(_, _, let body, _):
             try visitor.walk(body)
 
@@ -410,6 +414,12 @@ extension LilaStmt {
                 return .block([])
             }
             return .documented(doc: doc, stmt: mapped)
+
+        case .allowWarnings(let payload):
+            guard let mapped = try rewriter.rewriteStmt(payload.stmt) else {
+                return .block([])
+            }
+            return .allowWarnings(AllowWarningsPayload(allowedWarnings: payload.allowedWarnings, stmt: mapped))
 
         case .moduleDecl(let visibility, let path, let body, let strictness):
             return .moduleDecl(
@@ -679,6 +689,9 @@ extension LilaStmt {
         case .documented(let doc, let inner):
             guard let mapped = try rewriter.rewriteStmt(inner) else { return nil }
             return .documented(doc: doc, stmt: mapped)
+        case .allowWarnings(let payload):
+            guard let mapped = try rewriter.rewriteStmt(payload.stmt) else { return nil }
+            return .allowWarnings(AllowWarningsPayload(allowedWarnings: payload.allowedWarnings, stmt: mapped))
         case .stmtWithWhere(let inner, let whereDecls):
             guard let mapped = try rewriter.rewriteStmt(inner) else { return nil }
             return .stmtWithWhere(stmt: mapped, whereDecls: try rewriter.rewriteStmts(whereDecls))

@@ -690,12 +690,12 @@ struct BlockParser: Parser {
 // MARK: - Statement lists
 
 func isDocumentableStatement(_ stmt: LilaStmt) -> Bool {
-    switch stmt {
+    switch stmt.unwrappingAllow.stmt {
     case .funcDecl, .letDecl, .letDestructure, .structDecl, .unionDecl, .objectDecl,
          .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
          .moduleDecl, .moduleHeader:
         return true
-    case .strictnessDirective, .documented, .openDecl, .varDecl,
+    case .strictnessDirective, .documented, .allowWarnings, .openDecl, .varDecl,
          .assignment, .memberAssignment, .subscriptAssignment,
          .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
          .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
@@ -744,7 +744,9 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
             recorder?.recordStmt(parsed, from: stmtStart, to: stmtEnd, childrenFrom: recorderMark)
             let stmtIndex = statements.count
             onStatementSpan?(stmtIndex, stmtStart, stmtEnd)
-            if let doc = pendingDoc, isDocumentableStatement(parsed) {
+            if case .documented = parsed {
+                statements.append(parsed)
+            } else if let doc = pendingDoc, isDocumentableStatement(parsed) {
                 statements.append(.documented(doc: doc, stmt: parsed))
             } else {
                 statements.append(parsed)
@@ -1007,22 +1009,41 @@ func isInlineBracedModuleHeader(_ input: Substring) -> Bool {
     return cursor.first == LilaLexicon.blockOpen
 }
 
-/// Parses one or more `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)`
+struct ParsedAnnotationBlock {
+    let annotations: LilaAnnotations
+    let docComment: String?
+}
+
+/// Parses one or more `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)` / `@allow(...)`
 /// annotations before declarations, requirements, or function/`Invocation<R>` types.
 struct AnnotationListParser: Parser {
     var allowNewlinesBetween = true
+    var allowWarnings = true
+    var stopAtStrictness = false
 
     func parse(_ input: inout Substring) throws -> LilaAnnotations {
+        try parseWithDoc(&input).annotations
+    }
+
+    func parseWithDoc(_ input: inout Substring) throws -> ParsedAnnotationBlock {
         var sideEffects: LilaEffectSet? = nil
         var rawSideEffectTokens: [LilaEffect]? = nil
         var forbiddenSideEffectTokens: [LilaEffect]? = nil
         var duplicateTierTokens: [String] = []
         var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
+        var allowedWarnings = LilaAllowedWarnings.empty
+        var capturedDoc: String? = nil
 
         while true {
             if allowNewlinesBetween {
-                _ = try StatementSeparators().parse(&input)
+                let sep = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true)
+                if let errPos = sep.errorPos {
+                    throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+                }
+                if let doc = sep.docComment {
+                    capturedDoc = doc
+                }
             } else {
                 try Spaces(includesLineBreaks: false).parse(&input)
             }
@@ -1076,7 +1097,30 @@ struct AnnotationListParser: Parser {
                 rawNames.append("lifetime")
                 input = cursor
 
+            case "allow":
+                guard allowWarnings else {
+                    throw LilaSyntaxError("'@allow(...)' is only allowed on declarations and statements", at: annPos)
+                }
+                var cursor = afterWord
+                let parsedAllow = try parseAllowArguments(&cursor)
+                allowedWarnings.formUnion(parsedAllow)
+                // Do not append "allow" to `rawNames`: excluded from `reflect.annotations`.
+                input = cursor
+
             case "strictness":
+                if stopAtStrictness {
+                    input = annPos
+                    let annotations = LilaAnnotations(
+                        sideEffects: sideEffects,
+                        rawSideEffectTokens: rawSideEffectTokens,
+                        forbiddenSideEffectTokens: forbiddenSideEffectTokens,
+                        duplicateTierTokens: duplicateTierTokens,
+                        lifetime: lifetime,
+                        rawNames: rawNames,
+                        allowedWarnings: allowedWarnings
+                    )
+                    return ParsedAnnotationBlock(annotations: annotations, docComment: capturedDoc)
+                }
                 var strictProbe = annPos
                 _ = try parseStrictnessAnnotation(&strictProbe)
                 throw LilaCompileError.strictnessNotAllowed(
@@ -1088,14 +1132,65 @@ struct AnnotationListParser: Parser {
             }
         }
 
-        return LilaAnnotations(
+        let annotations = LilaAnnotations(
             sideEffects: sideEffects,
             rawSideEffectTokens: rawSideEffectTokens,
             forbiddenSideEffectTokens: forbiddenSideEffectTokens,
             duplicateTierTokens: duplicateTierTokens,
             lifetime: lifetime,
-            rawNames: rawNames
+            rawNames: rawNames,
+            allowedWarnings: allowedWarnings
         )
+        return ParsedAnnotationBlock(annotations: annotations, docComment: capturedDoc)
+    }
+
+    private func parseAllowArguments(_ cursor: inout Substring) throws -> LilaAllowedWarnings {
+        try Spaces(includesLineBreaks: false).parse(&cursor)
+        guard cursor.first == "(" else {
+            throw LilaSyntaxError("expected '(' after '@allow'", at: cursor)
+        }
+        cursor = cursor.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&cursor)
+        guard cursor.first != ")" else {
+            throw LilaSyntaxError("expected diagnostic ID in '@allow(...)'", at: cursor)
+        }
+        var result = LilaAllowedWarnings.empty
+        while true {
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            let idStart = cursor
+            guard let (rawID, afterID) = LilaLexicon.peekWord(cursor), !rawID.isEmpty else {
+                throw LilaSyntaxError("expected diagnostic ID in '@allow(...)'", at: cursor)
+            }
+            let idEnd = afterID.startIndex
+            switch LilaWarningID.parseAllowID(String(rawID)) {
+            case .warning(let id):
+                result.insert(id)
+            case .errorOnly(let id):
+                throw LilaLocatedCompileError(.allowErrorOnlyDiagnostic(id: id), at: idStart, end: idEnd)
+            case .unknown(let id):
+                throw LilaLocatedCompileError(
+                    .unknownAllowWarning(id: id, validIDs: LilaWarningID.allValidIDs),
+                    at: idStart,
+                    end: idEnd
+                )
+            }
+            cursor = afterID
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            if cursor.first == "," {
+                cursor = cursor.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                if cursor.first == ")" {
+                    throw LilaSyntaxError("expected diagnostic ID after ',' in '@allow(...)'", at: cursor)
+                }
+                continue
+            }
+            guard cursor.first == ")" else {
+                throw LilaSyntaxError("expected ',' or ')' in '@allow(...)'", at: cursor)
+            }
+            cursor = cursor.dropFirst()
+            break
+        }
+        return result
     }
 
     private struct SideEffectArguments {
@@ -1466,7 +1561,7 @@ struct TypeAnnotation: Parser {
     }
 
     private func parseAnnotatedType(_ input: inout Substring) throws -> LilaType {
-        let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+        let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
         try Spaces(includesLineBreaks: false).parse(&input)
         if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
             return try parseFunctionType(&input, annotations: annotations)
@@ -1536,7 +1631,7 @@ struct TypeAnnotation: Parser {
             // `mut`/`link` cannot bypass the function-type rejection via `view @pure (...) -> R`-style syntax.
             if input.first == "@" {
                 let annotationStart = input
-                let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+                let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
                 try Spaces(includesLineBreaks: false).parse(&input)
                 if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
                     try Self.rejectFunctionTypePointerModifier(firstWord, at: input)

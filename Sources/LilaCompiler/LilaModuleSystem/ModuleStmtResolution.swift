@@ -12,6 +12,7 @@ private struct BlockResolutionContext {
     let activeTypeParams: Set<String>
     let activeAssocNames: Set<String>
     let strictness: LilaStrictnessLevel
+    let allowedWarnings: LilaAllowedWarnings
     let inTopLevelComptimeBlock: Bool
 
     func withActiveTypeParams(_ activeTypeParams: Set<String>) -> BlockResolutionContext {
@@ -21,6 +22,20 @@ private struct BlockResolutionContext {
             activeTypeParams: activeTypeParams,
             activeAssocNames: activeAssocNames,
             strictness: strictness,
+            allowedWarnings: allowedWarnings,
+            inTopLevelComptimeBlock: inTopLevelComptimeBlock
+        )
+    }
+
+    func withAllowedWarnings(_ extra: LilaAllowedWarnings) -> BlockResolutionContext {
+        if extra.isEmpty { return self }
+        return BlockResolutionContext(
+            moduleID: moduleID,
+            openScopeID: openScopeID,
+            activeTypeParams: activeTypeParams,
+            activeAssocNames: activeAssocNames,
+            strictness: strictness,
+            allowedWarnings: allowedWarnings.union(extra),
             inTopLevelComptimeBlock: inTopLevelComptimeBlock
         )
     }
@@ -41,6 +56,7 @@ extension ModuleResolutionContext {
         activeTypeParams: Set<String>,
         activeAssocNames: Set<String> = [],
         strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         inTopLevelComptimeBlock: Bool = false
     ) throws -> [LilaStmt] {
         let context = BlockResolutionContext(
@@ -49,6 +65,7 @@ extension ModuleResolutionContext {
             activeTypeParams: activeTypeParams,
             activeAssocNames: activeAssocNames,
             strictness: strictness,
+            allowedWarnings: allowedWarnings,
             inTopLevelComptimeBlock: inTopLevelComptimeBlock
         )
         return try resolveBlock(stmts, in: context, localScopes: localScopes)
@@ -67,6 +84,7 @@ extension ModuleResolutionContext {
             activeTypeParams: context.activeTypeParams,
             activeAssocNames: context.activeAssocNames,
             strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings,
             lookupScopes: stripped,
             inTopLevelComptimeBlock: context.inTopLevelComptimeBlock
         )
@@ -159,6 +177,7 @@ extension ModuleResolutionContext {
             activeTypeParams: deferred.activeTypeParams,
             activeAssocNames: deferred.activeAssocNames,
             strictness: deferred.strictness,
+            allowedWarnings: deferred.allowedWarnings,
             inTopLevelComptimeBlock: deferred.inTopLevelComptimeBlock
         )
         return try resolveBlock(stmts, in: blockCtx, localScopes: scopes)
@@ -193,8 +212,23 @@ extension ModuleResolutionContext {
                 "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
             )
         case .documented:
-            // `unwrappingDoc` peels the only doc wrapper the parser produces.
+            // `unwrappingDoc` peels doc wrappers; nested wrappers are peeled by `.allowWarnings`.
             break
+        case .allowWarnings(let payload):
+            var innerState = BlockResolutionState(scopes: state.scopes)
+            try resolveBlockStatement(
+                payload.stmt.unwrappingDoc.stmt,
+                in: context.withAllowedWarnings(payload.allowedWarnings),
+                state: &innerState
+            )
+            state.scopes = innerState.scopes
+            if payload.allowedWarnings.isEmpty {
+                state.out.append(contentsOf: innerState.out)
+            } else {
+                for outStmt in innerState.out {
+                    state.out.append(.allowWarnings(AllowWarningsPayload(allowedWarnings: payload.allowedWarnings, stmt: outStmt)))
+                }
+            }
         case .moduleDecl(_, let path, _, _), .moduleHeader(_, let path):
             throw LilaCompileError.moduleInsideFunction(path.joined(separator: "."))
 
@@ -347,7 +381,7 @@ extension ModuleResolutionContext {
 
     private func predeclareLocalDeclarations(in stmts: [LilaStmt], into scope: inout LocalScope) {
         for rawStmt in stmts {
-            let stmt = rawStmt.unwrappingDoc.stmt
+            let stmt = rawStmt.unwrappingDocAndAllow.stmt
             switch stmt {
             case .closureDecl(_, let name, _, _, _, _, _, _),
                  .funcDecl(_, _, _, let name, _, _, _, _, _, _):
@@ -363,7 +397,7 @@ extension ModuleResolutionContext {
                  .genericAliasDecl(_, let name, _, _):
                 scope.valueLocals.insert(name)
                 scope.typeLocals.insert(name)
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl,
                  .openDecl, .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
                  .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
                  .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt, .returnStmt, .block,
@@ -408,6 +442,7 @@ extension ModuleResolutionContext {
             in: context.moduleID,
             viewerFileID: viewerFileID,
             strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings,
             into: &state.scopes[scopeIndex]
         )
     }
@@ -748,6 +783,7 @@ extension ModuleResolutionContext {
         let fnParamNames = Set(params.map(\.name))
         let resWhere: [LilaStmt]
         let resBody: [LilaStmt]
+        let fnAllow = context.allowedWarnings.union(annotations.allowedWarnings)
         if !whereDecls.isEmpty {
             let parentPrefix = tree.nodes[context.moduleID].canonicalPrefix
             let enclCanonBase = parentPrefix.isEmpty ? name : "\(parentPrefix).\(name)"
@@ -763,7 +799,8 @@ extension ModuleResolutionContext {
                 outerScopes: scopes,
                 in: context.moduleID,
                 openScopeID: context.openScopeID,
-                enclosingStrictness: context.strictness
+                enclosingStrictness: context.strictness,
+                enclosingAllowedWarnings: fnAllow
             )
             resWhere = resolved.resolvedWhere
             resBody = resolved.resolvedBody
@@ -772,7 +809,7 @@ extension ModuleResolutionContext {
             let fnLocals = fnParamNames.union(fnComptimes)
             var fnScopes = scopes
             fnScopes.append(LocalScope(valueLocals: fnLocals))
-            resBody = try resolveBlock(body, in: context.withActiveTypeParams(fnTypeParams), localScopes: fnScopes)
+            resBody = try resolveBlock(body, in: context.withActiveTypeParams(fnTypeParams).withAllowedWarnings(annotations.allowedWarnings), localScopes: fnScopes)
         }
         state.out.append(.funcDecl(
             visibility: .private,
@@ -898,7 +935,8 @@ extension ModuleResolutionContext {
             localScopes: scopes,
             outerTypeParams: context.activeTypeParams,
             outerAssocNames: context.activeAssocNames,
-            strictness: context.strictness
+            strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings.union(annotations.allowedWarnings)
         )
         state.out.append(resolved)
     }
@@ -931,7 +969,8 @@ extension ModuleResolutionContext {
             methods: methods, operators: operators, whereDecls: whereDecls,
             in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, outerTypeParams: context.activeTypeParams,
             outerAssocNames: context.activeAssocNames,
-            strictness: context.strictness
+            strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings.union(annotations.allowedWarnings)
         )
         state.out.append(resolved)
     }
@@ -1001,6 +1040,7 @@ extension ModuleResolutionContext {
             activeTypeParams: context.activeTypeParams,
             assocNames: context.activeAssocNames,
             strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings.union(annotations.allowedWarnings),
             registerLocalName: name
         )
         state.out.append(.closureDecl(
@@ -1024,9 +1064,9 @@ extension ModuleResolutionContext {
         let scopes = state.scopes
         var whereNames = Set<String>()
         for wd in whereDecls {
-            if case .closureDecl(_, let wName, _, _, _, _, _, _) = wd.unwrappingDoc.stmt {
+            if case .closureDecl(_, let wName, _, _, _, _, _, _) = wd.unwrappingDocAndAllow.stmt {
                 whereNames.insert(wName)
-            } else if case .funcDecl(_, _, _, let wName, _, _, _, _, _, _) = wd.unwrappingDoc.stmt {
+            } else if case .funcDecl(_, _, _, let wName, _, _, _, _, _, _) = wd.unwrappingDocAndAllow.stmt {
                 whereNames.insert(wName)
             }
         }
@@ -1038,7 +1078,7 @@ extension ModuleResolutionContext {
             throw LilaCompileError.invalidControlFlow("statement-level 'where' inner statement did not resolve")
         }
         // Only the eligible binding statements introduce a name into the enclosing block.
-        let innerUnwrapped = innerStmt.unwrappingDoc.stmt
+        let innerUnwrapped = innerStmt.unwrappingDocAndAllow.stmt
         if case .letDecl(_, let n, _, _) = innerUnwrapped {
             state.scopes[state.scopes.count - 1].valueLocals.insert(n)
         } else if case .varDecl(let n, _, _) = innerUnwrapped {

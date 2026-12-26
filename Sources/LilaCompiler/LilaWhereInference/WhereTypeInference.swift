@@ -306,7 +306,8 @@ extension LilaTypeChecker {
                     name: param.name,
                     callable: displayName,
                     type: param.type,
-                    level: ctx.callable.strictness
+                    level: ctx.callable.strictness,
+                    allowedWarnings: ctx.callable.allowedWarnings
                 )
             }
         }
@@ -693,6 +694,15 @@ extension LilaTypeChecker {
                         inferredOrder.append(name)
                     }
                 }
+            case .allowWarnings(let payload):
+                collectWhereInferenceTargets(
+                    from: [payload.stmt],
+                    whereScopeIdx: whereScopeIdx,
+                    inferredFuncs: &inferredFuncs,
+                    inferredOrder: &inferredOrder,
+                    whereLetDecls: &whereLetDecls,
+                    ctx: ctx
+                )
             case .varDecl, .letDestructure, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .forEachPatternLoop, .returnStmt, .block, .comptimeBlock,
@@ -1326,6 +1336,9 @@ extension LilaTypeChecker {
 
             case .documented(_, let inner):
                 try inferWalkStatements([inner], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .allowWarnings(let payload):
+                try inferWalkStatements([payload.stmt], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
             case .moduleDecl(_, _, let body, _):
                 try inferWalkIsolatedStatements(body, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)

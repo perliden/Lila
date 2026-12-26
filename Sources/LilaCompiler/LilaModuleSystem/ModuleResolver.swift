@@ -13,8 +13,22 @@ private struct ModuleStatementContext {
     let openScopeID: OpenScopeID
     let fileID: FileID?
     let strictness: LilaStrictnessLevel
+    let allowedWarnings: LilaAllowedWarnings
     let isStdlib: Bool
     let isEntry: Bool
+
+    func withAllowedWarnings(_ extra: LilaAllowedWarnings) -> ModuleStatementContext {
+        if extra.isEmpty { return self }
+        return ModuleStatementContext(
+            moduleID: moduleID,
+            openScopeID: openScopeID,
+            fileID: fileID,
+            strictness: strictness,
+            allowedWarnings: allowedWarnings.union(extra),
+            isStdlib: isStdlib,
+            isEntry: isEntry
+        )
+    }
 }
 
 /// Flattened module declarations after stdlib reachability pruning.
@@ -41,6 +55,7 @@ final class ModuleResolutionContext {
     var usedWherePrefixes: Set<String> = []
     var hasUserItems = false
     var declStrictness: [String: LilaStrictnessLevel] = [:]
+    var declAllowedWarnings: [String: LilaAllowedWarnings] = [:]
     let entryStrictness: LilaStrictnessLevel
     let openTracker: OpenUsageTracker
     var currentSyntaxContext: DiagnosticSyntaxContext? = nil
@@ -85,6 +100,7 @@ final class ModuleResolutionContext {
             self.canonicalAliasTargets = snapshot.canonicalAliasTargets
             self.stdlibCanonicalNames = snapshot.stdlibCanonicalNames
             self.declStrictness = snapshot.declStrictness
+            self.declAllowedWarnings = snapshot.declAllowedWarnings
             self.usedWherePrefixes = snapshot.usedWherePrefixes
             self.deferredResolutionContexts = snapshot.deferredResolutionContexts
             self.nextDeferredContextID = snapshot.nextDeferredContextID
@@ -134,6 +150,7 @@ final class ModuleResolutionContext {
         name: String,
         hasDoc: Bool,
         strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         span: SourceSpan? = nil
     ) throws {
         guard !hasDoc else { return }
@@ -154,7 +171,9 @@ final class ModuleResolutionContext {
         case .easy:
             break
         case .moderate:
-            warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation", span: exactSpan))
+            if !allowedWarnings.contains(.missingDocumentation) {
+                warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation", span: exactSpan))
+            }
         case .laborious:
             let error = LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
             if let exactSpan {
@@ -171,13 +190,14 @@ final class ModuleResolutionContext {
         in moduleID: ModuleID,
         viewerFileID: FileID?,
         strictness: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         into localScope: inout LocalScope
     ) throws {
         if isPublic {
             throw LilaCompileError.publicOpenNotAllowedInScope
         }
         let targetID = try LilaModuleSystem.resolveOpenPath(path, from: moduleID, viewerFileID: viewerFileID, in: tree)
-        let tagIDs = openTracker.registerDirective(path: path, kind: kind, strictness: strictness)
+        let tagIDs = openTracker.registerDirective(path: path, kind: kind, strictness: strictness, allowedWarnings: allowedWarnings)
         try LilaModuleSystem.applyResolvedOpen(
             targetID: targetID,
             kind: kind,
@@ -228,7 +248,8 @@ final class ModuleResolutionContext {
                 kind: "module",
                 name: node.canonicalPrefix,
                 hasDoc: node.hasDocComment,
-                strictness: node.strictness ?? .easy
+                strictness: node.strictness ?? .easy,
+                allowedWarnings: node.allowedWarnings
             )
         }
         for item in node.childDeclOrder.dropFirst(startItemIndex) {
@@ -236,17 +257,19 @@ final class ModuleResolutionContext {
             case .submodule(let childID):
                 try resolveModule(childID)
 
-            case .statement(let stmt, let stmtOpenScopeID):
+            case .statement(let rawStmt, let stmtOpenScopeID):
+                let (_, stmtAllow, stmt) = rawStmt.unwrappingDocAndAllow
                 let context = ModuleStatementContext(
                     moduleID: moduleID,
                     openScopeID: stmtOpenScopeID,
                     fileID: tree.openScopes[stmtOpenScopeID].fileID,
                     strictness: tree.openScopes[stmtOpenScopeID].strictness,
+                    allowedWarnings: tree.openScopes[stmtOpenScopeID].allowedWarnings.union(stmtAllow),
                     isStdlib: node.isStdlib,
                     isEntry: node.isEntry
                 )
                 let savedSyntax = currentSyntaxContext
-                currentSyntaxContext = syntaxDiagnosticContext(forRawStatement: stmt, in: tree)
+                currentSyntaxContext = syntaxDiagnosticContext(forRawStatement: rawStmt, in: tree)
                 do {
                     try resolveModuleStatement(stmt, in: context)
                     currentSyntaxContext = savedSyntax
@@ -356,8 +379,23 @@ final class ModuleResolutionContext {
 
         case .comptimeBlock(let body):
             if !context.isStdlib { hasUserItems = true }
-            let resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness, inTopLevelComptimeBlock: true)
+            let rawBody = try resolveBlockStatements(
+                body,
+                in: context.moduleID,
+                openScopeID: context.openScopeID,
+                localScopes: [],
+                activeTypeParams: [],
+                strictness: context.strictness,
+                allowedWarnings: context.allowedWarnings,
+                inTopLevelComptimeBlock: true
+            )
+            let resBody = context.allowedWarnings.isEmpty
+                ? rawBody
+                : rawBody.map { .allowWarnings(AllowWarningsPayload(allowedWarnings: context.allowedWarnings, stmt: $0)) }
             otherDeclStmts.append((nil, context.isStdlib, context.moduleID, context.strictness, .comptimeBlock(resBody)))
+
+        case .allowWarnings(let payload):
+            try resolveModuleStatement(payload.stmt, in: context.withAllowedWarnings(payload.allowedWarnings))
 
         case .openDecl, .moduleDecl, .moduleHeader, .strictnessDirective, .documented:
             // Consumed or stripped during pass-1 module tree construction.
@@ -370,9 +408,20 @@ final class ModuleResolutionContext {
             // Executable statements are only admitted at the interactive entry root.
             guard isInteractiveRoot && context.isEntry else { return }
             hasUserItems = true
-            let resolved = try resolveBlockStatements([stmt], in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness)
+            let resolved = try resolveBlockStatements(
+                [stmt],
+                in: context.moduleID,
+                openScopeID: context.openScopeID,
+                localScopes: [],
+                activeTypeParams: [],
+                strictness: context.strictness,
+                allowedWarnings: context.allowedWarnings
+            )
             for s in resolved {
-                otherDeclStmts.append((nil, false, context.moduleID, context.strictness, s))
+                let wrapped: LilaStmt = context.allowedWarnings.isEmpty
+                    ? s
+                    : .allowWarnings(AllowWarningsPayload(allowedWarnings: context.allowedWarnings, stmt: s))
+                otherDeclStmts.append((nil, false, context.moduleID, context.strictness, wrapped))
             }
         }
     }
@@ -391,6 +440,7 @@ final class ModuleResolutionContext {
             name: canon,
             hasDoc: hasDoc,
             strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings,
             span: tree.declSpans[canon]
         )
     }
@@ -404,6 +454,7 @@ final class ModuleResolutionContext {
         let canon = canonicalName(for: name, visibility: visibility, fileID: context.fileID, in: context.moduleID)
         recordDeclCanon(canon, isStdlib: context.isStdlib)
         declStrictness[canon] = context.strictness
+        declAllowedWarnings[canon] = context.allowedWarnings
         try checkPublicDeclDoc(name: name, visibility: visibility, kind: docKind, canon: canon, in: context)
         return canon
     }
@@ -412,13 +463,26 @@ final class ModuleResolutionContext {
         canonicalName: String,
         methods: [LilaObjectMethod],
         operators: [LilaOperatorDecl],
-        strictness: LilaStrictnessLevel
+        strictness: LilaStrictnessLevel,
+        ownerAllowedWarnings: LilaAllowedWarnings
     ) throws {
         for method in methods where method.visibility == .public {
-            try checkMissingDoc(kind: "method", name: "\(canonicalName).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: strictness)
+            try checkMissingDoc(
+                kind: "method",
+                name: "\(canonicalName).\(method.name)",
+                hasDoc: isNonEmptyLilaDocComment(method.docComment),
+                strictness: strictness,
+                allowedWarnings: ownerAllowedWarnings.union(method.annotations.allowedWarnings)
+            )
         }
         for op in operators where op.visibility == .public {
-            try checkMissingDoc(kind: "operator", name: "\(canonicalName).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: strictness)
+            try checkMissingDoc(
+                kind: "operator",
+                name: "\(canonicalName).operator \(op.op.rawValue)",
+                hasDoc: isNonEmptyLilaDocComment(op.docComment),
+                strictness: strictness,
+                allowedWarnings: ownerAllowedWarnings.union(op.annotations.allowedWarnings)
+            )
         }
     }
 
@@ -520,6 +584,7 @@ final class ModuleResolutionContext {
         let canon = canonicalName(for: name, visibility: .private, fileID: context.fileID, in: context.moduleID)
         hasUserItems = true
         declStrictness[canon] = context.strictness
+        declAllowedWarnings[canon] = context.allowedWarnings
         let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
         let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [])
         entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
@@ -538,12 +603,13 @@ final class ModuleResolutionContext {
         whereDecls: [LilaStmt],
         in context: ModuleStatementContext
     ) throws {
-        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "function", in: context)
-        let (resTp, fnTypeParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
+        let fnContext = context.withAllowedWarnings(annotations.allowedWarnings)
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "function", in: fnContext)
+        let (resTp, fnTypeParams) = try resolveTypeParams(typeParams, in: fnContext.moduleID, openScopeID: fnContext.openScopeID, localScopes: [], outerTypeParams: [])
         let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
         let paramLocalScopes = fnComptimes.isEmpty ? [] : [LocalScope(valueLocals: fnComptimes)]
-        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: paramLocalScopes, activeTypeParams: fnTypeParams, assocNames: [])
-        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
+        let resParams = try resolveParams(params, in: fnContext.moduleID, openScopeID: fnContext.openScopeID, localScopes: paramLocalScopes, activeTypeParams: fnTypeParams, assocNames: [])
+        let resRet = try resolveType(returnType, in: fnContext.moduleID, openScopeID: fnContext.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
         let fnParamNames = Set(params.map(\.name))
         let fnLocals = fnParamNames.union(fnComptimes)
         let resWhere: [LilaStmt]
@@ -559,20 +625,29 @@ final class ModuleResolutionContext {
                 enclosingAssocNames: [],
                 enclosingBody: body,
                 outerScopes: [],
-                in: context.moduleID,
-                openScopeID: context.openScopeID,
-                enclosingStrictness: context.strictness
+                in: fnContext.moduleID,
+                openScopeID: fnContext.openScopeID,
+                enclosingStrictness: fnContext.strictness,
+                enclosingAllowedWarnings: fnContext.allowedWarnings
             )
         } else {
             resWhere = []
             let fnScopes = [LocalScope(valueLocals: fnLocals)]
-            resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: context.strictness)
+            resBody = try resolveBlockStatements(
+                body,
+                in: fnContext.moduleID,
+                openScopeID: fnContext.openScopeID,
+                localScopes: fnScopes,
+                activeTypeParams: fnTypeParams,
+                strictness: fnContext.strictness,
+                allowedWarnings: fnContext.allowedWarnings
+            )
         }
         var refs = (vars: Set<String>(), calls: Set<String>())
         LilaModuleSystem.collectExprReferences(in: resBody, into: &refs)
         LilaModuleSystem.collectExprReferences(in: resWhere, into: &refs)
         funcReferencesByCanonical[canon] = refs
-        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .funcDecl(visibility: visibility, annotations: annotations, isComptime: isComptime, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere)))
+        otherDeclStmts.append((canon, fnContext.isStdlib, fnContext.moduleID, fnContext.strictness, .funcDecl(visibility: visibility, annotations: annotations, isComptime: isComptime, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere)))
     }
 
     private func resolveStructDeclStmt(
@@ -593,7 +668,15 @@ final class ModuleResolutionContext {
         }
         let deinitScopes = [LocalScope(valueLocals: Set(resFields.map(\.name)))]
         let resDeinit = try deinitBody.map {
-            try resolveBlockStatements($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: context.strictness)
+            try resolveBlockStatements(
+                $0,
+                in: context.moduleID,
+                openScopeID: context.openScopeID,
+                localScopes: deinitScopes,
+                activeTypeParams: stParams,
+                strictness: context.strictness,
+                allowedWarnings: context.allowedWarnings
+            )
         }
         let resolved = LilaStmt.structDecl(visibility: visibility, isLocal: isLocal, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)
         recordNominalReferences(for: resolved)
@@ -612,9 +695,10 @@ final class ModuleResolutionContext {
         operators: [LilaOperatorDecl],
         in context: ModuleStatementContext
     ) throws {
-        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "union", in: context)
-        if !context.isEntry && visibility == .public {
-            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: context.strictness)
+        let typeContext = context.withAllowedWarnings(annotations.allowedWarnings)
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "union", in: typeContext)
+        if !typeContext.isEntry && visibility == .public {
+            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: typeContext.strictness, ownerAllowedWarnings: typeContext.allowedWarnings)
         }
         let resolvedUnion = try resolveUnionDeclBody(
             visibility: visibility,
@@ -626,14 +710,15 @@ final class ModuleResolutionContext {
             associatedTypes: associatedTypes,
             methods: methods,
             operators: operators,
-            in: context.moduleID,
-            openScopeID: context.openScopeID,
+            in: typeContext.moduleID,
+            openScopeID: typeContext.openScopeID,
             localScopes: [],
             outerTypeParams: [],
-            strictness: context.strictness
+            strictness: typeContext.strictness,
+            allowedWarnings: typeContext.allowedWarnings
         )
         recordNominalReferences(for: resolvedUnion)
-        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedUnion))
+        otherDeclStmts.append((canon, typeContext.isStdlib, typeContext.moduleID, typeContext.strictness, resolvedUnion))
     }
 
     private func resolveObjectDeclStmt(
@@ -654,15 +739,28 @@ final class ModuleResolutionContext {
         whereDecls: [LilaStmt],
         in context: ModuleStatementContext
     ) throws {
-        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "object", in: context)
-        if !context.isEntry && visibility == .public {
+        let typeContext = context.withAllowedWarnings(annotations.allowedWarnings)
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "object", in: typeContext)
+        if !typeContext.isEntry && visibility == .public {
             for field in fields where field.visibility == .public {
-                try checkMissingDoc(kind: "field", name: "\(canon).\(field.name)", hasDoc: isNonEmptyLilaDocComment(field.docComment), strictness: context.strictness)
+                try checkMissingDoc(
+                    kind: "field",
+                    name: "\(canon).\(field.name)",
+                    hasDoc: isNonEmptyLilaDocComment(field.docComment),
+                    strictness: typeContext.strictness,
+                    allowedWarnings: typeContext.allowedWarnings.union(field.allowedWarnings)
+                )
             }
             if let initializer, initializer.visibility == .public {
-                try checkMissingDoc(kind: "initializer", name: "\(canon).init", hasDoc: isNonEmptyLilaDocComment(initializer.docComment), strictness: context.strictness)
+                try checkMissingDoc(
+                    kind: "initializer",
+                    name: "\(canon).init",
+                    hasDoc: isNonEmptyLilaDocComment(initializer.docComment),
+                    strictness: typeContext.strictness,
+                    allowedWarnings: typeContext.allowedWarnings.union(initializer.annotations.allowedWarnings)
+                )
             }
-            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: context.strictness)
+            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: typeContext.strictness, ownerAllowedWarnings: typeContext.allowedWarnings)
         }
         let resolvedObj = try resolveObjectDeclBody(
             visibility: visibility, annotations: annotations, isSynchronized: isSynchronized, isIsolated: isIsolated, isLocal: isLocal, canonicalName: canon,
@@ -670,11 +768,12 @@ final class ModuleResolutionContext {
             typeParams: typeParams, conformances: conformances, associatedTypes: associatedTypes,
             fields: fields, initializer: initializer, deinitDecl: deinitDecl,
             methods: methods, operators: operators, whereDecls: whereDecls,
-            in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [],
-            strictness: context.strictness
+            in: typeContext.moduleID, openScopeID: typeContext.openScopeID, localScopes: [], outerTypeParams: [],
+            strictness: typeContext.strictness,
+            allowedWarnings: typeContext.allowedWarnings
         )
         recordNominalReferences(for: resolvedObj)
-        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedObj))
+        otherDeclStmts.append((canon, typeContext.isStdlib, typeContext.moduleID, typeContext.strictness, resolvedObj))
     }
 
     private func resolveNewtypeDeclStmt(
@@ -748,7 +847,9 @@ final class ModuleResolutionContext {
             case .easy:
                 break
             case .moderate:
-                warnings.append(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+                if !entry.allowedWarnings.contains(.unusedOpen) {
+                    warnings.append(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+                }
             case .laborious:
                 throw LilaCompileError.strictnessUnusedOpen(description: entry.description)
             }
@@ -921,6 +1022,7 @@ final class ModuleResolutionContext {
             stdlibCanonicalNames: stdlibCanonicalNames,
             warnings: warnings,
             declStrictness: declStrictness,
+            declAllowedWarnings: declAllowedWarnings,
             entryStrictness: entryStrictness,
             comptimeBlockStrictness: comptimeBlockStrictness,
             deferredResolutionContexts: deferredResolutionContexts,

@@ -16,8 +16,23 @@ public struct LilaStrictnessTracker: Sendable {
     public struct TrackedVariable: Equatable, Sendable {
         public let kind: VariableKind
         public let level: LilaStrictnessLevel
+        public let allowedWarnings: LilaAllowedWarnings
         public var wasRead: Bool = false
         public var wasMutated: Bool = false
+
+        public init(
+            kind: VariableKind,
+            level: LilaStrictnessLevel,
+            allowedWarnings: LilaAllowedWarnings = .empty,
+            wasRead: Bool = false,
+            wasMutated: Bool = false
+        ) {
+            self.kind = kind
+            self.level = level
+            self.allowedWarnings = allowedWarnings
+            self.wasRead = wasRead
+            self.wasMutated = wasMutated
+        }
     }
 
     public private(set) var warnings: [LilaCompileWarning] = []
@@ -115,12 +130,20 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
+    static func trappingNumericConversionSeverity(for level: LilaStrictnessLevel) -> Severity {
+        switch level {
+        case .easy: return .off
+        case .moderate, .laborious: return .warning
+        }
+    }
+
     public mutating func checkRedundantSideEffects(
         annotations: LilaAnnotations,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
-        guard !suppress, level != .easy else { return }
+        guard !suppress, level != .easy, !allowedWarnings.contains(.redundantSideEffects) else { return }
         for tier in annotations.duplicateTierTokens {
             warnings.append(LilaCompileWarning(
                 message: "[redundantSideEffects] duplicate side effect '\(tier)' in '@sideEffects(...)'"
@@ -200,10 +223,12 @@ public struct LilaStrictnessTracker: Sendable {
         violatesPurity: Bool,
         level: LilaStrictnessLevel,
         suppress: Bool,
-        suppressBroadWarning: Bool = false
+        suppressBroadWarning: Bool = false,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         guard !suppress,
               !suppressBroadWarning,
+              !allowedWarnings.contains(.broadSideEffects),
               !annotations.isForbidSideEffects,
               level == .laborious,
               let declared = annotations.sideEffects else {
@@ -239,9 +264,10 @@ public struct LilaStrictnessTracker: Sendable {
         isExempt: Bool,
         level: LilaStrictnessLevel,
         suppress: Bool,
-        suppressBroadWarning: Bool = false
+        suppressBroadWarning: Bool = false,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
-        checkRedundantSideEffects(annotations: annotations, level: level, suppress: suppress)
+        checkRedundantSideEffects(annotations: annotations, level: level, suppress: suppress, allowedWarnings: allowedWarnings)
         guard !suppress, level != .easy else { return }
 
         if !annotations.hasExplicitEffectAnnotation {
@@ -255,6 +281,8 @@ public struct LilaStrictnessTracker: Sendable {
             emit(
                 severity: Self.missingSideEffectsSeverity(for: level),
                 suppress: suppress,
+                warningID: .missingSideEffects,
+                allowedWarnings: allowedWarnings,
                 warningMessage: { "[missingSideEffects] '\(name)' \(detail)" },
                 error: { .strictnessMissingSideEffects(target: name, detail: detail) }
             )
@@ -266,7 +294,8 @@ public struct LilaStrictnessTracker: Sendable {
                 violatesPurity: violatesPurity,
                 level: level,
                 suppress: suppress,
-                suppressBroadWarning: suppressBroadWarning
+                suppressBroadWarning: suppressBroadWarning,
+                allowedWarnings: allowedWarnings
             )
         }
     }
@@ -302,9 +331,12 @@ public struct LilaStrictnessTracker: Sendable {
         from sourceType: String,
         to targetType: String,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
-        guard !suppress, Self.implicitNewtypeConversionSeverity(for: level) == .warning else { return }
+        guard !suppress,
+              Self.implicitNewtypeConversionSeverity(for: level) == .warning,
+              !allowedWarnings.contains(.implicitNewtypeConversion) else { return }
         warnings.append(
             LilaCompileWarning(
                 message: "[implicitNewtypeConversion] Implicit conversion from '\(sourceType)' to '\(targetType)'; use explicit '\(targetType)(...)' conversion"
@@ -312,8 +344,11 @@ public struct LilaStrictnessTracker: Sendable {
         )
     }
 
-    public mutating func recordDebugPrintInReleaseWarning(suppress: Bool) {
-        guard !suppress else { return }
+    public mutating func recordDebugPrintInReleaseWarning(
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
+    ) {
+        guard !suppress, !allowedWarnings.contains(.debugPrintInRelease) else { return }
         warnings.append(
             LilaCompileWarning(
                 message: "[debugPrintInRelease] Debug.println(...) is stripped as a no-op in release builds; remove it or use println(...)"
@@ -321,10 +356,25 @@ public struct LilaStrictnessTracker: Sendable {
         )
     }
 
+    public mutating func recordTrappingNumericConversionWarning(
+        message: String,
+        level: LilaStrictnessLevel,
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
+    ) {
+        guard !suppress,
+              Self.trappingNumericConversionSeverity(for: level) == .warning,
+              !allowedWarnings.contains(.trappingNumericConversion) else {
+            return
+        }
+        warnings.append(LilaCompileWarning(message: message))
+    }
+
     public mutating func recordNestedNonCapturingFunction(
         name: String,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         let severity = Self.nestedNonCapturingFunctionSeverity(for: level)
         // This rule never escalates to `.error`, so the error closure is unreachable; it exists
@@ -332,6 +382,8 @@ public struct LilaStrictnessTracker: Sendable {
         emit(
             severity: severity,
             suppress: suppress,
+            warningID: .nestedNonCapturingFunction,
+            allowedWarnings: allowedWarnings,
             warningMessage: {
                 "[nestedNonCapturingFunction] Non-capturing nested function '\(name)' should be placed in a function-level 'where' clause"
             },
@@ -406,10 +458,12 @@ public struct LilaStrictnessTracker: Sendable {
     // MARK: - Diagnostic Emission
 
     /// Single emission point that applies the severity matrix and the monomorphized-copy
-    /// suppression flag. Severities are resolved by the caller so each rule keeps its own matrix.
+    /// suppression flag. `@allow(...)` suppresses only `.warning`, never `.error`.
     private mutating func emit(
         severity: Severity,
         suppress: Bool,
+        warningID: LilaWarningID? = nil,
+        allowedWarnings: LilaAllowedWarnings = .empty,
         warningMessage: () -> String,
         error: () -> LilaCompileError
     ) {
@@ -418,6 +472,9 @@ public struct LilaStrictnessTracker: Sendable {
         case .off:
             return
         case .warning:
+            if let warningID, allowedWarnings.contains(warningID) {
+                return
+            }
             warnings.append(LilaCompileWarning(message: warningMessage()))
         case .error:
             errors.append(error())
@@ -433,13 +490,15 @@ public struct LilaStrictnessTracker: Sendable {
         isEntryGlobal: Bool = false,
         type: LilaType,
         level: LilaStrictnessLevel,
-        trackUnexaminedResult: Bool
+        trackUnexaminedResult: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         let isResult = Self.isResultType(type)
         trackedVariables[key] = TrackedVariable(
             kind: .local(isMutable: isMutable, isEntryGlobal: isEntryGlobal),
-            level: level
+            level: level,
+            allowedWarnings: allowedWarnings
         )
         // Only `.laborious` requires explicit examination of Result values.
         if trackUnexaminedResult && isResult && level == .laborious {
@@ -453,12 +512,14 @@ public struct LilaStrictnessTracker: Sendable {
         name: String,
         callable: String,
         type: LilaType,
-        level: LilaStrictnessLevel
+        level: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         trackedVariables[key] = TrackedVariable(
             kind: .parameter(callable: callable),
-            level: level
+            level: level,
+            allowedWarnings: allowedWarnings
         )
     }
 
@@ -576,12 +637,15 @@ public struct LilaStrictnessTracker: Sendable {
     public mutating func recordDiscardedResultStmt(
         type: LilaType,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         let severity = Self.discardedResultSeverity(for: level)
         emit(
             severity: severity,
             suppress: suppress,
+            warningID: .discardedResult,
+            allowedWarnings: allowedWarnings,
             warningMessage: { "[discardedResult] Unused Result of type '\(type.descriptionName)'" },
             error: { .strictnessDiscardedResult(type: type.descriptionName) }
         )
@@ -661,7 +725,8 @@ public struct LilaStrictnessTracker: Sendable {
         didMutateSelf: Bool,
         requiresMutatingViaTypespec: Bool,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         // A typespec may require `mutating` even when this particular body does not mutate
         // `self`, so only report when neither condition holds.
@@ -671,6 +736,8 @@ public struct LilaStrictnessTracker: Sendable {
         emit(
             severity: Self.unnecessaryMutabilitySeverity(for: level),
             suppress: suppress,
+            warningID: .unnecessaryMutability,
+            allowedWarnings: allowedWarnings,
             warningMessage: { "[unnecessaryMutability] '\(target)': \(reason)" },
             error: { .strictnessUnnecessaryMutability(target: target, reason: reason) }
         )
@@ -678,10 +745,17 @@ public struct LilaStrictnessTracker: Sendable {
 
     // MARK: - Scope Finalization (`popScope`)
 
-    mutating func emitAggregatedUnusedParameter(name: String, callable: String, level: LilaStrictnessLevel) {
+    mutating func emitAggregatedUnusedParameter(
+        name: String,
+        callable: String,
+        level: LilaStrictnessLevel,
+        allowedWarnings: LilaAllowedWarnings = .empty
+    ) {
         emit(
             severity: Self.unusedParameterSeverity(for: level),
             suppress: false,
+            warningID: .unusedParameter,
+            allowedWarnings: allowedWarnings,
             warningMessage: { "[unusedParameter] Unused parameter '\(name)' in '\(callable)'" },
             error: { .strictnessUnusedParameter(name: name, callable: callable) }
         )
@@ -794,6 +868,8 @@ public struct LilaStrictnessTracker: Sendable {
         emit(
             severity: Self.unusedParameterSeverity(for: entry.level),
             suppress: suppress,
+            warningID: .unusedParameter,
+            allowedWarnings: entry.allowedWarnings,
             warningMessage: { "[unusedParameter] Unused parameter '\(key.name)' in '\(callable)'" },
             error: { .strictnessUnusedParameter(name: key.name, callable: callable) }
         )
@@ -809,7 +885,7 @@ public struct LilaStrictnessTracker: Sendable {
     ) {
         if isEntryGlobal {
             if isMutable && !entry.wasMutated {
-                emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress)
+                emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress, allowedWarnings: entry.allowedWarnings)
             }
             // Entry globals are never reported as unused locals.
             return
@@ -822,6 +898,8 @@ public struct LilaStrictnessTracker: Sendable {
                 emit(
                     severity: Self.unusedLocalSeverity(for: entry.level),
                     suppress: suppress,
+                    warningID: .unusedLocal,
+                    allowedWarnings: entry.allowedWarnings,
                     warningMessage: { "[unusedLocal] Unused variable '\(key.name)'" },
                     error: { .strictnessUnusedLocal(name: key.name) }
                 )
@@ -831,19 +909,22 @@ public struct LilaStrictnessTracker: Sendable {
         }
 
         if isMutable && !entry.wasMutated {
-            emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress)
+            emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress, allowedWarnings: entry.allowedWarnings)
         }
     }
 
     private mutating func emitUnnecessaryMutability(
         target: String,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         let reason = "variable is never mutated; consider 'let'"
         emit(
             severity: Self.unnecessaryMutabilitySeverity(for: level),
             suppress: suppress,
+            warningID: .unnecessaryMutability,
+            allowedWarnings: allowedWarnings,
             warningMessage: { "[unnecessaryMutability] '\(target)': \(reason)" },
             error: { .strictnessUnnecessaryMutability(target: target, reason: reason) }
         )

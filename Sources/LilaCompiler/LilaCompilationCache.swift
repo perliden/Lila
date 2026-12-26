@@ -13,7 +13,7 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 5
+    static let schemaVersion = 6
     /// Bump whenever the on-disk envelope/encoding layout changes.
     static let diskFormatVersion = 5
 
@@ -1336,7 +1336,8 @@ struct LilaCachedCheckDelta: Sendable {
                     paramNames: delta.paramNames,
                     isMutatingMethod: delta.isMutatingMethod,
                     objectName: delta.objectName,
-                    requiresMutatingViaTypespec: delta.requiresMutatingViaTypespec
+                    requiresMutatingViaTypespec: delta.requiresMutatingViaTypespec,
+                    allowedWarnings: delta.annotations.allowedWarnings
                 )
                 if !ctx.program.templateStrictnessOrder.contains(key) {
                     ctx.program.templateStrictnessOrder.append(key)
@@ -1433,7 +1434,7 @@ func emittedDeclarationName(_ stmt: LilaStmt) -> String? {
         return name
     case .typespecDecl(_, let name, _, _, _, _):
         return name
-    case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+    case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
          .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
          .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
          .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,

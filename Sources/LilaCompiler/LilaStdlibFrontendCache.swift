@@ -109,6 +109,7 @@ extension LilaTypeChecker {
         env.stdlibCanonicalNames = full.stdlibCanonicalNames
         var headerCtx = CheckContext(env: env)
         headerCtx.program.declStrictness = full.declStrictness
+        headerCtx.program.declAllowedWarnings = full.declAllowedWarnings
         headerCtx.program.entryStrictness = full.entryStrictness
         headerCtx.program.buildMode = .debug
         headerCtx.program.stdlibSnapshotID = snapshotID
@@ -238,6 +239,63 @@ extension LilaTypeChecker {
         }
     }
 
+    struct PreloadedStdlibSignatureGroups {
+        var funcs: [(LilaStmt, String)] = []
+        var structs: [(LilaStmt, String)] = []
+        var unions: [(LilaStmt, String)] = []
+        var objects: [(LilaStmt, String)] = []
+        var newtypes: [(LilaStmt, String)] = []
+        var genericAliases: [(LilaStmt, String)] = []
+        var aliasTypes: [(LilaStmt, String)] = []
+    }
+
+    static func collectPreloadedStdlibSignatureGroups(
+        _ statements: [LilaStmt],
+        ctx: CheckContext
+    ) -> PreloadedStdlibSignatureGroups {
+        var groups = PreloadedStdlibSignatureGroups()
+        for stmt in statements {
+            let rawStmt = stmt.unwrappingAllow.stmt
+            guard let name = emittedDeclarationName(rawStmt),
+                  ctx.program.env.stdlibCanonicalNames.contains(name) else {
+                continue
+            }
+            switch rawStmt {
+            case .funcDecl:
+                groups.funcs.append((rawStmt, name))
+            case .structDecl:
+                groups.structs.append((rawStmt, name))
+            case .unionDecl:
+                groups.unions.append((rawStmt, name))
+            case .objectDecl:
+                groups.objects.append((rawStmt, name))
+            case .newtypeDecl:
+                groups.newtypes.append((rawStmt, name))
+            case .genericAliasDecl:
+                groups.genericAliases.append((rawStmt, name))
+            case .aliasTypeDecl:
+                groups.aliasTypes.append((rawStmt, name))
+            case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
+                 .letDecl, .letDestructure, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+                 .forEachLoop, .forEachPatternLoop, .breakStmt, .continueStmt,
+                 .returnStmt, .block, .matchStmt, .aliasDecl, .typespecDecl,
+                 .comptimeBlock, .comptimeIf, .comptimeMatch, .closureDecl, .stmtWithWhere, .expr:
+                break
+            }
+        }
+        return groups
+    }
+
+    static func ensurePreloadedStdlibSignatureGroupReady(
+        _ group: [(LilaStmt, String)],
+        ctx: inout CheckContext
+    ) throws {
+        for (rawStmt, name) in group {
+            try ensurePreloadedStdlibSignatureTypesReady(rawStmt, name: name, ctx: &ctx)
+        }
+    }
+
     private static func ensurePreloadedStdlibSignatureTypesReady(
         _ stmt: LilaStmt,
         name: String,
@@ -245,6 +303,16 @@ extension LilaTypeChecker {
     ) throws {
         let env = ctx.program.env
         switch stmt {
+        case .aliasTypeDecl:
+            if let t = env.lookupTypeAlias(name) {
+                try ensureTypeReady(t, ctx: &ctx)
+            }
+        case .genericAliasDecl:
+            if let ga = env.lookupGenericAlias(name) {
+                try withScopedTypeParams(ga.typeParams, ctx: &ctx) { c in
+                    try ensureTypeReady(ga.target, ctx: &c)
+                }
+            }
         case .funcDecl:
             if let sig = env.lookupFunctionOrAlias(name) {
                 try withScopedTypeParams(sig.typeParams, ctx: &ctx) { c in
@@ -265,6 +333,9 @@ extension LilaTypeChecker {
         case .unionDecl:
             if let def = env.lookupUnion(name) {
                 try withScopedTypeParams(def.typeParams, ctx: &ctx) { c in
+                    for (_, assocT) in def.associatedTypes.sorted(by: { $0.key < $1.key }) {
+                        try ensureTypeReady(assocT, ctx: &c)
+                    }
                     for variant in def.variants {
                         for field in variant.fields {
                             try ensureTypeReady(field.type, ctx: &c)
@@ -287,6 +358,9 @@ extension LilaTypeChecker {
         case .objectDecl:
             if let def = env.lookupObject(name) {
                 try withScopedTypeParams(def.typeParams, ctx: &ctx) { c in
+                    for (_, assocT) in def.associatedTypes.sorted(by: { $0.key < $1.key }) {
+                        try ensureTypeReady(assocT, ctx: &c)
+                    }
                     for field in def.fields {
                         try ensureTypeReady(field.type, ctx: &c)
                     }
@@ -319,12 +393,11 @@ extension LilaTypeChecker {
             }
         case .newtypeDecl(_, _, let underlyingType, _):
             try ensureTypeReady(underlyingType, ctx: &ctx)
-        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+        case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
              .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
              .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
              .continueStmt, .returnStmt, .block, .matchStmt, .comptimeBlock,
-             .comptimeIf, .comptimeMatch, .aliasDecl, .aliasTypeDecl,
-             .genericAliasDecl, .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
+             .comptimeIf, .comptimeMatch, .aliasDecl, .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
             break
         }
     }

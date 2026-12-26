@@ -602,7 +602,8 @@ extension LilaTypeChecker {
                 isEntryGlobal: scopeIdx == 0,
                 type: type,
                 level: ctx.callable.strictness,
-                trackUnexaminedResult: scopeIdx > 0
+                trackUnexaminedResult: scopeIdx > 0,
+                allowedWarnings: ctx.callable.allowedWarnings
             )
         }
     }

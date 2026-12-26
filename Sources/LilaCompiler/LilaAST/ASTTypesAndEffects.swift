@@ -416,6 +416,112 @@ public struct LilaEffectConstraint: Equatable, Hashable, Sendable {
     }
 }
 
+/// Canonical warning-level diagnostic IDs accepted by `@allow(...)`.
+/// Case order is deterministic and used for diagnostic listings.
+public enum LilaWarningID: String, CaseIterable, Equatable, Hashable, Sendable {
+    // Always-warning IDs (suppressible in all applicable modes, including `laborious`)
+    case trappingNumericConversion
+    case broadSideEffects
+    case nestedNonCapturingFunction
+    case redundantSideEffects
+    case debugPrintInRelease
+    case whereShadowing
+
+    // Escalating IDs (suppressible when Warning in `easy`/`moderate`; NOT when Error in `laborious`)
+    case unusedLocal
+    case unusedParameter
+    case discardedResult
+    case unusedOpen
+    case unnecessaryMutability
+    case missingDocumentation
+    case implicitNewtypeConversion
+    case missingSideEffects
+
+    public static let allValidIDs: [String] = allCases.map(\.rawValue)
+
+    public enum ParseResult: Equatable, Sendable {
+        case warning(LilaWarningID)
+        case errorOnly(String)
+        case unknown(String)
+    }
+
+    public static func parseAllowID(_ raw: String) -> ParseResult {
+        if raw == "tryForbidden" || raw == "unexaminedResult" {
+            return .errorOnly(raw)
+        }
+        if let id = LilaWarningID(rawValue: raw) {
+            return .warning(id)
+        }
+        return .unknown(raw)
+    }
+
+    fileprivate var bitMask: UInt32 {
+        switch self {
+        case .trappingNumericConversion: return 1 << 0
+        case .broadSideEffects: return 1 << 1
+        case .nestedNonCapturingFunction: return 1 << 2
+        case .redundantSideEffects: return 1 << 3
+        case .debugPrintInRelease: return 1 << 4
+        case .whereShadowing: return 1 << 5
+        case .unusedLocal: return 1 << 6
+        case .unusedParameter: return 1 << 7
+        case .discardedResult: return 1 << 8
+        case .unusedOpen: return 1 << 9
+        case .unnecessaryMutability: return 1 << 10
+        case .missingDocumentation: return 1 << 11
+        case .implicitNewtypeConversion: return 1 << 12
+        case .missingSideEffects: return 1 << 13
+        }
+    }
+}
+
+/// Compact deterministic bitset of `@allow(...)` warning IDs.
+public struct LilaAllowedWarnings: Equatable, Hashable, Sendable {
+    public var rawValue: UInt32
+
+    public static let empty = LilaAllowedWarnings(rawValue: 0)
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ ids: [LilaWarningID]) {
+        var bits: UInt32 = 0
+        for id in ids {
+            bits |= id.bitMask
+        }
+        self.rawValue = bits
+    }
+
+    public var isEmpty: Bool {
+        rawValue == 0
+    }
+
+    public func contains(_ id: LilaWarningID) -> Bool {
+        (rawValue & id.bitMask) != 0
+    }
+
+    public func inserting(_ id: LilaWarningID) -> LilaAllowedWarnings {
+        LilaAllowedWarnings(rawValue: rawValue | id.bitMask)
+    }
+
+    public mutating func insert(_ id: LilaWarningID) {
+        rawValue |= id.bitMask
+    }
+
+    public func union(_ other: LilaAllowedWarnings) -> LilaAllowedWarnings {
+        LilaAllowedWarnings(rawValue: rawValue | other.rawValue)
+    }
+
+    public mutating func formUnion(_ other: LilaAllowedWarnings) {
+        rawValue |= other.rawValue
+    }
+
+    public var sortedIDs: [LilaWarningID] {
+        LilaWarningID.allCases.filter { contains($0) }
+    }
+}
+
 /// Annotations attached to a function, object, member, or function type.
 public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
@@ -424,6 +530,9 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let duplicateTierTokens: [String]
     public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
+    /// Compile-time `@allow(...)` warning suppressions. Excluded from `rawNames`
+    /// so `reflect.annotations` / `reflect.hasAnnotation` never expose `"allow"`.
+    public let allowedWarnings: LilaAllowedWarnings
 
     public static let empty = LilaAnnotations()
 
@@ -433,7 +542,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         forbiddenSideEffectTokens: [LilaEffect]? = nil,
         duplicateTierTokens: [String] = [],
         lifetime: [LilaLifetimeSource]? = nil,
-        rawNames: [String] = []
+        rawNames: [String] = [],
+        allowedWarnings: LilaAllowedWarnings = .empty
     ) {
         // Keep the canonical mask and parser-only ordered tokens paired: a synthetic
         // annotation carrying only raw tokens still declares explicit effects.
@@ -453,19 +563,37 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         self.duplicateTierTokens = duplicateTierTokens
         self.lifetime = lifetime
         self.rawNames = rawNames
+        self.allowedWarnings = allowedWarnings
     }
 
     public var isPure: Bool {
         sideEffects == .pure
     }
 
+    public var hasNonAllowAnnotations: Bool {
+        sideEffects != nil
+            || rawSideEffectTokens != nil
+            || forbiddenSideEffectTokens != nil
+            || !duplicateTierTokens.isEmpty
+            || lifetime != nil
+            || !rawNames.isEmpty
+    }
+
     public var isEmpty: Bool {
-        sideEffects == nil
-            && rawSideEffectTokens == nil
-            && forbiddenSideEffectTokens == nil
-            && duplicateTierTokens.isEmpty
-            && lifetime == nil
-            && rawNames.isEmpty
+        !hasNonAllowAnnotations && allowedWarnings.isEmpty
+    }
+
+    public func mergingAllowedWarnings(_ extra: LilaAllowedWarnings) -> LilaAnnotations {
+        guard !extra.isEmpty else { return self }
+        return LilaAnnotations(
+            sideEffects: sideEffects,
+            rawSideEffectTokens: rawSideEffectTokens,
+            forbiddenSideEffectTokens: forbiddenSideEffectTokens,
+            duplicateTierTokens: duplicateTierTokens,
+            lifetime: lifetime,
+            rawNames: rawNames,
+            allowedWarnings: allowedWarnings.union(extra)
+        )
     }
 
     public var isForbidSideEffects: Bool {

@@ -82,6 +82,7 @@ struct LilaCacheLilaObjectFieldDTO: Codable, Equatable, Hashable, Sendable {
     let type: LilaCacheLilaTypeDTO
     let defaultValue: LilaCacheLilaExprDTO?
     let docComment: String?
+    let allowedWarnings: UInt32
 }
 
 struct LilaCacheLilaObjectInitDTO: Codable, Equatable, Hashable, Sendable {
@@ -147,6 +148,7 @@ struct LilaCacheLilaTypeParamDTO: Codable, Equatable, Hashable, Sendable {
 struct LilaCacheLilaAssociatedTypeBindingDTO: Codable, Equatable, Hashable, Sendable {
     let name: String
     let type: LilaCacheLilaTypeDTO
+    let allowedWarnings: UInt32
 }
 
 struct LilaCacheLilaOperatorDeclDTO: Codable, Equatable, Hashable, Sendable {
@@ -463,7 +465,8 @@ extension LilaObjectField {
             name: self.name,
             type: (self.type).toCacheDTO(),
             defaultValue: (self.defaultValue).map { __v45 in (__v45).toCacheDTO() },
-            docComment: self.docComment
+            docComment: self.docComment,
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -476,7 +479,8 @@ extension LilaCacheLilaObjectFieldDTO {
             name: self.name,
             type: (self.type).toModel(),
             defaultValue: (self.defaultValue).map { __v46 in (__v46).toModel() },
-            docComment: self.docComment
+            docComment: self.docComment,
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }
@@ -691,7 +695,8 @@ extension LilaAssociatedTypeBinding {
     func toCacheDTO() -> LilaCacheLilaAssociatedTypeBindingDTO {
         LilaCacheLilaAssociatedTypeBindingDTO(
             name: self.name,
-            type: (self.type).toCacheDTO()
+            type: (self.type).toCacheDTO(),
+            allowedWarnings: self.allowedWarnings.rawValue
         )
     }
 }
@@ -700,7 +705,8 @@ extension LilaCacheLilaAssociatedTypeBindingDTO {
     func toModel() -> LilaAssociatedTypeBinding {
         LilaAssociatedTypeBinding(
             name: self.name,
-            type: (self.type).toModel()
+            type: (self.type).toModel(),
+            allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)
         )
     }
 }

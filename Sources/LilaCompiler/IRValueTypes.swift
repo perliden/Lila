@@ -335,6 +335,7 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
     public let duplicateTierTokens: [String]
     public let lifetime: [IRLifetimeSource]?
     public let rawNames: [String]
+    public let allowedWarnings: UInt32
 
     public static let empty = IRAnnotations()
 
@@ -344,7 +345,8 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
         forbiddenSideEffectTokens: [IREffect]? = nil,
         duplicateTierTokens: [String] = [],
         lifetime: [IRLifetimeSource]? = nil,
-        rawNames: [String] = []
+        rawNames: [String] = [],
+        allowedWarnings: UInt32 = 0
     ) {
         if let forbiddenSideEffectTokens {
             self.sideEffects = sideEffects ?? IREffectSet.forbidding(IREffectSet(effects: forbiddenSideEffectTokens))
@@ -362,12 +364,14 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
         self.duplicateTierTokens = duplicateTierTokens
         self.lifetime = lifetime
         self.rawNames = rawNames
+        self.allowedWarnings = allowedWarnings
     }
 
     public var isPure: Bool { sideEffects == .pure }
     public var isEmpty: Bool {
         sideEffects == nil && rawSideEffectTokens == nil && forbiddenSideEffectTokens == nil
             && duplicateTierTokens.isEmpty && lifetime == nil && rawNames.isEmpty
+            && allowedWarnings == 0
     }
     public var isForbidSideEffects: Bool { forbiddenSideEffectTokens != nil }
     public var hasExplicitEffectAnnotation: Bool {

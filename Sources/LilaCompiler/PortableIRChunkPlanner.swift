@@ -335,7 +335,7 @@ extension LilaIRChunkPlanner {
         case .objectDecl: return "object"
         case .comptimeBlock: return "comptimeBlock"
         case .expr: return "expr"
-        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+        case .strictnessDirective, .documented, .allowWarnings, .moduleHeader, .moduleDecl, .openDecl,
              .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
              .forLoop, .forRangeLoop, .forEachLoop, .forEachPatternLoop, .breakStmt,
              .continueStmt, .returnStmt, .block, .matchStmt, .newtypeDecl, .aliasDecl,

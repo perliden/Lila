@@ -449,6 +449,7 @@ enum LilaSyntaxSignature {
         switch stmt {
         case .strictnessDirective(let level): return "strictness(\(level.rawValue))"
         case .documented(let doc, let inner): return "doc(\(doc.count),\(stmtSignature(inner, cache: cache)))"
+        case .allowWarnings(let payload): return "allow(\(payload.allowedWarnings.rawValue),\(stmtSignature(payload.stmt, cache: cache)))"
         case .moduleHeader(let vis, let path): return "moduleHeader(\(vis?.displayName ?? "_"),\(path.joined(separator: ".")))"
         case .moduleDecl(let vis, let path, let body, _): return "moduleDecl(\(vis.displayName),\(path.joined(separator: ".")),[\(stmtList(body, cache: cache))])"
         case .openDecl(let isPublic, let path, _): return "open(\(isPublic),\(path.joined(separator: ".")))"
@@ -1051,6 +1052,9 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         if case .documented(_, let inner) = stmt {
             return findSpan(signature: LilaSyntaxSignature.stmtSignature(inner, cache: signatureCache), isStatement: true, consume: consume)
         }
+        if case .allowWarnings(let payload) = stmt {
+            return resolve(stmt: payload.stmt, consume: consume)
+        }
         return nil
     }
 
@@ -1627,6 +1631,8 @@ func syntaxDeclarationName(in stmt: LilaStmt) -> String? {
     switch stmt {
     case .documented(_, let inner):
         return syntaxDeclarationName(in: inner)
+    case .allowWarnings(let payload):
+        return syntaxDeclarationName(in: payload.stmt)
     case .stmtWithWhere(let inner, _):
         return syntaxDeclarationName(in: inner)
     case .letDecl(_, let name, _, _), .varDecl(let name, _, _):

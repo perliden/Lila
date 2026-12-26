@@ -276,7 +276,7 @@ private struct TypespecBodyParser: Parser {
         annotations: LilaAnnotations,
         seenNames: inout Set<String>
     ) throws -> LilaTypespecMember {
-        if !annotations.isEmpty {
+        if annotations.hasNonAllowAnnotations {
             throw LilaSyntaxError("annotations cannot be applied to associated type requirements", at: input)
         }
         input = kwProbe
@@ -308,7 +308,7 @@ private struct TypespecBodyParser: Parser {
         memberIndex: Int,
         seenNames: inout Set<String>
     ) throws -> LilaTypespecMember {
-        if !annotations.isEmpty {
+        if annotations.hasNonAllowAnnotations {
             throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
         }
         let isMutable = (keyword == "var")

@@ -203,7 +203,8 @@ public extension IRAnnotations {
             forbiddenSideEffectTokens: annotations.forbiddenSideEffectTokens?.map(IREffect.init),
             duplicateTierTokens: annotations.duplicateTierTokens,
             lifetime: annotations.lifetime?.map(IRLifetimeSource.init),
-            rawNames: annotations.rawNames
+            rawNames: annotations.rawNames,
+            allowedWarnings: annotations.allowedWarnings.rawValue
         )
     }
 
@@ -214,7 +215,8 @@ public extension IRAnnotations {
             forbiddenSideEffectTokens: forbiddenSideEffectTokens?.map(\.lilaEffect),
             duplicateTierTokens: duplicateTierTokens,
             lifetime: lifetime?.map(\.lilaLifetimeSource),
-            rawNames: rawNames
+            rawNames: rawNames,
+            allowedWarnings: LilaAllowedWarnings(rawValue: allowedWarnings)
         )
     }
 }
