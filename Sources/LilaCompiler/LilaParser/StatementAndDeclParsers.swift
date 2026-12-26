@@ -3,8 +3,6 @@
 // Individual statement and declaration parsers (`let`/`var`, control flow, `func`,
 // `struct`, `object`, `union`, `typespec`, `where`, `match`, and `StatementParser`).
 
-import Parsing
-
 // MARK: - Statements
 
 /// `name [: Type] := expr`, shared by `let` and `var`.

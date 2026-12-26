@@ -3,7 +3,13 @@
 // Public parser entry point (`parseLila`), parse/syntax error types
 // (`LilaSyntaxError`, `LilaParseError`), and module header placement validation.
 
-import Parsing
+/// Minimal parser protocol shared across the hand-written recursive-descent
+/// parser components.
+public protocol Parser<Input, Output> {
+    associatedtype Input
+    associatedtype Output
+    func parse(_ input: inout Input) throws -> Output
+}
 
 // MARK: - Errors
 

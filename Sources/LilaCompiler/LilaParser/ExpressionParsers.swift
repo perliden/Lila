@@ -3,8 +3,6 @@
 // Precedence-climbing expression parsers from capture lists and atomic primaries
 // through postfix, unary, binary, range, comparison, and `ExpressionParser`.
 
-import Parsing
-
 // MARK: - Parser Span Recording Helpers
 
 @inline(__always)

@@ -3,8 +3,6 @@
 // Lexical scanning (`LilaLexicon`), operator tables (`LilaOperators`), whitespace/comment
 // and block delimiters, `StatementList`, annotations, type annotations, and literal parsers.
 
-import Parsing
-
 // MARK: - Lexicon
 
 enum LilaLexicon {

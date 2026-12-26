@@ -3,8 +3,6 @@
 // Parsers for typespec references, conformance lists, generic parameter lists,
 // typespec bodies, and typespec expressions (`TypespecExprParser`).
 
-import Parsing
-
 // MARK: - Typespecs & Generics Parsers
 
 /// `[Module.]Name [<TypeArgs>]`
