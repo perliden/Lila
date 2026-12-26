@@ -533,7 +533,7 @@ extension LilaTypeChecker {
         loweredTarget: LilaExpr,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
-        if let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let syncHit = containsSyncPtr(elemType, ctx: ctx) {
             throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                 type: targetType,
                 syncHit: syncHit,
@@ -770,7 +770,7 @@ extension LilaTypeChecker {
                 "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
             ]
             if borrowMethodsForSync.contains(methodName),
-               let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+               let syncHit = containsSyncPtr(elemType, ctx: ctx) {
                 throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                     type: targetType,
                     syncHit: syncHit,

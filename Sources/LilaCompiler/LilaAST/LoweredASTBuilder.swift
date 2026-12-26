@@ -116,8 +116,8 @@ public enum LoweredASTBuilder {
             self.nextExprID = nextExprID
             self.explicitSyntaxNodes = explicitSyntaxNodes
             if let tree = typeEnv?.moduleTree {
-                self.syntaxNodesByStatementSpan = tree.syntaxNodesByStatementSpan
-                self.declSpans = tree.declSpans
+                self.syntaxNodesByStatementSpan = tree.syntaxNodesByStatementSpan.dictionary
+                self.declSpans = tree.declSpans.dictionary
             }
             if let explicitSyntaxNodes, !explicitSyntaxNodes.isEmpty {
                 self.syntaxContext = DiagnosticSyntaxContext(rootSpan: nil, nodes: explicitSyntaxNodes)

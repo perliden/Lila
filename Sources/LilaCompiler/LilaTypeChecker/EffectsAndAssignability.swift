@@ -1428,12 +1428,7 @@ extension LilaTypeChecker {
                 let msg = "public field '\(objectName).\(field.name)' in \(kindName) must be 'let', not 'var'"
                 throw restrictedObjectCompileError(isSynchronized: isSynchronized, message: msg)
             }
-            if !isFrozenType(
-                field.type,
-                env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams,
-                localTypeParams: ctx.callable.localTypeParams
-            ) {
+            if !isFrozenType(field.type, ctx: ctx) {
                 let msg = "public let field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' in \(kindName) must satisfy 'Frozen' (deeply immutable and thread-transferable)"
                 throw restrictedObjectCompileError(isSynchronized: isSynchronized, message: msg)
             }
@@ -1446,7 +1441,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         for field in fields {
-            if let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if let syncHit = containsSyncPtr(field.type, ctx: ctx) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain '\(syncHit)' inside a 'synchronized object'"
                 )

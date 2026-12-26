@@ -183,12 +183,12 @@ public struct LilaModuleTree: Equatable, Sendable {
     public var entryOpenScopeID: OpenScopeID?
     public var preludeModuleID: ModuleID?
     public var nextFileID: FileID = 1
-    public var declVisibilityMap: [String: DeclVisibilityInfo] = [:]
-    public var declSpans: [String: SourceSpan] = [:]
-    public var fileSources: [String: String] = [:]
-    public var fileTokens: [String: [LilaToken]] = [:]
+    public var declVisibilityMap = LilaOverlayDictionary<String, DeclVisibilityInfo>()
+    public var declSpans = LilaOverlayDictionary<String, SourceSpan>()
+    public var fileSources = LilaOverlayDictionary<String, String>()
+    public var fileTokens = LilaOverlayDictionary<String, [LilaToken]>()
     /// Parser-recorded syntax occurrence lists keyed by exact source statement span.
-    public var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
+    public var syntaxNodesByStatementSpan = LilaOverlayDictionary<SourceSpan, [SyntaxSpanNode]>()
     public var buildWarnings: [LilaCompileWarning] = []
     /// Resolved open directive edges for all scopes in this tree (`nil` on
     /// older cached trees whose snapshot predates frozen edge metadata).

@@ -167,7 +167,7 @@ extension LilaTypeChecker {
     ) throws -> (capturesLocalPtr: Bool, capturesSinglePtr: Bool) {
         try forbidComptimeOnlyTypeAtRuntime(capType, contextDesc: "closure capture '\(pathDesc)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
         try PureReadConditionValidator.forbidSyncPtrArgument(type: capType, ctx: ctx)
-        if let syncHit = containsSyncPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let syncHit = containsSyncPtr(capType, ctx: ctx) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture '\(syncHit)' ('\(pathDesc)')"
             )
@@ -395,7 +395,7 @@ extension LilaTypeChecker {
                 "closures in v1 cannot capture 'isolated object' value '\(varName)'"
             )
         }
-        if let syncHit = containsSyncPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let syncHit = containsSyncPtr(binding.type, ctx: ctx) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture '\(syncHit)' ('\(varName)')"
             )

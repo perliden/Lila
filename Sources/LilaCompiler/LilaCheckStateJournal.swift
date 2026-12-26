@@ -50,6 +50,7 @@ enum LilaJournalField: String, CaseIterable, Sendable {
     case whereLetComptimeDecls
     case unannotatedWhereHelperUsage
     case templateStrictnessAggregates
+    case capabilities
 }
 
 enum LilaJournalOldValue {
@@ -344,6 +345,75 @@ final class LilaCheckStateJournal {
         if !completed {
             coordinator.cancel(frameID)
         }
+    }
+
+    /// Rolls back every journaled mutation recorded by a speculative frame.
+    static func rollback(frameID: Int, program: LilaTypeChecker.ProgramCheckState) -> Bool {
+        guard let frame = program.journalCoordinator.takeFrame(frameID) else { return false }
+        var ok = true
+        func restoreDictionary<Key: Hashable, Value>(
+            _ field: LilaJournalField,
+            _ dictionary: inout LilaJournaledDictionary<Key, Value>
+        ) {
+            guard ok, let records = frame.records[field] else { return }
+            for (anyKey, old) in records {
+                guard let key = anyKey.base as? Key else { ok = false; return }
+                switch old {
+                case .missing:
+                    _ = dictionary.removeValue(forKey: key)
+                case .present(let value):
+                    guard let typed = value as? Value else { ok = false; return }
+                    dictionary[key] = typed
+                }
+            }
+        }
+        restoreDictionary(.instantiatedStructs, &program.env.instantiatedStructs)
+        restoreDictionary(.instantiatedUnions, &program.env.instantiatedUnions)
+        restoreDictionary(.instantiatedObjects, &program.env.instantiatedObjects)
+        restoreDictionary(.cachedMonoDecls, &program.env.cachedMonoDecls)
+        restoreDictionary(.persistedNewtypes, &program.env.persistedNewtypes)
+        restoreDictionary(.instantiatedFunctions, &program.env.instantiatedFunctions)
+        restoreDictionary(.comptimeFunctions, &program.env.comptimeFunctions)
+        restoreDictionary(.specializedInvocationParams, &program.env.specializedInvocationParams)
+        restoreDictionary(.specializedCallerEffects, &program.env.specializedCallerEffects)
+        restoreDictionary(.comptimeInvocationLiterals, &program.env.comptimeInvocationLiterals)
+        restoreDictionary(.monomorphizedCallSpans, &program.env.monomorphizedCallSpans)
+        restoreDictionary(.monomorphizedTypeSpans, &program.env.monomorphizedTypeSpans)
+        restoreDictionary(.objectWhereScopes, &program.env.objectWhereScopes)
+        restoreDictionary(.emittedMonoDeclsByDepth, &program.emittedMonoDeclsByDepth)
+        restoreDictionary(.loweredFuncDeclsByCanonical, &program.loweredFuncDeclsByCanonical)
+        restoreDictionary(.loweredTypeDeclsByCanonical, &program.loweredTypeDeclsByCanonical)
+        restoreDictionary(.topLevelLetComptimeInfo, &program.topLevelLetComptimeInfo)
+        restoreDictionary(.whereLetComptimeDecls, &program.whereLetComptimeDecls)
+        restoreDictionary(.unannotatedWhereHelperUsage, &program.unannotatedWhereHelperUsage)
+        restoreDictionary(.templateStrictnessAggregates, &program.templateStrictnessAggregates)
+        if ok, let records = frame.records[.capabilities] {
+            for (anyKey, old) in records {
+                guard let key = anyKey.base as? LilaTypeChecker.CapabilitiesCache.Key else { ok = false; break }
+                switch old {
+                case .missing:
+                    program.capabilitiesCache.restoreEntry(key, value: nil)
+                case .present(let value):
+                    guard let typed = value as? LilaTypeChecker.TypeCapabilities else { ok = false; break }
+                    program.capabilitiesCache.restoreEntry(key, value: typed)
+                }
+            }
+        }
+        if ok, program.env.scopes.indices.contains(0) {
+            restoreDictionary(.scopeVariables, &program.env.scopes[0].variables)
+            restoreDictionary(.scopeFunctions, &program.env.scopes[0].functions)
+            restoreDictionary(.scopeFunctionAliases, &program.env.scopes[0].functionAliases)
+            restoreDictionary(.scopeStructs, &program.env.scopes[0].structs)
+            restoreDictionary(.scopeUnions, &program.env.scopes[0].unions)
+            restoreDictionary(.scopeObjects, &program.env.scopes[0].objects)
+            restoreDictionary(.scopeNewtypes, &program.env.scopes[0].newtypes)
+            restoreDictionary(.scopeTypeAliases, &program.env.scopes[0].typeAliases)
+            restoreDictionary(.scopeTypespecs, &program.env.scopes[0].typespecs)
+            restoreDictionary(.scopeTypespecAliases, &program.env.scopes[0].typespecAliases)
+            restoreDictionary(.scopeGenericAliases, &program.env.scopes[0].genericAliases)
+            restoreDictionary(.scopeGenericFunctionAliases, &program.env.scopes[0].genericFunctionAliases)
+        }
+        return ok
     }
 
     /// Pops the frame and returns a replayable delta, or nil when a

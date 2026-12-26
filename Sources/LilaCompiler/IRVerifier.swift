@@ -821,6 +821,162 @@ public enum IRVerifier {
         }
     }
 
+    /// Verifies only the incrementally appended function and layout entries when
+    /// `module` extends `previousLayouts`/`previousFunctionCount` monotonically.
+    /// Falls back to full structural verification whenever a previously verified
+    /// prefix changed.
+    public static func verifyIncremental(
+        _ module: IRModule,
+        previousLayouts: IRLayoutTable,
+        previousFunctionCount: Int,
+        checkValueRecursiveLayouts: Bool = false
+    ) throws {
+        guard previousFunctionCount >= 0,
+              previousFunctionCount <= module.functions.count,
+              layoutPrefixIsStable(previousLayouts, module.layouts) else {
+            try verify(module, startingAtFunction: 0, checkValueRecursiveLayouts: checkValueRecursiveLayouts)
+            return
+        }
+        let funcCount = module.functions.count
+        let globalCount = module.globals.count
+        if let mainID = module.mainFuncID {
+            try checkModuleIndex(mainID, count: funcCount, kind: "mainFuncID", detail: "module.mainFuncID")
+        }
+        for gid in module.globalInitOrder {
+            try checkModuleIndex(gid, count: globalCount, kind: "globalID", detail: "module.globalInitOrder")
+        }
+
+        let oldStructs = previousLayouts.structs.count
+        for idx in oldStructs..<module.structs.count {
+            try verifyStructLayoutEntry(module.structs[idx], index: idx, funcCount: funcCount, module: module)
+        }
+        let oldObjects = previousLayouts.objects.count
+        for idx in oldObjects..<module.objects.count {
+            try verifyObjectLayoutEntry(module.objects[idx], index: idx, funcCount: funcCount, module: module)
+        }
+        let oldUnions = previousLayouts.unions.count
+        for idx in oldUnions..<module.unions.count {
+            try verifyUnionLayoutEntry(module.unions[idx], index: idx, funcCount: funcCount, module: module)
+        }
+        let oldGlobals = previousLayouts.globals.count
+        for idx in oldGlobals..<module.globals.count {
+            try verifyGlobalLayoutEntry(module.globals[idx], index: idx, funcCount: funcCount, module: module)
+        }
+
+        for fid in previousFunctionCount..<module.functions.count {
+            let fn = module.functions[fid]
+            guard fn.id == fid else {
+                throw IRVerificationError.mismatchedID(kind: "function", expected: fid, actual: fn.id)
+            }
+            try verifyFunctionSignatureMetadata(fn, module: module)
+            try verify(function: fn, in: module)
+        }
+
+        let layoutsEqual = previousLayouts == module.layouts
+        if !layoutsEqual {
+            if checkValueRecursiveLayouts {
+                try verifyLayoutRecursion(module)
+            }
+            try verifyABIMetadata(module)
+        }
+    }
+
+    private static func layoutPrefixIsStable(
+        _ previous: IRLayoutTable,
+        _ current: IRLayoutTable
+    ) -> Bool {
+        guard previous.structs.count <= current.structs.count,
+              previous.unions.count <= current.unions.count,
+              previous.objects.count <= current.objects.count,
+              previous.globals.count <= current.globals.count,
+              previous.globalInitOrder.count <= current.globalInitOrder.count,
+              previous.structIDByName.count <= current.structIDByName.count,
+              previous.unionIDByName.count <= current.unionIDByName.count,
+              previous.objectIDByName.count <= current.objectIDByName.count,
+              previous.globalIDByName.count <= current.globalIDByName.count else {
+            return false
+        }
+        guard previous.structs.elementsEqual(current.structs.prefix(previous.structs.count)),
+              previous.unions.elementsEqual(current.unions.prefix(previous.unions.count)),
+              previous.objects.elementsEqual(current.objects.prefix(previous.objects.count)),
+              previous.globals.elementsEqual(current.globals.prefix(previous.globals.count)),
+              previous.globalInitOrder.elementsEqual(current.globalInitOrder.prefix(previous.globalInitOrder.count)),
+              previous.builtinLayouts.elementsEqual(current.builtinLayouts.prefix(previous.builtinLayouts.count)),
+              previous.bufferLayouts.elementsEqual(current.bufferLayouts.prefix(previous.bufferLayouts.count)) else {
+            return false
+        }
+        return true
+    }
+
+    private static func verifyStructLayoutEntry(
+        _ st: IRStructLayout,
+        index idx: Int,
+        funcCount: Int,
+        module: IRModule
+    ) throws {
+        guard st.id == idx else {
+            throw IRVerificationError.mismatchedID(kind: "struct", expected: idx, actual: st.id)
+        }
+        try checkOptionalFuncID(st.deinitFunc, funcCount: funcCount, detail: "struct '\(st.name)' deinitFunc")
+        for field in st.fields {
+            try validateIRType(field.irType, context: "struct '\(st.name)' field '\(field.name)'", module: module)
+        }
+        if let deinitFunc = st.deinitFunc {
+            try verifyDeinitABI(
+                function: module.functions[deinitFunc],
+                expectedRefType: .ref(.structType(st.id)),
+                kind: "struct '\(st.name)' deinit"
+            )
+        }
+    }
+
+    private static func verifyObjectLayoutEntry(
+        _ obj: IRObjectLayout,
+        index idx: Int,
+        funcCount: Int,
+        module: IRModule
+    ) throws {
+        guard obj.id == idx else {
+            throw IRVerificationError.mismatchedID(kind: "object", expected: idx, actual: obj.id)
+        }
+        try verifyObjectMetadata(obj, funcCount: funcCount, module: module)
+    }
+
+    private static func verifyUnionLayoutEntry(
+        _ union: IRUnionLayout,
+        index idx: Int,
+        funcCount: Int,
+        module: IRModule
+    ) throws {
+        guard union.id == idx else {
+            throw IRVerificationError.mismatchedID(kind: "union", expected: idx, actual: union.id)
+        }
+        try verifyUnionMetadata(union, funcCount: funcCount, module: module)
+    }
+
+    private static func verifyGlobalLayoutEntry(
+        _ global: IRGlobal,
+        index idx: Int,
+        funcCount: Int,
+        module: IRModule
+    ) throws {
+        guard global.id == idx else {
+            throw IRVerificationError.mismatchedID(kind: "global", expected: idx, actual: global.id)
+        }
+        try checkOptionalFuncID(global.initFunc, funcCount: funcCount, detail: "global '\(global.name)' initFunc")
+        try validateIRType(global.irType, context: "global '\(global.name)'", module: module)
+    }
+
+    private static func verifyFunctionSignatureMetadata(_ fn: IRFunction, module: IRModule) throws {
+        try validateIRType(fn.returnIRType, context: "function '\(fn.name)' return type", module: module)
+        for (idx, param) in fn.params.enumerated() {
+            try validateIRType(param.irType, context: "function '\(fn.name)' param #\(idx) '\(param.name)'", module: module)
+        }
+        for capture in fn.captures {
+            try validateIRType(capture.type, context: "function '\(fn.name)' capture '\(capture.name)'", module: module)
+        }
+    }
+
     private static func verifyModuleMetadata(_ module: IRModule, checkValueRecursiveLayouts: Bool) throws {
         let funcCount = module.functions.count
         let globalCount = module.globals.count

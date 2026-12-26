@@ -826,7 +826,7 @@ extension LilaTypeChecker {
                 isBorrowed = true
                 borrowedMap[bName] = bindType
             } else if isReadOnlyBorrowMatch && (isNonCopyable(bType, ctx: ctx) || containsMutableLocal(bType, ctx: ctx)) {
-                if let syncHit = containsSyncPtr(bType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let syncHit = containsSyncPtr(bType, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         "cannot borrow '\(syncHit)' as 'view' in 'match'"
                     )

@@ -11,9 +11,11 @@ import Foundation
 enum LilaDiskCacheTier: String, CaseIterable, Sendable {
     case stdlibResolution
     case irModule
+    case irChunk
     case cArtifact
     case stdlibHeader
     case stdlibDecl
+    case userDecl
     case typeSpecialization
     case functionSpecialization
     case bytecodeModule
@@ -217,7 +219,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         let entry: Entry
         do {
             entry = try LilaPerformanceProfiler.shared.measure(.cacheDiskDecode) {
-                try PropertyListDecoder().decode(Entry.self, from: Data(payload))
+                try LilaCompactBinaryCoder.decode(Entry.self, from: Data(payload))
             }
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -235,9 +237,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         let payload: Data
         do {
             payload = try LilaPerformanceProfiler.shared.measure(.cacheDiskEncode) {
-                let encoder = PropertyListEncoder()
-                encoder.outputFormat = .binary
-                return try encoder.encode(entry)
+                try LilaCompactBinaryCoder.encode(entry)
             }
         } catch {
             // Entries with non-serializable state (e.g. strictness errors) are

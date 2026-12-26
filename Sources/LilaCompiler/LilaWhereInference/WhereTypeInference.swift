@@ -464,66 +464,181 @@ extension LilaTypeChecker {
 
         let encRetSlot: WhereSlotState = enclosingReturnType == .inferred ? .unknown : .concrete(enclosingReturnType)
 
-        // Fixed-point solver loop.
+        // Fixed-point solver loop with dependency-driven dirty tracking.
         var whereLetTypes: [String: WhereSlotState] = [:]
-        var changed = true
         var passCount = 0
-        while changed && passCount < maxWhereInferencePasses {
-            changed = false
-            passCount += 1
 
-            // 1. Walk `where` `let` initializers.
-            for decl in whereLetDecls {
-                let expSlot: WhereSlotState = resolveDeclaredType(decl.rawType, ctx: ctx).map { .concrete($0) } ?? .unknown
-                let inferredVal = try inferWalkExpr(
-                    decl.value,
-                    expected: expSlot,
-                    localVars: whereLetTypes,
+        struct FuncSlotSnapshot {
+            let paramSlots: [WhereSlotState]
+            let returnSlot: WhereSlotState
+        }
+        func snapshotFuncs() -> [String: FuncSlotSnapshot] {
+            var result: [String: FuncSlotSnapshot] = [:]
+            result.reserveCapacity(inferredFuncs.count)
+            for (name, entry) in inferredFuncs {
+                result[name] = FuncSlotSnapshot(paramSlots: entry.paramSlots, returnSlot: entry.returnSlot)
+            }
+            return result
+        }
+        func changedFuncNames(from before: [String: FuncSlotSnapshot]) -> Set<String> {
+            var changedNames = Set<String>()
+            for (name, entry) in inferredFuncs {
+                guard let old = before[name] else {
+                    changedNames.insert(name)
+                    continue
+                }
+                if old.paramSlots != entry.paramSlots || old.returnSlot != entry.returnSlot {
+                    changedNames.insert(name)
+                }
+            }
+            return changedNames
+        }
+        func references(in statements: [LilaStmt]) -> Set<String> {
+            var refs = Set<String>()
+            LilaModuleSystem.collectCanonicalRefs(in: .block(statements), into: &refs)
+            return refs
+        }
+        func references(in expr: LilaExpr) -> Set<String> {
+            var refs = Set<String>()
+            LilaModuleSystem.collectCanonicalRefs(in: .expr(expr), into: &refs)
+            return refs
+        }
+
+        let bodyDeps = references(in: enclosingBody)
+        var whereLetDeps: [String: Set<String>] = [:]
+        var pendingWhereLets = Set(whereLetDecls.indices)
+        for (idx, decl) in whereLetDecls.enumerated() {
+            whereLetDeps[decl.name] = references(in: decl.value).union([decl.name])
+            pendingWhereLets.insert(idx)
+        }
+        var funcDeps: [String: Set<String>] = [:]
+        for fnName in inferredOrder {
+            guard let entry = inferredFuncs[fnName] else { continue }
+            var deps = references(in: entry.body)
+            for defaultExpr in entry.paramDefaults {
+                if let defaultExpr {
+                    deps.formUnion(references(in: defaultExpr))
+                }
+            }
+            funcDeps[fnName] = deps
+        }
+
+        var bodyDirty = true
+        var pendingFunctions = Set(inferredOrder)
+        while passCount < maxWhereInferencePasses {
+            let hasWork = bodyDirty || !pendingWhereLets.isEmpty || !pendingFunctions.isEmpty
+            guard hasWork else { break }
+            passCount += 1
+            var changedFunctions = Set<String>()
+            var changedWhereLets = Set<String>()
+            var changed = false
+
+            // 1. Walk dirty `where` `let` initializers.
+            if !pendingWhereLets.isEmpty {
+                let dirtyLets = pendingWhereLets
+                pendingWhereLets.removeAll()
+                for idx in dirtyLets.sorted() where idx < whereLetDecls.count {
+                    let decl = whereLetDecls[idx]
+                    let expSlot: WhereSlotState = resolveDeclaredType(decl.rawType, ctx: ctx).map { .concrete($0) } ?? .unknown
+                    changed = false
+                    let inferredVal = try inferWalkExpr(
+                        decl.value,
+                        expected: expSlot,
+                        localVars: whereLetTypes,
+                        currentFnName: nil,
+                        inferredFuncs: &inferredFuncs,
+                        changed: &changed,
+                        ctx: &ctx
+                    )
+                    let chosen = expSlot.isKnownConcrete ? expSlot : inferredVal
+                    if chosen != .unknown && whereLetTypes[decl.name] != chosen {
+                        whereLetTypes[decl.name] = chosen
+                        changedWhereLets.insert(decl.name)
+                    }
+                }
+            }
+            if !changedWhereLets.isEmpty {
+                for fnName in inferredOrder where !changedWhereLets.isDisjoint(with:funcDeps[fnName] ?? []) {
+                    pendingFunctions.insert(fnName)
+                }
+                if bodyDirty || !changedWhereLets.isDisjoint(with:bodyDeps) {
+                    bodyDirty = true
+                }
+            }
+
+            // 2. Walk enclosing callable body only when its inputs changed.
+            if bodyDirty {
+                bodyDirty = false
+                let before = snapshotFuncs()
+                var encBodyLocals = enclosingLocals.merging(whereLetTypes) { a, _ in a }
+                changed = false
+                try inferWalkStatements(
+                    enclosingBody,
+                    expectedReturn: encRetSlot,
+                    localVars: &encBodyLocals,
                     currentFnName: nil,
                     inferredFuncs: &inferredFuncs,
                     changed: &changed,
                     ctx: &ctx
                 )
-                let chosen = expSlot.isKnownConcrete ? expSlot : inferredVal
-                if chosen != .unknown && whereLetTypes[decl.name] != chosen {
-                    whereLetTypes[decl.name] = chosen
-                    changed = true
+                changedFunctions.formUnion(changedFuncNames(from: before))
+            }
+            if !changedFunctions.isEmpty || !changedWhereLets.isEmpty {
+                let changes = changedFunctions.union(changedWhereLets)
+                for fnName in inferredOrder {
+                    if changes.contains(fnName) || !changes.isDisjoint(with:funcDeps[fnName] ?? []) {
+                        pendingFunctions.insert(fnName)
+                    }
                 }
             }
 
-            // 2. Walk enclosing callable body.
-            var encBodyLocals = enclosingLocals.merging(whereLetTypes) { a, _ in a }
-            try inferWalkStatements(
-                enclosingBody,
-                expectedReturn: encRetSlot,
-                localVars: &encBodyLocals,
-                currentFnName: nil,
-                inferredFuncs: &inferredFuncs,
-                changed: &changed,
-                ctx: &ctx
-            )
-
-            // 3. Walk each inferred `where` function body.
-            for fnName in inferredOrder {
-                guard let entry = inferredFuncs[fnName] else { continue }
-                var fnLocals = whereLetTypes
-                for (i, pName) in entry.paramNames.enumerated() {
-                    fnLocals[pName] = entry.paramSlots[i]
+            // 3. Walk only dirty inferred `where` function bodies.
+            if !pendingFunctions.isEmpty {
+                let dirtyFunctions = pendingFunctions
+                pendingFunctions.removeAll()
+                for fnName in inferredOrder where dirtyFunctions.contains(fnName) {
+                    guard let entry = inferredFuncs[fnName] else { continue }
+                    var fnLocals = whereLetTypes
+                    for (i, pName) in entry.paramNames.enumerated() {
+                        fnLocals[pName] = entry.paramSlots[i]
+                    }
+                    let before = snapshotFuncs()
+                    changed = false
+                    try inferWalkStatements(
+                        entry.body,
+                        expectedReturn: entry.returnSlot,
+                        localVars: &fnLocals,
+                        currentFnName: fnName,
+                        inferredFuncs: &inferredFuncs,
+                        changed: &changed,
+                        ctx: &ctx
+                    )
+                    changedFunctions.formUnion(changedFuncNames(from: before))
                 }
-                try inferWalkStatements(
-                    entry.body,
-                    expectedReturn: entry.returnSlot,
-                    localVars: &fnLocals,
-                    currentFnName: fnName,
-                    inferredFuncs: &inferredFuncs,
-                    changed: &changed,
-                    ctx: &ctx
-                )
             }
 
             // 4. When propagation stalls, promote standard literal defaults and empty/Void block returns.
-            if !changed && promoteDefaultWhereSlots(inferredOrder: inferredOrder, inferredFuncs: &inferredFuncs) {
-                changed = true
+            let passProducedChanges = !changedFunctions.isEmpty || !changedWhereLets.isEmpty
+            if !passProducedChanges {
+                let beforePromotion = snapshotFuncs()
+                _ = promoteDefaultWhereSlots(inferredOrder: inferredOrder, inferredFuncs: &inferredFuncs)
+                changedFunctions.formUnion(changedFuncNames(from: beforePromotion))
+            }
+
+            let allChanges = changedFunctions.union(changedWhereLets)
+            guard !allChanges.isEmpty else { break }
+            for (idx, decl) in whereLetDecls.enumerated() {
+                if !allChanges.isDisjoint(with:whereLetDeps[decl.name] ?? []) {
+                    pendingWhereLets.insert(idx)
+                }
+            }
+            if !bodyDirty && !allChanges.isDisjoint(with:bodyDeps) {
+                bodyDirty = true
+            }
+            for fnName in inferredOrder {
+                if changedFunctions.contains(fnName) || !allChanges.isDisjoint(with:funcDeps[fnName] ?? []) {
+                    pendingFunctions.insert(fnName)
+                }
             }
         }
 

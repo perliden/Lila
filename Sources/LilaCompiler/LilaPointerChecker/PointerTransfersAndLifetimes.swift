@@ -209,7 +209,7 @@ extension LilaTypeChecker {
         if targetKind == .local(isMutable: false) && (isLocalVarInit || allowLocalReturn) {
             if targetPointee.isPointer, isTypeAssignable(inferredType, to: targetPointee) {
                 try requireAddressableViewBorrowSource(rawValueExpr, contextDesc: contextDesc, ctx: ctx)
-                if let syncHit = containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let syncHit = containsSyncPtr(inferredType, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         "cannot form 'view' borrow from type containing '\(syncHit)'"
                     )
@@ -219,7 +219,7 @@ extension LilaTypeChecker {
             if !inferredType.isPointer {
                 try requireAddressableViewBorrowSource(rawValueExpr, contextDesc: contextDesc, ctx: ctx)
                 if isSynchronizedObjectType(inferredType, env: ctx.program.env) ||
-                   containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+                   containsSyncPtr(inferredType, ctx: ctx) != nil {
                     throw LilaCompileError.pointerError(
                         "cannot form 'view' borrow from '\(inferredType.descriptionName)'"
                     )
@@ -235,7 +235,7 @@ extension LilaTypeChecker {
                 "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)' in \(contextDesc)"
             )
         }
-        if srcKind.isSync || containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+        if srcKind.isSync || containsSyncPtr(inferredType, ctx: ctx) != nil {
             throw LilaCompileError.pointerError(
                 "cannot form '\(targetKind.modifierDescription)' borrow from '\(inferredType.descriptionName)'"
             )
@@ -332,7 +332,7 @@ extension LilaTypeChecker {
                 )
             }
             if !dstMut,
-               let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+               let offending = containsSyncPtr(targetPointee, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                 )
@@ -448,7 +448,7 @@ extension LilaTypeChecker {
             )
         }
         if case .single(isMutable: false) = targetKind,
-           let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+           let offending = containsSyncPtr(targetPointee, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
             )

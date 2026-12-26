@@ -486,7 +486,7 @@ extension LilaTypeChecker {
         ) throws -> LilaStmt? {
             switch mode {
             case .localBorrow, .localMutBorrow:
-                if let syncHit = containsSyncPtr(collType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let syncHit = containsSyncPtr(collType, ctx: ctx) {
                     throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                         type: collType,
                         syncHit: syncHit,

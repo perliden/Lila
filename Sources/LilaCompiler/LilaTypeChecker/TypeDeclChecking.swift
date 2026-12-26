@@ -1010,7 +1010,7 @@ extension LilaTypeChecker {
     }
 
     static func conformsToContiguous(_ type: LilaType, mutable: Bool, ctx: CheckContext) -> Bool {
-        if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+        if containsSyncPtr(type, ctx: ctx) != nil {
             return false
         }
         return conformsToContiguousIgnoringSync(type, mutable: mutable, ctx: ctx)

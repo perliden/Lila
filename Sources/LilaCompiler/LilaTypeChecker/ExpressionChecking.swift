@@ -636,12 +636,7 @@ extension LilaTypeChecker {
                                 "comptime \(selector.label) cannot depend on mutable global '\(name)'."
                             )
                         }
-                        if !isFrozenType(
-                            binding.type,
-                            env: ctx.program.env,
-                            activeTypeParams: ctx.callable.activeTypeParams,
-                            localTypeParams: ctx.callable.localTypeParams
-                        ) {
+                        if !isFrozenType(binding.type, ctx: ctx) {
                             throw LilaCompileError.comptimeUnsupportedOperation(
                                 "comptime \(selector.label) cannot depend on non-Frozen global '\(name)'."
                             )
@@ -675,12 +670,7 @@ extension LilaTypeChecker {
                     "compile-time reflection descriptor '\(binding.type.descriptionName)' cannot escape 'comptime' context"
                 )
             }
-            if depth == 0 && (binding.isMutable || !isFrozenType(
-                binding.type,
-                env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams,
-                localTypeParams: ctx.callable.localTypeParams
-            )) {
+            if depth == 0 && (binding.isMutable || !isFrozenType(binding.type, ctx: ctx)) {
                 ctx.callable.topLevelLetSawNonFrozenOrMutableGlobal = true
             }
             let varKey = VarKey(scopeDepth: depth, name: name)

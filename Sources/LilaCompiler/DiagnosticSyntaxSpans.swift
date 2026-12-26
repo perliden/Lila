@@ -87,6 +87,54 @@ public struct SyntaxSpanNode: Equatable, Sendable {
 
 /// Normalized structural signatures used to match type-checker AST values
 /// (post module-resolution) against parser-recorded source occurrences.
+/// Ephemeral memo table for recursive expression/statement signatures during
+/// checker/lowering resolution. Keyed by the heap box identity of indirect AST
+/// enums; entries retain the AST node for the lifetime of the per-statement
+/// context so box addresses cannot be recycled into stale cache hits.
+final class LilaSyntaxSignatureCache: @unchecked Sendable {
+    private struct Entry<Value> {
+        let value: Value
+        let signature: String
+    }
+
+    private var exprs: [UInt: Entry<LilaExpr>] = [:]
+    private var stmts: [UInt: Entry<LilaStmt>] = [:]
+
+    private func identity<T>(_ value: T) -> UInt? {
+        let size = MemoryLayout<T>.size
+        guard size == MemoryLayout<UInt>.size else { return nil }
+        return withUnsafeBytes(of: value) { raw in
+            var bits: UInt = 0
+            for i in 0..<size {
+                bits |= UInt(raw[i]) << UInt(i * 8)
+            }
+            return bits
+        }
+    }
+
+    func exprSignature(for expr: LilaExpr) -> String? {
+        guard let key = identity(expr), let entry = exprs[key] else { return nil }
+        _ = entry.value
+        return entry.signature
+    }
+
+    func storeExprSignature(_ signature: String, for expr: LilaExpr) {
+        guard let key = identity(expr) else { return }
+        exprs[key] = Entry(value: expr, signature: signature)
+    }
+
+    func stmtSignature(for stmt: LilaStmt) -> String? {
+        guard let key = identity(stmt), let entry = stmts[key] else { return nil }
+        _ = entry.value
+        return entry.signature
+    }
+
+    func storeStmtSignature(_ signature: String, for stmt: LilaStmt) {
+        guard let key = identity(stmt) else { return }
+        stmts[key] = Entry(value: stmt, signature: signature)
+    }
+}
+
 enum LilaSyntaxSignature {
     static func shortName(_ raw: String) -> String {
         // Fast path for ordinary names (no synthetic specialization suffix and
@@ -272,6 +320,19 @@ enum LilaSyntaxSignature {
     }
 
     static func exprSignature(_ expr: LilaExpr) -> String {
+        exprSignature(expr, cache: nil)
+    }
+
+    static func exprSignature(_ expr: LilaExpr, cache: LilaSyntaxSignatureCache?) -> String {
+        if let cache, let cached = cache.exprSignature(for: expr) {
+            return cached
+        }
+        let signature = computeExprSignature(expr, cache: cache)
+        cache?.storeExprSignature(signature, for: expr)
+        return signature
+    }
+
+    private static func computeExprSignature(_ expr: LilaExpr, cache: LilaSyntaxSignatureCache?) -> String {
         switch expr {
         case .intLiteral(let raw):
             return "numi(\(normalizedIntegerLiteral(raw)))"
@@ -293,123 +354,140 @@ enum LilaSyntaxSignature {
         case .selfRef: return "self"
         case .functionRef(let name): return "fnref(\(shortName(name)))"
         case .unary(let op, let inner):
-            return "unary(\(op),\(exprSignature(inner)))"
+            return "unary(\(op),\(exprSignature(inner, cache: cache)))"
         case .binary(let op, let lhs, let rhs):
-            return "binary(\(op.symbol),\(exprSignature(lhs)),\(exprSignature(rhs)))"
+            return "binary(\(op.symbol),\(exprSignature(lhs, cache: cache)),\(exprSignature(rhs, cache: cache)))"
         case .numericConvert(let target, let inner):
-            return "convert(\(target.mangledName),\(exprSignature(inner)))"
+            return "convert(\(target.mangledName),\(exprSignature(inner, cache: cache)))"
         case .call(let name, let args):
-            return "invoke(\(shortName(name)),[\(args.map { exprSignature($0.expr) }.joined(separator: ","))])"
+            return "invoke(\(shortName(name)),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .genericCall(let name, let typeArgs, let args):
-            return "gcall(\(shortName(name)),\(typeArgs.count),[\(args.map { exprSignature($0.expr) }.joined(separator: ","))])"
+            return "gcall(\(shortName(name)),\(typeArgs.count),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .memberAccess(let target, let member):
-            return "member(\(exprSignature(target)).\(member))"
+            return "member(\(exprSignature(target, cache: cache)).\(member))"
         case .methodCall(_, let method, let args):
-            return "invoke(\(shortName(method)),[\(args.map { exprSignature($0.expr) }.joined(separator: ","))])"
+            return "invoke(\(shortName(method)),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .callValue(let callee, let args):
-            return "callValue(\(exprSignature(callee)),[\(args.map { exprSignature($0.expr) }.joined(separator: ","))])"
+            return "callValue(\(exprSignature(callee, cache: cache)),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
-            let argSig = args.map { $0.map { arg in exprSignature(arg.expr) }.joined(separator: ",") } ?? ""
+            let argSig = args.map { $0.map { arg in exprSignature(arg.expr, cache: cache) }.joined(separator: ",") } ?? ""
             return "qvar(\(shortName(typeName)),\(typeArgs.count),\(variant),[\(argSig)])"
         case .variantCandidates(let unions, let variant, let args):
-            let argSig = args.map { $0.map { arg in exprSignature(arg.expr) }.joined(separator: ",") } ?? ""
+            let argSig = args.map { $0.map { arg in exprSignature(arg.expr, cache: cache) }.joined(separator: ",") } ?? ""
             return "varCand(\(unions.map(shortName).joined(separator: "|")),\(variant),[\(argSig)])"
         case .constructUnion(let typeName, let variant, let args):
-            return "constructUnion(\(shortName(typeName)),\(variant),[\(args.map { exprSignature($0.expr) }.joined(separator: ","))])"
+            return "constructUnion(\(shortName(typeName)),\(variant),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .tupleLiteral(let elements):
-            return "tuple([\(elements.map(exprSignature).joined(separator: ","))])"
+            return "tuple([\(elements.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .arrayLiteral(let elements), .unopenedArrayLiteral(let elements):
-            return "array([\(elements.map(exprSignature).joined(separator: ","))])"
+            return "array([\(elements.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .subscriptAccess(let target, let index):
-            return "subscript(\(exprSignature(target)),\(exprSignature(index)))"
+            return "subscript(\(exprSignature(target, cache: cache)),\(exprSignature(index, cache: cache)))"
         case .rangeExpr(let start, let end, let inclusive):
-            return "range(\(exprSignature(start)),\(exprSignature(end)),\(inclusive))"
+            return "range(\(exprSignature(start, cache: cache)),\(exprSignature(end, cache: cache)),\(inclusive))"
         case .rangeSlice(let target, let start, let end, let inclusive):
-            let s = start.map(exprSignature) ?? "_"
-            let e = end.map(exprSignature) ?? "_"
-            return "slice(\(exprSignature(target)),\(s),\(e),\(inclusive))"
+            let s = start.map { exprSignature($0, cache: cache) } ?? "_"
+            let e = end.map { exprSignature($0, cache: cache) } ?? "_"
+            return "slice(\(exprSignature(target, cache: cache)),\(s),\(e),\(inclusive))"
         case .intrinsicCall(let name, let typeArgs, let args):
-            return "intrinsic(\(shortName(name)),\(typeArgs.count),[\(args.map(exprSignature).joined(separator: ","))])"
+            return "intrinsic(\(shortName(name)),\(typeArgs.count),[\(args.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .constructBuffer(let elements, let capacity):
-            return "buffer(\(capacity),[\(elements.map(exprSignature).joined(separator: ","))])"
+            return "buffer(\(capacity),[\(elements.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .constructObjectDirect(let typeName, let fields):
-            return "constructObj(\(shortName(typeName)),[\(fields.map { "\($0.name):\(exprSignature($0.expr))" }.joined(separator: ","))])"
+            return "constructObj(\(shortName(typeName)),[\(fields.map { "\($0.name):\(exprSignature($0.expr, cache: cache))" }.joined(separator: ","))])"
         case .comptimeExpr(let inner):
-            return "comptime(\(exprSignature(inner)))"
+            return "comptime(\(exprSignature(inner, cache: cache)))"
         case .compileError(let msg):
-            return "compileError(\(exprSignature(msg)))"
+            return "compileError(\(exprSignature(msg, cache: cache)))"
         case .reflectCall(let method, let targetType, let args):
-            return "reflect(\(method),\(targetType?.mangledName ?? "_"),[\(args.map(exprSignature).joined(separator: ","))])"
+            return "reflect(\(method),\(targetType?.mangledName ?? "_"),[\(args.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .take(let inner):
-            return "take(\(exprSignature(inner)))"
+            return "take(\(exprSignature(inner, cache: cache)))"
         case .mutBorrow(let inner):
-            return "mut(\(exprSignature(inner)))"
+            return "mut(\(exprSignature(inner, cache: cache)))"
         case .allocPointer(let kind, let value):
-            return "alloc(\(String(describing: kind)),\(exprSignature(value)))"
+            return "alloc(\(String(describing: kind)),\(exprSignature(value, cache: cache)))"
         case .convertPointer(let kind, let inner):
-            return "convertPtr(\(String(describing: kind)),\(exprSignature(inner)))"
+            return "convertPtr(\(String(describing: kind)),\(exprSignature(inner, cache: cache)))"
         case .invocation(let inner):
-            return "invocation(\(exprSignature(inner)))"
+            return "invocation(\(exprSignature(inner, cache: cache)))"
         case .createInvocation(let name, let args, _, _):
-            return "createInv(\(shortName(name)),[\(args.map(exprSignature).joined(separator: ","))])"
+            return "createInv(\(shortName(name)),[\(args.map { exprSignature($0, cache: cache) }.joined(separator: ","))])"
         case .tryExpr(let inner, _):
-            return "try(\(exprSignature(inner)))"
+            return "try(\(exprSignature(inner, cache: cache)))"
         case .closureExpr(_, let captures, let params, let returnType, let isSingle, let body):
-            return "closure(\(captures.count),\(params.count),\(returnType?.mangledName ?? "_"),\(isSingle),[\(stmtList(body))])"
+            return "closure(\(captures.count),\(params.count),\(returnType?.mangledName ?? "_"),\(isSingle),[\(stmtList(body, cache: cache))])"
         case .loweredClosure(let name, _, let captures, let params, let returnType, let body):
-            return "loweredClosure(\(shortName(name)),\(captures.count),\(params.count),\(returnType.mangledName),[\(stmtList(body))])"
+            return "loweredClosure(\(shortName(name)),\(captures.count),\(params.count),\(returnType.mangledName),[\(stmtList(body, cache: cache))])"
         case .optionalTake(let target, let unionType):
-            return "optionalTake(\(exprSignature(target)),\(unionType.mangledName))"
+            return "optionalTake(\(exprSignature(target, cache: cache)),\(unionType.mangledName))"
         }
     }
 
     static func stmtList(_ stmts: [LilaStmt]) -> String {
-        stmts.map(stmtSignature).joined(separator: ";")
+        stmtList(stmts, cache: nil)
+    }
+
+    static func stmtList(_ stmts: [LilaStmt], cache: LilaSyntaxSignatureCache?) -> String {
+        stmts.map { stmtSignature($0, cache: cache) }.joined(separator: ";")
     }
 
     static func stmtSignature(_ stmt: LilaStmt) -> String {
+        stmtSignature(stmt, cache: nil)
+    }
+
+    static func stmtSignature(_ stmt: LilaStmt, cache: LilaSyntaxSignatureCache?) -> String {
+        if let cache, let cached = cache.stmtSignature(for: stmt) {
+            return cached
+        }
+        let signature = computeStmtSignature(stmt, cache: cache)
+        cache?.storeStmtSignature(signature, for: stmt)
+        return signature
+    }
+
+    private static func computeStmtSignature(_ stmt: LilaStmt, cache: LilaSyntaxSignatureCache?) -> String {
         switch stmt {
         case .strictnessDirective(let level): return "strictness(\(level.rawValue))"
-        case .documented(let doc, let inner): return "doc(\(doc.count),\(stmtSignature(inner)))"
+        case .documented(let doc, let inner): return "doc(\(doc.count),\(stmtSignature(inner, cache: cache)))"
         case .moduleHeader(let vis, let path): return "moduleHeader(\(vis?.displayName ?? "_"),\(path.joined(separator: ".")))"
-        case .moduleDecl(let vis, let path, let body, _): return "moduleDecl(\(vis.displayName),\(path.joined(separator: ".")),[\(stmtList(body))])"
+        case .moduleDecl(let vis, let path, let body, _): return "moduleDecl(\(vis.displayName),\(path.joined(separator: ".")),[\(stmtList(body, cache: cache))])"
         case .openDecl(let isPublic, let path, _): return "open(\(isPublic),\(path.joined(separator: ".")))"
         case .letDecl(let vis, let name, let type, let value):
-            return "let(\(vis.displayName),\(shortName(name)),\(type?.mangledName ?? "_"),\(exprSignature(value)))"
+            return "let(\(vis.displayName),\(shortName(name)),\(type?.mangledName ?? "_"),\(exprSignature(value, cache: cache)))"
         case .letDestructure(let vis, let pattern, let type, let value):
-            return "letDestructure(\(vis.displayName),\(pattern),\(type?.mangledName ?? "_"),\(exprSignature(value)))"
+            return "letDestructure(\(vis.displayName),\(pattern),\(type?.mangledName ?? "_"),\(exprSignature(value, cache: cache)))"
         case .varDecl(let name, let type, let value):
-            return "var(\(shortName(name)),\(type?.mangledName ?? "_"),\(exprSignature(value)))"
-        case .assignment(let name, let value): return "assign(\(shortName(name)),\(exprSignature(value)))"
+            return "var(\(shortName(name)),\(type?.mangledName ?? "_"),\(exprSignature(value, cache: cache)))"
+        case .assignment(let name, let value): return "assign(\(shortName(name)),\(exprSignature(value, cache: cache)))"
         case .memberAssignment(let target, let member, let value):
-            return "memberAssign(\(exprSignature(target)),\(member),\(exprSignature(value)))"
+            return "memberAssign(\(exprSignature(target, cache: cache)),\(member),\(exprSignature(value, cache: cache)))"
         case .subscriptAssignment(let target, let index, let value):
-            return "subscriptAssign(\(exprSignature(target)),\(exprSignature(index)),\(exprSignature(value)))"
+            return "subscriptAssign(\(exprSignature(target, cache: cache)),\(exprSignature(index, cache: cache)),\(exprSignature(value, cache: cache)))"
         case .ifElse(let cond, let thenBranch, let elseBranch, _):
-            return "if(\(exprSignature(cond)),[\(stmtList(thenBranch))],[\(elseBranch.map(stmtList) ?? "")])"
-        case .whileLoop(let cond, let body): return "while(\(exprSignature(cond)),[\(stmtList(body))])"
+            return "if(\(exprSignature(cond, cache: cache)),[\(stmtList(thenBranch, cache: cache))],[\(elseBranch.map { stmtList($0, cache: cache) } ?? "")])"
+        case .whileLoop(let cond, let body): return "while(\(exprSignature(cond, cache: cache)),[\(stmtList(body, cache: cache))])"
         case .forLoop(let name, let start, let end, let body):
-            return "for(\(name),\(exprSignature(start)),\(exprSignature(end)),[\(stmtList(body))])"
+            return "for(\(name),\(exprSignature(start, cache: cache)),\(exprSignature(end, cache: cache)),[\(stmtList(body, cache: cache))])"
         case .forRangeLoop(let name, let start, let end, let inclusive, let body):
-            return "forRange(\(name),\(exprSignature(start)),\(exprSignature(end)),\(inclusive),[\(stmtList(body))])"
+            return "forRange(\(name),\(exprSignature(start, cache: cache)),\(exprSignature(end, cache: cache)),\(inclusive),[\(stmtList(body, cache: cache))])"
         case .forEachLoop(let name, let mode, let coll, let body):
-            return "forEach(\(name),\(mode),\(exprSignature(coll)),[\(stmtList(body))])"
+            return "forEach(\(name),\(mode),\(exprSignature(coll, cache: cache)),[\(stmtList(body, cache: cache))])"
         case .forEachPatternLoop(let pattern, let mode, let coll, let body):
-            return "forEachPattern(\(pattern),\(mode),\(exprSignature(coll)),[\(stmtList(body))])"
+            return "forEachPattern(\(pattern),\(mode),\(exprSignature(coll, cache: cache)),[\(stmtList(body, cache: cache))])"
         case .breakStmt: return "break"
         case .continueStmt: return "continue"
         case .funcDecl(let vis, let ann, let isComptime, let name, let typeParams, let params, let ret, let isSingle, let body, let whereDecls):
-            return "func(\(vis.displayName),\(ann.rawNames.joined(separator: ",")),\(isComptime),\(shortName(name)),\(typeParams.count),\(params.count),\(ret.mangledName),\(isSingle),[\(stmtList(body))],[\(stmtList(whereDecls))])"
-        case .returnStmt(let expr): return "return(\(expr.map(exprSignature) ?? "_"))"
-        case .block(let body): return "block([\(stmtList(body))])"
+            return "func(\(vis.displayName),\(ann.rawNames.joined(separator: ",")),\(isComptime),\(shortName(name)),\(typeParams.count),\(params.count),\(ret.mangledName),\(isSingle),[\(stmtList(body, cache: cache))],[\(stmtList(whereDecls, cache: cache))])"
+        case .returnStmt(let expr): return "return(\(expr.map { exprSignature($0, cache: cache) } ?? "_"))"
+        case .block(let body): return "block([\(stmtList(body, cache: cache))])"
         case .structDecl(let vis, _, let name, let typeParams, _, let fields, let deinitBody):
-            return "struct(\(vis.displayName),\(shortName(name)),\(typeParams.count),\(fields.count),[\(deinitBody.map(stmtList) ?? "")])"
+            return "struct(\(vis.displayName),\(shortName(name)),\(typeParams.count),\(fields.count),[\(deinitBody.map { stmtList($0, cache: cache) } ?? "")])"
         case .unionDecl(let vis, let ann, let name, let typeParams, _, let variants, _, let methods, let ops):
             return "union(\(vis.displayName),\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(typeParams.count),\(variants.count),\(methods.count),\(ops.count))"
         case .matchStmt(let subject, let arms):
-            return "match(\(exprSignature(subject)),\(arms.count))"
+            return "match(\(exprSignature(subject, cache: cache)),\(arms.count))"
         case .objectDecl(let vis, let ann, _, _, _, let name, let typeParams, _, _, let fields, _, _, let methods, let ops, let whereDecls):
-            return "object(\(vis.displayName),\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(typeParams.count),\(fields.count),\(methods.count),\(ops.count),[\(stmtList(whereDecls))])"
+            return "object(\(vis.displayName),\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(typeParams.count),\(fields.count),\(methods.count),\(ops.count),[\(stmtList(whereDecls, cache: cache))])"
         case .newtypeDecl(let vis, let name, let underlying, _):
             return "newtype(\(vis.displayName),\(shortName(name)),\(underlying.mangledName))"
         case .aliasDecl(let vis, let name, let target):
@@ -420,17 +498,17 @@ enum LilaSyntaxSignature {
             return "genericAlias(\(vis.displayName),\(shortName(name)),\(typeParams.count),\(targetType.mangledName))"
         case .typespecDecl(let vis, let name, let isSealed, let typeParams, _, let body):
             return "typespec(\(vis.displayName),\(shortName(name)),\(isSealed),\(typeParams.count),\(body?.descriptionName ?? "_"))"
-        case .comptimeBlock(let body): return "comptimeBlock([\(stmtList(body))])"
+        case .comptimeBlock(let body): return "comptimeBlock([\(stmtList(body, cache: cache))])"
         case .comptimeIf(let payload):
-            let branchSigs = payload.branches.map { "(\(exprSignature($0.condition)),[\(stmtList($0.body))])" }.joined(separator: ",")
-            return "comptimeIf([\(branchSigs)],[\(payload.elseBranch.map(stmtList) ?? "")])"
+            let branchSigs = payload.branches.map { "(\(exprSignature($0.condition, cache: cache)),[\(stmtList($0.body, cache: cache))])" }.joined(separator: ",")
+            return "comptimeIf([\(branchSigs)],[\(payload.elseBranch.map { stmtList($0, cache: cache) } ?? "")])"
         case .comptimeMatch(let payload):
-            return "comptimeMatch(\(exprSignature(payload.subject)),\(payload.arms.count))"
+            return "comptimeMatch(\(exprSignature(payload.subject, cache: cache)),\(payload.arms.count))"
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
-            return "closureDecl(\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(captures.count),\(params.count),\(ret?.mangledName ?? "_"),\(isSingle),[\(stmtList(body))],[\(stmtList(whereDecls))])"
+            return "closureDecl(\(ann.rawNames.joined(separator: ",")),\(shortName(name)),\(captures.count),\(params.count),\(ret?.mangledName ?? "_"),\(isSingle),[\(stmtList(body, cache: cache))],[\(stmtList(whereDecls, cache: cache))])"
         case .stmtWithWhere(let inner, let whereDecls):
-            return "withWhere(\(stmtSignature(inner)),[\(stmtList(whereDecls))])"
-        case .expr(let expr): return "expr(\(LilaSyntaxSignature.exprSignature(expr)))"
+            return "withWhere(\(stmtSignature(inner, cache: cache)),[\(stmtList(whereDecls, cache: cache))])"
+        case .expr(let expr): return "expr(\(LilaSyntaxSignature.exprSignature(expr, cache: cache)))"
         }
     }
 }
@@ -908,6 +986,15 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
     var consumed: Set<Int> = []
     var lastBySignature: [String: SourceSpan] = [:]
     private var lookupBySignature: [LookupKey: [Int]]? = nil
+    private var signatureCache = LilaSyntaxSignatureCache()
+
+    static func == (lhs: DiagnosticSyntaxContext, rhs: DiagnosticSyntaxContext) -> Bool {
+        lhs.rootSpan == rhs.rootSpan
+            && lhs.nodes == rhs.nodes
+            && lhs.consumed == rhs.consumed
+            && lhs.lastBySignature == rhs.lastBySignature
+            && lhs.lookupBySignature == rhs.lookupBySignature
+    }
 
     init(rootSpan: SourceSpan?, nodes: [SyntaxSpanNode]) {
         self.rootSpan = rootSpan
@@ -944,12 +1031,12 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
 
     mutating func resolve(expr: LilaExpr?, consume: Bool = false) -> SourceSpan? {
         guard let expr else { return nil }
-        let sig = LilaSyntaxSignature.exprSignature(expr)
+        let sig = LilaSyntaxSignature.exprSignature(expr, cache: signatureCache)
         if let span = findSpan(signature: sig, isStatement: false, consume: consume) {
             return span
         }
         if case .comptimeExpr(let inner) = expr {
-            let innerSig = LilaSyntaxSignature.exprSignature(inner)
+            let innerSig = LilaSyntaxSignature.exprSignature(inner, cache: signatureCache)
             return findSpan(signature: innerSig, isStatement: false, consume: consume)
         }
         return nil
@@ -957,12 +1044,12 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
 
     mutating func resolve(stmt: LilaStmt?, consume: Bool = false) -> SourceSpan? {
         guard let stmt else { return nil }
-        let sig = LilaSyntaxSignature.stmtSignature(stmt)
+        let sig = LilaSyntaxSignature.stmtSignature(stmt, cache: signatureCache)
         if let span = findSpan(signature: sig, isStatement: true, consume: consume) {
             return span
         }
         if case .documented(_, let inner) = stmt {
-            return findSpan(signature: LilaSyntaxSignature.stmtSignature(inner), isStatement: true, consume: consume)
+            return findSpan(signature: LilaSyntaxSignature.stmtSignature(inner, cache: signatureCache), isStatement: true, consume: consume)
         }
         return nil
     }
@@ -1580,7 +1667,7 @@ func syntaxDeclarationName(in stmt: LilaStmt) -> String? {
 /// monomorphization/freshness/where suffixes against the module tree's declaration spans.
 func syntaxNodes(forDeclarationName name: String, in tree: LilaModuleTree?) -> [SyntaxSpanNode]? {
     guard let tree,
-          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans),
+          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans.dictionary),
           let nodes = tree.syntaxNodesByStatementSpan[span] else {
         return nil
     }
@@ -1610,7 +1697,7 @@ func syntaxNodes(forStatement stmt: LilaStmt, in tree: LilaModuleTree?) -> [Synt
 /// Builds a diagnostic syntax context for a named declaration using the module tree.
 func syntaxDiagnosticContext(forDeclarationName name: String, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
     guard let tree,
-          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans),
+          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans.dictionary),
           let nodes = tree.syntaxNodesByStatementSpan[span] else {
         return nil
     }

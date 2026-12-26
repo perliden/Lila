@@ -568,12 +568,7 @@ extension LilaTypeChecker {
                 "file-scope public destructuring binding '\(name)' cannot be mutable"
             )
         }
-        if visibility == .public && !isFrozenType(
-            type,
-            env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams
-        ) {
+        if visibility == .public && !isFrozenType(type, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "file-scope public binding '\(name)' of type '\(type.descriptionName)' must satisfy 'Frozen'"
             )

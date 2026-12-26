@@ -396,6 +396,31 @@ enum LilaComptimeMemoKeys {
         "pass|\(identity)"
     }
 
+    static func declarationKey(
+        stmt: LilaStmt,
+        typeEnv: LilaTypeEnv,
+        configurationIdentity: String,
+        isolation: LilaVMComptimeEvaluator.LilaComptimeStdlibDeclarationIsolation
+    ) -> String? {
+        guard isolation.isStdlibIsolated(stmt) else { return nil }
+        let name = syntaxDeclarationName(in: stmt) ?? "<anonymous>"
+        let stmtHash = LilaComptimeHash.hash(stmt)
+        var parts = [
+            "comptimeDecl",
+            "v1",
+            configurationIdentity,
+            name,
+            stmtHash,
+        ]
+        if let invocationParams = typeEnv.specializedInvocationParams[name] {
+            parts.append("ip=\(LilaComptimeHash.hash(invocationParams))")
+        }
+        if let callerEffects = typeEnv.specializedCallerEffects[name] {
+            parts.append("ce=\(callerEffects.rawValue)")
+        }
+        return parts.joined(separator: "|")
+    }
+
     static func selectorKey(
         identity: String,
         expr: LilaExpr,

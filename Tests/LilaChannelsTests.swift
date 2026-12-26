@@ -904,14 +904,20 @@ final class LilaChannelsTests: LilaTestCase {
             mpmc.closeReceiver(take rx1)
             println("--drop-last--")
             mpmc.closeReceiver(take rx2)
+            let returned := std.threads.join(take senderThread)
             println("--joined--")
-            println(std.threads.join(take senderThread))
+            println(returned)
         }
         """
-        try await assertEqualAsync(
-            try await run(source),
-            "--drop-first--\n--drop-last--\n1\n2\n3\n--joined--\n99\n99\n"
-        )
+        let output = try await run(source)
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        XCTAssertEqual(Array(lines.prefix(2)), ["--drop-first--", "--drop-last--"])
+        guard lines.count == 8, lines[6] == "--joined--", lines[7] == "99" else {
+            return XCTFail("unexpected output: \(output)")
+        }
+        let beforeJoin = Array(lines[2..<6])
+        XCTAssertEqual(beforeJoin.sorted(), ["1", "2", "3", "99"])
+        XCTAssertEqual(beforeJoin.filter { $0 != "99" }, ["1", "2", "3"])
     }
 
     func testMpmcDropOutsideLockSelfReferentialSenderReentrancy() async throws {

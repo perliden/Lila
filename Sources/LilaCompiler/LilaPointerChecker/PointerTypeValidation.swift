@@ -870,12 +870,14 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> Bool {
-        containsLocalType(
-            type,
-            source: .env(ctx.program.env),
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams
-        )
+        ctx.program.typeQueryMemo.bool(kind: 1, type: type, ctx: ctx) {
+            containsLocalType(
+                type,
+                source: .env(ctx.program.env),
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            )
+        }
     }
 
     private static func containsUnconditionalLocalType(
@@ -942,7 +944,9 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> Bool {
-        containsMutableLocal(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        ctx.program.typeQueryMemo.bool(kind: 2, type: type, ctx: ctx) {
+            containsMutableLocal(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        }
     }
 
     static func containsMutableLocal(
@@ -997,6 +1001,12 @@ extension LilaTypeChecker {
     /// `Invocation`, `LiThreadHandle`, or `isolated object`), distinguishing ownership/deinit-bearing
     /// non-copyable types from borrow-only mutable local types.
     static func hasOwnershipOrDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        ctx.program.typeQueryMemo.bool(kind: 3, type: type, ctx: ctx) {
+            computeHasOwnershipOrDeinit(type, ctx: ctx)
+        }
+    }
+
+    private static func computeHasOwnershipOrDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
         let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
@@ -1274,7 +1284,7 @@ extension LilaTypeChecker {
                 "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot wrap synchronized object '\(pointee.descriptionName)'"
             )
         }
-        if let syncHit = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let syncHit = containsSyncPtr(pointee, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot contain synchronized pointer '\(syncHit)'"
             )
@@ -1333,6 +1343,19 @@ extension LilaTypeChecker {
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
+        }
+    }
+
+    static func containsSyncPtr(
+        _ type: LilaType,
+        ctx: CheckContext
+    ) -> String? {
+        ctx.program.typeQueryMemo.syncPtr(type: type, ctx: ctx) {
+            containsSyncPtr(
+                type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
+            )
         }
     }
 
@@ -1455,7 +1478,7 @@ extension LilaTypeChecker {
                 "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync (const | mut) ptr \(pointee.descriptionName)'"
             )
         }
-        if !kind.isMutable, let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if !kind.isMutable, let offending = containsSyncPtr(pointee, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
             )
@@ -1506,7 +1529,7 @@ extension LilaTypeChecker {
                     "cannot apply '\(kind.modifierDescription)' directly to '<local? \(tpName)>' type parameter '\(tpName)'"
                 )
             }
-            if let offending = containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if let offending = containsSyncPtr(type, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "cannot form '\(kind.modifierDescription)' borrow targeting synchronized type '\(offending)'"
                 )
@@ -1520,7 +1543,7 @@ extension LilaTypeChecker {
                 )
             }
         } else if case .single(let isMut) = kind {
-            if !isMut, let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if !isMut, let offending = containsSyncPtr(pointee, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                 )
@@ -1738,6 +1761,12 @@ extension LilaTypeChecker {
     }
 
     static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        ctx.program.typeQueryMemo.bool(kind: 8, type: type, ctx: ctx) {
+            computeTypeHasDeinit(type, ctx: ctx)
+        }
+    }
+
+    private static func computeTypeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
         let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
@@ -1773,7 +1802,9 @@ extension LilaTypeChecker {
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
-        isNonCopyable(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        ctx.program.typeQueryMemo.bool(kind: 4, type: type, ctx: ctx) {
+            isNonCopyable(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        }
     }
 
     static func isNonCopyable(
@@ -1884,6 +1915,12 @@ extension LilaTypeChecker {
     }
 
     private static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
+        ctx.program.typeQueryMemo.bool(kind: 6, type: type, ctx: ctx) {
+            computeIsPointerFree(type, ctx: ctx)
+        }
+    }
+
+    private static func computeIsPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
         let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
@@ -1932,7 +1969,9 @@ extension LilaTypeChecker {
     }
 
     static func isCopyableAndPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
-        !isNonCopyable(type, ctx: ctx) && isPointerFree(type, ctx: ctx)
+        ctx.program.typeQueryMemo.bool(kind: 7, type: type, ctx: ctx) {
+            !isNonCopyable(type, ctx: ctx) && isPointerFree(type, ctx: ctx)
+        }
     }
 
 }

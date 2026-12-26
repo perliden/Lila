@@ -86,11 +86,7 @@ extension LilaTypeChecker {
 
         static func forbidSyncPtrArgument(type: LilaType, ctx: CheckContext) throws {
             guard let condCtx = ctx.readOnlyConditionContext else { return }
-            if let syncHit = LilaTypeChecker.containsSyncPtr(
-                type,
-                env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
-            ) {
+            if let syncHit = LilaTypeChecker.containsSyncPtr(type, ctx: ctx) {
                 throw DiagnosticBuilder.pureReadConditionSyncPtrArg(
                     typeName: type.descriptionName,
                     syncHit: syncHit,
@@ -113,11 +109,7 @@ extension LilaTypeChecker {
             }
             var foundSyncHit: String? = nil
             for arg in args {
-                if let hit = LilaTypeChecker.containsSyncPtr(
-                    arg,
-                    env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams
-                ) {
+                if let hit = LilaTypeChecker.containsSyncPtr(arg, ctx: ctx) {
                     foundSyncHit = hit
                     break
                 }
@@ -452,12 +444,7 @@ extension LilaTypeChecker {
             let isMutableGlobal = (depth == 0 && binding.isMutable)
             let isNonFrozenLetGlobal: Bool
             if depth == 0 && !binding.isMutable {
-                isNonFrozenLetGlobal = !LilaTypeChecker.isFrozenType(
-                    binding.type,
-                    env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams,
-                    localTypeParams: ctx.callable.localTypeParams
-                )
+                isNonFrozenLetGlobal = !LilaTypeChecker.isFrozenType(binding.type, ctx: ctx)
             } else {
                 isNonFrozenLetGlobal = false
             }

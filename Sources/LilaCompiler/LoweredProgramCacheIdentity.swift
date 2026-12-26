@@ -42,11 +42,10 @@ enum LilaLoweredProgramIdentity {
                    let cached = planCache.lookupIRChunkPlan(key: key) {
                     digest = cached.digest
                 } else {
-                    let encoded = LilaLoweredDeclarationFingerprint.encodeStatement(
+                    digest = LilaLoweredDeclarationFingerprint.hashStatement(
                         stmt,
                         exprTypes: program.exprTypes
                     )
-                    digest = LilaStableHash.sha256Hex(encoded)
                 }
                 hasher.update(digest)
                 hasher.update("\n")

@@ -204,6 +204,8 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         var mutableStatements = statements
+        ctx.program.typeQueryGeneration &+= 1
+        ctx.program.typeQueryMemo.clear()
         // Pass 1: Collect raw declarations in the current scope.
         let scopeIdx = ctx.program.env.scopes.count - 1
         let currentScope = ctx.program.env.scopes[scopeIdx]
@@ -264,6 +266,8 @@ extension LilaTypeChecker {
         for (name, gaDef) in rawLookup.resolvedGenericAliases {
             ctx.program.env.scopes[scopeIdx].genericAliases[name] = gaDef
         }
+        ctx.program.typeQueryGeneration &+= 1
+        ctx.program.typeQueryMemo.clear()
         let savedDeferFunctionConstants = ctx.program.deferFunctionConstants
         let savedDidDeferInstantiation = ctx.program.didDeferInstantiation
         defer {
@@ -490,6 +494,8 @@ extension LilaTypeChecker {
             try retryDeferredInstantiations(raw: raw, rawLookup: rawLookup, scopeIdx: scopeIdx, ctx: &ctx)
         }
 
+        ctx.program.typeQueryGeneration &+= 1
+        ctx.program.typeQueryMemo.clear()
         if let afterPass3_7 {
             try afterPass3_7(&mutableStatements, &ctx)
         }
@@ -1749,7 +1755,7 @@ extension LilaTypeChecker {
                                 ? .localField(owner: structName, name: f.name)
                                 : .field(owner: structName, name: f.name)
                             try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                            if let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                            if let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                                 throw DiagnosticBuilder.cannotStoreSyncPtr(
                                     kind: "struct",
                                     typeName: structName,
@@ -1813,7 +1819,7 @@ extension LilaTypeChecker {
             for f in v.fields {
                 try validatePointerType(f.type, position: .field(owner: "\(unionName).\(v.name)", name: f.name), isTake: false, ctx: ctx)
                 if !u.isBuiltIn,
-                   let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                   let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                     throw DiagnosticBuilder.cannotStoreSyncPtr(
                         kind: "union",
                         typeName: unionName,
@@ -1917,7 +1923,7 @@ extension LilaTypeChecker {
                 : .field(owner: objectName, name: f.name)
             try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
             if objectName != LilaStdlibNames.array && objectName != LilaStdlibNames.fixedArray,
-               let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+               let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                 throw DiagnosticBuilder.cannotStoreSyncPtr(
                     kind: "object",
                     typeName: objectName,

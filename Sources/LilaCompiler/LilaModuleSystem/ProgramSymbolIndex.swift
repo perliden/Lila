@@ -41,8 +41,8 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         }
 
         self.declarationsByCanonical = decls
-        self.visibilityByCanonical = tree.declVisibilityMap
-        self.spansByCanonical = tree.declSpans
+        self.visibilityByCanonical = tree.declVisibilityMap.dictionary
+        self.spansByCanonical = tree.declSpans.dictionary
         self.modulesByCanonicalPrefix = modByPrefix
         if let stdlibBase {
             self.frozenStdlibCanonicalNames = stdlibBase.frozenStdlibCanonicalNames

@@ -324,7 +324,16 @@ public enum LilaBytecodeCompiler {
     public static func sync(from irModule: IRModule, into bc: inout BytecodeModule) {
         #if DEBUG
         do {
-            try IRVerifier.verify(irModule, startingAtFunction: bc.functions.count, checkValueRecursiveLayouts: false)
+            if bc.functions.isEmpty && bc.layouts == IRLayoutTable() {
+                try IRVerifier.verify(irModule, startingAtFunction: 0, checkValueRecursiveLayouts: false)
+            } else {
+                try IRVerifier.verifyIncremental(
+                    irModule,
+                    previousLayouts: bc.layouts,
+                    previousFunctionCount: bc.functions.count,
+                    checkValueRecursiveLayouts: false
+                )
+            }
         } catch {
             preconditionFailure("IR verification failed: \(error)")
         }

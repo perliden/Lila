@@ -116,10 +116,10 @@ extension LilaTypeChecker {
         headerCtx.program.nextDeferredResolutionContextID = full.nextDeferredContextID
         headerCtx.program.deferredOpenTracker = full.deferredOpenTracker
         headerCtx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
-            sources: full.moduleTree.fileSources,
-            tokens: full.moduleTree.fileTokens
+            sources: full.moduleTree.fileSources.dictionary,
+            tokens: full.moduleTree.fileTokens.dictionary
         )
-        headerCtx.program.syntaxNodesByStatementSpan = full.moduleTree.syntaxNodesByStatementSpan
+        headerCtx.program.syntaxNodesByStatementSpan = full.moduleTree.syntaxNodesByStatementSpan.dictionary
         let comptimeOffset = full.moduleConstStmts.count
         headerCtx.program.topLevelComptimeStrictness = Dictionary(
             uniqueKeysWithValues: full.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }
@@ -177,29 +177,45 @@ extension LilaTypeChecker {
         name: String?,
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
-        guard let name,
-              ctx.program.env.stdlibCanonicalNames.contains(name),
-              let key = LilaCacheKeys.stdlibDeclKey(name: name, ctx: ctx)
-        else {
-            return try checkStatement(stmt, ctx: &ctx)
+        if let name,
+           ctx.program.env.stdlibCanonicalNames.contains(name),
+           let key = LilaCacheKeys.stdlibDeclKey(name: name, ctx: ctx) {
+            if ctx.program.preloadedStdlibHeaders {
+                try ensurePreloadedStdlibSignatureTypesReady(stmt, name: name, ctx: &ctx)
+            }
+            if let cached = LilaCompilationCache.shared.lookupStdlibDecl(key: key),
+               cached.delta.canApply(to: ctx) {
+                cached.delta.apply(to: &ctx)
+                return cached.loweredStmt
+            }
+            let journal = LilaCheckStateJournal.begin(on: ctx)
+            let lowered = try checkStatement(stmt, ctx: &ctx)
+            if let delta = journal.finish(ctx) {
+                LilaCompilationCache.shared.storeStdlibDecl(
+                    key: key,
+                    entry: LilaCachedDeclEntry(loweredStmt: lowered, delta: delta)
+                )
+            }
+            return lowered
         }
-        if ctx.program.preloadedStdlibHeaders {
-            try ensurePreloadedStdlibSignatureTypesReady(stmt, name: name, ctx: &ctx)
+        if let name,
+           let key = LilaCacheKeys.userDeclKey(name: name, stmt: stmt, ctx: ctx) {
+            if let cached = LilaCompilationCache.shared.lookupUserDecl(key: key),
+               cached.delta.canApply(to: ctx) {
+                cached.delta.apply(to: &ctx)
+                return cached.loweredStmt
+            }
+            let journal = LilaCheckStateJournal.begin(on: ctx)
+            let lowered = try checkStatement(stmt, ctx: &ctx)
+            if let delta = journal.finish(ctx) {
+                LilaCompilationCache.shared.storeUserDecl(
+                    key: key,
+                    entry: LilaCachedDeclEntry(loweredStmt: lowered, delta: delta)
+                )
+            }
+            return lowered
         }
-        if let cached = LilaCompilationCache.shared.lookupStdlibDecl(key: key),
-           cached.delta.canApply(to: ctx) {
-            cached.delta.apply(to: &ctx)
-            return cached.loweredStmt
-        }
-        let journal = LilaCheckStateJournal.begin(on: ctx)
-        let lowered = try checkStatement(stmt, ctx: &ctx)
-        if let delta = journal.finish(ctx) {
-            LilaCompilationCache.shared.storeStdlibDecl(
-                key: key,
-                entry: LilaCachedDeclEntry(loweredStmt: lowered, delta: delta)
-            )
-        }
-        return lowered
+        return try checkStatement(stmt, ctx: &ctx)
     }
 
     /// Header resolution normally calls `ensureTypeReady` on every reachable

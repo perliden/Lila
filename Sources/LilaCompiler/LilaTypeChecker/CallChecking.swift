@@ -217,7 +217,7 @@ extension LilaTypeChecker {
         )
         guard syncBorrowHelperNames.contains(sig.canonicalName) else { return }
         for tArg in typeArgs {
-            if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if let syncHit = containsSyncPtr(tArg, ctx: ctx) {
                 throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                     type: tArg,
                     syncHit: syncHit,
@@ -622,7 +622,7 @@ extension LilaTypeChecker {
         case .localComposite(let inner), .buffer(let inner):
             try validatePrintableTypeInner(inner, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
         case .tuple(let elements):
-            if let offending = containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if let offending = containsSyncPtr(type, ctx: ctx) {
                 throw LilaCompileError.synchronizedObjectError(
                     "'\(rootType.descriptionName)' containing '\(offending)' cannot be passed directly to '\(operation)'"
                 )

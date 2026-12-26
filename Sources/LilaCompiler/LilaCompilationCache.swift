@@ -15,7 +15,7 @@ enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
     static let schemaVersion = 5
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 4
+    static let diskFormatVersion = 5
 
     static let platformName: String = {
         #if os(Linux)
@@ -193,6 +193,8 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var stdlibHeaderMisses = 0
         public var stdlibDeclHits = 0
         public var stdlibDeclMisses = 0
+        public var userDeclHits = 0
+        public var userDeclMisses = 0
         public var typeSpecializationHits = 0
         public var typeSpecializationMisses = 0
         public var functionSpecializationHits = 0
@@ -217,6 +219,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var cArtifactMisses = 0
         public var stdlibHeaderEntries = 0
         public var stdlibDeclEntries = 0
+        public var userDeclEntries = 0
         public var typeSpecializationEntries = 0
         public var functionSpecializationEntries = 0
         public var comptimeSelectorHits = 0
@@ -225,6 +228,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public var comptimePassHits = 0
         public var comptimePassMisses = 0
         public var comptimePassEntries = 0
+        public var comptimeDeclHits = 0
+        public var comptimeDeclMisses = 0
+        public var comptimeDeclEntries = 0
         public var bytecodeHits = 0
         public var bytecodeMisses = 0
         public var bytecodeEntries = 0
@@ -266,10 +272,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var cArtifactEntries: LilaCacheLRUStore<String>
     private var stdlibHeaderEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var stdlibDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
+    private var userDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
     private var typeSpecializationEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var functionSpecializationEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var comptimeSelectorEntries: LilaCacheLRUStore<LilaCachedComptimeSelectorResult>
     private var comptimePassEntries: LilaCacheLRUStore<[LilaStmt]>
+    private var comptimeDeclEntries: LilaCacheLRUStore<LilaCachedComptimeDeclEntry>
     private var bytecodeModuleEntries: LilaCacheLRUStore<BytecodeModule>
     private var checkedProgramEntries: LilaCacheLRUStore<LilaTypeChecker.CheckedProgram>
     private var parsedFileEntries: LilaCacheLRUStore<LilaCachedParseEntry>
@@ -287,10 +295,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.cArtifactEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibHeaderEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibDeclEntries = LilaCacheLRUStore(capacity: capacity)
+        self.userDeclEntries = LilaCacheLRUStore(capacity: capacity)
         self.typeSpecializationEntries = LilaCacheLRUStore(capacity: capacity)
         self.functionSpecializationEntries = LilaCacheLRUStore(capacity: capacity)
         self.comptimeSelectorEntries = LilaCacheLRUStore(capacity: capacity)
         self.comptimePassEntries = LilaCacheLRUStore(capacity: capacity)
+        self.comptimeDeclEntries = LilaCacheLRUStore(capacity: capacity)
         self.bytecodeModuleEntries = LilaCacheLRUStore(capacity: capacity)
         self.checkedProgramEntries = LilaCacheLRUStore(capacity: min(capacity, 32))
         self.parsedFileEntries = LilaCacheLRUStore(capacity: min(capacity, 64))
@@ -391,10 +401,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
         cArtifactEntries.removeAll()
         stdlibHeaderEntries.removeAll()
         stdlibDeclEntries.removeAll()
+        userDeclEntries.removeAll()
         typeSpecializationEntries.removeAll()
         functionSpecializationEntries.removeAll()
         comptimeSelectorEntries.removeAll()
         comptimePassEntries.removeAll()
+        comptimeDeclEntries.removeAll()
         bytecodeModuleEntries.removeAll()
         checkedProgramEntries.removeAll()
         parsedFileEntries.removeAll()
@@ -412,10 +424,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += cArtifactEntries.setCapacity(maxEntries)
         stats.evictions += stdlibHeaderEntries.setCapacity(maxEntries)
         stats.evictions += stdlibDeclEntries.setCapacity(maxEntries)
+        stats.evictions += userDeclEntries.setCapacity(maxEntries)
         stats.evictions += typeSpecializationEntries.setCapacity(maxEntries)
         stats.evictions += functionSpecializationEntries.setCapacity(maxEntries)
         stats.evictions += comptimeSelectorEntries.setCapacity(maxEntries)
         stats.evictions += comptimePassEntries.setCapacity(maxEntries)
+        stats.evictions += comptimeDeclEntries.setCapacity(maxEntries)
         stats.evictions += bytecodeModuleEntries.setCapacity(maxEntries)
         stats.evictions += checkedProgramEntries.setCapacity(min(maxEntries, 32))
         stats.evictions += parsedFileEntries.setCapacity(min(maxEntries, 64))
@@ -432,10 +446,12 @@ public final class LilaCompilationCache: @unchecked Sendable {
         result.cArtifactEntries = cArtifactEntries.count
         result.stdlibHeaderEntries = stdlibHeaderEntries.count
         result.stdlibDeclEntries = stdlibDeclEntries.count
+        result.userDeclEntries = userDeclEntries.count
         result.typeSpecializationEntries = typeSpecializationEntries.count
         result.functionSpecializationEntries = functionSpecializationEntries.count
         result.comptimeSelectorEntries = comptimeSelectorEntries.count
         result.comptimePassEntries = comptimePassEntries.count
+        result.comptimeDeclEntries = comptimeDeclEntries.count
         result.bytecodeEntries = bytecodeModuleEntries.count
         result.checkedProgramEntries = checkedProgramEntries.count
         result.parsedFileEntries = parsedFileEntries.count
@@ -445,7 +461,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     public func formatStats() -> String {
         let s = snapshotStats()
         return """
-        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) ir_chunk_hits=\(s.irChunkHits) ir_chunk_misses=\(s.irChunkMisses) ir_chunk_fallbacks=\(s.irChunkFallbacks) ir_chunk_skipped=\(s.irChunkSkipped) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) checked_program_hits=\(s.checkedProgramHits) checked_program_misses=\(s.checkedProgramMisses) parsed_file_hits=\(s.parsedFileHits) parsed_file_misses=\(s.parsedFileMisses) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),ir_chunk:\(s.irChunkEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),bytecode:\(s.bytecodeEntries),checkedProgram:\(s.checkedProgramEntries),parsedFile:\(s.parsedFileEntries))
+        cache_stats stdlib_resolution_hits=\(s.stdlibResolutionHits) stdlib_resolution_misses=\(s.stdlibResolutionMisses) ir_hits=\(s.irModuleHits) ir_misses=\(s.irModuleMisses) ir_chunk_hits=\(s.irChunkHits) ir_chunk_misses=\(s.irChunkMisses) ir_chunk_fallbacks=\(s.irChunkFallbacks) ir_chunk_skipped=\(s.irChunkSkipped) c_hits=\(s.cArtifactHits) c_misses=\(s.cArtifactMisses) stdlib_header_hits=\(s.stdlibHeaderHits) stdlib_header_misses=\(s.stdlibHeaderMisses) stdlib_decl_hits=\(s.stdlibDeclHits) stdlib_decl_misses=\(s.stdlibDeclMisses) user_decl_hits=\(s.userDeclHits) user_decl_misses=\(s.userDeclMisses) type_hits=\(s.typeSpecializationHits) type_misses=\(s.typeSpecializationMisses) func_hits=\(s.functionSpecializationHits) func_misses=\(s.functionSpecializationMisses) skipped=\(s.skippedSpecializations) comptime_selector_hits=\(s.comptimeSelectorHits) comptime_selector_misses=\(s.comptimeSelectorMisses) comptime_pass_hits=\(s.comptimePassHits) comptime_pass_misses=\(s.comptimePassMisses) comptime_decl_hits=\(s.comptimeDeclHits) comptime_decl_misses=\(s.comptimeDeclMisses) bytecode_hits=\(s.bytecodeHits) bytecode_misses=\(s.bytecodeMisses) evictions=\(s.evictions) disk_hits=\(s.diskHits) disk_misses=\(s.diskMisses) disk_corrupt=\(s.diskCorrupt) disk_write_failures=\(s.diskWriteFailures) checked_program_hits=\(s.checkedProgramHits) checked_program_misses=\(s.checkedProgramMisses) parsed_file_hits=\(s.parsedFileHits) parsed_file_misses=\(s.parsedFileMisses) entries=(resolution:\(s.stdlibResolutionEntries),ir:\(s.irModuleEntries),ir_chunk:\(s.irChunkEntries),c:\(s.cArtifactEntries),header:\(s.stdlibHeaderEntries),decl:\(s.stdlibDeclEntries),userDecl:\(s.userDeclEntries),type:\(s.typeSpecializationEntries),func:\(s.functionSpecializationEntries),comptimeSelector:\(s.comptimeSelectorEntries),comptimePass:\(s.comptimePassEntries),comptimeDecl:\(s.comptimeDeclEntries),bytecode:\(s.bytecodeEntries),checkedProgram:\(s.checkedProgramEntries),parsedFile:\(s.parsedFileEntries))
         """
     }
 
@@ -504,6 +520,27 @@ public final class LilaCompilationCache: @unchecked Sendable {
             lock.unlock()
             return chunk
         }
+        lock.unlock()
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(LilaCachePortableIRChunkDTO.self, tier: .irChunk, key: key) {
+            case .hit(let dto):
+                let chunk = dto.toModel()
+                lock.lock()
+                stats.irChunkHits += 1
+                stats.diskHits += 1
+                stats.evictions += irChunkEntries.set(key, chunk)
+                lock.unlock()
+                return chunk
+            case .corrupt:
+                recordDiskCorrupt(counter: \.irChunkMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
         stats.irChunkMisses += 1
         lock.unlock()
         return nil
@@ -514,6 +551,10 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         stats.evictions += irChunkEntries.set(key, chunk)
         lock.unlock()
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        if !disk.store(chunk.toCacheDTO(), tier: .irChunk, key: key) {
+            recordDiskWriteFailure()
+        }
     }
 
     internal func removeIRChunk(key: String) {
@@ -767,6 +808,55 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
     }
 
+    internal func lookupUserDecl(key: String) -> LilaCachedDeclEntry? {
+        guard isEnabled else { return nil }
+        lock.lock()
+        if let entry = userDeclEntries.get(key) {
+            stats.userDeclHits += 1
+            lock.unlock()
+            return entry
+        }
+        lock.unlock()
+        if isEnabled, let disk = currentDiskStore() {
+            switch disk.load(LilaCacheLilaCachedDeclEntryDTO.self, tier: .userDecl, key: key) {
+            case .hit(let dto):
+                let entry = dto.toModel()
+                lock.lock()
+                stats.userDeclHits += 1
+                stats.diskHits += 1
+                stats.evictions += userDeclEntries.set(key, entry)
+                lock.unlock()
+                return entry
+            case .corrupt:
+                recordDiskCorrupt(counter: \.userDeclMisses)
+                return nil
+            case .miss:
+                lock.lock()
+                stats.diskMisses += 1
+                lock.unlock()
+            }
+        }
+        lock.lock()
+        stats.userDeclMisses += 1
+        lock.unlock()
+        return nil
+    }
+
+    internal func storeUserDecl(key: String, entry: LilaCachedDeclEntry) {
+        guard isEnabled else { return }
+        lock.lock()
+        stats.evictions += userDeclEntries.set(key, entry)
+        lock.unlock()
+        guard isEnabled, let disk = currentDiskStore() else { return }
+        guard let dto = entry.makePersistableCacheDTO() else {
+            recordDiskWriteFailure()
+            return
+        }
+        if !disk.store(dto, tier: .userDecl, key: key) {
+            recordDiskWriteFailure()
+        }
+    }
+
     internal func recordSkippedSpecialization() {
         lock.lock()
         stats.skippedSpecializations += 1
@@ -911,6 +1001,25 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.unlock()
     }
 
+    internal func lookupComptimeDecl(key: String) -> LilaCachedComptimeDeclEntry? {
+        guard isEnabled else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = comptimeDeclEntries.get(key) {
+            stats.comptimeDeclHits += 1
+            return entry
+        }
+        stats.comptimeDeclMisses += 1
+        return nil
+    }
+
+    internal func storeComptimeDecl(key: String, entry: LilaCachedComptimeDeclEntry) {
+        guard isEnabled else { return }
+        lock.lock()
+        stats.evictions += comptimeDeclEntries.set(key, entry)
+        lock.unlock()
+    }
+
     internal func lookupBytecodeModule(key: String) -> BytecodeModule? {
         guard isEnabled else { return nil }
         lock.lock()
@@ -1052,6 +1161,10 @@ public final class LilaCompilationCache: @unchecked Sendable {
 struct LilaCachedDeclEntry: Sendable {
     let loweredStmt: LilaStmt?
     let delta: LilaCachedCheckDelta
+}
+
+struct LilaCachedComptimeDeclEntry: Sendable {
+    let rewrittenStmt: LilaStmt?
 }
 
 struct LilaCachedIRChunkPlanEntry: Sendable {
@@ -1359,6 +1472,7 @@ func bundlePreExistingDependencies(
         addRefs(stmt)
     }
 
+    guard !pendingQueue.isEmpty else { return }
     var declByName: [String: (depth: Int, stmt: LilaStmt)] = [:]
     for depth in program.emittedMonoDeclsByDepth.keys.sorted() {
         for stmt in program.emittedMonoDeclsByDepth[depth] ?? [] {

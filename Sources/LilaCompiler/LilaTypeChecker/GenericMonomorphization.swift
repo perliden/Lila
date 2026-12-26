@@ -116,13 +116,13 @@ extension LilaTypeChecker {
             case .multiple(isMutable: false):
                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
             case .single(isMutable: false):
-                if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let offending = containsSyncPtr(pointee, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                     )
                 }
             case .local:
-                if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let offending = containsSyncPtr(pointee, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         "cannot form '\(kind.modifierDescription)' borrow over type containing '\(offending)'"
                     )
@@ -306,7 +306,7 @@ extension LilaTypeChecker {
                     ? .localField(owner: type.descriptionName, name: f.name)
                     : .field(owner: type.descriptionName, name: f.name)
                 try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                if let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                     throw DiagnosticBuilder.cannotStoreSyncPtr(
                         kind: "struct",
                         typeName: type.descriptionName,
@@ -590,7 +590,7 @@ extension LilaTypeChecker {
                 let permitsSyncPayload = uDef.isBuiltIn
                     || LilaStdlibNames.channelsResultUnionNames.contains(uDef.name)
                 if !permitsSyncPayload,
-                   let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                   let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                     throw DiagnosticBuilder.cannotStoreSyncPtr(
                         kind: "union",
                         typeName: type.descriptionName,
@@ -1204,7 +1204,7 @@ extension LilaTypeChecker {
                 try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, isIsolatedObject: objDef.isIsolated, ctx: ctx)
             }
             if !skipsSyncPtrCheck,
-               let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+               let syncHit = containsSyncPtr(field.type, ctx: ctx) {
                 throw DiagnosticBuilder.cannotStoreSyncPtr(
                     kind: "object",
                     typeName: type.descriptionName,
@@ -1557,7 +1557,7 @@ extension LilaTypeChecker {
         if isNonCopyable(elemType, ctx: ctx) {
             skipped.formUnion(["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"])
         }
-        if containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+        if containsSyncPtr(elemType, ctx: ctx) != nil {
             skipped.formUnion([
                 "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
                 "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
@@ -1915,7 +1915,7 @@ extension LilaTypeChecker {
                 )
             }
             if tp.allowsLocal && !builtInSyncContainers.contains(name) && isNominalTypeDecl(name, env: ctx.program.env),
-               let syncHit = containsSyncPtr(args[i], env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+               let syncHit = containsSyncPtr(args[i], ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "user-defined generic '\(name)' cannot instantiate '<local? \(tp.name)>' with '\(syncHit)'"
                 )

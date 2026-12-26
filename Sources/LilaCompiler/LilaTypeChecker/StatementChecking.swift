@@ -1999,7 +1999,7 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if let syncHit = containsSyncPtr(innerType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let syncHit = containsSyncPtr(innerType, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "cannot create 'mut' borrow of type containing '\(syncHit)'"
             )
@@ -2487,7 +2487,7 @@ extension LilaTypeChecker {
             : .letDecl(name: name, type: erasedType, value: loweredVal)
         if name != "_" {
             if trackTopLevelLet {
-                let isFrozen = isFrozenType(finalType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams, localTypeParams: ctx.callable.localTypeParams)
+                let isFrozen = isFrozenType(finalType, ctx: ctx)
                 let disallowed = topLevelLetUsedEffects.ambientOnly
                 let evaluable = isFrozen && !topLevelLetSawNonFrozen && !disallowed.hasAmbientEffects
                 ctx.program.topLevelLetComptimeInfo[name] = TopLevelLetComptimeInfo(

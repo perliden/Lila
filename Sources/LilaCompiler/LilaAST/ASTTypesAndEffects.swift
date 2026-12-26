@@ -3,6 +3,8 @@
 // Core LILA type representations (`LilaType`, `LilaConstValue`), pointer/borrow
 // kinds, reflection descriptors, effects, annotations, and strictness levels.
 
+import Foundation
+
 /// Canonical module and symbol names for built-in standard library primitives.
 public enum LilaStdlibNames {
     public static let root = "std"
@@ -1011,6 +1013,36 @@ extension LilaType {
         case .void: return "Void"
         case .selfType: return "Self"
         case .custom(let name): return name
+        case .pipeControlHandle: return "__PipeControlHandle"
+        case .pendingHandle: return "__PendingHandle"
+        case .reflectDescriptor(let r): return r.descriptionName
+        case .inferred: return "<inferred>"
+        default:
+            break
+        }
+        if let cached = LilaMangledNameCache.shared.lookup(self) { return cached }
+        let value = computeMangledName
+        LilaMangledNameCache.shared.store(value, for: self)
+        return value
+    }
+
+    private var computeMangledName: String {
+        switch self {
+        case .int8: return "Int8"
+        case .int16: return "Int16"
+        case .int32: return "Int32"
+        case .int64: return "Int64"
+        case .uint8: return "UInt8"
+        case .uint16: return "UInt16"
+        case .uint32: return "UInt32"
+        case .uint64: return "UInt64"
+        case .float32: return "Float32"
+        case .float64: return "Float64"
+        case .string: return "String"
+        case .bool: return "Bool"
+        case .void: return "Void"
+        case .selfType: return "Self"
+        case .custom(let name): return name
         case .generic(let name, let args):
             return "\(name)__mono<\(args.map(\.mangledName).joined(separator: ","))>"
         case .tuple(let elements):
@@ -1071,6 +1103,29 @@ extension LilaType {
         if effects.isPure { return "@Pure" }
         if effects.isContained { return "@Contained" }
         return "@\(effects.names.joined(separator: "+"))"
+    }
+}
+
+/// Bounded process-wide memo for composite mangled type names. Safe as
+/// `@unchecked Sendable`: `lock` guards the dictionary and entries are strings.
+private final class LilaMangledNameCache: @unchecked Sendable {
+    static let shared = LilaMangledNameCache()
+    private let lock = NSLock()
+    private var entries: [LilaType: String] = [:]
+
+    func lookup(_ type: LilaType) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[type]
+    }
+
+    func store(_ name: String, for type: LilaType) {
+        lock.lock()
+        if entries.count >= 8192 {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries[type] = name
+        lock.unlock()
     }
 }
 

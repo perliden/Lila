@@ -393,6 +393,20 @@ extension LilaTypeChecker {
 
     static func isFrozenType(
         _ type: LilaType,
+        ctx: CheckContext
+    ) -> Bool {
+        ctx.program.typeQueryMemo.bool(kind: 5, type: type, ctx: ctx) {
+            isFrozenType(
+                type,
+                source: .env(ctx.program.env),
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            )
+        }
+    }
+
+    static func isFrozenType(
+        _ type: LilaType,
         source: NominalLookupSource,
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
@@ -669,12 +683,7 @@ extension LilaTypeChecker {
             localTypeParams: ctx.callable.localTypeParams
         ):
             results.append([])
-        case "Frozen" where isFrozenType(
-            type,
-            env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams
-        ):
+        case "Frozen" where isFrozenType(type, ctx: ctx):
             results.append([])
         default:
             break

@@ -1383,7 +1383,8 @@ public enum LilaVMComptimeEvaluator {
         statements: [LilaStmt],
         typeEnv: LilaTypeEnv,
         runtimeHost: LilaRuntimeHost? = nil,
-        cacheIdentity: String? = nil
+        cacheIdentity: String? = nil,
+        configurationIdentity: String? = nil
     ) throws -> EvaluationResult {
         // The overwhelmingly common case is a program with no comptime blocks or
         // `comptime` expressions. Avoid building reflect metadata and deep-copying
@@ -1401,6 +1402,8 @@ public enum LilaVMComptimeEvaluator {
             }
             let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
             var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
+            let declIsolation = LilaComptimeStdlibDeclarationIsolation(typeEnv: typeEnv)
+            let canCacheDecls = configurationIdentity.map { !$0.isEmpty } == true
             var result: [LilaStmt] = []
             result.reserveCapacity(statements.count)
             for stmt in statements {
@@ -1414,6 +1417,21 @@ public enum LilaVMComptimeEvaluator {
                     result.append(stmt)
                     continue
                 }
+                let declCacheKey: String? = canCacheDecls
+                    ? LilaComptimeMemoKeys.declarationKey(
+                        stmt: stmt,
+                        typeEnv: typeEnv,
+                        configurationIdentity: configurationIdentity ?? "",
+                        isolation: declIsolation
+                    )
+                    : nil
+                if let declCacheKey,
+                   let cached = LilaCompilationCache.shared.lookupComptimeDecl(key: declCacheKey) {
+                    if let rewritten = cached.rewrittenStmt {
+                        result.append(rewritten)
+                    }
+                    continue
+                }
                 if let name = syntaxDeclarationName(in: stmt) {
                     rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
                     rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]
@@ -1422,7 +1440,16 @@ public enum LilaVMComptimeEvaluator {
                     rewriter.currentSyntaxNodes = syntaxNodes(forStatement: stmt, in: typeEnv.moduleTree)
                     rewriter.currentFallbackSpan = nil
                 }
-                if let rewritten = try rewriter.rewriteStmt(stmt) {
+                let rewritten = try rewriter.rewriteStmt(stmt)
+                if let declCacheKey,
+                   !rewriter.observedExternalSideEffect,
+                   !host.observedHostSensitiveState {
+                    LilaCompilationCache.shared.storeComptimeDecl(
+                        key: declCacheKey,
+                        entry: LilaCachedComptimeDeclEntry(rewrittenStmt: rewritten)
+                    )
+                }
+                if let rewritten {
                     result.append(rewritten)
                 }
             }
@@ -1435,6 +1462,60 @@ public enum LilaVMComptimeEvaluator {
                 statements: result,
                 observedHostSensitiveState: host.observedHostSensitiveState
             )
+        }
+    }
+
+    /// Identifies stdlib declarations whose comptime rewrite depends only on
+    /// the frozen stdlib snapshot and configuration (no user top-level symbols).
+    struct LilaComptimeStdlibDeclarationIsolation {
+        let typeEnv: LilaTypeEnv
+        let userTopLevelNames: Set<String>
+
+        init(typeEnv: LilaTypeEnv) {
+            self.typeEnv = typeEnv
+            var names = Set<String>()
+            if let tree = typeEnv.moduleTree {
+                for (canonical, info) in tree.declVisibilityMap {
+                    guard tree.nodes.indices.contains(info.ownerModule),
+                          !tree.nodes[info.ownerModule].isStdlib else { continue }
+                    names.insert(canonical)
+                    names.insert(info.sourceName)
+                }
+            }
+            self.userTopLevelNames = names
+        }
+
+        func isStdlibIsolated(_ stmt: LilaStmt) -> Bool {
+            guard let name = syntaxDeclarationName(in: stmt) else { return false }
+            let baseName: String = {
+                var base = name
+                if let range = base.range(of: "__mono<") {
+                    base = String(base[..<range.lowerBound])
+                }
+                if let range = base.range(of: ".where.") {
+                    base = String(base[..<range.lowerBound])
+                }
+                return base
+            }()
+            let treeStdlib: Bool = {
+                guard let tree = typeEnv.moduleTree else { return false }
+                for candidate in [name, baseName] {
+                    if let info = tree.declVisibilityMap[candidate],
+                       tree.nodes.indices.contains(info.ownerModule),
+                       tree.nodes[info.ownerModule].isStdlib {
+                        return true
+                    }
+                }
+                return false
+            }()
+            guard treeStdlib
+                || typeEnv.stdlibCanonicalNames.contains(name)
+                || typeEnv.stdlibCanonicalNames.contains(baseName) else {
+                return false
+            }
+            var refs = Set<String>()
+            LilaModuleSystem.collectCanonicalRefs(in: stmt, into: &refs)
+            return refs.isDisjoint(with: userTopLevelNames)
         }
     }
 

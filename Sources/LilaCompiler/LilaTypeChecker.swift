@@ -58,12 +58,30 @@ public enum LilaTypeChecker {
         }
 
         private var entries: [Key: TypeCapabilities] = [:]
+        var coordinator: LilaCheckJournalCoordinator?
 
         func get(_ key: Key) -> TypeCapabilities? { entries[key] }
-        func set(_ value: TypeCapabilities, for key: Key) { entries[key] = value }
-        func clear() { entries.removeAll(keepingCapacity: true) }
+        func set(_ value: TypeCapabilities, for key: Key) {
+            coordinator?.record(.capabilities, key: AnyHashable(key), oldValue: entries[key])
+            entries[key] = value
+        }
+        func clear() {
+            if let coordinator, coordinator.isRecording {
+                for (key, value) in entries {
+                    coordinator.record(.capabilities, key: AnyHashable(key), oldValue: value)
+                }
+            }
+            entries.removeAll(keepingCapacity: true)
+        }
         func snapshotEntries() -> [Key: TypeCapabilities] { entries }
         func restoreEntries(_ snapshot: [Key: TypeCapabilities]) { entries = snapshot }
+        func restoreEntry(_ key: Key, value: TypeCapabilities?) {
+            if let value {
+                entries[key] = value
+            } else {
+                entries.removeValue(forKey: key)
+            }
+        }
     }
 
     struct InitDefiniteState: Equatable {
@@ -156,7 +174,13 @@ public enum LilaTypeChecker {
         var structuralFingerprintMemo: [String: String] = [:]
         /// Source/stdlib/config identity enabling comptime memo cache reuse.
         var comptimeMemoIdentity: String = ""
+        /// Transitive content fingerprints for user top-level declarations.
+        var userDeclarationFingerprints: [String: String] = [:]
         var structuralFingerprintVisiting: Set<String> = []
+        /// Bumped whenever nominal/type environment contents change in a way
+        /// that can affect memoized recursive type predicates.
+        var typeQueryGeneration: Int = 0
+        let typeQueryMemo = LilaTypeQueryMemo()
         /// Journal coordinator shared by wrapped state maps for delta capture.
         let journalCoordinator = LilaCheckJournalCoordinator()
 
@@ -164,6 +188,7 @@ public enum LilaTypeChecker {
             var attached = env
             attached.attachCheckJournal(journalCoordinator)
             self.env = attached
+            capabilitiesCache.coordinator = journalCoordinator
             emittedMonoDeclsByDepth.attachCoordinator(journalCoordinator)
             loweredFuncDeclsByCanonical.attachCoordinator(journalCoordinator)
             loweredTypeDeclsByCanonical.attachCoordinator(journalCoordinator)
@@ -178,6 +203,8 @@ public enum LilaTypeChecker {
         func replaceRootScope(_ scope: LilaTypeScope) {
             env.scopes[0] = scope
             env.scopes[0].attachCheckJournal(journalCoordinator)
+            typeQueryGeneration &+= 1
+            typeQueryMemo.clear()
         }
 
         func freshSyntheticNameProgramHelper(base: String, scopeKey: String) -> String {
@@ -367,6 +394,8 @@ public enum LilaTypeChecker {
                 )
             }
             program.env.popScope()
+            program.typeQueryGeneration &+= 1
+            program.typeQueryMemo.clear()
             flow.popScope(remainingScopeCount: program.env.scopes.count)
         }
 
@@ -382,44 +411,65 @@ public enum LilaTypeChecker {
             return try body(&self)
         }
 
-        /// Captures all type-checker state, including the reference-backed program/env state,
-        /// so a speculative expression check can be rolled back before retrying.
+        /// Snapshot only the callable frame when a temporary resolution scope
+        /// mutates type parameters/self context without touching flow or syntax state.
+        mutating func withSavedCallableState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
+            let saved = callable
+            defer { callable = saved }
+            return try body(&self)
+        }
+
+        /// Captures speculative state with lightweight field snapshots and a
+        /// journal frame for touched environment/program maps, avoiding full
+        /// environment copies and O(cache-size) capability snapshots.
         mutating func captureSpeculativeState() -> SpeculativeStateSnapshot {
-            SpeculativeStateSnapshot(
+            let coordinator = program.journalCoordinator
+            let frameID = coordinator.begin()
+            return SpeculativeStateSnapshot(
                 context: self,
-                env: program.env,
+                journalToken: SpeculativeJournalToken(coordinator: coordinator, frameID: frameID),
+                envScopes: program.env.scopes,
+                envNextUniqueID: program.env.nextUniqueID,
+                envCachedComptimeDecls: program.env.cachedComptimeDecls,
+                envModuleTree: program.env.moduleTree,
+                envSymbolIndex: program.env.symbolIndex,
                 entryStrictness: program.entryStrictness,
                 declStrictness: program.declStrictness,
                 topLevelComptimeStrictness: program.topLevelComptimeStrictness,
                 strictness: program.strictness,
-                emittedMonoDeclsByDepth: program.emittedMonoDeclsByDepth,
                 activeMonoKeys: program.activeMonoKeys,
                 deferFunctionConstants: program.deferFunctionConstants,
                 didDeferInstantiation: program.didDeferInstantiation,
-                capabilitiesCacheEntries: program.capabilitiesCache.snapshotEntries(),
                 closureCounter: program.closureCounter,
                 syntheticNameScopeKey: program.syntheticNameScopeKey,
                 syntheticNameCounter: program.syntheticNameCounter,
-                unannotatedWhereHelperUsage: program.unannotatedWhereHelperUsage
+                capturedNestedFunctionCanonicals: program.capturedNestedFunctionCanonicals,
+                templateStrictnessOrder: program.templateStrictnessOrder
             )
         }
 
         mutating func restoreSpeculativeState(_ snapshot: SpeculativeStateSnapshot) {
+            _ = snapshot.journalToken.restore(on: program)
             self = snapshot.context
-            program.env = snapshot.env
+            program.env.scopes = snapshot.envScopes
+            program.env.nextUniqueID = snapshot.envNextUniqueID
+            program.env.cachedComptimeDecls = snapshot.envCachedComptimeDecls
+            program.env.moduleTree = snapshot.envModuleTree
+            program.env.symbolIndex = snapshot.envSymbolIndex
             program.entryStrictness = snapshot.entryStrictness
             program.declStrictness = snapshot.declStrictness
             program.topLevelComptimeStrictness = snapshot.topLevelComptimeStrictness
             program.strictness = snapshot.strictness
-            program.emittedMonoDeclsByDepth = snapshot.emittedMonoDeclsByDepth
             program.activeMonoKeys = snapshot.activeMonoKeys
             program.deferFunctionConstants = snapshot.deferFunctionConstants
             program.didDeferInstantiation = snapshot.didDeferInstantiation
-            program.capabilitiesCache.restoreEntries(snapshot.capabilitiesCacheEntries)
             program.closureCounter = snapshot.closureCounter
             program.syntheticNameScopeKey = snapshot.syntheticNameScopeKey
             program.syntheticNameCounter = snapshot.syntheticNameCounter
-            program.unannotatedWhereHelperUsage = snapshot.unannotatedWhereHelperUsage
+            program.capturedNestedFunctionCanonicals = snapshot.capturedNestedFunctionCanonicals
+            program.templateStrictnessOrder = snapshot.templateStrictnessOrder
+            program.typeQueryGeneration &+= 1
+            program.typeQueryMemo.clear()
         }
 
         mutating func withMonomorphizedBody<R>(
@@ -456,22 +506,51 @@ public enum LilaTypeChecker {
         }
     }
 
+    /// Cancels a speculative journal frame if the snapshot is abandoned on
+    /// success; `restore` consumes it and rolls the touched entries back.
+    final class SpeculativeJournalToken {
+        private let coordinator: LilaCheckJournalCoordinator
+        private let frameID: Int
+        private var consumed = false
+
+        init(coordinator: LilaCheckJournalCoordinator, frameID: Int) {
+            self.coordinator = coordinator
+            self.frameID = frameID
+        }
+
+        func restore(on program: ProgramCheckState) -> Bool {
+            guard !consumed else { return false }
+            consumed = true
+            return LilaCheckStateJournal.rollback(frameID: frameID, program: program)
+        }
+
+        deinit {
+            if !consumed {
+                coordinator.cancel(frameID)
+            }
+        }
+    }
+
     struct SpeculativeStateSnapshot {
         let context: CheckContext
-        let env: LilaTypeEnv
+        let journalToken: SpeculativeJournalToken
+        let envScopes: [LilaTypeScope]
+        let envNextUniqueID: Int
+        let envCachedComptimeDecls: [LilaStmt]
+        let envModuleTree: LilaModuleTree?
+        let envSymbolIndex: ProgramSymbolIndex?
         let entryStrictness: LilaStrictnessLevel
         let declStrictness: [String: LilaStrictnessLevel]
         let topLevelComptimeStrictness: [Int: LilaStrictnessLevel]
         let strictness: LilaStrictnessTracker
-        let emittedMonoDeclsByDepth: LilaJournaledDictionary<Int, [LilaStmt]>
         let activeMonoKeys: [String]
         let deferFunctionConstants: Bool
         let didDeferInstantiation: Bool
-        let capabilitiesCacheEntries: [CapabilitiesCache.Key: TypeCapabilities]
         let closureCounter: Int
         let syntheticNameScopeKey: String
         let syntheticNameCounter: Int
-        let unannotatedWhereHelperUsage: LilaJournaledDictionary<String, UnannotatedWhereHelperUsage>
+        let capturedNestedFunctionCanonicals: Set<String>
+        let templateStrictnessOrder: [String]
     }
 
     static func persistWhereScopeSymbols(
@@ -536,7 +615,7 @@ public enum LilaTypeChecker {
 
     static func sourceDeclarationSpan(for canonicalName: String, ctx: CheckContext) -> SourceSpan? {
         guard let tree = ctx.program.env.moduleTree else { return nil }
-        return resolveSyntaxDeclarationSpan(name: canonicalName, declSpans: tree.declSpans)
+        return resolveSyntaxDeclarationSpan(name: canonicalName, declSpans: tree.declSpans.dictionary)
     }
 
     static func attachHeaderDiagnosticSpanIfNeeded(
@@ -991,10 +1070,10 @@ public enum LilaTypeChecker {
         ctx.program.nextDeferredResolutionContextID = resolved.nextDeferredContextID
         ctx.program.deferredOpenTracker = resolved.deferredOpenTracker
         ctx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
-            sources: resolved.moduleTree.fileSources,
-            tokens: resolved.moduleTree.fileTokens
+            sources: resolved.moduleTree.fileSources.dictionary,
+            tokens: resolved.moduleTree.fileTokens.dictionary
         )
-        ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
+        ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan.dictionary
         if let cachedSourceHash {
             ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
                 files: files,
@@ -1013,6 +1092,13 @@ public enum LilaTypeChecker {
         }
 
         let allInputDecls = resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
+        if cacheEnabled && files.count > 1 {
+            ctx.program.userDeclarationFingerprints = LilaCacheKeys.buildUserDeclarationFingerprints(
+                statements: allInputDecls,
+                tree: resolved.moduleTree,
+                stdlibCanonicalNames: resolved.stdlibCanonicalNames
+            )
+        }
         let topLevelSpans = allInputDecls.map {
             topLevelStatementSpan($0, tree: resolved.moduleTree, index: resolved.symbolIndex)
         }
@@ -1106,6 +1192,11 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
+        let comptimeConfigurationIdentity = [
+            resolved.stdlibSnapshotID,
+            LilaCacheConfig.buildKey(for: buildMode),
+            defaultStrictness.rawValue,
+        ].joined(separator: "|")
         let loweredCacheBaseKey: String? = files.allSatisfy({ $0.source != nil })
             ? LilaCacheKeys.loweredProgramCacheKey(
                 files: files,
@@ -1124,7 +1215,8 @@ public enum LilaTypeChecker {
                 runtimeHost: runtimeHost,
                 cacheIdentity: ctx.program.comptimeMemoIdentity.isEmpty
                     ? nil
-                    : ctx.program.comptimeMemoIdentity
+                    : ctx.program.comptimeMemoIdentity,
+                configurationIdentity: comptimeConfigurationIdentity
             )
             lowered = evaluation.statements
             if evaluation.observedHostSensitiveState {
@@ -1244,7 +1336,7 @@ public enum LilaTypeChecker {
                 snapshotID: program.stdlibSnapshotID
             )
         }
-        ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan
+        ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan.dictionary
         ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
         ctx.program.entryStrictness = program.entryStrictness
         ctx.program.deferredResolutionContexts.merge(program.deferredResolutionContexts) { _, new in new }
@@ -1330,7 +1422,12 @@ public enum LilaTypeChecker {
         lowered = try LilaVMComptimeEvaluator.evaluatePass(
             statements: lowered,
             typeEnv: ctx.program.env,
-            runtimeHost: runtimeHost
+            runtimeHost: runtimeHost,
+            configurationIdentity: [
+                ctx.program.stdlibSnapshotID,
+                LilaCacheConfig.buildKey(for: buildMode),
+                ctx.program.entryStrictness.rawValue,
+            ].joined(separator: "|")
         ).statements
         // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {

@@ -7201,11 +7201,11 @@ extension LilaModuleTree {
             entryOpenScopeID: self.entryOpenScopeID,
             preludeModuleID: self.preludeModuleID,
             nextFileID: self.nextFileID,
-            declVisibilityMap: Dictionary(uniqueKeysWithValues: (self.declVisibilityMap).map { (__v417, __v418) in (__v417, (__v418).toCacheDTO()) }),
-            declSpans: Dictionary(uniqueKeysWithValues: (self.declSpans).map { (__v419, __v420) in (__v419, (__v420).toCacheDTO()) }),
-            fileSources: self.fileSources,
-            fileTokens: Dictionary(uniqueKeysWithValues: (self.fileTokens).map { (__v421, __v422) in (__v421, (__v422).map { __v423 in (__v423).toCacheDTO() }) }),
-            syntaxNodesByStatementSpan: Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan).map { (__v424, __v425) in ((__v424).toCacheDTO(), (__v425).map { __v426 in (__v426).toCacheDTO() }) }),
+            declVisibilityMap: Dictionary(uniqueKeysWithValues: (self.declVisibilityMap.dictionary).map { (__v417, __v418) in (__v417, (__v418).toCacheDTO()) }),
+            declSpans: Dictionary(uniqueKeysWithValues: (self.declSpans.dictionary).map { (__v419, __v420) in (__v419, (__v420).toCacheDTO()) }),
+            fileSources: self.fileSources.dictionary,
+            fileTokens: Dictionary(uniqueKeysWithValues: (self.fileTokens.dictionary).map { (__v421, __v422) in (__v421, (__v422).map { __v423 in (__v423).toCacheDTO() }) }),
+            syntaxNodesByStatementSpan: Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan.dictionary).map { (__v424, __v425) in ((__v424).toCacheDTO(), (__v425).map { __v426 in (__v426).toCacheDTO() }) }),
             buildWarnings: (self.buildWarnings).map { __v427 in (__v427).toCacheDTO() },
             resolvedOpenDirectives: self.resolvedOpenDirectives?.map { $0.toCacheDTO() }
         )
@@ -7243,11 +7243,11 @@ extension LilaCacheLilaModuleTreeDTO {
         result.entryOpenScopeID = self.entryOpenScopeID
         result.preludeModuleID = self.preludeModuleID
         result.nextFileID = self.nextFileID
-        result.declVisibilityMap = Dictionary(uniqueKeysWithValues: (self.declVisibilityMap).map { (__v430, __v431) in (__v430, (__v431).toModel()) })
-        result.declSpans = Dictionary(uniqueKeysWithValues: (self.declSpans).map { (__v432, __v433) in (__v432, (__v433).toModel()) })
-        result.fileSources = self.fileSources
-        result.fileTokens = Dictionary(uniqueKeysWithValues: (self.fileTokens).map { (__v434, __v435) in (__v434, (__v435).map { __v436 in (__v436).toModel() }) })
-        result.syntaxNodesByStatementSpan = Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan).map { (__v437, __v438) in ((__v437).toModel(), (__v438).map { __v439 in (__v439).toModel() }) })
+        result.declVisibilityMap = LilaOverlayDictionary(Dictionary(uniqueKeysWithValues: (self.declVisibilityMap).map { (__v430, __v431) in (__v430, (__v431).toModel()) }))
+        result.declSpans = LilaOverlayDictionary(Dictionary(uniqueKeysWithValues: (self.declSpans).map { (__v432, __v433) in (__v432, (__v433).toModel()) }))
+        result.fileSources = LilaOverlayDictionary(self.fileSources)
+        result.fileTokens = LilaOverlayDictionary(Dictionary(uniqueKeysWithValues: (self.fileTokens).map { (__v434, __v435) in (__v434, (__v435).map { __v436 in (__v436).toModel() }) }))
+        result.syntaxNodesByStatementSpan = LilaOverlayDictionary(Dictionary(uniqueKeysWithValues: (self.syntaxNodesByStatementSpan).map { (__v437, __v438) in ((__v437).toModel(), (__v438).map { __v439 in (__v439).toModel() }) }))
         result.buildWarnings = (self.buildWarnings).map { __v440 in (__v440).toModel() }
         result.resolvedOpenDirectives = self.resolvedOpenDirectives?.map { $0.toModel() }
         return result

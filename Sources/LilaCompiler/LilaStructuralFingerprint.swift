@@ -9,6 +9,10 @@
 import Foundation
 
 enum LilaStableFingerprint {
+    static func update(_ value: Any, into hasher: inout LilaSHA256Hasher) {
+        stream(value, into: &hasher)
+    }
+
     static func hash(_ value: Any) -> String {
         var hasher = LilaSHA256Hasher()
         stream(value, into: &hasher)

@@ -53,7 +53,7 @@ extension LilaTypeChecker {
     /// Returns `true` when an ordinary (non-pointer) parameter of `type` is passed as an
     /// automatic read-only borrow rather than a small register/scalar value copy.
     private static func isBorrowedValueType(_ type: LilaType, ctx: CheckContext) -> Bool {
-        if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+        if containsSyncPtr(type, ctx: ctx) != nil {
             return false
         }
         if !type.isPointer && !containsLocalType(type, ctx: ctx)
@@ -1399,7 +1399,7 @@ extension LilaTypeChecker {
             )
         }
         if case .view = targetMode,
-           containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil || isSynchronizedObjectType(valType, env: ctx.program.env) {
+           containsSyncPtr(valType, ctx: ctx) != nil || isSynchronizedObjectType(valType, env: ctx.program.env) {
             throw LilaCompileError.pointerError(
                 "cannot form 'view' borrow from synchronized type '\(valType.descriptionName)'"
             )
@@ -1573,7 +1573,7 @@ extension LilaTypeChecker {
         param: LilaParam,
         ctx: CheckContext
     ) throws {
-        if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let offending = containsSyncPtr(pointee, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
             )
