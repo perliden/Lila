@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class ConcurrencyAndPureReadTests: XCTestCase {
+final class ConcurrencyAndPureReadTests: LilaTestCase {
     // MARK: - 1. Pure-Read Conditions (Snapshot-First) across all 4 positions
 
     func testNEG_pureReadConditionRejectsSyncPtrTempMutLocalAndPrecedenceTraps() {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaRuntimeTests: XCTestCase {
+final class LilaRuntimeTests: LilaTestCase {
 
     // MARK: - Entry Point & Top-Level Validation
 

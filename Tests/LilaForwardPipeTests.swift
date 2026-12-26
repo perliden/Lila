@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaForwardPipeTests: XCTestCase {
+final class LilaForwardPipeTests: LilaTestCase {
     private static func run(_ source: String) async throws -> String {
         try await LilaRunner.runAndCaptureOutput(source: source)
     }

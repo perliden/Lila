@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaStep5Tests: XCTestCase {
+final class LilaStep5Tests: LilaTestCase {
 
     // MARK: - 1. Behavioral Typespecs & Explicit Conformance
 

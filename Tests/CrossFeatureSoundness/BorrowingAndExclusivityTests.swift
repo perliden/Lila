@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class BorrowingAndExclusivityTests: XCTestCase {
+final class BorrowingAndExclusivityTests: LilaTestCase {
     // MARK: - 1. Universal `self` / `mut` escape guard & bare `mut` reassignment
 
     func testNEG_bareMutWholeSlotReassignmentEscapeGuards() {

@@ -58,7 +58,7 @@ private final class CodeHealthOutputBox: @unchecked Sendable {
     }
 }
 
-final class LilaCodeHealthRegressionTests: XCTestCase {
+final class LilaCodeHealthRegressionTests: LilaTestCase {
     private func run(_ source: String) async throws -> String {
         try await LilaRunner.runAndCaptureOutput(source: source)
     }

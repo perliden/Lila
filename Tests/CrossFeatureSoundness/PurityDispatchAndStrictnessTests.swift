@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class PurityDispatchAndStrictnessTests: XCTestCase {
+final class PurityDispatchAndStrictnessTests: LilaTestCase {
     // MARK: - 1. `@sideEffects(Pure)` & `@forbidSideEffects(...)`
 
     func testRUN_pureLocalIterAndForbidSideEffectsOnSynchronizedAndMain() async throws {

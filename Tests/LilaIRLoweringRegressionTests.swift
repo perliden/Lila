@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIRLoweringRegressionTests: XCTestCase {
+final class LilaIRLoweringRegressionTests: LilaTestCase {
     // Lock-protected so the detached runtime VM output callback can append safely.
     private final class OutputBox: @unchecked Sendable {
         private let lock = NSLock()

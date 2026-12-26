@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaPortableIRChunkTests: XCTestCase {
+final class LilaPortableIRChunkTests: LilaTestCase {
     private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled

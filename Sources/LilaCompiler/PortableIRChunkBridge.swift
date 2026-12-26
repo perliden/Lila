@@ -8,9 +8,13 @@
 import Foundation
 
 extension PortableIRChunkLinker {
-    static func validate(chunk: PortableIRChunk, against module: IRModule) throws {
+    static func validate(
+        chunk: PortableIRChunk,
+        against module: IRModule,
+        functionCandidates: [String: [IRFuncID]]? = nil
+    ) throws {
         let chunkMap = try chunk.functionMap()
-        let candidates = functionNameCandidates(module)
+        let candidates = functionCandidates ?? functionNameCandidates(module)
 
         switch chunk.declarationKind {
         case "func":
@@ -118,13 +122,20 @@ extension PortableIRChunkLinker {
         named functionName: String,
         groupKind: PortableIRBodyGroupKind?,
         chunk: PortableIRChunk,
-        into module: inout IRModule
+        into module: inout IRModule,
+        functionCandidates: [String: [IRFuncID]]? = nil
     ) throws -> [IRFuncID] {
         let chunkMap = try chunk.functionMap()
         guard let chunkFn = chunkMap[functionName], chunkFn.hasBody else {
             throw PortableIRChunkError.missingBody(functionName)
         }
-        let targetID = try resolveFunctionID(named: functionName, module: module)
+        let candidates = functionCandidates ?? functionNameCandidates(module)
+        guard let targetIDs = candidates[functionName], let targetID = targetIDs.first else {
+            throw PortableIRChunkError.missingFunction(functionName)
+        }
+        guard targetIDs.count == 1 else {
+            throw PortableIRChunkError.ambiguousSymbol(functionName)
+        }
 
         let helperNames: [String]
         if let groupKind, let group = chunk.bodyGroup(groupKind) {
@@ -139,13 +150,25 @@ extension PortableIRChunkLinker {
             guard fn.origin == .nestedHelper else {
                 throw PortableIRChunkError.invalidState("helper '\(name)' is not a nested helper")
             }
-            if functionNameCandidates(module)[name] != nil {
+            if candidates[name] != nil {
                 throw PortableIRChunkError.duplicateSymbol(name)
             }
         }
 
         // Build planned ID map and resolve every function body before mutation.
-        var plannedMap = try uniqueFunctionNameMap(module)
+        var plannedMap: [String: IRFuncID] = [:]
+        plannedMap.reserveCapacity(candidates.count + helperNames.count)
+        var duplicateName: String? = nil
+        for (name, ids) in candidates {
+            if ids.count == 1, let id = ids.first {
+                plannedMap[name] = id
+            } else if duplicateName == nil || name < duplicateName! {
+                duplicateName = name
+            }
+        }
+        if let duplicateName {
+            throw PortableIRChunkError.duplicateSymbol("function '\(duplicateName)' in target module")
+        }
         var nextID = module.functions.count
         var helperIDs: [IRFuncID] = []
         for name in helperNames {
@@ -197,7 +220,8 @@ extension PortableIRChunkLinker {
         globalName: String,
         chunk: PortableIRChunk,
         globalID: IRGlobalID,
-        into module: inout IRModule
+        into module: inout IRModule,
+        functionCandidates: [String: [IRFuncID]]? = nil
     ) throws -> [IRFuncID] {
         let chunkMap = try chunk.functionMap()
         guard let group = chunk.bodyGroup(.globalInit(globalName)),
@@ -213,7 +237,7 @@ extension PortableIRChunkLinker {
         guard let initFn = chunkMap[expectedInitName], initFn.origin == .globalInit else {
             throw PortableIRChunkError.missingFunction(expectedInitName)
         }
-        let existing = functionNameCandidates(module)
+        let existing = functionCandidates ?? functionNameCandidates(module)
         for name in group.functionNames {
             guard let fn = chunkMap[name] else {
                 throw PortableIRChunkError.missingFunction(name)
@@ -226,7 +250,19 @@ extension PortableIRChunkLinker {
             }
         }
 
-        var plannedMap = try uniqueFunctionNameMap(module)
+        var plannedMap: [String: IRFuncID] = [:]
+        plannedMap.reserveCapacity(existing.count + group.functionNames.count)
+        var duplicateName: String? = nil
+        for (name, ids) in existing {
+            if ids.count == 1, let id = ids.first {
+                plannedMap[name] = id
+            } else if duplicateName == nil || name < duplicateName! {
+                duplicateName = name
+            }
+        }
+        if let duplicateName {
+            throw PortableIRChunkError.duplicateSymbol("function '\(duplicateName)' in target module")
+        }
         var nextID = module.functions.count
         var ids: [IRFuncID] = []
         for name in group.functionNames {

@@ -19,6 +19,15 @@ struct LilaPlannedIRChunkUnit {
 }
 
 enum LilaIRChunkPlanner {
+    static func statementPlanCacheKey(
+        name: String,
+        kind: String,
+        stdlibSnapshotID: String,
+        buildKey: String
+    ) -> String {
+        "plan|v2|\(stdlibSnapshotID)|\(buildKey)|\(kind)|\(name)"
+    }
+
     static func mergePlan(
         program: LoweredProgram,
         origins: [LilaLoweredStatementOrigin]? = nil
@@ -46,26 +55,51 @@ enum LilaIRChunkPlanner {
             }
         }
 
-        var ownFingerprints: [Int: String] = [:]
+        var ownDigests: [Int: String] = [:]
         var statementRefs: [Int: Set<String>] = [:]
         var indicesByName: [String: [Int]] = [:]
+        let planCache = LilaCompilationCache.shared
         for (idx, stmt) in statements.enumerated() {
             // Only stdlib declarations can produce relocatable chunks, and
             // stdlib declarations cannot depend on user declarations. Skip
             // fingerprinting/reference collection for all user statements.
             let origin = resolvedOrigins.indices.contains(idx) ? resolvedOrigins[idx] : nil
             guard let origin, origin.isStdlib else { continue }
-            let fingerprint = LilaLoweredDeclarationFingerprint.encodeStatement(
-                stmt,
-                exprTypes: program.exprTypes
-            )
-            ownFingerprints[idx] = fingerprint
-            if let name = origin.name ?? statementName(stmt) {
+            let name = origin.name ?? statementName(stmt)
+            let planCacheKey = name.map {
+                statementPlanCacheKey(
+                    name: $0,
+                    kind: origin.kind,
+                    stdlibSnapshotID: program.stdlibSnapshotID,
+                    buildKey: program.buildKey
+                )
+            }
+            if let planCacheKey, let cached = planCache.lookupIRChunkPlan(key: planCacheKey) {
+                ownDigests[idx] = cached.digest
+                statementRefs[idx] = Set(cached.references)
+            } else {
+                let fingerprint = LilaLoweredDeclarationFingerprint.encodeStatement(
+                    stmt,
+                    exprTypes: program.exprTypes
+                )
+                let digest = LilaStableHash.sha256Hex(fingerprint)
+                ownDigests[idx] = digest
+                var refs = Set<String>()
+                LilaDeclarationReferenceCollector.collect(stmt: stmt, exprTypes: program.exprTypes, into: &refs)
+                statementRefs[idx] = refs
+                if let planCacheKey {
+                    planCache.storeIRChunkPlan(
+                        key: planCacheKey,
+                        entry: LilaCachedIRChunkPlanEntry(
+                            digest: digest,
+                            references: refs.sorted()
+                        )
+                    )
+                }
+            }
+            if let name {
                 indicesByName[name, default: []].append(idx)
             }
-            var refs = Set<String>()
-            LilaDeclarationReferenceCollector.collect(stmt: stmt, exprTypes: program.exprTypes, into: &refs)
-            statementRefs[idx] = refs
         }
 
         return statements.enumerated().map { idx, stmt in
@@ -76,7 +110,7 @@ enum LilaIRChunkPlanner {
                   origin.isStdlib,
                   let name,
                   chunkableKind(kind),
-                  let ownFingerprint = ownFingerprints[idx]
+                  let ownDigest = ownDigests[idx]
             else {
                 return LilaPlannedIRChunkUnit(
                     statementIndex: idx,
@@ -100,12 +134,12 @@ enum LilaIRChunkPlanner {
                 guard let candidates = indicesByName[depName],
                       candidates.count == 1,
                       let depIndex = candidates.first,
-                      let depFingerprint = ownFingerprints[depIndex]
+                      let depDigest = ownDigests[depIndex]
                 else {
                     continue
                 }
                 if visited.insert(depName).inserted {
-                    dependencyParts.append("\(depName)=\(depFingerprint)")
+                    dependencyParts.append("\(depName)=\(depDigest)")
                     for next in (statementRefs[depIndex] ?? []).sorted() where queued.insert(next).inserted {
                         queue.append(next)
                     }
@@ -114,7 +148,7 @@ enum LilaIRChunkPlanner {
             dependencyParts.sort()
             let depsFingerprint = LilaStableHash.sha256Hex(dependencyParts.joined(separator: "\n"))
             let fullFingerprint = LilaStableHash.sha256Hex(
-                "\(kind)|\(name)|\(ownFingerprint)|\(depsFingerprint)"
+                "\(kind)|\(name)|\(ownDigest)|\(depsFingerprint)"
             )
             let key = [
                 "irchunk",

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class TakeAndControlFlowTests: XCTestCase {
+final class TakeAndControlFlowTests: LilaTestCase {
     // MARK: - 1. `take` × `where` helpers
 
     func testRUN_takeWithWhereHelpersFreezeShareAndOptionalFreeze() async throws {

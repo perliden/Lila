@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIRBoundaryAuditTests: XCTestCase {
+final class LilaIRBoundaryAuditTests: LilaTestCase {
     // MARK: - Typed Intrinsic Result Contracts
 
     func testTypedIntrinsicResultContractsUseNumericFsErrorTags() {

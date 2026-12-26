@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class GenericsAndReflectionTests: XCTestCase {
+final class GenericsAndReflectionTests: LilaTestCase {
     // MARK: - 1. Fixed-point classification cycles
 
     func testPOS_mutuallyRecursiveUnionsGreatestFixedPoint() throws {

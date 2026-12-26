@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaDiagnosticSpanPrecisionTests: XCTestCase {
+final class LilaDiagnosticSpanPrecisionTests: LilaTestCase {
     private static func compileError(_ source: String) async -> LilaCompileError? {
         do {
             _ = try await LilaRunner.runAndCaptureOutput(source: source)

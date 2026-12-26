@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import LilaCompiler
 
-final class LilaModuleHealthRegressionTests: XCTestCase {
+final class LilaModuleHealthRegressionTests: LilaTestCase {
     // MARK: - Effective Visibility & Module Tree
 
     func testEffectiveVisibilityFileRestrictedScopesCompareModuleSubtrees() {

@@ -2,7 +2,7 @@ import XCTest
 import Foundation
 @testable import LilaCompiler
 
-final class LilaCacheDTOTests: XCTestCase {
+final class LilaCacheDTOTests: LilaTestCase {
     private func roundTrip<DTO: Codable & Equatable>(_ dto: DTO) throws -> DTO {
         let data = try PropertyListEncoder().encode(dto)
         return try PropertyListDecoder().decode(DTO.self, from: data)

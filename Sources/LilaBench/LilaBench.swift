@@ -307,7 +307,12 @@ private func runPhase(
             requireEntryFile: true,
             buildMode: .debug
         )
-        let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
+        var keyed = checked.lowered
+        let contentIdentity = keyed.materializeCacheKeys()
+        let ir = try LilaIRLowerer.lowerProgram(
+            checked.lowered,
+            precomputedContentIdentity: contentIdentity
+        )
         return (String(LilaStableHashCompat.hash(ir.dump())), checked.warnings.count)
     case .bytecode:
         let parsed = try parseFiles(unit.files)
@@ -316,9 +321,12 @@ private func runPhase(
             requireEntryFile: true,
             buildMode: .debug
         )
-        let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
         var keyed = checked.lowered
-        keyed.materializeCacheKeys()
+        let contentIdentity = keyed.materializeCacheKeys()
+        let ir = try LilaIRLowerer.lowerProgram(
+            checked.lowered,
+            precomputedContentIdentity: contentIdentity
+        )
         let bc = LilaBytecodeCompiler.compile(ir, cacheKey: keyed.cacheKey)
         return (String(LilaStableHashCompat.hash(bc.disassemble())), checked.warnings.count)
     case .c:
@@ -328,9 +336,12 @@ private func runPhase(
             requireEntryFile: true,
             buildMode: .debug
         )
-        let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
         var keyed = checked.lowered
-        keyed.materializeCacheKeys()
+        let contentIdentity = keyed.materializeCacheKeys()
+        let ir = try LilaIRLowerer.lowerProgram(
+            checked.lowered,
+            precomputedContentIdentity: contentIdentity
+        )
         let cSource = try LilaCBackend.emitC(from: ir, cacheKey: keyed.cacheKey)
         return (String(LilaStableHashCompat.hash(cSource)), checked.warnings.count)
     case .emitC:

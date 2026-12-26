@@ -7,27 +7,84 @@
 
 import Foundation
 
-private struct LoweredProgramIdentityPayload {
-    let statements: [LoweredStmt]
-    let exprTypes: CheckedExprTypeTable
-    let exprSpans: CheckedExprSpanTable
-    let mainName: String?
-    let mainReturnType: LilaType
-}
-
 enum LilaLoweredProgramIdentity {
     /// Covers every lowered-program input consumed by `LilaIRLowerer`.
     static func compute(_ program: LoweredProgram) -> String {
         LilaPerformanceProfiler.shared.measure(.loweredIdentity) {
-            LilaStableFingerprint.hash(
-                LoweredProgramIdentityPayload(
-                    statements: program.statements,
-                    exprTypes: program.exprTypes,
-                    exprSpans: program.exprSpans,
-                    mainName: program.mainName,
-                    mainReturnType: program.mainReturnType
-                )
-            )
+            var hasher = LilaSHA256Hasher()
+            hasher.update("lowered-v3\n")
+            hasher.update("main=")
+            hasher.update(program.mainName ?? "<none>")
+            hasher.update("\nreturn=")
+            hasher.update(program.mainReturnType.mangledName)
+            hasher.update("\nstatements=")
+            hasher.update(String(program.statements.count))
+            hasher.update("\n")
+            let planCache = LilaCompilationCache.shared
+            let cacheableOrigins = program.declarationOrigins.count == program.statements.count
+                && !program.stdlibSnapshotID.isEmpty
+                && !program.buildKey.isEmpty
+            for (idx, stmt) in program.statements.enumerated() {
+                let digest: String
+                if cacheableOrigins,
+                   let origin = program.declarationOrigins.indices.contains(idx)
+                    ? program.declarationOrigins[idx] : nil,
+                   origin.isStdlib,
+                   origin.name != nil,
+                   let key = origin.name.map({
+                       LilaIRChunkPlanner.statementPlanCacheKey(
+                           name: $0,
+                           kind: origin.kind,
+                           stdlibSnapshotID: program.stdlibSnapshotID,
+                           buildKey: program.buildKey
+                       )
+                   }),
+                   let cached = planCache.lookupIRChunkPlan(key: key) {
+                    digest = cached.digest
+                } else {
+                    let encoded = LilaLoweredDeclarationFingerprint.encodeStatement(
+                        stmt,
+                        exprTypes: program.exprTypes
+                    )
+                    digest = LilaStableHash.sha256Hex(encoded)
+                }
+                hasher.update(digest)
+                hasher.update("\n")
+            }
+            let typeIDs = program.exprTypes.types.keys.sorted { $0.rawValue < $1.rawValue }
+            hasher.update("types=")
+            hasher.update(String(typeIDs.count))
+            hasher.update("\n")
+            for id in typeIDs {
+                hasher.update(String(id.rawValue))
+                hasher.update(":")
+                hasher.update(program.exprTypes.types[id]?.mangledName ?? "")
+                hasher.update("\n")
+            }
+            let spanIDs = program.exprSpans.spans.keys.sorted { $0.rawValue < $1.rawValue }
+            hasher.update("spans=")
+            hasher.update(String(spanIDs.count))
+            hasher.update("\n")
+            for id in spanIDs {
+                guard let span = program.exprSpans.spans[id] else { continue }
+                hasher.update(String(id.rawValue))
+                hasher.update(":")
+                hasher.update(span.file ?? "")
+                hasher.update(":")
+                hasher.update(String(span.utf8Offset))
+                hasher.update(":")
+                hasher.update(String(span.length))
+                hasher.update(":")
+                hasher.update(String(span.line))
+                hasher.update(":")
+                hasher.update(String(span.column))
+                hasher.update(":")
+                hasher.update(String(span.endLine))
+                hasher.update(":")
+                hasher.update(String(span.endColumn))
+                hasher.update("\n")
+            }
+            return hasher.finalizeHex()
         }
     }
 

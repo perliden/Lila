@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaCompilerPerformanceTests: XCTestCase {
+final class LilaCompilerPerformanceTests: LilaTestCase {
     func testDisabledCacheBypassesExistingMemoryEntries() {
         let cache = LilaCompilationCache.shared
         let previousEnabled = cache.isEnabled

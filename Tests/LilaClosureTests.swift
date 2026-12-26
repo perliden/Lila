@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaClosureTests: XCTestCase {
+final class LilaClosureTests: LilaTestCase {
     private func assertOutput(
         _ source: String,
         expectedOutput: String,

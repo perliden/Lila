@@ -262,6 +262,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var stdlibResolutionEntries: LilaCacheLRUStore<LilaStdlibResolutionSnapshot>
     private var irModuleEntries: LilaCacheLRUStore<IRModule>
     private var irChunkEntries: LilaCacheLRUStore<PortableIRChunk>
+    private var irChunkPlanEntries: LilaCacheLRUStore<LilaCachedIRChunkPlanEntry>
     private var cArtifactEntries: LilaCacheLRUStore<String>
     private var stdlibHeaderEntries: LilaCacheLRUStore<LilaCachedCheckDelta>
     private var stdlibDeclEntries: LilaCacheLRUStore<LilaCachedDeclEntry>
@@ -282,6 +283,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.stdlibResolutionEntries = LilaCacheLRUStore(capacity: capacity)
         self.irModuleEntries = LilaCacheLRUStore(capacity: capacity)
         self.irChunkEntries = LilaCacheLRUStore(capacity: capacity)
+        self.irChunkPlanEntries = LilaCacheLRUStore(capacity: capacity)
         self.cArtifactEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibHeaderEntries = LilaCacheLRUStore(capacity: capacity)
         self.stdlibDeclEntries = LilaCacheLRUStore(capacity: capacity)
@@ -385,6 +387,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stdlibResolutionEntries.removeAll()
         irModuleEntries.removeAll()
         irChunkEntries.removeAll()
+        irChunkPlanEntries.removeAll()
         cArtifactEntries.removeAll()
         stdlibHeaderEntries.removeAll()
         stdlibDeclEntries.removeAll()
@@ -405,6 +408,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         stats.evictions += stdlibResolutionEntries.setCapacity(maxEntries)
         stats.evictions += irModuleEntries.setCapacity(maxEntries)
         stats.evictions += irChunkEntries.setCapacity(maxEntries)
+        stats.evictions += irChunkPlanEntries.setCapacity(maxEntries)
         stats.evictions += cArtifactEntries.setCapacity(maxEntries)
         stats.evictions += stdlibHeaderEntries.setCapacity(maxEntries)
         stats.evictions += stdlibDeclEntries.setCapacity(maxEntries)
@@ -534,6 +538,20 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return irChunkEntries.snapshotSorted().map(\.value)
+    }
+
+    internal func lookupIRChunkPlan(key: String) -> LilaCachedIRChunkPlanEntry? {
+        guard isEnabled else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return irChunkPlanEntries.get(key)
+    }
+
+    internal func storeIRChunkPlan(key: String, entry: LilaCachedIRChunkPlanEntry) {
+        guard isEnabled else { return }
+        lock.lock()
+        _ = irChunkPlanEntries.set(key, entry)
+        lock.unlock()
     }
 
     internal func lookupCArtifact(key: String) -> String? {
@@ -1034,6 +1052,11 @@ public final class LilaCompilationCache: @unchecked Sendable {
 struct LilaCachedDeclEntry: Sendable {
     let loweredStmt: LilaStmt?
     let delta: LilaCachedCheckDelta
+}
+
+struct LilaCachedIRChunkPlanEntry: Sendable {
+    let digest: String
+    let references: [String]
 }
 
 // MARK: - Cacheable Check State Snapshot & Delta

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaPhase4ArchitectureTests: XCTestCase {
+final class LilaPhase4ArchitectureTests: LilaTestCase {
 
     // MARK: - TypeLookupProvider (CommittedScopeLookup & RawDeclLookup)
 

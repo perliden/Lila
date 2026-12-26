@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaCBackendTests: XCTestCase {
+final class LilaCBackendTests: LilaTestCase {
     // MARK: - Differential Test Harness
 
     private func assertMatchesVM(

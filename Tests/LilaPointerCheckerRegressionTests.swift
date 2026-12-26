@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaPointerCheckerRegressionTests: XCTestCase {
+final class LilaPointerCheckerRegressionTests: LilaTestCase {
     // MARK: - Helpers
 
     private func makeNewtypeFlagContext() -> LilaTypeChecker.CheckContext {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaStep4Tests: XCTestCase {
+final class LilaStep4Tests: LilaTestCase {
 
     // MARK: - 1. Numeric Type Boundaries & Aliases
 

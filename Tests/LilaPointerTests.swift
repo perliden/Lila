@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaPointerTests: XCTestCase {
+final class LilaPointerTests: LilaTestCase {
     private let commonDecls = """
     struct Data { value: Int }
 

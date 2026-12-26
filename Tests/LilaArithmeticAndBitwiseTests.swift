@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaArithmeticAndBitwiseTests: XCTestCase {
+final class LilaArithmeticAndBitwiseTests: LilaTestCase {
     private func assertOutput(
         _ source: String,
         expectedOutput: String,

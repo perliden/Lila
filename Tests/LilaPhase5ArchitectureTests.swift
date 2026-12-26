@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaPhase5ArchitectureTests: XCTestCase {
+final class LilaPhase5ArchitectureTests: LilaTestCase {
 
     // MARK: - SourceLineIndex & SourceSpan
 

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaModuleTests: XCTestCase {
+final class LilaModuleTests: LilaTestCase {
     private func runFiles(_ files: [(String, String)]) async throws -> String {
         let sources = files.map { LilaSourceFile(name: $0.0, source: $0.1) }
         return try await LilaRunner.runAndCaptureOutput(files: sources)

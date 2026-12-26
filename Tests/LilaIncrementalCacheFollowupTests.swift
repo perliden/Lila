@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIncrementalCacheFollowupTests: XCTestCase {
+final class LilaIncrementalCacheFollowupTests: LilaTestCase {
     private func withCleanCache<T>(_ body: () async throws -> T) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled

@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaCapabilityLatticeTests: XCTestCase {
+final class LilaCapabilityLatticeTests: LilaTestCase {
     private func compileAndRun(_ source: String) async throws -> String {
         try await LilaRunner.runAndCaptureOutput(source: source)
     }

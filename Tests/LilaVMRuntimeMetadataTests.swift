@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaVMRuntimeMetadataTests: XCTestCase {
+final class LilaVMRuntimeMetadataTests: LilaTestCase {
     private func objectField(
         _ name: String,
         type: IRTypeDescriptor = .int64,

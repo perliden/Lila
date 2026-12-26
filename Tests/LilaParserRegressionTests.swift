@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaParserRegressionTests: XCTestCase {
+final class LilaParserRegressionTests: LilaTestCase {
 
     // MARK: - TypeAnnotation.isFunctionTypeAfterParen
 

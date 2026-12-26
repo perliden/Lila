@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class EarlyExitAndCleanupTests: XCTestCase {
+final class EarlyExitAndCleanupTests: LilaTestCase {
     // MARK: - 1. `try` inside `for view`, `for mut`, `for [var] item in iter`, tuple `for`
 
     func testRUN_tryInsideForViewMutIterAndTupleLoopsDropsBeforeUnlock() async throws {

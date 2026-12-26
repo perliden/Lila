@@ -5,7 +5,7 @@
 #   Scripts/bench.sh hot-generics [extra LilaBench args...]
 #   Scripts/bench.sh large-program|generic-heavy|where-heavy|deep-expressions [extra args...]
 #   Scripts/bench.sh fresh [corpus] [extra LilaBench args...]
-#   Scripts/bench.sh test-suite [cache-on|cache-off]
+#   Scripts/bench.sh test-suite [memory|disk|cache-off]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -36,16 +36,27 @@ case "$mode" in
     ;;
   test-suite)
     swift build --build-tests >/dev/null
-    if [ "${1:-cache-on}" = "cache-off" ]; then
-      echo "== swift test (cache off) =="
-      time LILA_DISABLE_CACHE=1 swift test --skip-build
-    else
-      echo "== swift test (cache on) =="
-      time swift test --skip-build
-    fi
+    case "${1:-memory}" in
+      cache-off)
+        echo "== swift test (cache off) =="
+        time LILA_DISABLE_CACHE=1 swift test --skip-build
+        ;;
+      disk)
+        echo "== swift test (default disk cache) =="
+        time LILA_TEST_USE_DISK_CACHE=1 swift test --skip-build
+        ;;
+      memory|cache-on)
+        echo "== swift test (in-memory cache) =="
+        time swift test --skip-build
+        ;;
+      *)
+        echo "usage: Scripts/bench.sh test-suite [memory|disk|cache-off]" >&2
+        exit 2
+        ;;
+    esac
     ;;
   *)
-    echo "usage: Scripts/bench.sh examples|hot-generics|large-program|generic-heavy|where-heavy|deep-expressions|fresh [args...] | test-suite [cache-on|cache-off]" >&2
+    echo "usage: Scripts/bench.sh examples|hot-generics|large-program|generic-heavy|where-heavy|deep-expressions|fresh [args...] | test-suite [memory|disk|cache-off]" >&2
     exit 2
     ;;
 esac

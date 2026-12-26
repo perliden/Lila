@@ -41,16 +41,24 @@ extension LilaIRLowerer {
             runtimes.append(runtime)
         }
         chunkUnits = runtimes
+        chunkUnitIndexByStatementIndex = Dictionary(
+            uniqueKeysWithValues: runtimes.enumerated().map { ($0.element.plan.statementIndex, $0.offset) }
+        )
         chunkingActive = true
     }
 
     func prepareChunkUnitsAfterSkeleton() {
         guard chunkingActive else { return }
         let cache = LilaCompilationCache.shared
+        let candidates = PortableIRChunkLinker.functionNameCandidates(module)
         for idx in chunkUnits.indices {
             guard let chunk = chunkUnits[idx].hitChunk else { continue }
             do {
-                try PortableIRChunkLinker.validate(chunk: chunk, against: module)
+                try PortableIRChunkLinker.validate(
+                    chunk: chunk,
+                    against: module,
+                    functionCandidates: candidates
+                )
                 chunkUnits[idx].hitIsUsable = true
             } catch {
                 chunkUnits[idx].hitIsUsable = false

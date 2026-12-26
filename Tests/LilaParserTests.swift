@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaParserTests: XCTestCase {
+final class LilaParserTests: LilaTestCase {
 
     // MARK: Required scenarios
 

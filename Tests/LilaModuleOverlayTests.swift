@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaModuleOverlayTests: XCTestCase {
+final class LilaModuleOverlayTests: LilaTestCase {
     private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled

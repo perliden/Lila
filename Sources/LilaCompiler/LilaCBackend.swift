@@ -192,9 +192,12 @@ public enum LilaCBackend {
             defaultStrictness: strictness,
             buildMode: buildMode
         )
-        let irModule = try LilaIRLowerer.lowerProgram(checked.lowered)
         var keyedLowered = checked.lowered
-        LilaLoweredProgramIdentity.materializeCacheKeys(&keyedLowered)
+        let contentIdentity = LilaLoweredProgramIdentity.materializeCacheKeys(&keyedLowered)
+        let irModule = try LilaIRLowerer.lowerProgram(
+            checked.lowered,
+            precomputedContentIdentity: contentIdentity
+        )
         return try emitC(from: irModule, cacheKey: keyedLowered.cacheKey)
     }
 

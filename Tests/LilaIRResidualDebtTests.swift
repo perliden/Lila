@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIRResidualDebtTests: XCTestCase {
+final class LilaIRResidualDebtTests: LilaTestCase {
     private final class LockedOutput: @unchecked Sendable {
         // Lock-protected shared buffer; safe for runtime host callbacks.
         private let lock = NSLock()

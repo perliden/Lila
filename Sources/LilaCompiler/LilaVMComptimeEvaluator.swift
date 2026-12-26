@@ -901,6 +901,7 @@ public enum LilaVMComptimeEvaluator {
         var currentInvParams: [String: InvocationDescriptor] = [:]
         var currentSyntaxNodes: [SyntaxSpanNode]? = nil
         var currentFallbackSpan: SourceSpan? = nil
+        var comptimeOnlyTypeCache: [LilaType: Bool] = [:]
         var observedExternalSideEffect: Bool { vmBox?.comptimeObservedExternalSideEffect ?? false }
 
         mutating func ensureVM() throws -> (LilaIRLowerer, LilaVM) {
@@ -1150,9 +1151,40 @@ public enum LilaVMComptimeEvaluator {
             return false
         }
 
-        private func containsComptimeOnlyTypeTransitive(_ type: LilaType) -> Bool {
+        private mutating func containsComptimeOnlyTypeTransitive(_ type: LilaType) -> Bool {
+            if let cached = comptimeOnlyTypeCache[type] { return cached }
             var visited = Set<String>()
-            return typeContainsComptimeOnly(type, visited: &visited)
+            let result = typeContainsComptimeOnly(type, visited: &visited)
+            comptimeOnlyTypeCache[type] = result
+            return result
+        }
+
+        /// True when an object/union declaration is guaranteed to be returned
+        /// unchanged by its rewriter. Rewriting methods/bodies and scanning
+        /// transitive member types for every stdlib declaration is otherwise a
+        /// major per-compile cost.
+        mutating func canSkipObjectOrUnionRewrite(_ stmt: LilaStmt) -> Bool {
+            switch stmt {
+            case .objectDecl(
+                _, _, _, _, _, _, _, _, _, let fields, _, _, let methods, _, _
+            ):
+                if NestedComptimeConstructScanner.contains(stmt) { return false }
+                if fields.contains(where: { containsComptimeOnlyTypeTransitive($0.type) }) {
+                    return false
+                }
+                return !methods.contains(where: {
+                    containsComptimeOnlyTypeTransitive($0.returnType)
+                        || $0.params.contains(where: { containsComptimeOnlyTypeTransitive($0.type) })
+                })
+            case .unionDecl(_, _, _, _, _, _, _, let methods, _):
+                if NestedComptimeConstructScanner.contains(stmt) { return false }
+                return !methods.contains(where: {
+                    containsComptimeOnlyTypeTransitive($0.returnType)
+                        || $0.params.contains(where: { containsComptimeOnlyTypeTransitive($0.type) })
+                })
+            default:
+                return false
+            }
         }
 
         private mutating func rewriteObjectDecl(_ stmt: LilaStmt) throws -> LilaStmt? {
@@ -1265,6 +1297,86 @@ public enum LilaVMComptimeEvaluator {
         }
     }
 
+    /// True when a top-level statement may be modified (or removed) by the
+    /// comptime rewriter: explicit comptime blocks/expressions, comptime
+    /// function declarations, and object/union declarations (rewritten to
+    /// filter comptime-only members).
+    private struct ComptimeRewriteRequiredScanner: LilaASTVisitor {
+        var required = false
+
+        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+            if required { return false }
+            switch stmt {
+            case .comptimeBlock:
+                required = true
+                return false
+            case .objectDecl, .unionDecl:
+                required = true
+                return false
+            case .funcDecl(_, _, let isComptime, _, _, _, _, _, _, _):
+                if isComptime {
+                    required = true
+                    return false
+                }
+                return true
+            default:
+                return true
+            }
+        }
+
+        mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+            if required { return false }
+            if case .comptimeExpr = expr {
+                required = true
+                return false
+            }
+            return true
+        }
+
+        static func requiresRewrite(_ stmt: LilaStmt) -> Bool {
+            var scanner = ComptimeRewriteRequiredScanner()
+            // Invariant: the scanner never throws.
+            try! scanner.walk(stmt)
+            return scanner.required
+        }
+    }
+
+    /// Detects nested comptime constructs inside an object/union declaration.
+    /// The declaration statement itself is intentionally not treated as a hit
+    /// so its children (methods, initializers, fields) are inspected.
+    private struct NestedComptimeConstructScanner: LilaASTVisitor {
+        var found = false
+
+        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+            if found { return false }
+            if case .comptimeBlock = stmt {
+                found = true
+                return false
+            }
+            if case .funcDecl(_, _, let isComptime, _, _, _, _, _, _, _) = stmt, isComptime {
+                found = true
+                return false
+            }
+            return true
+        }
+
+        mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+            if found { return false }
+            if case .comptimeExpr = expr {
+                found = true
+                return false
+            }
+            return true
+        }
+
+        static func contains(_ stmt: LilaStmt) -> Bool {
+            var scanner = NestedComptimeConstructScanner()
+            // Invariant: the scanner never throws.
+            try! scanner.walk(stmt)
+            return scanner.found
+        }
+    }
+
     /// Evaluates all `comptime { ... }` blocks and `comptime <expr>` nodes in `statements`
     /// using the unified `LilaIR` -> `LilaBytecode` -> `LilaVM (.comptime)` pipeline.
     public static func evaluatePass(
@@ -1292,6 +1404,16 @@ public enum LilaVMComptimeEvaluator {
             var result: [LilaStmt] = []
             result.reserveCapacity(statements.count)
             for stmt in statements {
+                // Most declarations in a lowered program (especially cached
+                // stdlib declarations) contain no comptime construct. Copying
+                // them through the rewriter is pure overhead; only object/union
+                // declarations are conditionally rewritten to filter
+                // comptime-only members.
+                guard ComptimeRewriteRequiredScanner.requiresRewrite(stmt),
+                      !rewriter.canSkipObjectOrUnionRewrite(stmt) else {
+                    result.append(stmt)
+                    continue
+                }
                 if let name = syntaxDeclarationName(in: stmt) {
                     rewriter.currentSyntaxNodes = syntaxNodes(forDeclarationName: name, in: typeEnv.moduleTree)
                     rewriter.currentFallbackSpan = typeEnv.monomorphizedCallSpans[name]

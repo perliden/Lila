@@ -19,7 +19,7 @@ private final class CacheTestOutputBox: @unchecked Sendable {
     }
 }
 
-final class LilaCompilationCacheTests: XCTestCase {
+final class LilaCompilationCacheTests: LilaTestCase {
     private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
@@ -274,12 +274,15 @@ final class LilaCompilationCacheTests: XCTestCase {
         }
         """
         let previous = cache.isEnabled
+        let previousDisk = cache.currentDiskCacheDirectory()
+        cache.setDiskCacheDirectory(nil)
         cache.setEnabled(true)
         cache.reset()
         cache.setMaxEntries(1)
         defer {
             cache.setMaxEntries(2048)
             cache.setEnabled(previous)
+            cache.setDiskCacheDirectory(previousDisk)
             cache.reset()
         }
         let first = try await LilaRunner.runAndCaptureOutput(source: source)

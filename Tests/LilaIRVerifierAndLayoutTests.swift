@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIRVerifierAndLayoutTests: XCTestCase {
+final class LilaIRVerifierAndLayoutTests: LilaTestCase {
 
     // MARK: - IRLayoutTable Sharing & Parity
 

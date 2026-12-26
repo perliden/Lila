@@ -1,5 +1,22 @@
+import Foundation
 import XCTest
 @testable import LilaCompiler
+
+/// Base class for compiler tests.
+///
+/// Tests default to the in-memory compilation cache so they neither read nor
+/// write the developer's persistent cache (`~/.cache/lila`, `LILA_CACHE_DIR`,
+/// etc.). Persistent cache behavior is covered explicitly by tests that point
+/// `LilaCompilationCache.shared` at a temporary directory. Set
+/// `LILA_TEST_USE_DISK_CACHE=1` to opt back into the default disk cache.
+class LilaTestCase: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        if ProcessInfo.processInfo.environment["LILA_TEST_USE_DISK_CACHE"] != "1" {
+            LilaCompilationCache.shared.setDiskCacheDirectory(nil)
+        }
+    }
+}
 
 func assertThrowsAsync<T>(
     _ expression: @autoclosure () async throws -> T,

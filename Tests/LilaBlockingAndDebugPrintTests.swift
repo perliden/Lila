@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaBlockingAndDebugPrintTests: XCTestCase {
+final class LilaBlockingAndDebugPrintTests: LilaTestCase {
     private func runIO(
         _ source: String,
         strictness: LilaStrictnessLevel = .easy,

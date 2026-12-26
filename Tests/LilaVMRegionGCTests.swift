@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaVMRegionGCTests: XCTestCase {
+final class LilaVMRegionGCTests: LilaTestCase {
     private func makeRegionWithRootSlot(value: VMValue = .int64(7)) -> (VMRegionHeap, VMValue) {
         let region = VMRegionHeap()
         let slotID = region.allocate(value)

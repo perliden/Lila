@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaIRBackendHardeningTests: XCTestCase {
+final class LilaIRBackendHardeningTests: LilaTestCase {
     private func lowerSource(_ source: String, verify: Bool = true) throws -> IRModule {
         let ast = try parseLila(source: source)
         let checked = try LilaTypeChecker.checkProgramWithWarnings(ast)

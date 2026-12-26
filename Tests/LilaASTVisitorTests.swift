@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaASTVisitorTests: XCTestCase {
+final class LilaASTVisitorTests: LilaTestCase {
 
     private struct VariableCollectorVisitor: LilaASTVisitor {
         var visitedVariables: [String] = []
