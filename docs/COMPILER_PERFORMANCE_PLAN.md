@@ -219,6 +219,10 @@ Phase 4 plan.
 - Tests preserve stdlib caches across `resetUserCaches()` resets unless a test specifically validates stdlib disk persistence/corruption; only the persistence/corruption tests clear the specific stdlib tier they exercise.
 - Both compiler-speed `CODE_HEALTH.md` debts were prototyped and reverted (missing-declaration regressions); they remain open in `docs/CODE_HEALTH.md`.
 
+See `docs/COMPILER_PERFORMANCE_INVESTIGATION.md` for the full 2026-12-26
+investigation findings, measurements, slow-test analysis, and remaining
+suggested Phases 2–4.
+
 ## Remaining optimization backlog
 
 ### Phase 2 residual backlog

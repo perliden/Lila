@@ -2,6 +2,8 @@
 
 Prompt archive: `Prompts/compiler_performance_phase1_2026-12-26.md`.
 
+Full investigation findings and remaining suggested phases: `docs/COMPILER_PERFORMANCE_INVESTIGATION.md`.
+
 Follow-up to `docs/COMPILER_PERFORMANCE_PLAN.md` Phases 0–3. Fetched
 `origin/main` through `2d8e740` before starting. Focused on Swift data
 structures, hot-path micro-optimizations, raw cold-compile bottlenecks, two
