@@ -10,12 +10,12 @@ final class LilaIncrementalCacheFollowupTests: LilaTestCase {
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(false)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         return try await body()
     }
@@ -139,14 +139,14 @@ final class LilaIncrementalCacheFollowupTests: LilaTestCase {
         let previousDisk = cache.currentDiskCacheDirectory()
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("lila-bytecode-disk-\(UUID().uuidString)")
         defer {
-            cache.reset()
+            cache.resetUserCaches()
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
             try? fm.removeItem(at: tempRoot)
         }
         cache.setDiskCacheDirectory(tempRoot)
         cache.setEnabled(true)
-        cache.reset()
+        cache.resetUserCaches()
         let source = """
         open std.collections { sort }
         fn main() {
@@ -156,7 +156,7 @@ final class LilaIncrementalCacheFollowupTests: LilaTestCase {
         }
         """
         let first = try LilaRunner.dumpIR(source: source, includeBytecode: true)
-        cache.reset()
+        cache.resetUserCaches()
         let second = try LilaRunner.dumpIR(source: source, includeBytecode: true)
         XCTAssertEqual(first, second)
         let stats = cache.snapshotStats()

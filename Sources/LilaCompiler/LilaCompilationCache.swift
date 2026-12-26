@@ -15,7 +15,7 @@ enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
     static let schemaVersion = 6
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 5
+    static let diskFormatVersion = 6
 
     static let platformName: String = {
         #if os(Linux)
@@ -390,6 +390,36 @@ public final class LilaCompilationCache: @unchecked Sendable {
         let value = checkedProgramCacheEnabled
         lock.unlock()
         return value
+    }
+
+    /// Clears per-program/user-owned caches while preserving immutable
+    /// stdlib-derived snapshots (resolution, header, declaration/specialization
+    /// and stdlib comptime rewrite caches). Used by tests and REPL reset paths
+    /// that need fresh user/artifact state without rebuilding the stdlib
+    /// frontend from scratch.
+    public func resetUserCaches(
+        clearStdlibResolution: Bool = false,
+        clearStdlibHeader: Bool = false
+    ) {
+        lock.lock()
+        if clearStdlibResolution {
+            stdlibResolutionEntries.removeAll()
+        }
+        if clearStdlibHeader {
+            stdlibHeaderEntries.removeAll()
+        }
+        irModuleEntries.removeAll()
+        irChunkEntries.removeAll()
+        irChunkPlanEntries.removeAll()
+        cArtifactEntries.removeAll()
+        userDeclEntries.removeAll()
+        comptimeSelectorEntries.removeAll()
+        comptimePassEntries.removeAll()
+        bytecodeModuleEntries.removeAll()
+        checkedProgramEntries.removeAll()
+        parsedFileEntries.removeAll()
+        stats = Stats()
+        lock.unlock()
     }
 
     public func reset() {

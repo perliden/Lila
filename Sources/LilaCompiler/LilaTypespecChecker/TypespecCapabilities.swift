@@ -115,11 +115,22 @@ extension LilaTypeChecker {
     }
 
     static func isConcreteType(_ type: LilaType, ctx: CheckContext) -> Bool {
-        if case .selfType = type { return false }
-        if case .custom(let name) = type {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
+            return true
+        case .selfType:
+            return false
+        case .custom(let name):
             return ctx.callable.activeTypeParams[name] == nil
+        default:
+            break
         }
-        return !type.anyChild { !isConcreteType($0, ctx: ctx) }
+        return ctx.program.typeQueryMemo.bool(kind: 9, type: type, ctx: ctx) {
+            !type.anyChild { !isConcreteType($0, ctx: ctx) }
+        }
     }
 
     static func baseTypeName(of type: LilaType) -> String? {
@@ -395,7 +406,18 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 5, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .constant:
+            return true
+        case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+            return false
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 5, type: type, ctx: ctx) {
             isFrozenType(
                 type,
                 source: .env(ctx.program.env),
@@ -411,6 +433,19 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .constant:
+            return true
+        case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+            return false
+        case .function(_, _, let effects):
+            if effects.hasAmbientEffects { return false }
+        default:
+            break
+        }
         let childPolicy = CompositeChildPolicy.noBoundary
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in

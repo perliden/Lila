@@ -14,12 +14,12 @@ final class LilaCodeHealthFixes20261226Tests: LilaTestCase {
         cache.setDiskCacheDirectory(diskRoot)
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(checkedProgram)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         return try await body()
     }
@@ -76,7 +76,7 @@ final class LilaCodeHealthFixes20261226Tests: LilaTestCase {
             _ = try await LilaRunner.runAndCaptureOutput(source: source)
             let inMemory = LilaCompilationCache.shared.allIRChunksForTesting()
             XCTAssertFalse(inMemory.isEmpty)
-            LilaCompilationCache.shared.reset()
+            LilaCompilationCache.shared.resetUserCaches()
             for chunk in inMemory {
                 let restored = LilaCompilationCache.shared.lookupIRChunk(key: chunk.key)
                 XCTAssertEqual(restored, chunk)

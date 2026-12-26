@@ -258,6 +258,7 @@ extension LilaTypeChecker {
         mangled: String,
         ctx: inout CheckContext
     ) throws {
+        let displayName = type.descriptionName
         try verifyTypeArgsAgainstParams(name: baseName, typeParams: stDef.typeParams, args: args, selfType: type, ctx: ctx)
         if ctx.program.deferFunctionConstants && stDef.deinitBody != nil {
             ctx.program.didDeferInstantiation = true
@@ -266,7 +267,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedStructs[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
+            throw LilaCompileError.genericRecursionLimitExceeded(displayName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -303,13 +304,13 @@ extension LilaTypeChecker {
             let allowLocalHere = stDef.isLocal || stDef.typeParams.contains(where: \.allowsLocal)
             for f in monoFields {
                 let pos: PointerTypePosition = allowLocalHere
-                    ? .localField(owner: type.descriptionName, name: f.name)
-                    : .field(owner: type.descriptionName, name: f.name)
+                    ? .localField(owner: displayName, name: f.name)
+                    : .field(owner: displayName, name: f.name)
                 try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
                 if let syncHit = containsSyncPtr(f.type, ctx: ctx) {
                     throw DiagnosticBuilder.cannotStoreSyncPtr(
                         kind: "struct",
-                        typeName: type.descriptionName,
+                        typeName: displayName,
                         memberKind: "field",
                         memberName: f.name,
                         syncHit: syncHit
@@ -433,10 +434,11 @@ extension LilaTypeChecker {
         mangled: String,
         ctx: inout CheckContext
     ) throws {
+        let displayName = type.descriptionName
         try verifyTypeArgsAgainstParams(name: baseName, typeParams: uDef.typeParams, args: args, selfType: type, ctx: ctx)
         if isUnionRecursive(baseName, env: ctx.program.env) && containsLocalType(type, ctx: ctx) {
             throw LilaCompileError.pointerError(
-                "recursive union '\(type.descriptionName)' cannot be instantiated with a local type"
+                "recursive union '\(displayName)' cannot be instantiated with a local type"
             )
         }
         let hasMembers = !uDef.rawMethods.isEmpty || !uDef.rawOperators.isEmpty
@@ -447,7 +449,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedUnions[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
+            throw LilaCompileError.genericRecursionLimitExceeded(displayName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -885,6 +887,7 @@ extension LilaTypeChecker {
         mangled: String,
         ctx: inout CheckContext
     ) throws {
+        let displayName = type.descriptionName
         try verifyTypeArgsAgainstParams(name: baseName, typeParams: objDef.typeParams, args: args, selfType: type, ctx: ctx)
         if ctx.program.deferFunctionConstants {
             ctx.program.didDeferInstantiation = true
@@ -893,7 +896,7 @@ extension LilaTypeChecker {
         if ctx.program.env.instantiatedObjects[mangled] != nil { return }
         if ctx.program.activeMonoKeys.contains(mangled) { return }
         guard ctx.program.activeMonoKeys.count < 32 else {
-            throw LilaCompileError.genericRecursionLimitExceeded(type.descriptionName)
+            throw LilaCompileError.genericRecursionLimitExceeded(displayName)
         }
         ctx.program.activeMonoKeys.append(mangled)
         defer { ctx.program.activeMonoKeys.removeLast() }
@@ -2130,10 +2133,13 @@ extension LilaTypeChecker {
             try ensureTypeReady(type, ctx: &ctx)
             return ctx.program.env.instantiatedStructs[mangleType(type)]
         }
+        if let cached = ctx.program.typeQueryMemo.abstractStruct(type, ctx: ctx) {
+            return cached
+        }
         let map = typeSubstitutionMap(typeParams: stDef.typeParams, args: args)
         let subFields = try substituteStructFields(stDef.fields, map: map, selfType: type, ctx: ctx)
         let subDeinitBody = try substituteStructDeinitBody(stDef.deinitBody, map: map, selfType: type, ctx: ctx)
-        return CheckedStructDef(
+        let projected = CheckedStructDef(
             isLocal: stDef.isLocal,
             name: stDef.name,
             typeParams: stDef.typeParams,
@@ -2144,6 +2150,8 @@ extension LilaTypeChecker {
             definingScopeDepth: stDef.definingScopeDepth,
             isIsolatedWhereType: stDef.isIsolatedWhereType
         )
+        ctx.program.typeQueryMemo.storeAbstractStruct(projected, type: type, ctx: ctx)
+        return projected
     }
 
     static func lookupCheckedObject(for type: LilaType, ctx: inout CheckContext) throws -> CheckedObjectDef? {
@@ -2157,6 +2165,9 @@ extension LilaTypeChecker {
         if args.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureTypeReady(type, ctx: &ctx)
             return ctx.program.env.instantiatedObjects[mangleType(type)]
+        }
+        if let cached = ctx.program.typeQueryMemo.abstractObject(type, ctx: ctx) {
+            return cached
         }
         var map = typeSubstitutionMap(typeParams: objDef.typeParams, args: args)
         map = withComptimeValueTypes(map, typeParams: objDef.typeParams)
@@ -2214,7 +2225,7 @@ extension LilaTypeChecker {
             )
             subOps[OperatorKey(op: sop.op, arity: sop.params.count)] = sop
         }
-        return CheckedObjectDef(
+        let projected = CheckedObjectDef(
             annotations: objDef.annotations,
             isLocal: objDef.isLocal,
             isSynchronized: objDef.isSynchronized,
@@ -2231,6 +2242,8 @@ extension LilaTypeChecker {
             operators: subOps,
             definingScopeDepth: objDef.definingScopeDepth
         )
+        ctx.program.typeQueryMemo.storeAbstractObject(projected, type: type, ctx: ctx)
+        return projected
     }
 
     static func lookupCheckedUnionInfo(
@@ -2250,6 +2263,9 @@ extension LilaTypeChecker {
             try ensureTypeReady(type, ctx: &ctx)
             guard let mono = ctx.program.env.instantiatedUnions[mangled] else { return nil }
             return (mono, baseName, mangled)
+        }
+        if let cached = ctx.program.typeQueryMemo.abstractUnion(type, ctx: ctx) {
+            return (cached.def, cached.baseName, cached.runtimeName)
         }
         let map = typeSubstitutionMap(typeParams: uDef.typeParams, args: args)
         let subVariants = try substituteUnionVariants(
@@ -2317,6 +2333,11 @@ extension LilaTypeChecker {
             definingScopeDepth: uDef.definingScopeDepth,
             isBuiltIn: uDef.isBuiltIn,
             isIsolatedWhereType: uDef.isIsolatedWhereType
+        )
+        ctx.program.typeQueryMemo.storeAbstractUnion(
+            LilaTypeQueryMemo.CheckedUnionInfoCacheEntry(def: abstractUnion, baseName: baseName, runtimeName: mangled),
+            type: type,
+            ctx: ctx
         )
         return (abstractUnion, baseName, mangled)
     }

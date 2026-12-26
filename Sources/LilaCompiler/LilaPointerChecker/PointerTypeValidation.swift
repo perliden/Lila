@@ -870,7 +870,20 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 1, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .localComposite:
+            return true
+        case .pointer(let kind, _):
+            if kind.isLocal { return true }
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 1, type: type, ctx: ctx) {
             containsLocalType(
                 type,
                 source: .env(ctx.program.env),
@@ -903,6 +916,21 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .localComposite:
+            return true
+        case .custom(let name):
+            if localTypeParams.contains(name) { return true }
+        case .pointer(let kind, _):
+            if kind.isLocal { return true }
+        default:
+            break
+        }
         let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -944,7 +972,18 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 2, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .pointer(let kind, _):
+            return kind.isLocal && kind.isMutable
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 2, type: type, ctx: ctx) {
             containsMutableLocal(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         }
     }
@@ -954,6 +993,17 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .pointer(let kind, _):
+            return kind.isLocal && kind.isMutable
+        default:
+            break
+        }
         let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -1001,7 +1051,21 @@ extension LilaTypeChecker {
     /// `Invocation`, `LiThreadHandle`, or `isolated object`), distinguishing ownership/deinit-bearing
     /// non-copyable types from borrow-only mutable local types.
     static func hasOwnershipOrDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 3, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .invocation, .threadHandle:
+            return true
+        case .pointer(let kind, _):
+            if case .single = kind { return true }
+            return false
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 3, type: type, ctx: ctx) {
             computeHasOwnershipOrDeinit(type, ctx: ctx)
         }
     }
@@ -1761,7 +1825,16 @@ extension LilaTypeChecker {
     }
 
     static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 8, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 8, type: type, ctx: ctx) {
             computeTypeHasDeinit(type, ctx: ctx)
         }
     }
@@ -1802,7 +1875,23 @@ extension LilaTypeChecker {
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 4, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .invocation, .threadHandle:
+            return true
+        case .pointer(let kind, _):
+            switch kind {
+            case .single, .local(isMutable: true): return true
+            case .local(isMutable: false), .multiple, .sync: return false
+            }
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 4, type: type, ctx: ctx) {
             isNonCopyable(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         }
     }
@@ -1812,6 +1901,22 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return false
+        case .invocation, .threadHandle:
+            return true
+        case .pointer(let kind, _):
+            switch kind {
+            case .single, .local(isMutable: true): return true
+            case .local(isMutable: false), .multiple, .sync: return false
+            }
+        default:
+            break
+        }
         let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -1915,7 +2020,20 @@ extension LilaTypeChecker {
     }
 
     private static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 6, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return true
+        case .invocation, .threadHandle, .localComposite:
+            return false
+        case .pointer(let kind, _):
+            return kind == .multiple(isMutable: false)
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 6, type: type, ctx: ctx) {
             computeIsPointerFree(type, ctx: ctx)
         }
     }
@@ -1969,7 +2087,18 @@ extension LilaTypeChecker {
     }
 
     static func isCopyableAndPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
-        ctx.program.typeQueryMemo.bool(kind: 7, type: type, ctx: ctx) {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return true
+        case .invocation, .threadHandle, .localComposite:
+            return false
+        default:
+            break
+        }
+        return ctx.program.typeQueryMemo.bool(kind: 7, type: type, ctx: ctx) {
             !isNonCopyable(type, ctx: ctx) && isPointerFree(type, ctx: ctx)
         }
     }

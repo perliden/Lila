@@ -9,7 +9,7 @@
 import Foundation
 
 public struct LilaOverlayDictionary<Key: Hashable & Sendable, Value: Sendable>: Sendable {
-    private enum Entry {
+    fileprivate enum Entry {
         case value(Value)
         case removed
     }
@@ -55,6 +55,15 @@ public struct LilaOverlayDictionary<Key: Hashable & Sendable, Value: Sendable>: 
         }
     }
 
+    @inline(__always)
+    public func contains(_ key: Key) -> Bool {
+        if let entry = delta[key] {
+            if case .value = entry { return true }
+            return false
+        }
+        return base[key] != nil
+    }
+
     /// Materializes a regular dictionary (base entries plus overlay delta).
     public var dictionary: [Key: Value] {
         guard !delta.isEmpty else { return base }
@@ -69,16 +78,45 @@ public struct LilaOverlayDictionary<Key: Hashable & Sendable, Value: Sendable>: 
     }
 
     public var count: Int {
-        if delta.isEmpty { return base.count }
-        return dictionary.count
+        guard !delta.isEmpty else { return base.count }
+        var result = base.count
+        for (key, entry) in delta {
+            switch entry {
+            case .value:
+                if base[key] == nil { result += 1 }
+            case .removed:
+                if base[key] != nil { result -= 1 }
+            }
+        }
+        return result
     }
 
     public var isEmpty: Bool {
-        delta.isEmpty ? base.isEmpty : dictionary.isEmpty
+        guard !delta.isEmpty else { return base.isEmpty }
+        return count == 0
     }
 
-    public var keys: Dictionary<Key, Value>.Keys { dictionary.keys }
-    public var values: Dictionary<Key, Value>.Values { dictionary.values }
+    public var keys: [Key] {
+        if delta.isEmpty { return Array(base.keys) }
+        var result: [Key] = []
+        result.reserveCapacity(count)
+        for (key, _) in base where delta[key] == nil {
+            result.append(key)
+        }
+        for (key, entry) in delta {
+            if case .value = entry { result.append(key) }
+        }
+        return result
+    }
+
+    public var values: [Value] {
+        var result: [Value] = []
+        result.reserveCapacity(count)
+        for entry in self {
+            result.append(entry.value)
+        }
+        return result
+    }
 
     public mutating func removeAll(keepingCapacity: Bool = false) {
         base = [:]
@@ -113,10 +151,38 @@ public struct LilaOverlayDictionary<Key: Hashable & Sendable, Value: Sendable>: 
 
 extension LilaOverlayDictionary: Sequence {
     public typealias Element = (key: Key, value: Value)
-    public typealias Iterator = Dictionary<Key, Value>.Iterator
+
+    public struct Iterator: IteratorProtocol {
+        private var baseIterator: Dictionary<Key, Value>.Iterator
+        private var deltaIterator: Dictionary<Key, Entry>.Iterator
+        private let deltaLookup: [Key: Entry]
+
+        fileprivate init(
+            base: [Key: Value],
+            delta: [Key: Entry]
+        ) {
+            self.baseIterator = base.makeIterator()
+            self.deltaIterator = delta.makeIterator()
+            self.deltaLookup = delta
+        }
+
+        public mutating func next() -> Element? {
+            while let (key, value) = baseIterator.next() {
+                if deltaLookup[key] == nil {
+                    return (key, value)
+                }
+            }
+            while let (key, entry) = deltaIterator.next() {
+                if case .value(let value) = entry {
+                    return (key, value)
+                }
+            }
+            return nil
+        }
+    }
 
     public func makeIterator() -> Iterator {
-        dictionary.makeIterator()
+        Iterator(base: base, delta: delta)
     }
 }
 

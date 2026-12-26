@@ -76,8 +76,8 @@ public enum LoweredASTBuilder {
         let allowComptimeNodes: Bool
         var exprTypes = CheckedExprTypeTable()
         var exprSpans = CheckedExprSpanTable()
-        var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
-        var declSpans: [String: SourceSpan] = [:]
+        var syntaxNodesByStatementSpan = LilaOverlayDictionary<SourceSpan, [SyntaxSpanNode]>()
+        var declSpans = LilaOverlayDictionary<String, SourceSpan>()
         var syntaxContext: DiagnosticSyntaxContext? = nil
         let explicitSyntaxNodes: [SyntaxSpanNode]?
         var nextExprID: Int
@@ -116,8 +116,8 @@ public enum LoweredASTBuilder {
             self.nextExprID = nextExprID
             self.explicitSyntaxNodes = explicitSyntaxNodes
             if let tree = typeEnv?.moduleTree {
-                self.syntaxNodesByStatementSpan = tree.syntaxNodesByStatementSpan.dictionary
-                self.declSpans = tree.declSpans.dictionary
+                self.syntaxNodesByStatementSpan = tree.syntaxNodesByStatementSpan
+                self.declSpans = tree.declSpans
             }
             if let explicitSyntaxNodes, !explicitSyntaxNodes.isEmpty {
                 self.syntaxContext = DiagnosticSyntaxContext(rootSpan: nil, nodes: explicitSyntaxNodes)

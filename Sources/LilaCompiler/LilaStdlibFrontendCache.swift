@@ -54,10 +54,16 @@ extension LilaTypeChecker {
     /// first use. Header-snapshot construction is optional: if the full stdlib
     /// header pass fails for any reason, compilation falls back to the normal
     /// uncached path (the real user compilation still reports its diagnostics).
+    /// Below this many reachable stdlib declarations, building the full
+    /// stdlib header snapshot costs more than resolving the few reachable
+    /// headers in the real compile (notably for tiny CLI/one-shot programs).
+    static let minimumReachableStdlibDeclarationsForHeaderBuild = 2
+
     static func applyStdlibHeaderSnapshot(
         to ctx: inout CheckContext,
         stdlibPath: String?,
-        snapshotID: String
+        snapshotID: String,
+        allowBuild: Bool = true
     ) {
         guard LilaCompilationCache.shared.isEnabled, !snapshotID.isEmpty else { return }
         LilaPerformanceProfiler.shared.measure(.stdlibHeaderApply) {
@@ -68,6 +74,7 @@ extension LilaTypeChecker {
                 }
                 return
             }
+            guard allowBuild else { return }
             guard let delta = LilaPerformanceProfiler.shared.measure(.stdlibHeaderBuild, {
                 buildStdlibHeaderDelta(stdlibPath: stdlibPath, snapshotID: snapshotID)
             }) else {
@@ -116,11 +123,8 @@ extension LilaTypeChecker {
         headerCtx.program.deferredResolutionContexts = full.deferredResolutionContexts
         headerCtx.program.nextDeferredResolutionContextID = full.nextDeferredContextID
         headerCtx.program.deferredOpenTracker = full.deferredOpenTracker
-        headerCtx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
-            sources: full.moduleTree.fileSources.dictionary,
-            tokens: full.moduleTree.fileTokens.dictionary
-        )
-        headerCtx.program.syntaxNodesByStatementSpan = full.moduleTree.syntaxNodesByStatementSpan.dictionary
+        headerCtx.program.diagnosticSourceIndex = DiagnosticSourceIndex(moduleTree: full.moduleTree)
+        headerCtx.program.syntaxNodesByStatementSpan = full.moduleTree.syntaxNodesByStatementSpan
         let comptimeOffset = full.moduleConstStmts.count
         headerCtx.program.topLevelComptimeStrictness = Dictionary(
             uniqueKeysWithValues: full.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }

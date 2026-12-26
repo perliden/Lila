@@ -209,6 +209,16 @@ Phase 4 plan.
 - Fresh-process `generic-heavy` `check` with cache on (warm disk cache):
   1,130 ms → **22.7 ms**.
 
+## Completed — Phase 1 follow-up (2026-12-26)
+
+- `LilaOverlayDictionary` now supports O(1) lookup and non-materializing iteration/count/keys/values; hot `.dictionary` materializations were removed from declaration-span lookup, syntax context construction, `ProgramSymbolIndex`, `DiagnosticSourceIndex` (lazy module-tree lookup), and `LoweredASTBuilder`.
+- Type-query memo keys use a compact content-derived type-parameter context fingerprint instead of copying active/local type-parameter dictionaries; primitive fast paths and memoization cover `containsLocalType`, `containsMutableLocal`, `hasOwnershipOrDeinit`, `containsSyncPtr`, `typeHasDeinit`, `isNonCopyable`, `isPointerFree`, `isCopyableAndPointerFree`, `isFrozenType`, `isConcreteType`, `containsComptimeOnlyType`, and `eraseToRuntimeType`.
+- Abstract generic projections (`lookupCheckedStruct`/`lookupCheckedObject`/`lookupCheckedUnionInfo`) are cached per program/type context; type display names are hoisted out of monomorphization loops.
+- Disk cache payload integrity uses a fast non-cryptographic 256-bit checksum (`LilaDiskCacheChecksum`) instead of SHA-256; the disk format version was bumped. SHA-256 compression was optimized with unsafe pointers/local state. Disk reads avoid eager payload copies and prune scans are deferred.
+- Cold cache-on compiles no longer build the full stdlib header snapshot for tiny programs (fewer than two reachable stdlib declarations); existing snapshots are still reused.
+- Tests preserve stdlib caches across `resetUserCaches()` resets unless a test specifically validates stdlib disk persistence/corruption; only the persistence/corruption tests clear the specific stdlib tier they exercise.
+- Both compiler-speed `CODE_HEALTH.md` debts were prototyped and reverted (missing-declaration regressions); they remain open in `docs/CODE_HEALTH.md`.
+
 ## Remaining optimization backlog
 
 ### Phase 2 residual backlog

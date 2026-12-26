@@ -1602,27 +1602,41 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
 
 /// Resolves a canonical declaration name (including monomorphized/where/fresh suffixes)
 /// to its original parsed declaration span.
-func resolveSyntaxDeclarationSpan(name: String, declSpans: [String: SourceSpan]) -> SourceSpan? {
-    if let direct = declSpans[name] { return direct }
+private func resolveSyntaxDeclarationSpan(
+    name: String,
+    lookup: (String) -> SourceSpan?
+) -> SourceSpan? {
+    if let direct = lookup(name) { return direct }
     var base = name
     for marker in ["__mono<", "__inv<", ".__inv<"] {
         if let r = base.range(of: marker) {
             base = String(base[..<r.lowerBound])
         }
     }
-    if let direct = declSpans[base] { return direct }
+    if let direct = lookup(base) { return direct }
     if let whereRange = base.range(of: ".where.") {
         let enclosing = String(base[..<whereRange.lowerBound])
-        if let direct = declSpans[enclosing] { return direct }
+        if let direct = lookup(enclosing) { return direct }
     }
     if let hash = base.lastIndex(of: "#") {
         let suffix = base[base.index(after: hash)...]
         if !suffix.isEmpty && suffix.allSatisfy({ $0.isNumber }) {
             let stripped = String(base[..<hash])
-            if let direct = declSpans[stripped] { return direct }
+            if let direct = lookup(stripped) { return direct }
         }
     }
     return nil
+}
+
+func resolveSyntaxDeclarationSpan(name: String, declSpans: [String: SourceSpan]) -> SourceSpan? {
+    resolveSyntaxDeclarationSpan(name: name) { declSpans[$0] }
+}
+
+func resolveSyntaxDeclarationSpan(
+    name: String,
+    declSpans: LilaOverlayDictionary<String, SourceSpan>
+) -> SourceSpan? {
+    resolveSyntaxDeclarationSpan(name: name) { declSpans[$0] }
 }
 
 /// Extracts the declaration name attached to a statement (if any), ignoring
@@ -1673,7 +1687,7 @@ func syntaxDeclarationName(in stmt: LilaStmt) -> String? {
 /// monomorphization/freshness/where suffixes against the module tree's declaration spans.
 func syntaxNodes(forDeclarationName name: String, in tree: LilaModuleTree?) -> [SyntaxSpanNode]? {
     guard let tree,
-          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans.dictionary),
+          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans),
           let nodes = tree.syntaxNodesByStatementSpan[span] else {
         return nil
     }
@@ -1686,24 +1700,24 @@ func syntaxNodes(forDeclarationName name: String, in tree: LilaModuleTree?) -> [
 func syntaxNodes(forStatement stmt: LilaStmt, in tree: LilaModuleTree?) -> [SyntaxSpanNode]? {
     guard let tree, !tree.syntaxNodesByStatementSpan.isEmpty else { return nil }
     let signature = LilaSyntaxSignature.stmtSignature(stmt)
-    let orderedKeys = tree.syntaxNodesByStatementSpan.keys.sorted { lhs, rhs in
-        if lhs.utf8Offset != rhs.utf8Offset { return lhs.utf8Offset < rhs.utf8Offset }
-        if lhs.length != rhs.length { return lhs.length > rhs.length }
-        return (lhs.file ?? "") < (rhs.file ?? "")
-    }
-    for span in orderedKeys {
-        guard let nodes = tree.syntaxNodesByStatementSpan[span] else { continue }
+    var matches: [(span: SourceSpan, nodes: [SyntaxSpanNode])] = []
+    for (span, nodes) in tree.syntaxNodesByStatementSpan {
         if nodes.contains(where: { $0.isStatement && $0.signature == signature }) {
-            return nodes
+            matches.append((span, nodes))
         }
     }
-    return nil
+    matches.sort { lhs, rhs in
+        if lhs.span.utf8Offset != rhs.span.utf8Offset { return lhs.span.utf8Offset < rhs.span.utf8Offset }
+        if lhs.span.length != rhs.span.length { return lhs.span.length > rhs.span.length }
+        return (lhs.span.file ?? "") < (rhs.span.file ?? "")
+    }
+    return matches.first?.nodes
 }
 
 /// Builds a diagnostic syntax context for a named declaration using the module tree.
 func syntaxDiagnosticContext(forDeclarationName name: String, in tree: LilaModuleTree?) -> DiagnosticSyntaxContext? {
     guard let tree,
-          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans.dictionary),
+          let span = resolveSyntaxDeclarationSpan(name: name, declSpans: tree.declSpans),
           let nodes = tree.syntaxNodesByStatementSpan[span] else {
         return nil
     }
@@ -1733,12 +1747,17 @@ func syntaxDiagnosticContext(forRawStatement stmt: LilaStmt, in tree: LilaModule
 func allSyntaxNodes(in tree: LilaModuleTree) -> [SyntaxSpanNode] {
     var seen = Set<String>()
     var result: [SyntaxSpanNode] = []
-    for rootSpan in tree.syntaxNodesByStatementSpan.keys.sorted(by: { lhs, rhs in
-        if lhs.utf8Offset != rhs.utf8Offset { return lhs.utf8Offset < rhs.utf8Offset }
-        if lhs.length != rhs.length { return lhs.length > rhs.length }
-        return (lhs.file ?? "") < (rhs.file ?? "")
-    }) {
-        guard let nodes = tree.syntaxNodesByStatementSpan[rootSpan] else { continue }
+    var entries: [(span: SourceSpan, nodes: [SyntaxSpanNode])] = []
+    entries.reserveCapacity(tree.syntaxNodesByStatementSpan.count)
+    for (rootSpan, nodes) in tree.syntaxNodesByStatementSpan {
+        entries.append((rootSpan, nodes))
+    }
+    entries.sort { lhs, rhs in
+        if lhs.span.utf8Offset != rhs.span.utf8Offset { return lhs.span.utf8Offset < rhs.span.utf8Offset }
+        if lhs.span.length != rhs.span.length { return lhs.span.length > rhs.span.length }
+        return (lhs.span.file ?? "") < (rhs.span.file ?? "")
+    }
+    for (_, nodes) in entries {
         for node in nodes {
             let key = "\(node.span.file ?? ""):\(node.span.utf8Offset):\(node.span.length):\(node.kind.rawValue):\(node.signature)"
             if seen.insert(key).inserted {

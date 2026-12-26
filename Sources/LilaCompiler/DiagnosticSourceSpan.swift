@@ -21,36 +21,66 @@ struct DiagnosticSourceFile {
 }
 
 /// Immutable per-compilation source/token lookup used by the checker and VM.
+/// Backed by the module tree's overlay dictionaries so constructing an index does
+/// not materialize/copy the entire stdlib source/token map; files are resolved
+/// lazily only when a diagnostic is actually localized.
 final class DiagnosticSourceIndex: Sendable {
-    let files: [String: DiagnosticSourceFile]
-    private let defaultFile: DiagnosticSourceFile?
+    private let sources: LilaOverlayDictionary<String, String>
+    private let tokens: LilaOverlayDictionary<String, [LilaToken]>
 
     init(sources: [String: String], tokens: [String: [LilaToken]]) {
-        var built: [String: DiagnosticSourceFile] = [:]
-        for (file, source) in sources {
-            let fileTokens = tokens[file] ?? []
-            guard !fileTokens.isEmpty else { continue }
-            built[file] = DiagnosticSourceFile(source: source, tokens: fileTokens)
-        }
-        self.files = built
-        if let main = built["main.lila"] {
-            self.defaultFile = main
-        } else if built.count == 1 {
-            self.defaultFile = built.values.first
-        } else {
-            self.defaultFile = built.values.min {
-                $0.tokens.count < $1.tokens.count
-            }
-        }
+        self.sources = LilaOverlayDictionary(sources)
+        self.tokens = LilaOverlayDictionary(tokens)
+    }
+
+    init(moduleTree: LilaModuleTree) {
+        self.sources = moduleTree.fileSources
+        self.tokens = moduleTree.fileTokens
     }
 
     static let empty = DiagnosticSourceIndex(sources: [:], tokens: [:])
 
+    var files: [String: DiagnosticSourceFile] {
+        var built: [String: DiagnosticSourceFile] = [:]
+        for (file, source) in sources {
+            guard let fileTokens = tokens[file], !fileTokens.isEmpty else { continue }
+            built[file] = DiagnosticSourceFile(source: source, tokens: fileTokens)
+        }
+        return built
+    }
+
     private func file(for region: SourceSpan) -> DiagnosticSourceFile? {
         if let file = region.file {
-            return files[file]
+            guard let source = sources[file],
+                  let fileTokens = tokens[file], !fileTokens.isEmpty else {
+                return nil
+            }
+            return DiagnosticSourceFile(source: source, tokens: fileTokens)
         }
-        return defaultFile
+        if let source = sources["main.lila"],
+           let fileTokens = tokens["main.lila"], !fileTokens.isEmpty {
+            return DiagnosticSourceFile(source: source, tokens: fileTokens)
+        }
+        var bestFile: String?
+        var bestSource: String?
+        var bestTokens: [LilaToken]?
+        for (file, source) in sources {
+            guard let fileTokens = tokens[file], !fileTokens.isEmpty else { continue }
+            if let currentTokens = bestTokens {
+                if fileTokens.count < currentTokens.count ||
+                    (fileTokens.count == currentTokens.count && file < (bestFile ?? "")) {
+                    bestFile = file
+                    bestSource = source
+                    bestTokens = fileTokens
+                }
+            } else {
+                bestFile = file
+                bestSource = source
+                bestTokens = fileTokens
+            }
+        }
+        guard let source = bestSource, let fileTokens = bestTokens else { return nil }
+        return DiagnosticSourceFile(source: source, tokens: fileTokens)
     }
 
     private static func normalizeNumeric(_ raw: String) -> String {

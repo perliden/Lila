@@ -7,11 +7,11 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
         let previousEnabled = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
         cache.setDiskCacheDirectory(nil)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setDiskCacheDirectory(previousDisk)
             cache.setEnabled(previousEnabled)
-            cache.reset()
+            cache.resetUserCaches()
         }
         cache.setEnabled(true)
         let key = "perf-test-c-artifact"
@@ -100,12 +100,12 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
         let previousEnabled = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
         cache.setDiskCacheDirectory(nil)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setCheckedProgramCacheEnabled(true)
             cache.setDiskCacheDirectory(previousDisk)
             cache.setEnabled(previousEnabled)
-            cache.reset()
+            cache.resetUserCaches()
         }
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(true)
@@ -142,12 +142,12 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
         cache.setDiskCacheDirectory(root)
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(true)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setCheckedProgramCacheEnabled(true)
             cache.setDiskCacheDirectory(previousDisk)
             cache.setEnabled(previousEnabled)
-            cache.reset()
+            cache.resetUserCaches()
             try? fm.removeItem(at: root)
         }
         let source = """
@@ -169,7 +169,7 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
             tokens: parsed.tokens
         )
         let first = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
-        cache.reset()
+        cache.resetUserCaches()
         let second = try LilaTypeChecker.checkAndLowerProgram(files: [file], requireEntryFile: true)
         XCTAssertEqual(first.lowered, second.lowered)
         XCTAssertEqual(first.statements, second.statements)
@@ -187,17 +187,17 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
         let root = fm.temporaryDirectory.appendingPathComponent("lila-parse-disk-\(UUID().uuidString)")
         cache.setDiskCacheDirectory(root)
         cache.setEnabled(true)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setDiskCacheDirectory(previousDisk)
             cache.setEnabled(previousEnabled)
-            cache.reset()
+            cache.resetUserCaches()
             try? fm.removeItem(at: root)
         }
         let padding = String(repeating: "// padding for parsed-file disk cache\n", count: 80)
         let source = padding + "fn main() {\n    println(42)\n}\n"
         let first = try parseLilaWithSpans(source: source, fileName: "large_parse.lila")
-        cache.reset()
+        cache.resetUserCaches()
         let second = try parseLilaWithSpans(source: source, fileName: "large_parse.lila")
         XCTAssertEqual(first.statements, second.statements)
         XCTAssertEqual(first.spans, second.spans)
@@ -214,12 +214,12 @@ final class LilaCompilerPerformanceTests: LilaTestCase {
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(true)
-        cache.reset()
+        cache.resetUserCaches()
         defer {
             cache.setCheckedProgramCacheEnabled(true)
             cache.setDiskCacheDirectory(previousDisk)
             cache.setEnabled(previousEnabled)
-            cache.reset()
+            cache.resetUserCaches()
         }
         let source = """
         comptime {

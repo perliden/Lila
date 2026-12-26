@@ -563,9 +563,7 @@ final class LilaCacheDTOTests: LilaTestCase {
         let tierLength = Int(readUInt32LE(data, at: Self.diskHeaderTierLengthOffset))
         let keyLength = Int(readUInt32LE(data, at: Self.diskHeaderKeyLengthOffset))
         let prefixEnd = Self.diskHeaderTierStart + tierLength + keyLength
-        var hasher = LilaSHA256Hasher()
-        hasher.update(payload)
-        let checksum = hasher.finalize()
+        let checksum = LilaDiskCacheChecksum.compute(payload)
         var rewritten = Data()
         rewritten.append(data[0..<Self.diskHeaderPayloadLengthOffset])
         var lengthBytes = Data(repeating: 0, count: 8)
@@ -675,14 +673,14 @@ final class LilaCacheDTOTests: LilaTestCase {
         let root = fm.temporaryDirectory.appendingPathComponent("lila-dto-cache-\(UUID().uuidString)")
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
-            cache.reset()
+            cache.resetUserCaches(clearStdlibHeader: true)
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
             try? fm.removeItem(at: root)
         }
         cache.setDiskCacheDirectory(root)
         cache.setEnabled(true)
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
 
         let source = """
         fn main() {
@@ -703,12 +701,12 @@ final class LilaCacheDTOTests: LilaTestCase {
             value: UInt32(LilaCacheDTOFormat.version + 1)
         )
 
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
         let second = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(second, first)
         XCTAssertGreaterThan(cache.snapshotStats().diskCorrupt, 0)
 
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
         let third = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(third, first)
         XCTAssertGreaterThan(cache.snapshotStats().diskHits, 0)

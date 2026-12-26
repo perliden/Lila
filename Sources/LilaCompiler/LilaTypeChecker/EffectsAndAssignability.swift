@@ -387,8 +387,17 @@ extension LilaTypeChecker {
     }
 
     static func containsComptimeOnlyType(_ type: LilaType) -> Bool {
-        if case .reflectDescriptor = type { return true }
-        return type.anyChild(containsComptimeOnlyType)
+        switch type {
+        case .reflectDescriptor:
+            return true
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .inferred, .pipeControlHandle, .pendingHandle:
+            return false
+        default:
+            return type.anyChild(containsComptimeOnlyType)
+        }
     }
 
     static func forbidComptimeOnlyTypeAtRuntime(

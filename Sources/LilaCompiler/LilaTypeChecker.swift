@@ -152,7 +152,7 @@ public enum LilaTypeChecker {
         /// callable exit so moved/returned locals are not falsely rejected.
         var pendingLocalDeinitChecks: [(key: VarKey, type: LilaType, context: String)] = []
         var diagnosticSourceIndex: DiagnosticSourceIndex = .empty
-        var syntaxNodesByStatementSpan: [SourceSpan: [SyntaxSpanNode]] = [:]
+        var syntaxNodesByStatementSpan = LilaOverlayDictionary<SourceSpan, [SyntaxSpanNode]>()
         var topLevelStatementSpans: [SourceSpan?] = []
         var runtimeHost: LilaRuntimeHost? = nil
         /// Monotonic flag: set when any comptime evaluation observed host state
@@ -225,9 +225,29 @@ public enum LilaTypeChecker {
         var objectType: String? = nil
         var selfType: LilaType? = nil
         var selfMode: LilaSelfMode? = nil
-        var activeTypeParams: [String: LilaTypespecExpr?] = [:]
-        var localTypeParams: Set<String> = []
-        var associatedTypes: [String: LilaType] = [:]
+        var activeTypeParams: [String: LilaTypespecExpr?] = [:] {
+            didSet { refreshTypeParamContextFingerprint() }
+        }
+        var localTypeParams: Set<String> = [] {
+            didSet { refreshTypeParamContextFingerprint() }
+        }
+        var associatedTypes: [String: LilaType] = [:] {
+            didSet { refreshTypeParamContextFingerprint() }
+        }
+        /// Compact content-derived fingerprint of the active type-parameter
+        /// context, refreshed only when those dictionaries change. Memo keys
+        /// include the fingerprint instead of copying/hashing the dictionaries
+        /// on every predicate lookup; being content-derived it stays correct
+        /// across `withSavedState`/copy restores.
+        private(set) var typeParamContextFingerprint: UInt64 = 0
+
+        private mutating func refreshTypeParamContextFingerprint() {
+            var hasher = Hasher()
+            hasher.combine(activeTypeParams)
+            hasher.combine(localTypeParams)
+            hasher.combine(associatedTypes)
+            typeParamContextFingerprint = UInt64(bitPattern: Int64(hasher.finalize()))
+        }
         var allowedEffects: LilaEffectSet = .all
         var isPure: Bool { allowedEffects.isPure }
         var usedEffects: LilaEffectSet = .pure
@@ -630,7 +650,7 @@ public enum LilaTypeChecker {
 
     static func sourceDeclarationSpan(for canonicalName: String, ctx: CheckContext) -> SourceSpan? {
         guard let tree = ctx.program.env.moduleTree else { return nil }
-        return resolveSyntaxDeclarationSpan(name: canonicalName, declSpans: tree.declSpans.dictionary)
+        return resolveSyntaxDeclarationSpan(name: canonicalName, declSpans: tree.declSpans)
     }
 
     static func attachHeaderDiagnosticSpanIfNeeded(
@@ -916,6 +936,23 @@ public enum LilaTypeChecker {
         }
     }
 
+    private static func countReachableStdlibDeclarations(in resolved: ResolvedProgram) -> Int {
+        let stdlibNames = resolved.stdlibCanonicalNames
+        guard !stdlibNames.isEmpty else { return 0 }
+        var count = 0
+        for stmt in resolved.moduleConstStmts {
+            if let name = emittedDeclarationName(stmt), stdlibNames.contains(name) {
+                count += 1
+            }
+        }
+        for stmt in resolved.otherDeclStmts {
+            if let name = emittedDeclarationName(stmt), stdlibNames.contains(name) {
+                count += 1
+            }
+        }
+        return count
+    }
+
     // MARK: Public Entry Points
 
     public struct CheckedProgram: Sendable {
@@ -1087,11 +1124,8 @@ public enum LilaTypeChecker {
         ctx.program.deferredResolutionContexts = resolved.deferredResolutionContexts
         ctx.program.nextDeferredResolutionContextID = resolved.nextDeferredContextID
         ctx.program.deferredOpenTracker = resolved.deferredOpenTracker
-        ctx.program.diagnosticSourceIndex = DiagnosticSourceIndex(
-            sources: resolved.moduleTree.fileSources.dictionary,
-            tokens: resolved.moduleTree.fileTokens.dictionary
-        )
-        ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan.dictionary
+        ctx.program.diagnosticSourceIndex = DiagnosticSourceIndex(moduleTree: resolved.moduleTree)
+        ctx.program.syntaxNodesByStatementSpan = resolved.moduleTree.syntaxNodesByStatementSpan
         if let cachedSourceHash {
             ctx.program.comptimeMemoIdentity = LilaCacheKeys.comptimeMemoIdentity(
                 files: files,
@@ -1102,7 +1136,13 @@ public enum LilaTypeChecker {
             ) ?? ""
         }
         ctx.callable.strictness = resolved.entryStrictness
-        applyStdlibHeaderSnapshot(to: &ctx, stdlibPath: stdlibPath, snapshotID: resolved.stdlibSnapshotID)
+        let reachableStdlibDeclarationCount = countReachableStdlibDeclarations(in: resolved)
+        applyStdlibHeaderSnapshot(
+            to: &ctx,
+            stdlibPath: stdlibPath,
+            snapshotID: resolved.stdlibSnapshotID,
+            allowBuild: reachableStdlibDeclarationCount >= minimumReachableStdlibDeclarationsForHeaderBuild
+        )
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
         for (idx, level) in resolved.comptimeBlockStrictness {
@@ -1354,7 +1394,7 @@ public enum LilaTypeChecker {
                 snapshotID: program.stdlibSnapshotID
             )
         }
-        ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan.dictionary
+        ctx.program.syntaxNodesByStatementSpan = program.moduleTree.syntaxNodesByStatementSpan
         ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
         ctx.program.declAllowedWarnings.merge(program.declAllowedWarnings) { _, new in new }
         ctx.program.entryStrictness = program.entryStrictness
@@ -1481,6 +1521,17 @@ extension LilaTypeChecker {
         _ type: LilaType,
         lookupNewtypeBase: (String) -> LilaType?
     ) -> LilaType {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .function, .constant,
+             .reflectDescriptor, .localComposite, .inferred,
+             .pipeControlHandle, .pendingHandle:
+            return type
+        default:
+            break
+        }
         var activeNewtypes = Set<String>()
         return eraseToRuntimeType(type, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes)
     }

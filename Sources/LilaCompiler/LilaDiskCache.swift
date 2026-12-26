@@ -68,6 +68,90 @@ private enum LilaDiskCacheHeader {
     }
 }
 
+
+/// Fast non-cryptographic 256-bit integrity checksum for on-disk cache payloads.
+/// Cache keys/content addressing still use SHA-256; this checksum only detects
+/// truncated or corrupted cache files and is optimized for debug builds where
+/// SHA-256 compression dominated cold cache writes.
+enum LilaDiskCacheChecksum {
+    static let length = 32
+
+    @inline(__always)
+    private static func rotl(_ value: UInt64, _ amount: UInt64) -> UInt64 {
+        (value << amount) | (value >> (64 - amount))
+    }
+
+    private static func avalanche(_ value: UInt64, _ salt: UInt64) -> UInt64 {
+        var h = value ^ salt
+        h ^= h >> 33
+        h = h &* 0xff51afd7ed558ccd
+        h ^= h >> 33
+        h = h &* 0xc4ceb9fe1a85ec53
+        h ^= h >> 33
+        return h
+    }
+
+    static func compute(_ data: Data) -> [UInt8] {
+        data.withUnsafeBytes { compute($0) }
+    }
+
+    static func compute(_ bytes: UnsafeRawBufferPointer) -> [UInt8] {
+        let count = bytes.count
+        let p1: UInt64 = 0x9E3779B185EBCA87
+        let p2: UInt64 = 0xC2B2AE3D27D4EB4F
+        let p3: UInt64 = 0x165667B19E3779F9
+        let p4: UInt64 = 0x85EBCA77C2B2AE63
+        let p5: UInt64 = 0x27D4EB2F165667C5
+
+        let lengthSalt = UInt64(count)
+        var h0: UInt64 = 0x243F6A8885A308D3 ^ lengthSalt
+        var h1: UInt64 = 0x13198A2E03707344 ^ lengthSalt
+        var h2: UInt64 = 0xA4093822299F31D0 ^ lengthSalt
+        var h3: UInt64 = 0x082EFA98EC4E6C89 ^ lengthSalt
+
+        var offset = 0
+        if count >= 32 {
+            let limit = count - 32
+            while offset <= limit {
+                let v0 = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+                let v1 = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 8, as: UInt64.self))
+                let v2 = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 16, as: UInt64.self))
+                let v3 = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 24, as: UInt64.self))
+                h0 = rotl(h0 &+ v0 &* p2, 31) &* p1
+                h1 = rotl(h1 &+ v1 &* p3, 29) &* p2
+                h2 = rotl(h2 &+ v2 &* p4, 27) &* p3
+                h3 = rotl(h3 &+ v3 &* p5, 25) &* p4
+                offset += 32
+            }
+        }
+        while count - offset >= 8 {
+            let v = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+            h0 = rotl(h0 ^ (v &* p1), 23) &* p5
+            h1 = rotl(h1 ^ (v &* p2), 21) &* p1
+            offset += 8
+        }
+        while offset < count {
+            let byte = UInt64(bytes[offset])
+            h2 = rotl(h2 ^ (byte &* p3), 19) &* p2
+            h3 = rotl(h3 &+ (byte &* p4), 17) &* p3
+            offset += 1
+        }
+
+        let w0 = avalanche(h0 ^ rotl(h1, 13), 0xA0761D6478BD642F)
+        let w1 = avalanche(h1 ^ rotl(h2, 17), 0xE7037ED1A0B428DB)
+        let w2 = avalanche(h2 ^ rotl(h3, 23), 0x8EBC6AF09C88C6E3)
+        let w3 = avalanche(h3 ^ rotl(h0, 29), 0x589965CC75374CC3)
+        var result = [UInt8](repeating: 0, count: length)
+        let words = [w0, w1, w2, w3]
+        for (index, word) in words.enumerated() {
+            for byteIndex in 0..<8 {
+                result[index * 8 + byteIndex] = UInt8((word >> UInt64(byteIndex * 8)) & 0xFF)
+            }
+        }
+        return result
+    }
+}
+
 /// Safe as `@unchecked Sendable`: all mutable bookkeeping is guarded by
 /// `stateLock`; cache files are immutable once written and replaced atomically.
 final class LilaDiskCacheStore: @unchecked Sendable {
@@ -76,7 +160,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
     private let maxBytes: Int
     private let stateLock = NSLock()
     private var writesSincePrune = 0
-    private var pruneStride = 32
+    private var pruneStride = 512
     private var createdTiers: Set<LilaDiskCacheTier> = []
     private var cleanedStaleVersions = false
 
@@ -208,9 +292,10 @@ final class LilaDiskCacheStore: @unchecked Sendable {
 
         let payload = data[payloadOffset..<data.count]
         let computed = LilaPerformanceProfiler.shared.measure(.cacheDiskChecksum) {
-            var hasher = LilaSHA256Hasher()
-            hasher.update(Data(payload))
-            return hasher.finalize()
+            data.withUnsafeBytes { raw in
+                let slice = UnsafeRawBufferPointer(rebasing: raw[payloadOffset..<raw.count])
+                return LilaDiskCacheChecksum.compute(slice)
+            }
         }
         guard computed == storedChecksum else {
             try? FileManager.default.removeItem(at: url)
@@ -219,7 +304,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         let entry: Entry
         do {
             entry = try LilaPerformanceProfiler.shared.measure(.cacheDiskDecode) {
-                try LilaCompactBinaryCoder.decode(Entry.self, from: Data(payload))
+                try LilaCompactBinaryCoder.decode(Entry.self, from: payload)
             }
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -245,9 +330,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
             return false
         }
         let checksum = LilaPerformanceProfiler.shared.measure(.cacheDiskChecksum) {
-            var hasher = LilaSHA256Hasher()
-            hasher.update(payload)
-            return hasher.finalize()
+            LilaDiskCacheChecksum.compute(payload)
         }
         let tierBytes = Array(tier.rawValue.utf8)
         let keyBytes = Array(key.utf8)
@@ -345,7 +428,7 @@ final class LilaDiskCacheStore: @unchecked Sendable {
         let shouldPrune = writesSincePrune >= pruneStride
         if shouldPrune {
             writesSincePrune = 0
-            pruneStride = min(pruneStride * 2, 512)
+            pruneStride = min(pruneStride * 2, 2048)
         }
         stateLock.unlock()
         guard shouldPrune else { return }

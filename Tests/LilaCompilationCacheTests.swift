@@ -20,7 +20,11 @@ private final class CacheTestOutputBox: @unchecked Sendable {
 }
 
 final class LilaCompilationCacheTests: LilaTestCase {
-    private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
+    private func withCache<T>(
+        enabled: Bool,
+        clearStdlibResolution: Bool = false,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
@@ -31,11 +35,12 @@ final class LilaCompilationCacheTests: LilaTestCase {
         // artifact cache tiers; whole-program checked snapshots are covered
         // separately in LilaCompilerPerformanceTests.
         cache.setCheckedProgramCacheEnabled(false)
+        cache.resetUserCaches(clearStdlibResolution: clearStdlibResolution)
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         return try await body()
     }
@@ -181,7 +186,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
         let uncachedB = try await withCache(enabled: false) {
             try await LilaRunner.runAndCaptureOutput(source: sourceB)
         }
-        try await withCache(enabled: true) {
+        try await withCache(enabled: true, clearStdlibResolution: true) {
             let a1 = try await LilaRunner.runAndCaptureOutput(source: sourceA)
             let b1 = try await LilaRunner.runAndCaptureOutput(source: sourceB)
             let a2 = try await LilaRunner.runAndCaptureOutput(source: sourceA)
@@ -277,13 +282,13 @@ final class LilaCompilationCacheTests: LilaTestCase {
         let previousDisk = cache.currentDiskCacheDirectory()
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(true)
-        cache.reset()
+        cache.resetUserCaches()
         cache.setMaxEntries(1)
         defer {
             cache.setMaxEntries(2048)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         let first = try await LilaRunner.runAndCaptureOutput(source: source)
         let second = try await LilaRunner.runAndCaptureOutput(source: source)
@@ -311,7 +316,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("lila-disk-cache-\(UUID().uuidString)")
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
-            cache.reset()
+            cache.resetUserCaches(clearStdlibHeader: true)
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
             try? fm.removeItem(at: tempRoot)
@@ -319,7 +324,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
         cache.setDiskCacheDirectory(tempRoot)
         cache.setEnabled(true)
         cache.setCheckedProgramCacheEnabled(false)
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
 
         let source = """
         open std.collections { sort }
@@ -337,7 +342,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
         XCTAssertFalse(headerFiles.isEmpty, "expected persisted stdlib header disk entry")
 
         // Simulate a fresh process: clear memory (and stats), retain disk entries.
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
         let second = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(second, first)
         let afterDiskHit = cache.snapshotStats()
@@ -350,13 +355,13 @@ final class LilaCompilationCacheTests: LilaTestCase {
         // a miss and rebuild it without changing compilation output.
         guard let headerFile = headerFiles.first else { return }
         try Data([0x00, 0xFF, 0x10, 0x20]).write(to: headerFile, options: .atomic)
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
         let third = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(third, first)
         XCTAssertGreaterThan(cache.snapshotStats().diskCorrupt, 0)
 
         // The rebuild should have written a valid header entry again.
-        cache.reset()
+        cache.resetUserCaches(clearStdlibHeader: true)
         let fourth = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(fourth, first)
         XCTAssertGreaterThan(cache.snapshotStats().diskHits, 0)
@@ -369,14 +374,14 @@ final class LilaCompilationCacheTests: LilaTestCase {
         let previousDisk = cache.currentDiskCacheDirectory()
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("lila-disk-disabled-\(UUID().uuidString)")
         defer {
-            cache.reset()
+            cache.resetUserCaches()
             cache.setEnabled(previousEnabled)
             cache.setDiskCacheDirectory(previousDisk)
             try? fm.removeItem(at: tempRoot)
         }
         cache.setDiskCacheDirectory(tempRoot)
         cache.setEnabled(false)
-        cache.reset()
+        cache.resetUserCaches()
         let source = "fn main() { var a: Array<Int> := [1, 2]; println(a.count()) }"
         let first = try await LilaRunner.runAndCaptureOutput(source: source)
         let second = try await LilaRunner.runAndCaptureOutput(source: source)
@@ -392,7 +397,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
         let previous = cache.isEnabled
         cache.setEnabled(false)
         defer { cache.setEnabled(previous) }
-        cache.reset()
+        cache.resetUserCaches()
         let source = """
         fn main() {
             var a: Array<Int> := [1, 2]

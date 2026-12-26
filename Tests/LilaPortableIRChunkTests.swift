@@ -11,7 +11,7 @@ final class LilaPortableIRChunkTests: LilaTestCase {
         defer {
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         return try await body()
     }
@@ -186,7 +186,7 @@ final class LilaPortableIRChunkTests: LilaTestCase {
         }
         """
         try await withCache(enabled: false) {
-            LilaCompilationCache.shared.reset()
+            LilaCompilationCache.shared.resetUserCaches()
             _ = try LilaRunner.dumpIR(source: sourceA)
             _ = try LilaRunner.dumpIR(source: sourceB)
             let stats = LilaCompilationCache.shared.snapshotStats()

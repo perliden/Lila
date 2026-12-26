@@ -8,8 +8,8 @@ import Foundation
 /// Queryable program-wide symbol index shared between `LilaModuleSystem` and `LilaTypeChecker`.
 public struct ProgramSymbolIndex: Equatable, Sendable {
     public let declarationsByCanonical: [String: ModuleDeclEntry]
-    public let visibilityByCanonical: [String: DeclVisibilityInfo]
-    public let spansByCanonical: [String: SourceSpan]
+    public let visibilityByCanonical: LilaOverlayDictionary<String, DeclVisibilityInfo>
+    public let spansByCanonical: LilaOverlayDictionary<String, SourceSpan>
     public let modulesByCanonicalPrefix: [String: ModuleID]
     /// Canonical declarations belonging to the frozen stdlib snapshot. Their
     /// public-signature visibility was validated when the stdlib snapshot was
@@ -41,8 +41,8 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         }
 
         self.declarationsByCanonical = decls
-        self.visibilityByCanonical = tree.declVisibilityMap.dictionary
-        self.spansByCanonical = tree.declSpans.dictionary
+        self.visibilityByCanonical = tree.declVisibilityMap
+        self.spansByCanonical = tree.declSpans
         self.modulesByCanonicalPrefix = modByPrefix
         if let stdlibBase {
             self.frozenStdlibCanonicalNames = stdlibBase.frozenStdlibCanonicalNames

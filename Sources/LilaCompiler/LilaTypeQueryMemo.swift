@@ -11,9 +11,9 @@ final class LilaTypeQueryMemo {
     private struct Key: Hashable {
         let kind: UInt8
         let type: LilaType
-        let activeTypeParams: [String: LilaTypespecExpr?]
-        let localTypeParams: Set<String>
+        let typeParamContextFingerprint: UInt64
         let environmentGeneration: Int
+        let scopeCount: Int
         let structCount: Int
         let unionCount: Int
         let objectCount: Int
@@ -28,27 +28,58 @@ final class LilaTypeQueryMemo {
 
     private var boolEntries: [Key: Bool] = [:]
     private var syncEntries: [Key: SyncAnswer] = [:]
+    private var abstractStructEntries: [Key: CheckedStructDef] = [:]
+    private var abstractObjectEntries: [Key: CheckedObjectDef] = [:]
+    private var abstractUnionEntries: [Key: CheckedUnionInfoCacheEntry] = [:]
+
+    struct CheckedUnionInfoCacheEntry {
+        let def: CheckedUnionDef
+        let baseName: String
+        let runtimeName: String
+    }
 
     private func key(
         kind: UInt8,
         type: LilaType,
-        environmentGeneration: Int,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        localTypeParams: Set<String>,
-        env: LilaTypeEnv
+        ctx: LilaTypeChecker.CheckContext
     ) -> Key {
-        Key(
+        let env = ctx.program.env
+        return Key(
             kind: kind,
             type: type,
-            activeTypeParams: activeTypeParams,
-            localTypeParams: localTypeParams,
-            environmentGeneration: environmentGeneration,
+            typeParamContextFingerprint: ctx.callable.typeParamContextFingerprint,
+            environmentGeneration: ctx.program.typeQueryGeneration,
+            scopeCount: env.scopes.count,
             structCount: env.instantiatedStructs.count,
             unionCount: env.instantiatedUnions.count,
             objectCount: env.instantiatedObjects.count,
             functionCount: env.instantiatedFunctions.count,
             newtypeCount: env.persistedNewtypes.count
         )
+    }
+
+    func abstractStruct(_ type: LilaType, ctx: LilaTypeChecker.CheckContext) -> CheckedStructDef? {
+        abstractStructEntries[key(kind: 10, type: type, ctx: ctx)]
+    }
+
+    func storeAbstractStruct(_ def: CheckedStructDef, type: LilaType, ctx: LilaTypeChecker.CheckContext) {
+        abstractStructEntries[key(kind: 10, type: type, ctx: ctx)] = def
+    }
+
+    func abstractObject(_ type: LilaType, ctx: LilaTypeChecker.CheckContext) -> CheckedObjectDef? {
+        abstractObjectEntries[key(kind: 11, type: type, ctx: ctx)]
+    }
+
+    func storeAbstractObject(_ def: CheckedObjectDef, type: LilaType, ctx: LilaTypeChecker.CheckContext) {
+        abstractObjectEntries[key(kind: 11, type: type, ctx: ctx)] = def
+    }
+
+    func abstractUnion(_ type: LilaType, ctx: LilaTypeChecker.CheckContext) -> CheckedUnionInfoCacheEntry? {
+        abstractUnionEntries[key(kind: 12, type: type, ctx: ctx)]
+    }
+
+    func storeAbstractUnion(_ entry: CheckedUnionInfoCacheEntry, type: LilaType, ctx: LilaTypeChecker.CheckContext) {
+        abstractUnionEntries[key(kind: 12, type: type, ctx: ctx)] = entry
     }
 
     func bool(
@@ -60,14 +91,7 @@ final class LilaTypeQueryMemo {
         if ctx.program.deferFunctionConstants {
             return compute()
         }
-        let cacheKey = key(
-            kind: kind,
-            type: type,
-            environmentGeneration: ctx.program.typeQueryGeneration,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams,
-            env: ctx.program.env
-        )
+        let cacheKey = key(kind: kind, type: type, ctx: ctx)
         if let cached = boolEntries[cacheKey] { return cached }
         let result = compute()
         boolEntries[cacheKey] = result
@@ -82,14 +106,7 @@ final class LilaTypeQueryMemo {
         if ctx.program.deferFunctionConstants {
             return compute()
         }
-        let cacheKey = key(
-            kind: 200,
-            type: type,
-            environmentGeneration: ctx.program.typeQueryGeneration,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams,
-            env: ctx.program.env
-        )
+        let cacheKey = key(kind: 200, type: type, ctx: ctx)
         if let cached = syncEntries[cacheKey] {
             switch cached {
             case .none: return nil
@@ -108,5 +125,8 @@ final class LilaTypeQueryMemo {
     func clear() {
         boolEntries.removeAll(keepingCapacity: true)
         syncEntries.removeAll(keepingCapacity: true)
+        abstractStructEntries.removeAll(keepingCapacity: true)
+        abstractObjectEntries.removeAll(keepingCapacity: true)
+        abstractUnionEntries.removeAll(keepingCapacity: true)
     }
 }

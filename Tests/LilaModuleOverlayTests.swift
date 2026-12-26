@@ -2,7 +2,11 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaModuleOverlayTests: LilaTestCase {
-    private func withCache<T>(enabled: Bool, _ body: () async throws -> T) async rethrows -> T {
+    private func withCache<T>(
+        enabled: Bool,
+        clearStdlibResolution: Bool = false,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
         let cache = LilaCompilationCache.shared
         let previous = cache.isEnabled
         let previousDisk = cache.currentDiskCacheDirectory()
@@ -10,11 +14,12 @@ final class LilaModuleOverlayTests: LilaTestCase {
         cache.setDiskCacheDirectory(nil)
         cache.setEnabled(enabled)
         cache.setCheckedProgramCacheEnabled(false)
+        cache.resetUserCaches(clearStdlibResolution: clearStdlibResolution)
         defer {
             cache.setCheckedProgramCacheEnabled(previousChecked)
             cache.setEnabled(previous)
             cache.setDiskCacheDirectory(previousDisk)
-            cache.reset()
+            cache.resetUserCaches()
         }
         return try await body()
     }
@@ -76,7 +81,7 @@ final class LilaModuleOverlayTests: LilaTestCase {
         XCTAssertEqual(legacyA, "1\n3\n")
         XCTAssertEqual(legacyB, "5\n")
 
-        let overlayOutputs = try await withCache(enabled: true) {
+        let overlayOutputs = try await withCache(enabled: true, clearStdlibResolution: true) {
             let firstA = try await LilaRunner.runAndCaptureOutput(files: [facade, wrapper, mainA])
             let firstB = try await LilaRunner.runAndCaptureOutput(files: [facade, wrapper, mainB])
             let secondA = try await LilaRunner.runAndCaptureOutput(files: [facade, wrapper, mainA])

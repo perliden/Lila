@@ -113,49 +113,51 @@ struct LilaSHA256Hasher {
 
     private mutating func compress(_ block: UnsafePointer<UInt8>) {
         schedule.withUnsafeMutableBufferPointer { w in
+            let wb = w.baseAddress!
             for i in 0..<16 {
                 let base = i * 4
-                w[i] = (UInt32(block[base]) << 24)
+                wb[i] = (UInt32(block[base]) << 24)
                     | (UInt32(block[base + 1]) << 16)
                     | (UInt32(block[base + 2]) << 8)
                     | UInt32(block[base + 3])
             }
             for i in 16..<64 {
-                let s0 = Self.rotateRight(w[i - 15], 7) ^ Self.rotateRight(w[i - 15], 18) ^ (w[i - 15] >> 3)
-                let s1 = Self.rotateRight(w[i - 2], 17) ^ Self.rotateRight(w[i - 2], 19) ^ (w[i - 2] >> 10)
-                w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
+                let s0 = Self.rotateRight(wb[i - 15], 7) ^ Self.rotateRight(wb[i - 15], 18) ^ (wb[i - 15] >> 3)
+                let s1 = Self.rotateRight(wb[i - 2], 17) ^ Self.rotateRight(wb[i - 2], 19) ^ (wb[i - 2] >> 10)
+                wb[i] = wb[i - 16] &+ s0 &+ wb[i - 7] &+ s1
             }
-        }
-        var a = h[0], b = h[1], c = h[2], d = h[3]
-        var e = h[4], f = h[5], g = h[6], hh = h[7]
-        LilaSHA256Hasher.k.withUnsafeBufferPointer { k in
-            schedule.withUnsafeBufferPointer { w in
-                for i in 0..<64 {
-                    let s1 = Self.rotateRight(e, 6) ^ Self.rotateRight(e, 11) ^ Self.rotateRight(e, 25)
-                    let ch = (e & f) ^ (~e & g)
-                    let temp1 = hh &+ s1 &+ ch &+ k[i] &+ w[i]
-                    let s0 = Self.rotateRight(a, 2) ^ Self.rotateRight(a, 13) ^ Self.rotateRight(a, 22)
-                    let maj = (a & b) ^ (a & c) ^ (b & c)
-                    let temp2 = s0 &+ maj
-                    hh = g
-                    g = f
-                    f = e
-                    e = d &+ temp1
-                    d = c
-                    c = b
-                    b = a
-                    a = temp1 &+ temp2
+            h.withUnsafeMutableBufferPointer { hp in
+                var a = hp[0], b = hp[1], c = hp[2], d = hp[3]
+                var e = hp[4], f = hp[5], g = hp[6], hh = hp[7]
+                LilaSHA256Hasher.k.withUnsafeBufferPointer { k in
+                    let kb = k.baseAddress!
+                    for i in 0..<64 {
+                        let s1 = Self.rotateRight(e, 6) ^ Self.rotateRight(e, 11) ^ Self.rotateRight(e, 25)
+                        let ch = (e & f) ^ (~e & g)
+                        let temp1 = hh &+ s1 &+ ch &+ kb[i] &+ wb[i]
+                        let s0 = Self.rotateRight(a, 2) ^ Self.rotateRight(a, 13) ^ Self.rotateRight(a, 22)
+                        let maj = (a & b) ^ (a & c) ^ (b & c)
+                        let temp2 = s0 &+ maj
+                        hh = g
+                        g = f
+                        f = e
+                        e = d &+ temp1
+                        d = c
+                        c = b
+                        b = a
+                        a = temp1 &+ temp2
+                    }
                 }
+                hp[0] = hp[0] &+ a
+                hp[1] = hp[1] &+ b
+                hp[2] = hp[2] &+ c
+                hp[3] = hp[3] &+ d
+                hp[4] = hp[4] &+ e
+                hp[5] = hp[5] &+ f
+                hp[6] = hp[6] &+ g
+                hp[7] = hp[7] &+ hh
             }
         }
-        h[0] = h[0] &+ a
-        h[1] = h[1] &+ b
-        h[2] = h[2] &+ c
-        h[3] = h[3] &+ d
-        h[4] = h[4] &+ e
-        h[5] = h[5] &+ f
-        h[6] = h[6] &+ g
-        h[7] = h[7] &+ hh
     }
 
     private mutating func finishBuffer() -> [UInt8] {
@@ -212,6 +214,7 @@ struct LilaSHA256Hasher {
         return String(decoding: out, as: UTF8.self)
     }
 
+    @inline(__always)
     private static func rotateRight(_ value: UInt32, _ amount: UInt32) -> UInt32 {
         (value >> amount) | (value << (32 - amount))
     }
