@@ -82,7 +82,52 @@ public fn collectAll<R>(
 
 ---
 
-## 4. Layer 2: Scoped Slice Partitioning
+## 4. Scoped Fork-Join (`scopedJoin2`–`scopedJoin4` & `scopedRun2`–`scopedRun4`)
+
+`join2`–`join4` reject local captures because a `Pending<R>` handle can outlive the caller's frame. Scoped fork-join permits `!Escapable` captures by guaranteeing that every worker joins before the call returns:
+
+```lila
+@sideEffects(Contained)
+public fn scopedJoin2<R1, R2>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+) -> (R1, R2)
+
+@sideEffects(Contained)
+public fn scopedRun2(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>
+) -> Void
+
+// scopedJoin3/4 and scopedRun3/4 follow the same pattern for 3–4 branches.
+```
+
+- **Two families:** `scopedJoin*` returns a heterogeneous tuple and therefore requires every `Ri` to be non-`Void` and `Escapable`. `scopedRun*` handles in-place `Void` work such as disjoint `MutSlice` partitions. LILA tuples cannot contain `Void`, and the language has no function overloading.
+- **Scoped captures:** `view T`, `mut T`, local slices, and local composites containing these are accepted recursively. Captured local borrows keep their lexical locks until the call joins. Overlapping sibling borrows are rejected, while shared reads and field-disjoint borrows (including pre-bound invocations over `splitAtMut` halves) are permitted.
+- **Still rejected:** `sync` pointers, nested `Invocation`/LiThreadHandle/`Pending`/channel handles, capturing closures, ambient invocation effects, and types whose transitive `deinit` has ambient effects. A distinct isolated object may be captured through `view`/`mut` as one sealed lock root; standalone/exposed `link` captures are rejected.
+- **Execution:** Branches `0 ..< k - 1` go to the bounded pool and branch `k - 1` runs inline under trap capture, matching `join2`–`join4`. Every running worker is joined before return or trap propagation. Traps resolve left-to-right; successful results are dropped in reverse order on failure.
+- **Trap effects:** All branches before the first trapped branch complete. Branches after it may complete or be cancelled depending on scheduling, so their effects are unspecified; safety, cleanup, and first-trap priority are deterministic.
+- **Allocation boundary:** No public scoped handle or result allocation is introduced. Worker-pool bookkeeping still allocates task records internally.
+- **Contexts:** Usable in `@sideEffects(Pure)` when `mut`/`take` targets are purely local, in `synchronized object` methods, and in `comptime` (synchronous left-to-right fallback). Because the parameters are `take comptime`, calls are rejected in Pure-Read Conditions.
+
+```lila
+@sideEffects(Contained)
+fn fillRec(slice: mut MutSlice<Int>, base: Int) {
+    if slice.count() <= 1 {
+        if slice.count() == 1 { slice.set(0, base) }
+        return
+    }
+    let (var left, var right) := slice.splitAtMut(slice.count() div 2)
+    scopedRun2(
+        invocation fillRec(mut left, base),
+        invocation fillRec(mut right, base + left.count())
+    )
+}
+```
+
+---
+
+## 5. Layer 2: Scoped Slice Partitioning
 
 Layer 2 partitions a contiguous `local Slice<T>` or `mut MutSlice<T>` into `k := min(p, n)` disjoint, non-empty balanced chunks covering `0 ..< n` contiguously with zero input copying:
 
@@ -193,7 +238,7 @@ public fn forEachMutWith<T, Ctx: Frozen>(
 
 ---
 
-## 5. Usage Examples
+## 6. Usage Examples
 
 ```lila
 open std.parallel

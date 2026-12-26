@@ -951,7 +951,7 @@ extension LilaVM {
         partitions: [BalancedPartition]
     ) throws -> (origCap: Int, fullElems: [VMValue?], chunkBoxes: [VMHeapBox]) {
         let bufVal = try Self.readRefStatic(slice.bufferRef)
-        guard case .buffer(let fullElems, let origCap) = bufVal else {
+        guard case .buffer(let fullElems, let origCap, _) = bufVal else {
             throw LilaRuntimeError.invalidControlFlow("MutSlice backing ref is not a buffer")
         }
         var chunkBoxes: [VMHeapBox] = []
@@ -977,7 +977,7 @@ extension LilaVM {
     ) throws {
         var merged = fullElems
         for (i, p) in partitions.enumerated() {
-            guard case .buffer(let updatedElems, _) = chunkBoxes[i].value else {
+            guard case .buffer(let updatedElems, _, _) = chunkBoxes[i].value else {
                 throw LilaRuntimeError.invalidControlFlow("mutable chunk box corrupted")
             }
             let start = slice.offset + p.start
@@ -985,7 +985,13 @@ extension LilaVM {
                 merged[start + j] = updatedElems[j]
             }
         }
-        try Self.writeRefStatic(slice.bufferRef, value: .buffer(elements: merged, capacity: origCap))
+        guard case .buffer(_, _, let identity) = try Self.readRefStatic(slice.bufferRef) else {
+            throw LilaRuntimeError.invalidControlFlow("MutSlice backing ref is not a buffer")
+        }
+        try Self.writeRefStatic(
+            slice.bufferRef,
+            value: .buffer(elements: merged, capacity: origCap, identity: identity)
+        )
     }
 
     private func executeParallelScopedComptime(request: VMParallelScopedRequest) throws -> VMValue {

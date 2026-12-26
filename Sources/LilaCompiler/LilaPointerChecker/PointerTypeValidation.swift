@@ -249,6 +249,9 @@ extension LilaTypeChecker {
         let isExclusive: Bool
         let isTemp: Bool
         let takeVar: VarKey?
+        /// Moving an Invocation handle transfers its captured borrow locks without
+        /// making shared captures exclusive.
+        let preservesProvenanceModes: Bool
 
         init(
             capability: BorrowCapability,
@@ -257,7 +260,8 @@ extension LilaTypeChecker {
             provenance: TwoComponentProvenance,
             isExclusive: Bool,
             isTemp: Bool,
-            takeVar: VarKey?
+            takeVar: VarKey?,
+            preservesProvenanceModes: Bool = false
         ) {
             self.capability = capability
             self.path = path
@@ -266,6 +270,7 @@ extension LilaTypeChecker {
             self.isExclusive = isExclusive
             self.isTemp = isTemp
             self.takeVar = takeVar
+            self.preservesProvenanceModes = preservesProvenanceModes
         }
     }
 

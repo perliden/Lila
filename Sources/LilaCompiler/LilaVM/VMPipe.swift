@@ -359,14 +359,14 @@ extension LilaVM {
         guard idx >= 0 && idx < len else {
             throw LilaRuntimeError.trap("pipeArrayTakeAt index \(idx) out of bounds for length \(len)")
         }
-        guard case .buffer(var elems, let cap) = fields[storageIdx],
+        guard case .buffer(var elems, let cap, let identity) = fields[storageIdx],
               idx < Int64(elems.count),
               let taken = elems[Int(idx)] else {
             throw LilaRuntimeError.trap("pipeArrayTakeAt uninitialized slot at index \(idx)")
         }
         elems[Int(idx)] = nil
         var updatedFields = fields
-        updatedFields[storageIdx] = .buffer(elements: elems, capacity: cap)
+        updatedFields[storageIdx] = .buffer(elements: elems, capacity: cap, identity: identity)
         try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updatedFields, region: region))
         return taken
     }
@@ -391,7 +391,7 @@ extension LilaVM {
         let (tid, fields, region, storageIdx, lenIdx, capIdx) = try unpackArrayFields(objVal)
         guard case .int64(let len) = fields[lenIdx],
               case .int64(let cap) = fields[capIdx],
-              case .buffer(var elems, var bufCap) = fields[storageIdx] else {
+              case .buffer(var elems, var bufCap, let identity) = fields[storageIdx] else {
             throw LilaRuntimeError.invalidControlFlow("malformed Array object fields in pipe helper")
         }
         let targetLen = Int(len)
@@ -406,7 +406,7 @@ extension LilaVM {
             bufCap = newCap
             var updatedFields = fields
             elems[targetLen] = value
-            updatedFields[storageIdx] = .buffer(elements: elems, capacity: bufCap)
+            updatedFields[storageIdx] = .buffer(elements: elems, capacity: bufCap, identity: identity)
             updatedFields[lenIdx] = .int64(len + 1)
             updatedFields[capIdx] = .int64(Int64(newCap))
             try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updatedFields, region: region))
@@ -414,7 +414,7 @@ extension LilaVM {
         }
         elems[targetLen] = value
         var updatedFields = fields
-        updatedFields[storageIdx] = .buffer(elements: elems, capacity: bufCap)
+        updatedFields[storageIdx] = .buffer(elements: elems, capacity: bufCap, identity: identity)
         updatedFields[lenIdx] = .int64(len + 1)
         try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updatedFields, region: region))
     }

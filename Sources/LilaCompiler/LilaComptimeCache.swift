@@ -340,7 +340,7 @@ enum LilaComptimeHash {
         case .unionVal(let typeID, let variantIndex, let fields):
             let parts = canonicalFields(fields)
             return "union\(typeID)#\(variantIndex)[\(parts)]"
-        case .buffer(let elements, let capacity):
+        case .buffer(let elements, let capacity, _):
             var parts: [String] = []
             for element in elements {
                 if let element {
@@ -377,7 +377,7 @@ enum LilaComptimeHash {
             return fields.allSatisfy(isCacheSafeVMValue)
         case .objectVal(_, let fields, let region):
             return region == nil && fields.allSatisfy(isCacheSafeVMValue)
-        case .buffer(let elements, _):
+        case .buffer(let elements, _, _):
             return elements.allSatisfy { $0.map(isCacheSafeVMValue) ?? true }
         case .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo, .reflectType,
              .invocationInfo, .int8, .int16, .int32, .int64,

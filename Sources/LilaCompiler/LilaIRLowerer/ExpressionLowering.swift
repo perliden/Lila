@@ -992,6 +992,20 @@ extension FunctionLowerer {
 
         func lowerOneInvocationArg(_ idx: Int) throws -> IRReg {
             let argExpr = argExprs[idx]
+            // A captured `mut` argument must alias the original addressable place,
+            // not box a copy of its current value; otherwise deferred execution
+            // mutates a temporary and the caller never observes the write.
+            if idx < paramTypes.count,
+               case .pointer(.local(isMutable: true), _) = paramTypes[idx],
+               !isPointerTypedExpr(argExpr),
+               Self.isAddressableExpr(argExpr) {
+                let (refReg, targetIR, _) = try resolveMutableRefTyped(argExpr)
+                return emitMakeLocalPtrFromRef(
+                    refReg: refReg,
+                    pointeeIR: targetIR,
+                    kind: .local(isMutable: true)
+                ).0
+            }
             let (valReg, valType) = try lowerExpr(argExpr)
             let finalReg: IRReg
             if idx < paramTypes.count, case .pointer(let paramKind, _) = paramTypes[idx], !paramKind.isSync {

@@ -738,6 +738,11 @@ extension LilaTypeChecker {
                 if cap.isExclusive, case .variable(let vn) = arg.expr {
                     try noteCapturedPointerMutation(name: vn, ctx: &ctx)
                 }
+                let transfersInvocationHandle: Bool = {
+                    guard case .pointer(_, .invocation) = valType else { return false }
+                    if case .ownedTransfer = cap { return true }
+                    return false
+                }()
                 let access = CallAccessRecord(
                     capability: cap,
                     path: path,
@@ -745,7 +750,8 @@ extension LilaTypeChecker {
                     provenance: capturedArgProvenance,
                     isExclusive: argIsExclusive,
                     isTemp: isTemp,
-                    takeVar: takeVarKey
+                    takeVar: takeVarKey,
+                    preservesProvenanceModes: transfersInvocationHandle
                 )
                 let outLabel = stripMismatchedLabels ? nil : arg.label
                 let loweredArg = LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr, origin: arg.origin)
@@ -1624,6 +1630,13 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func provenanceRootIsExclusive(
+        _ root: ProvenanceRoot,
+        access: CallAccessRecord
+    ) -> Bool {
+        root.mode == .exclusive || (access.isExclusive && !access.preservesProvenanceModes)
+    }
+
     private static func effectiveBorrowAccesses(_ access: CallAccessRecord) -> [EffectiveBorrowAccess] {
         var list: [EffectiveBorrowAccess] = []
         if let path = access.path {
@@ -1632,7 +1645,7 @@ extension LilaTypeChecker {
         for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
             list.append(EffectiveBorrowAccess(
                 path: root.path,
-                isExclusive: root.mode == .exclusive || access.isExclusive
+                isExclusive: provenanceRootIsExclusive(root, access: access)
             ))
         }
         return list
@@ -1777,7 +1790,7 @@ extension LilaTypeChecker {
                     for root in args[i].provenance.allRoots
                     where root.path.rootScopeDepth != tempRootDepth
                         && !pathIsAncestorOrSame(root.path, of: directI) {
-                        if root.path.overlaps(directJ) && (root.mode == .exclusive || args[j].isExclusive) {
+                        if root.path.overlaps(directJ) && provenanceRootIsExclusive(root, access: args[j]) {
                             throw LilaCompileError.pointerError(
                                 "conflicting access to overlapping path '\(root.path.rootName)' in function call"
                             )
@@ -1786,7 +1799,7 @@ extension LilaTypeChecker {
                     for root in args[j].provenance.allRoots
                     where root.path.rootScopeDepth != tempRootDepth
                         && !pathIsAncestorOrSame(root.path, of: directJ) {
-                        if root.path.overlaps(directI) && (root.mode == .exclusive || args[i].isExclusive) {
+                        if root.path.overlaps(directI) && provenanceRootIsExclusive(root, access: args[i]) {
                             throw LilaCompileError.pointerError(
                                 "conflicting access to overlapping path '\(root.path.rootName)' in function call"
                             )

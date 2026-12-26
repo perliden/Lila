@@ -266,8 +266,14 @@ extension LilaTypeChecker {
             original = provenance
             let inherited = provenance.inherited.filter { $0.path.rootScopeDepth != tempRootDepth }
             let cursors = provenance.cursorLocks.filter { $0.path.rootScopeDepth != tempRootDepth }
-            let totalCount = inherited.count + cursors.count
-            if totalCount == 1 || (totalCount > 1 && splitMultipleRoots) {
+            // The same lock root can appear in both inherited and cursor provenance;
+            // decide splitting by merged unique roots so local slice parameters still
+            // produce field-disjoint splitAtMut sibling origins.
+            let uniqueRootCount = TwoComponentProvenance(
+                inherited: inherited,
+                cursorLocks: cursors
+            ).allRoots.count
+            if uniqueRootCount == 1 || (uniqueRootCount > 1 && splitMultipleRoots) {
                 splitInheritedRoots = inherited
                 splitCursorRoots = cursors
             } else {

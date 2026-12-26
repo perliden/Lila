@@ -166,7 +166,7 @@ Swift-side `LilaFsErrorCode` uses those exact numeric tags and exposes the same 
 - See [INVOCATIONS_AND_THREADS.md](INVOCATIONS_AND_THREADS.md) and [CHANNELS.md](CHANNELS.md).
 
 ### `std.parallel`
-- Strictly non-ambient (`@sideEffects(Contained)`) structured parallelism: Core (`Pending<R>`, `offload`, `collect`), Layer 1 (`join2`–`join4`, `collectAll`), and Layer 2 (`mapChunks*`, `forEachChunkMut*`, `foldChunks*`, `map*`, `forEachMut*`). Works inside `@sideEffects(Pure)` (on local/read-only data), `synchronized object`, and `comptime`. See [PARALLEL.md](PARALLEL.md).
+- Strictly non-ambient (`@sideEffects(Contained)`) structured parallelism: Core (`Pending<R>`, `offload`, `collect`), Layer 1 (`join2`–`join4`, `collectAll`), scoped fork-join (`scopedJoin2`–`scopedJoin4` for `Escapable` tuple results and `scopedRun2`–`scopedRun4` for in-place `Void` work with scoped local borrows), and Layer 2 (`mapChunks*`, `forEachChunkMut*`, `foldChunks*`, `map*`, `forEachMut*`). Works inside `@sideEffects(Pure)` (on local/read-only data), `synchronized object`, and `comptime`. See [PARALLEL.md](PARALLEL.md).
 
 ### `std.parallel.pipe`
 - Vertical, channel-backed streaming parallel pipelines (`Pipe<T>`, `from`, `fromReceiver`, `stage`, `stageWith`, `filterMap`, `flatMap`, `rebatch`, `stageIO`, `collect`, `takeN`, `forEach`, `toReceiver`). See [PARALLEL_PIPE.md](PARALLEL_PIPE.md).

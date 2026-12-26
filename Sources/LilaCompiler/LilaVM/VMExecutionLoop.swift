@@ -98,7 +98,7 @@ struct RegionGCMarker {
             }
         case .syncObject(_, let box):
             markSyncBox(box)
-        case .buffer(let elems, _):
+        case .buffer(let elems, _, _):
             for elem in elems {
                 if let elem {
                     worklist.append(.value(elem))
@@ -275,7 +275,7 @@ extension LilaVM {
     /// Schedules a value drop. Buffer values use the dedicated single traversal
     /// action driven by IR-owned storage metadata instead of per-element drops.
     func enqueueDrop(_ val: VMValue, type: IRType? = nil, bufferLayout: IRBufferLayout? = nil) {
-        if case .buffer(let elements, _) = val {
+        if case .buffer(let elements, _, _) = val {
             let layout = bufferLayout ?? resolvedBufferLayout(for: type, elements: elements)
             dropStack.append(.dropBuffer(elements: elements, layout: layout, remaining: elements.count))
             return

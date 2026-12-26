@@ -83,6 +83,15 @@ public final class VMHeapBox: @unchecked Sendable {
     }
 }
 
+/// Stable identity shared by value copies of one VM buffer. Concurrent
+/// read-modify-write updates through slices synchronize per buffer instead of
+/// through a process-wide mutation lock.
+public final class VMBufferIdentity: @unchecked Sendable {
+    let lock = NSRecursiveLock()
+
+    public init() {}
+}
+
 /// Mutable cell captured by a closure. Sendability is unchecked because cells
 /// are task-confined and move (never share) with a closure/invocation payload;
 /// after `VMInvocationBox.consume()` hands cells to a worker task, the sender
@@ -603,7 +612,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case objectVal(typeID: IRTypeID, fields: [VMValue], region: VMRegionHeap? = nil)
     case syncObject(typeID: IRTypeID, box: VMSynchronizedBox)
     case unionVal(typeID: IRTypeID, variantIndex: Int, fields: [VMValue])
-    case buffer(elements: [VMValue?], capacity: Int)
+    case buffer(elements: [VMValue?], capacity: Int, identity: VMBufferIdentity = VMBufferIdentity())
     case channelHandle(VMChannelHandleBox)
     case pipeControlHandle(VMPipeControlBox)
     case pendingHandle(VMParallelTaskBox)
@@ -674,7 +683,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     ) throws -> (elements: [VMValue?], capacity: Int) {
         let resolved = try dereferencedFieldValue(value, module: module, readRef: readRef)
         switch resolved {
-        case .buffer(let elements, let capacity):
+        case .buffer(let elements, let capacity, _):
             return (elements, capacity)
         case .pointer, .ref:
             return try bufferFieldValue(resolved, module: module, readRef: readRef)
@@ -1141,7 +1150,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.objectVal(let t1, let f1, _), .objectVal(let t2, let f2, _)): return t1 == t2 && f1 == f2
         case (.syncObject(let t1, let b1), .syncObject(let t2, let b2)): return t1 == t2 && b1 === b2
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)): return t1 == t2 && v1 == v2 && f1 == f2
-        case (.buffer(let e1, let c1), .buffer(let e2, let c2)): return c1 == c2 && e1 == e2
+        case (.buffer(let e1, let c1, _), .buffer(let e2, let c2, _)): return c1 == c2 && e1 == e2
         case (.channelHandle(let a), .channelHandle(let b)): return a === b
         case (.pipeControlHandle(let a), .pipeControlHandle(let b)): return a === b
         case (.pendingHandle(let a), .pendingHandle(let b)): return a === b
@@ -1350,7 +1359,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 fieldStrs.append("\(field): \(try value.format(in: module, metadata: metadata, readRef: readRef))")
             }
             return "\(variantName)(\(fieldStrs.joined(separator: ", ")))"
-        case .buffer(_, let cap):
+        case .buffer(_, let cap, _):
             return "<buffer capacity=\(cap)>"
         case .channelHandle:
             return "<channel handle>"
@@ -1497,11 +1506,66 @@ public struct VMBorrowedDrop {
     }
 }
 
+/// One VM call-frame register. Normal frame execution reads and writes the
+/// value directly (registers are task-owned); only cross-task local-borrow
+/// pointer access synchronizes through `pointerLock`.
+public final class VMRegisterSlot: @unchecked Sendable {
+    var value: VMValue
+    let pointerLock = NSRecursiveLock()
+
+    init(_ value: VMValue) {
+        self.value = value
+    }
+}
+
+/// Fixed register bank for one VM call frame. The slot array is immutable
+/// after initialization, so concurrent access to disjoint borrowed registers
+/// stays independent without locking the VM inner loop.
+public final class VMRegisterFile: @unchecked Sendable, Sequence {
+    private let slots: [VMRegisterSlot]
+
+    init(repeating value: VMValue, count: Int) {
+        self.slots = (0..<count).map { _ in VMRegisterSlot(value) }
+    }
+
+    var count: Int {
+        slots.count
+    }
+
+    subscript(index: Int) -> VMValue {
+        get { slots[index].value }
+        set { slots[index].value = newValue }
+    }
+
+    func slot(at index: Int) -> VMRegisterSlot {
+        slots[index]
+    }
+
+    public struct Iterator: IteratorProtocol {
+        private let slots: [VMRegisterSlot]
+        private var index = 0
+
+        init(_ slots: [VMRegisterSlot]) {
+            self.slots = slots
+        }
+
+        public mutating func next() -> VMValue? {
+            guard index < slots.count else { return nil }
+            defer { index += 1 }
+            return slots[index].value
+        }
+    }
+
+    public func makeIterator() -> Iterator {
+        Iterator(slots)
+    }
+}
+
 public final class VMCallFrame: @unchecked Sendable {
     public let funcID: IRFuncID
     public let function: BytecodeFunction
     public var pc: Int = 0
-    public var registers: [VMValue]
+    public var registers: VMRegisterFile
     public var captures: [VMCaptureCell]
     public var heldMonitors: [VMSynchronizedBox] = []
     public var guardedDropRegs: [IRReg] = []
@@ -1540,7 +1604,7 @@ public final class VMCallFrame: @unchecked Sendable {
     ) {
         self.funcID = funcID
         self.function = function
-        self.registers = Array(repeating: .void, count: max(1, function.registerCount))
+        self.registers = VMRegisterFile(repeating: .void, count: max(1, function.registerCount))
         self.captures = captures
         self.dstReg = dstReg
         self.isDropFrame = isDropFrame

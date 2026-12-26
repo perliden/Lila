@@ -15,6 +15,7 @@ This document specifies deferred call invocations (`invocation`, `Invocation<R>`
 - Passing `isolated` fields/state, `link T`, or unwrapped `isolated object` values is rejected.
 - **Local captures (`view`, `mut`, local composites):** `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and lexical borrow locks so it cannot escape local scope or cross threads.
   - Note on reflection: `reflect.isLocal(ps[0].type())` returns `true` for a captured local argument in `reflect.args(inv)`, whereas `reflect.isLocal(reflect.typeOf(single const ptr Invocation<R>))` returns `false` because the handle type itself erases captured argument types. `std.threads.launch` enforces transferability by inspecting `reflect.args(inv)` / `reflect.params(inv)`.
+  - Moving an invocation handle via `take` transfers its captured borrow locks while preserving each capture's original shared/exclusive mode. Passing multiple invocation values as sibling arguments therefore permits shared-read captures and field-disjoint mutable captures, but still rejects overlapping mutable accesses.
 - **Deterministic drop:** Dropping an unexecuted `Invocation<R>` runs `deinit` on captured owned arguments in reverse order.
 - **`execute(take inv) -> R`:** Consumes the `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted effects to cover the invocation's effects, and returns `R`.
 

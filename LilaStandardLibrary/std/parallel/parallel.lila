@@ -165,6 +165,143 @@ fileprivate comptime fn validateParallelValueType(
     }
 }
 
+fileprivate comptime fn validateScopedParallelType(
+    t: ReflectType,
+    allowBareIsolated: Bool,
+    sealedIsolated: Bool,
+    visited: Array<String>,
+    context: String
+) -> Void {
+    let tName := t.name()
+    if arrayContainsString(visited, tName) {
+        return
+    }
+    if reflect.isVoid(t) {
+        compileError("type 'Void' cannot be used in std.parallel " ++ context)
+    }
+    if reflect.isPending(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": Pending handles cannot cross task boundaries")
+    }
+    if reflect.isInvocation(t) or reflect.isThreadHandle(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": invocation/thread handles cannot cross task boundaries")
+    }
+    if hasAmbientEffect(reflect.deinitSideEffects(t)) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": 'deinit' with ambient side effects cannot run on worker pool")
+    }
+    if reflect.isPointer(t) {
+        let acc := reflect.pointerAccess(t)
+        let pointee := reflect.pointee(t)
+        if reflect.isFunction(pointee) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": capturing closure cannot cross task boundaries")
+        }
+        var nextAllowBareIso := allowBareIsolated
+        var nextSealedIso := sealedIsolated
+        match acc {
+            ReflectPointerAccess.Local => {
+                // Scoped fork-join keeps every borrow lock active until all workers join,
+                // so scoped views and mutable borrows may cross into the worker pool.
+                if reflect.isIsolated(pointee) {
+                    nextAllowBareIso := true
+                    nextSealedIso := true
+                }
+            }
+            ReflectPointerAccess.Multiple => {
+                if reflect.isPointerMutable(t) {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": mutable multiple ptr cannot cross task boundaries")
+                }
+                nextAllowBareIso := false
+                nextSealedIso := false
+            }
+            ReflectPointerAccess.Sync => {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": 'sync' pointers are not supported in std.parallel")
+            }
+            ReflectPointerAccess.Isolated => {
+                if not sealedIsolated {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": unsealed internal 'link' pointer cannot cross task boundaries")
+                }
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.Single => {
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.NotAPointer => {}
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateScopedParallelType(pointee, nextAllowBareIso, nextSealedIso, nextVisited, context)
+        return
+    }
+    if reflect.isFunction(t) {
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": function type permitting ambient effects cannot cross task boundaries")
+        }
+        return
+    }
+    if reflect.isTuple(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        var i := 0
+        let arity := reflect.tupleArity(t)
+        while i < arity {
+            validateScopedParallelType(reflect.tupleElement(t, i), allowBareIsolated, sealedIsolated, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isArray(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateScopedParallelType(reflect.elementType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isNewtype(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateScopedParallelType(reflect.underlyingType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isStruct(t) or reflect.isObject(t) {
+        var nextSealedIso := sealedIsolated
+        if reflect.isIsolated(t) {
+            if not allowBareIsolated {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": isolated object must be transferred via 'single (const | mut) ptr'")
+            }
+            nextSealedIso := true
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        let fields := reflect.fields(t)
+        var i := 0
+        while i < fields.count() {
+            validateScopedParallelType(fields[i].type(), allowBareIsolated, nextSealedIso, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isUnion(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        let variants := reflect.variants(t)
+        var i := 0
+        while i < variants.count() {
+            let v := variants[i]
+            var j := 0
+            while j < v.fieldCount() {
+                validateScopedParallelType(v.fieldTypeHandle(j), allowBareIsolated, sealedIsolated, nextVisited, context)
+                j := j + 1
+            }
+            i := i + 1
+        }
+        return
+    }
+}
+
+fileprivate comptime fn validateScopedReturnType(t: ReflectType, context: String) -> Void {
+    if reflect.isVoid(t) {
+        compileError("type 'Void' cannot be returned from " ++ context ++ "; use scopedRun2–4 for Void work")
+    }
+    if reflect.isLocal(t) {
+        compileError("type '" ++ t.name() ++ "' cannot be returned from " ++ context ++ ": return values must be Escapable")
+    }
+    validateScopedParallelType(t, false, false, Array<String>(), context)
+}
+
 fileprivate comptime fn validateInvocationEffects(
     effs: Array<ReflectSideEffect>,
     context: String
@@ -444,6 +581,351 @@ public fn join4<R1, R2, R3, R4>(
         __parallelTakeResult<R3>(h2),
         __parallelTakeResult<R4>(h3)
     )
+}
+
+// ============================================================================
+// Scoped Fork-Join (scopedJoin2–4 & scopedRun2–4)
+// ============================================================================
+
+/// Scoped 2-way fork-join returning `(R1, R2)`. Unlike `join2`, captured local
+/// borrows are permitted because every worker joins before the call returns.
+@sideEffects(Contained)
+public fn scopedJoin2<R1, R2>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+) -> (R1, R2) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin2")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin2")
+            ai := ai + 1
+        }
+        validateScopedReturnType(reflect.returnType(a), "scopedJoin2")
+        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin2")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin2")
+            bi := bi + 1
+        }
+        validateScopedReturnType(reflect.returnType(b), "scopedJoin2")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelRunInline<R2>(take b)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    return (__parallelTakeResult<R1>(h0), __parallelTakeResult<R2>(h1))
+}
+
+/// Scoped 3-way fork-join returning `(R1, R2, R3)`.
+@sideEffects(Contained)
+public fn scopedJoin3<R1, R2, R3>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>
+) -> (R1, R2, R3) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin3")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin3")
+            ai := ai + 1
+        }
+        validateScopedReturnType(reflect.returnType(a), "scopedJoin3")
+        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin3")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin3")
+            bi := bi + 1
+        }
+        validateScopedReturnType(reflect.returnType(b), "scopedJoin3")
+        validateInvocationEffects(reflect.sideEffects(c), "scopedJoin3")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedJoin3")
+            ci := ci + 1
+        }
+        validateScopedReturnType(reflect.returnType(c), "scopedJoin3")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelOffload<R2>(take b)
+    let h2 := __parallelRunInline<R3>(take c)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    if __parallelHasTrap(h2) {
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h2)
+    }
+    return (
+        __parallelTakeResult<R1>(h0),
+        __parallelTakeResult<R2>(h1),
+        __parallelTakeResult<R3>(h2)
+    )
+}
+
+/// Scoped 4-way fork-join returning `(R1, R2, R3, R4)`.
+@sideEffects(Contained)
+public fn scopedJoin4<R1, R2, R3, R4>(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>,
+    take comptime d: single const ptr @sideEffects(Contained) Invocation<R4>
+) -> (R1, R2, R3, R4) {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin4")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin4")
+            ai := ai + 1
+        }
+        validateScopedReturnType(reflect.returnType(a), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin4")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin4")
+            bi := bi + 1
+        }
+        validateScopedReturnType(reflect.returnType(b), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(c), "scopedJoin4")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedJoin4")
+            ci := ci + 1
+        }
+        validateScopedReturnType(reflect.returnType(c), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(d), "scopedJoin4")
+        let dArgs := reflect.args(d)
+        var di := 0
+        while di < dArgs.count() {
+            validateScopedParallelType(dArgs[di].type(), false, false, Array<String>(), "scopedJoin4")
+            di := di + 1
+        }
+        validateScopedReturnType(reflect.returnType(d), "scopedJoin4")
+    }
+    let h0 := __parallelOffload<R1>(take a)
+    let h1 := __parallelOffload<R2>(take b)
+    let h2 := __parallelOffload<R3>(take c)
+    let h3 := __parallelRunInline<R4>(take d)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    if __parallelHasTrap(h2) {
+        __parallelPendingDrop<R4>(h3)
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h2)
+    }
+    __parallelWait(h3)
+    if __parallelHasTrap(h3) {
+        __parallelPendingDrop<R3>(h2)
+        __parallelPendingDrop<R2>(h1)
+        __parallelPendingDrop<R1>(h0)
+        __parallelRethrow(h3)
+    }
+    return (
+        __parallelTakeResult<R1>(h0),
+        __parallelTakeResult<R2>(h1),
+        __parallelTakeResult<R3>(h2),
+        __parallelTakeResult<R4>(h3)
+    )
+}
+
+@sideEffects(Contained)
+public fn scopedRun2(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>
+) -> Void {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedRun2")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun2")
+            ai := ai + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(b), "scopedRun2")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun2")
+            bi := bi + 1
+        }
+    }
+    let h0 := __parallelOffload<Void>(take a)
+    let h1 := __parallelRunInline<Void>(take b)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<Void>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h1)
+    }
+}
+
+@sideEffects(Contained)
+public fn scopedRun3(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<Void>
+) -> Void {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedRun3")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun3")
+            ai := ai + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(b), "scopedRun3")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun3")
+            bi := bi + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(c), "scopedRun3")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedRun3")
+            ci := ci + 1
+        }
+    }
+    let h0 := __parallelOffload<Void>(take a)
+    let h1 := __parallelOffload<Void>(take b)
+    let h2 := __parallelRunInline<Void>(take c)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<Void>(h2)
+        __parallelPendingDrop<Void>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<Void>(h2)
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    if __parallelHasTrap(h2) {
+        __parallelPendingDrop<Void>(h1)
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h2)
+    }
+}
+
+@sideEffects(Contained)
+public fn scopedRun4(
+    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime c: single const ptr @sideEffects(Contained) Invocation<Void>,
+    take comptime d: single const ptr @sideEffects(Contained) Invocation<Void>
+) -> Void {
+    comptime {
+        validateInvocationEffects(reflect.sideEffects(a), "scopedRun4")
+        let aArgs := reflect.args(a)
+        var ai := 0
+        while ai < aArgs.count() {
+            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun4")
+            ai := ai + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(b), "scopedRun4")
+        let bArgs := reflect.args(b)
+        var bi := 0
+        while bi < bArgs.count() {
+            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun4")
+            bi := bi + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(c), "scopedRun4")
+        let cArgs := reflect.args(c)
+        var ci := 0
+        while ci < cArgs.count() {
+            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedRun4")
+            ci := ci + 1
+        }
+        validateInvocationEffects(reflect.sideEffects(d), "scopedRun4")
+        let dArgs := reflect.args(d)
+        var di := 0
+        while di < dArgs.count() {
+            validateScopedParallelType(dArgs[di].type(), false, false, Array<String>(), "scopedRun4")
+            di := di + 1
+        }
+    }
+    let h0 := __parallelOffload<Void>(take a)
+    let h1 := __parallelOffload<Void>(take b)
+    let h2 := __parallelOffload<Void>(take c)
+    let h3 := __parallelRunInline<Void>(take d)
+    __parallelWait(h0)
+    if __parallelHasTrap(h0) {
+        __parallelPendingDrop<Void>(h3)
+        __parallelPendingDrop<Void>(h2)
+        __parallelPendingDrop<Void>(h1)
+        __parallelRethrow(h0)
+    }
+    __parallelWait(h1)
+    if __parallelHasTrap(h1) {
+        __parallelPendingDrop<Void>(h3)
+        __parallelPendingDrop<Void>(h2)
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h1)
+    }
+    __parallelWait(h2)
+    if __parallelHasTrap(h2) {
+        __parallelPendingDrop<Void>(h3)
+        __parallelPendingDrop<Void>(h1)
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h2)
+    }
+    __parallelWait(h3)
+    if __parallelHasTrap(h3) {
+        __parallelPendingDrop<Void>(h2)
+        __parallelPendingDrop<Void>(h1)
+        __parallelPendingDrop<Void>(h0)
+        __parallelRethrow(h3)
+    }
 }
 
 /// Drains a homogeneous array of `Pending<R>` handles in strict FIFO order.

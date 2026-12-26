@@ -2698,7 +2698,18 @@ extension LilaTypeChecker {
         var defaultArgIndices: [Int] = []
         for (i, arg) in loweredArgs.enumerated() {
             let (unwrapped, movedName) = unwrapTakesForDeferredEval(arg.expr)
-            evalArgs.append(unwrapped)
+            var deferredExpr = unwrapped
+            if i < resolvedParams.count,
+               resolvedParams[i].isMutable || resolvedParams[i].type.pointerKind == .local(isMutable: true) {
+                var alreadyBorrow = false
+                if case .mutBorrow = deferredExpr { alreadyBorrow = true }
+                if !alreadyBorrow {
+                    // Preserve the mutable borrow during deferred evaluation instead
+                    // of boxing a snapshot of the argument's current value.
+                    deferredExpr = .mutBorrow(deferredExpr)
+                }
+            }
+            evalArgs.append(deferredExpr)
             if let movedName {
                 movedVars.append(LilaMovedArgInfo(index: i, varName: movedName))
             }

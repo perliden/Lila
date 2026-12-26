@@ -6,6 +6,20 @@
 import Foundation
 
 extension LilaVM {
+    /// Runs a buffer read-modify-write under the buffer's shared identity lock.
+    private func withLockedBufferTarget<T>(
+        _ ptrTarget: VMPointerTarget,
+        _ body: (VMValue) throws -> T
+    ) throws -> T {
+        let initial = try Self.readPointerTarget(ptrTarget)
+        guard case .buffer(_, _, let identity) = initial else {
+            return try body(initial)
+        }
+        identity.lock.lock()
+        defer { identity.lock.unlock() }
+        return try body(try Self.readPointerTarget(ptrTarget))
+    }
+
     // MARK: - Intrinsics
 
     private func extractBufferPointerTarget(_ val: VMValue) throws -> VMPointerTarget {
@@ -81,13 +95,17 @@ extension LilaVM {
         newValue: VMValue?,
         elementType: IRType?
     ) throws {
-        let deref = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(var elems, let cap) = deref else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: deref.typeName(in: module))
+        try withLockedBufferTarget(ptrTarget) { deref in
+            guard case .buffer(var elems, let cap, let identity) = deref else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: deref.typeName(in: module))
+            }
+            let i = try requireBufferIndex(index, count: elems.count)
+            try setBufferElement(&elems, at: i, to: newValue, elementType: elementType)
+            try Self.writePointerTarget(
+                ptrTarget,
+                value: .buffer(elements: elems, capacity: cap, identity: identity)
+            )
         }
-        let i = try requireBufferIndex(index, count: elems.count)
-        try setBufferElement(&elems, at: i, to: newValue, elementType: elementType)
-        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
     func consumeInvocationArg(_ val: VMValue) throws -> (fnID: IRFuncID, caps: [VMCaptureCell], args: [VMValue], invBox: VMInvocationBox) {
@@ -170,7 +188,7 @@ extension LilaVM {
 
         case .bufGet:
             let bufVal = try unwrapPointerOrSelf(args[0])
-            guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
+            guard case .buffer(let elems, _, _) = bufVal, case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
@@ -198,20 +216,20 @@ extension LilaVM {
                 frame.registers[dstReg] = .void
                 return nil
             }
-            guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
+            guard case .buffer(var elems, let cap, let identity) = args[0], case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[0].typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             try setBufferElement(&elems, at: i, to: args[2], elementType: elementType)
-            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
+            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap, identity: identity)
 
         case .bufClear:
-            guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
+            guard case .buffer(var elems, let cap, let identity) = args[0], case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: args[0].typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
             elems[i] = nil
-            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
+            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap, identity: identity)
 
         case .bufClearMut:
             let ptrTarget = try extractBufferPointerTarget(args[0])
@@ -224,7 +242,7 @@ extension LilaVM {
 
         case .bufLen:
             let bufVal = try unwrapPointerOrSelf(args[0])
-            guard case .buffer(_, let cap) = bufVal else {
+            guard case .buffer(_, let cap, _) = bufVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array", actual: bufVal.typeName(in: module))
             }
             frame.registers[dstReg] = .int64(Int64(cap))
@@ -234,7 +252,7 @@ extension LilaVM {
                 throw LilaRuntimeError.typeMismatch(expected: "view Array", actual: args[0].typeName(in: module))
             }
             let bufVal = try Self.readPointerTarget(ptrTarget)
-            guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
+            guard case .buffer(let elems, _, _) = bufVal, case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
             }
             let i = try requireBufferIndex(idx, count: elems.count)
@@ -378,91 +396,112 @@ extension LilaVM {
 
     private func swapBufferElements(args: [VMValue]) throws {
         let ptrTarget = try extractBufferPointerTarget(args[0])
-        let bufVal = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(var elems, let cap) = bufVal,
-              case .int64(let i) = args[1],
-              case .int64(let j) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
-        }
-        guard i >= 0 && i < Int64(elems.count) && j >= 0 && j < Int64(elems.count) else {
-            throw trapOrComptime("buffer swap indices \(i), \(j) out of bounds")
-        }
-        if i != j {
-            elems.swapAt(Int(i), Int(j))
-            try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+        try withLockedBufferTarget(ptrTarget) { bufVal in
+            guard case .buffer(var elems, let cap, let identity) = bufVal,
+                  case .int64(let i) = args[1],
+                  case .int64(let j) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+            }
+            guard i >= 0 && i < Int64(elems.count) && j >= 0 && j < Int64(elems.count) else {
+                throw trapOrComptime("buffer swap indices \(i), \(j) out of bounds")
+            }
+            if i != j {
+                elems.swapAt(Int(i), Int(j))
+                try Self.writePointerTarget(
+                    ptrTarget,
+                    value: .buffer(elements: elems, capacity: cap, identity: identity)
+                )
+            }
         }
     }
 
     private func resizeBuffer(args: [VMValue]) throws {
         let ptrTarget = try extractBufferPointerTarget(args[0])
-        let deref = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(let elems, _) = deref,
-              case .int64(let len) = args[1],
-              case .int64(let newCap) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: deref.typeName(in: module))
+        try withLockedBufferTarget(ptrTarget) { deref in
+            guard case .buffer(let elems, _, let identity) = deref,
+                  case .int64(let len) = args[1],
+                  case .int64(let newCap) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: deref.typeName(in: module))
+            }
+            guard newCap >= 0 && len >= 0 && len <= Int64(elems.count) && len <= newCap else {
+                throw trapOrComptime("invalid __bufResize parameters len=\(len) newCap=\(newCap)")
+            }
+            var newElems: [VMValue?] = Array(repeating: nil, count: Int(newCap))
+            for k in 0..<Int(len) {
+                newElems[k] = elems[k]
+            }
+            try Self.writePointerTarget(
+                ptrTarget,
+                value: .buffer(elements: newElems, capacity: Int(newCap), identity: identity)
+            )
         }
-        guard newCap >= 0 && len >= 0 && len <= Int64(elems.count) && len <= newCap else {
-            throw trapOrComptime("invalid __bufResize parameters len=\(len) newCap=\(newCap)")
-        }
-        var newElems: [VMValue?] = Array(repeating: nil, count: Int(newCap))
-        for k in 0..<Int(len) {
-            newElems[k] = elems[k]
-        }
-        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: newElems, capacity: Int(newCap)))
     }
 
     private func takeBufferElement(args: [VMValue]) throws -> VMValue {
         let ptrTarget = try extractBufferPointerTarget(args[0])
-        let bufVal = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(var elems, let cap) = bufVal, case .int64(let idx) = args[1] else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>", actual: bufVal.typeName(in: module))
+        return try withLockedBufferTarget(ptrTarget) { bufVal in
+            guard case .buffer(var elems, let cap, let identity) = bufVal,
+                  case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+            }
+            guard idx >= 0 && idx < Int64(elems.count), let taken = elems[Int(idx)] else {
+                throw trapOrComptime("buffer take index \(idx) out of bounds or uninitialized")
+            }
+            elems[Int(idx)] = nil
+            try Self.writePointerTarget(
+                ptrTarget,
+                value: .buffer(elements: elems, capacity: cap, identity: identity)
+            )
+            return taken
         }
-        guard idx >= 0 && idx < Int64(elems.count), let taken = elems[Int(idx)] else {
-            throw trapOrComptime("buffer take index \(idx) out of bounds or uninitialized")
-        }
-        elems[Int(idx)] = nil
-        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
-        return taken
     }
 
     private func shiftBufferRight(args: [VMValue]) throws {
         let ptrTarget = try extractBufferPointerTarget(args[0])
-        let bufVal = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(var elems, let cap) = bufVal,
-              case .int64(let fromIdx) = args[1],
-              case .int64(let len) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+        try withLockedBufferTarget(ptrTarget) { bufVal in
+            guard case .buffer(var elems, let cap, let identity) = bufVal,
+                  case .int64(let fromIdx) = args[1],
+                  case .int64(let len) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+            }
+            guard fromIdx >= 0 && len >= fromIdx && len < Int64(elems.count) else {
+                throw trapOrComptime("buffer shiftRight range \(fromIdx)..\(len) out of bounds")
+            }
+            var k = Int(len)
+            while k > Int(fromIdx) {
+                elems[k] = elems[k - 1]
+                k -= 1
+            }
+            elems[Int(fromIdx)] = nil
+            try Self.writePointerTarget(
+                ptrTarget,
+                value: .buffer(elements: elems, capacity: cap, identity: identity)
+            )
         }
-        guard fromIdx >= 0 && len >= fromIdx && len < Int64(elems.count) else {
-            throw trapOrComptime("buffer shiftRight range \(fromIdx)..\(len) out of bounds")
-        }
-        var k = Int(len)
-        while k > Int(fromIdx) {
-            elems[k] = elems[k - 1]
-            k -= 1
-        }
-        elems[Int(fromIdx)] = nil
-        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
     private func shiftBufferLeft(args: [VMValue]) throws {
         let ptrTarget = try extractBufferPointerTarget(args[0])
-        let bufVal = try Self.readPointerTarget(ptrTarget)
-        guard case .buffer(var elems, let cap) = bufVal,
-              case .int64(let fromIdx) = args[1],
-              case .int64(let len) = args[2] else {
-            throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+        try withLockedBufferTarget(ptrTarget) { bufVal in
+            guard case .buffer(var elems, let cap, let identity) = bufVal,
+                  case .int64(let fromIdx) = args[1],
+                  case .int64(let len) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Array<Int64>, Int64", actual: bufVal.typeName(in: module))
+            }
+            guard fromIdx >= 0 && len > fromIdx && len <= Int64(elems.count) else {
+                throw trapOrComptime("buffer shiftLeft range \(fromIdx)..\(len) out of bounds")
+            }
+            var k = Int(fromIdx)
+            while k + 1 < Int(len) {
+                elems[k] = elems[k + 1]
+                k += 1
+            }
+            elems[Int(len) - 1] = nil
+            try Self.writePointerTarget(
+                ptrTarget,
+                value: .buffer(elements: elems, capacity: cap, identity: identity)
+            )
         }
-        guard fromIdx >= 0 && len > fromIdx && len <= Int64(elems.count) else {
-            throw trapOrComptime("buffer shiftLeft range \(fromIdx)..\(len) out of bounds")
-        }
-        var k = Int(fromIdx)
-        while k + 1 < Int(len) {
-            elems[k] = elems[k + 1]
-            k += 1
-        }
-        elems[Int(len) - 1] = nil
-        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
     /// Spawns an unchecked worker task for a one-shot invocation payload.
@@ -919,7 +958,27 @@ extension LilaVM {
         }
     }
 
+    private static func rootFrameSlot(for ref: VMRef) -> VMRegisterSlot? {
+        switch ref {
+        case .frameReg(let frame, let reg):
+            return frame.registers.slot(at: reg)
+        case .field(let parent, _), .bufferElement(let parent, _):
+            return rootFrameSlot(for: parent)
+        case .global, .captureCell, .heapBox, .regionSlot, .syncBoxField:
+            return nil
+        }
+    }
+
     public static func readRefStatic(_ ref: VMRef) throws -> VMValue {
+        if let slot = rootFrameSlot(for: ref) {
+            slot.pointerLock.lock()
+            defer { slot.pointerLock.unlock() }
+            return try readRefStaticUnlocked(ref)
+        }
+        return try readRefStaticUnlocked(ref)
+    }
+
+    private static func readRefStaticUnlocked(_ ref: VMRef) throws -> VMValue {
         switch ref {
         case .frameReg(let frame, let reg):
             return frame.registers[reg]
@@ -961,14 +1020,31 @@ extension LilaVM {
     }
 
     private static func readBufferElement(parent: VMRef, index idx: Int) throws -> VMValue {
+        let initial = try readRefStatic(parent)
+        guard case .buffer(_, _, let identity) = initial else {
+            throw LilaRuntimeError.trap("invalid buffer element borrow read at index \(idx)")
+        }
+        identity.lock.lock()
+        defer { identity.lock.unlock() }
         let pVal = try readRefStatic(parent)
-        guard case .buffer(let elems, _) = pVal, idx >= 0 && idx < elems.count, let val = elems[idx] else {
+        guard case .buffer(let freshElems, _, _) = pVal,
+              idx >= 0 && idx < freshElems.count,
+              let val = freshElems[idx] else {
             throw LilaRuntimeError.trap("invalid buffer element borrow read at index \(idx)")
         }
         return val
     }
 
     public static func writeRefStatic(_ ref: VMRef, value: VMValue) throws {
+        if let slot = rootFrameSlot(for: ref) {
+            slot.pointerLock.lock()
+            defer { slot.pointerLock.unlock() }
+            return try writeRefStaticUnlocked(ref, value: value)
+        }
+        return try writeRefStaticUnlocked(ref, value: value)
+    }
+
+    private static func writeRefStaticUnlocked(_ ref: VMRef, value: VMValue) throws {
         switch ref {
         case .frameReg(let frame, let reg):
             frame.registers[reg] = value
@@ -1018,12 +1094,21 @@ extension LilaVM {
     }
 
     private static func writeBufferElement(parent: VMRef, index idx: Int, value: VMValue) throws {
+        let initial = try readRefStatic(parent)
+        guard case .buffer(_, _, let identity) = initial else {
+            throw LilaRuntimeError.trap("invalid buffer element borrow write at index \(idx)")
+        }
+        identity.lock.lock()
+        defer { identity.lock.unlock() }
         let pVal = try readRefStatic(parent)
-        guard case .buffer(var elems, let cap) = pVal, idx >= 0 && idx < elems.count else {
+        guard case .buffer(var elems, let cap, _) = pVal, idx >= 0 && idx < elems.count else {
             throw LilaRuntimeError.trap("invalid buffer element borrow write at index \(idx)")
         }
         elems[idx] = value
-        try writeRefStatic(parent, value: .buffer(elements: elems, capacity: cap))
+        try writeRefStatic(
+            parent,
+            value: .buffer(elements: elems, capacity: cap, identity: identity)
+        )
     }
 
     // MARK: - Arithmetic, Unary & Numeric Conversion Helpers

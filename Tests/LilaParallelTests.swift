@@ -869,4 +869,349 @@ final class LilaParallelTests: LilaTestCase {
         }
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "capturing closure")
     }
+
+    // MARK: - Scoped Fork-Join: scopedJoin2–4 & scopedRun2–4
+
+    func testScopedRunDisjointBorrowsAndScopedJoinSharedReads() async throws {
+        let source = header + """
+        @sideEffects(Contained)
+        fn fillWith(slice: mut MutSlice<Int>, base: Int) {
+            var i := 0
+            while i < slice.count() {
+                slice.set(i, base + i)
+                i := i + 1
+            }
+        }
+
+        @sideEffects(Pure)
+        fn sumView(s: view Slice<Int>) -> Int {
+            var total := 0
+            for x in s {
+                total := total + x
+            }
+            return total
+        }
+
+        @sideEffects(Pure)
+        fn countView(s: view Slice<Int>) -> Int {
+            return s.count()
+        }
+
+        @sideEffects(Pure)
+        fn runInPure() -> Int {
+            var localA: Array<Int> := [0, 0, 0, 0]
+            var localB: Array<Int> := [0, 0, 0, 0]
+            {
+                var ma := localA.asMutSlice()
+                var mb := localB.asMutSlice()
+                scopedRun2(
+                    invocation fillWith(mut ma, 10),
+                    invocation fillWith(mut mb, 100)
+                )
+            }
+            let s := localA.asSlice()
+            let (a, b) := scopedJoin2(
+                invocation sumView(s),
+                invocation countView(s)
+            )
+            return a + b + localB.get(0) + localB.get(3)
+        }
+
+        fn main() {
+            println(runInPure())
+        }
+        """
+        let out = try await run(source)
+        XCTAssertEqual(out, "253\n")
+    }
+
+    func testScopedDisjointSplitAtMutAndPreBoundInvocations() async throws {
+        let source = header + """
+        @sideEffects(Contained)
+        fn fillWith(slice: mut MutSlice<Int>, base: Int) {
+            var i := 0
+            while i < slice.count() {
+                slice.set(i, base + i)
+                i := i + 1
+            }
+        }
+
+        fn main() {
+            var nums: Array<Int> := [0, 0, 0, 0]
+            {
+                let (var left, var right) := nums.splitAtMut(2)
+                let invA := invocation fillWith(mut left, 10)
+                let invB := invocation fillWith(mut right, 20)
+                scopedRun2(take invA, take invB)
+            }
+            println(nums)
+        }
+        """
+        let out = try await run(source)
+        XCTAssertEqual(out, "[10, 11, 20, 21]\n")
+    }
+
+    func testScopedFieldDisjointLocalStructBorrows() async throws {
+        let source = header + """
+        struct Pair {
+            left: Int
+            right: Int
+        }
+        @sideEffects(Contained) fn bumpCell(x: mut Int) { x := x + 1 }
+        fn main() {
+            var pair := Pair(left: 0, right: 0)
+            {
+                scopedRun2(
+                    invocation bumpCell(mut pair.left),
+                    invocation bumpCell(mut pair.right)
+                )
+            }
+            println(pair.left + pair.right)
+        }
+        """
+        let out = try await run(source)
+        XCTAssertEqual(out, "2\n")
+    }
+
+    func testScopedRejectsOverlappingBorrowsInlineAndPreBound() async throws {
+        await assertCompileError(header + """
+        @sideEffects(Contained)
+        fn fillWith(slice: mut MutSlice<Int>, base: Int) {
+            var i := 0
+            while i < slice.count() {
+                slice.set(i, base + i)
+                i := i + 1
+            }
+        }
+        fn main() {
+            var nums: Array<Int> := [0, 0]
+            var a := nums.asMutSlice()
+            scopedRun2(
+                invocation fillWith(mut a, 1),
+                invocation fillWith(mut a, 2)
+            )
+        }
+        """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false }, containing: "conflicting")
+
+        await assertCompileError(header + """
+        @sideEffects(Contained)
+        fn fillWith(slice: mut MutSlice<Int>, base: Int) {
+            var i := 0
+            while i < slice.count() {
+                slice.set(i, base + i)
+                i := i + 1
+            }
+        }
+        fn main() {
+            var nums: Array<Int> := [0, 0]
+            var a := nums.asMutSlice()
+            let invA := invocation fillWith(mut a, 1)
+            let invB := invocation fillWith(mut a, 2)
+            scopedRun2(take invA, take invB)
+        }
+        """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
+
+        await assertCompileError(header + """
+        @sideEffects(Contained) fn fillWith(slice: mut MutSlice<Int>, base: Int) -> Int { return base }
+        @sideEffects(Pure) fn countIt(slice: view MutSlice<Int>) -> Int = slice.count()
+        fn main() {
+            var nums: Array<Int> := [0, 0]
+            var a := nums.asMutSlice()
+            let _ := scopedJoin2(
+                invocation fillWith(mut a, 1),
+                invocation countIt(a)
+            )
+        }
+        """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
+    }
+
+    func testScopedRunRecursiveSplitAndThreeFourArities() async throws {
+        let source = header + """
+        @sideEffects(Contained)
+        fn fillRec(slice: mut MutSlice<Int>, base: Int) {
+            if slice.count() <= 1 {
+                if slice.count() == 1 {
+                    slice.set(0, base)
+                }
+                return
+            }
+            let (var left, var right) := slice.splitAtMut(slice.count() div 2)
+            let leftCount := left.count()
+            scopedRun2(
+                invocation fillRec(mut left, base),
+                invocation fillRec(mut right, base + leftCount)
+            )
+        }
+
+        @sideEffects(Contained)
+        fn bump(x: mut Int) { x := x + 1 }
+
+        @sideEffects(Pure)
+        fn addOne(x: view Int) -> Int = Int(x) + 1
+
+        fn main() {
+            var nums: Array<Int> := [0, 0, 0, 0, 0, 0, 0, 0]
+            {
+                var ms := nums.asMutSlice()
+                fillRec(mut ms, 10)
+            }
+            println(nums)
+
+            var a := 1
+            var b := 2
+            var c := 3
+            var d := 4
+            scopedRun4(
+                invocation bump(mut a),
+                invocation bump(mut b),
+                invocation bump(mut c),
+                invocation bump(mut d)
+            )
+            let (w, x, y) := scopedJoin3(
+                invocation addOne(a),
+                invocation addOne(b),
+                invocation addOne(c)
+            )
+            let (p, q, r, s) := scopedJoin4(
+                invocation addOne(a),
+                invocation addOne(b),
+                invocation addOne(c),
+                invocation addOne(d)
+            )
+            println(w + x + y + p + q + r + s)
+        }
+        """
+        let out = try await run(source)
+        XCTAssertEqual(out, "[10, 11, 12, 13, 14, 15, 16, 17]\n30\n")
+    }
+
+    func testScopedRejectsNestedHandlesSyncAndAmbientDeinitCaptures() async throws {
+        await assertCompileError(header + """
+        @sideEffects(Pure) fn one() -> Int = 1
+        @sideEffects(Contained) fn usePending(take p: single const ptr Pending<Int>) -> Int = collect(take p)
+        fn main() {
+            let p := offload(invocation one())
+            let _ := scopedJoin2(invocation usePending(take p), invocation one())
+        }
+        """, matching: { if case .comptimeError = $0.kind { return true }; return false }, containing: "Pending")
+
+        await assertCompileError(header + """
+        synchronized object Gate {
+            var n: Int := 0
+            public fn init() {}
+            public fn get() -> Int = self.n
+        }
+        @sideEffects(Contained) fn touch(c: sync const ptr Gate) -> Int = 1
+        fn main() {
+            let gate := Gate()
+            let _ := scopedJoin2(invocation touch(gate), invocation touch(gate))
+        }
+        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
+
+        await assertCompileError(header + """
+        struct Noisy {
+            deinit { println("ambient-drop") }
+        }
+        @sideEffects(Contained) fn consume(b: Noisy) {}
+        fn main() {
+            scopedRun2(invocation consume(Noisy()), invocation consume(Noisy()))
+        }
+        """, matching: { if case .comptimeError = $0.kind { return true }; if case .sideEffectNotPermitted = $0.kind { return true }; return false }, containing: "ambient")
+    }
+
+    func testScopedTrapPriorityAndPureMonitorComptime() async throws {
+        let source = header + """
+        @sideEffects(Pure)
+        fn trapFirst() -> Int {
+            panic("scoped-first")
+            return 1
+        }
+
+        @sideEffects(Pure)
+        fn trapSecond() -> Int {
+            panic("scoped-second")
+            return 2
+        }
+
+        @sideEffects(Pure)
+        fn addOne(x: view Int) -> Int = Int(x) + 1
+
+        @sideEffects(Contained)
+        fn bumpOne(x: mut Int) { x := x + 1 }
+
+        @sideEffects(Pure)
+        fn runAtComptime() -> Int {
+            var a := 10
+            var b := 20
+            scopedRun2(invocation bumpOne(mut a), invocation bumpOne(mut b))
+            let (x, y) := scopedJoin2(invocation addOne(a), invocation addOne(b))
+            return x + y
+        }
+
+        synchronized object Gate {
+            var total: Int := 0
+            public fn init() {}
+            public mutating fn run() -> Int {
+                var a := 1
+                var b := 2
+                scopedRun2(invocation bumpOne(mut a), invocation bumpOne(mut b))
+                self.total := a + b
+                return self.total
+            }
+        }
+
+        fn main() {
+            println(comptime runAtComptime())
+            let gate := Gate()
+            println(gate.run())
+            let (a, b) := scopedJoin2(invocation trapFirst(), invocation trapSecond())
+            println(a + b)
+        }
+        """
+        await assertRuntimeTrap(source, containing: "scoped-first")
+    }
+
+    func testScopedRejectsPureParameterMutationForbiddenReturnsAndCaptures() async throws {
+        await assertCompileError(header + """
+        @sideEffects(Contained)
+        fn fillWith(slice: mut MutSlice<Int>, base: Int) {
+            var i := 0
+            while i < slice.count() {
+                slice.set(i, base + i)
+                i := i + 1
+            }
+        }
+        @sideEffects(Pure)
+        fn bad(nums: mut Array<Int>) {
+            var ms := nums.asMutSlice()
+            scopedRun2(invocation fillWith(mut ms, 1), invocation fillWith(mut ms, 2))
+        }
+        fn main() {}
+        """, matching: { if case .pureViolation = $0.kind { return true }; if case .pointerError = $0.kind { return true }; return false })
+
+        await assertCompileError(header + """
+        @sideEffects(Pure) fn noValue() {}
+        @sideEffects(Pure) fn one() -> Int = 1
+        fn main() {
+            let _ := scopedJoin2(invocation noValue(), invocation one())
+        }
+        """, matching: { if case .voidVariable = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
+
+        await assertCompileError(header + """
+        @sideEffects(IO.Console) fn loud() -> Int { println("x"); return 1 }
+        @sideEffects(Pure) fn quiet() -> Int = 2
+        fn main() {
+            let _ := scopedJoin2(invocation loud(), invocation quiet())
+        }
+        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
+
+        await assertCompileError(header + """
+        @sideEffects(Contained) fn bump(x: mut Int) { x := x + 1 }
+        @sideEffects(Pure) fn one() -> Int = 1
+        fn main() {
+            var x := 0
+            let _ := scopedRun2(invocation bump(mut x), invocation bump(mut x))
+        }
+        """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false }, containing: "conflicting")
+    }
 }

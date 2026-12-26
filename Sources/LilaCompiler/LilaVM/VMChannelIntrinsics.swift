@@ -436,7 +436,7 @@ extension LilaVM {
                 box.endpoint.clearOwner()
             case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
                 for field in fields { walk(field) }
-            case .buffer(let elements, _):
+            case .buffer(let elements, _, _):
                 for element in elements {
                     if let element { walk(element) }
                 }

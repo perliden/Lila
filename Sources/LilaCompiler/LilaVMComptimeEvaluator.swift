@@ -1562,7 +1562,7 @@ public enum LilaVMComptimeEvaluator {
         case .objectVal(let tid, let fields, _):
             return try objectValueToExpr(typeID: tid, fields: fields, module: module)
 
-        case .buffer(let elements, let capacity):
+        case .buffer(let elements, let capacity, _):
             return try bufferValueToExpr(elements: elements, capacity: capacity, module: module)
 
         case .unionVal(let tid, let vIdx, let fieldValues):
