@@ -357,6 +357,7 @@ extension LilaTypeChecker {
         let savedUsed = ctx.callable.usedEffects
         let savedViolatesPurity = ctx.callable.violatesPurity
         let savedMoved = ctx.flow.movedVariables
+        let savedDefMoved = ctx.flow.definitelyMovedVariables
         let savedLocks = ctx.flow.activeBorrowLocks
         let savedPendingDeinit = ctx.program.pendingLocalDeinitChecks.count
 
@@ -376,6 +377,7 @@ extension LilaTypeChecker {
             ctx.callable.usedEffects = savedUsed.union(defUsed)
             ctx.callable.violatesPurity = savedViolatesPurity || defViolatesPurity
             ctx.flow.movedVariables = savedMoved
+            ctx.flow.definitelyMovedVariables = savedDefMoved
             ctx.flow.activeBorrowLocks = savedLocks
             if ctx.program.pendingLocalDeinitChecks.count > savedPendingDeinit {
                 ctx.program.pendingLocalDeinitChecks.removeSubrange(savedPendingDeinit...)
@@ -488,6 +490,7 @@ extension LilaTypeChecker {
                     annotations: mDef.annotations,
                     visibility: mDef.visibility,
                     isMutating: mDef.isMutating,
+                    isConsuming: mDef.isConsuming,
                     name: mDef.name,
                     params: mDef.params,
                     returnType: mDef.returnType,
@@ -545,6 +548,7 @@ extension LilaTypeChecker {
                     annotations: mDef.annotations,
                     visibility: mDef.visibility,
                     isMutating: mDef.isMutating,
+                    isConsuming: mDef.isConsuming,
                     name: mDef.name,
                     params: mDef.params,
                     returnType: mDef.returnType,

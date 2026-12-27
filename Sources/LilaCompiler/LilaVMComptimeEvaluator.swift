@@ -127,7 +127,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcreteReflectType(elem)
         case .function(let params, let returnType, _):
-            return params.allSatisfy { isConcreteReflectType($0) } && isConcreteReflectType(returnType)
+            return params.allSatisfy { isConcreteReflectType($0.type) } && isConcreteReflectType(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return isConcreteReflectType(returnType)
         }
@@ -876,7 +876,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         case (.reflectParamInfo(let p), "name"): return .string(p.name)
         case (.reflectParamInfo(let p), "typeName"): return .string(p.typeName)
         case (.reflectParamInfo(let p), "type"): return .reflectType(p.paramType)
-        case (.reflectParamInfo(let p), "access"): return .string(p.access)
+        case (.reflectParamInfo(let p), "access"):
+            guard let meta = metadata.reflectParamAccess,
+                  let variantIndex = meta.variantIndex(for: p.access) else {
+                throw LilaCompileError.comptimeError("internal error: missing ReflectParamAccess variant for '\(p.access)'")
+            }
+            return .unionVal(typeID: meta.unionID, variantIndex: variantIndex, fields: [])
         case (.reflectParamInfo(let p), "isMutable"): return .bool(p.isMutable)
         case (.reflectParamInfo(let p), "isTransferred"): return .bool(p.isTransferred)
 

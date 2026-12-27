@@ -96,6 +96,28 @@ public enum LilaStdlibNames {
         "forEachMutWith",
     ]
 
+    public static let deque = "std.collections.Deque"
+    public static let set = "std.collections.Set"
+    public static let map = "std.collections.Map"
+
+    /// Collection mutating methods whose non-`take` parameter moves fresh rvalues into
+    /// internal `__bufSet`/`__bufSetMut` storage (kept non-`take` while collection APIs are
+    /// unchanged). Callers must reject named `!Copyable` variables and IR must pass
+    /// `.ownedTransfer`.
+    public static func legacyOwnedTransferParams(typeName: String, methodName: String) -> Set<String> {
+        switch (typeName, methodName) {
+        case (array, "add"), (array, "set"), (array, "insert"),
+             (deque, "pushFront"), (deque, "pushBack"),
+             (fixedArray, "set"),
+             (mutSlice, "set"),
+             (set, "insert"),
+             (map, "set"):
+            return ["value"]
+        default:
+            return []
+        }
+    }
+
     public static func isDirectStdParallelSymbol(_ name: String) -> Bool {
         name.hasPrefix(parallelPrefix) && !name.hasPrefix(parallelPipePrefix)
     }
@@ -766,7 +788,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
     case tuple([LilaType])
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions.
-    case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet)
+    case function(params: [LilaFunctionParam], returnType: LilaType, effects: LilaEffectSet)
     /// Deferred invocation type: `[@sideEffects(...)] Invocation<R>`.
     case invocation(returnType: LilaType, effects: LilaEffectSet)
     /// Launched thread handle type: `LiThreadHandle<R>`.
@@ -781,8 +803,12 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     /// Placeholder type for an omitted parameter or return type inside a `where` module (resolved by type inference).
     case inferred
 
-    public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
+    public static func function(params: [LilaFunctionParam], returnType: LilaType) -> LilaType {
         .function(params: params, returnType: returnType, effects: .unannotatedDefault)
+    }
+
+    public static func function(paramTypes: [LilaType], returnType: LilaType, effects: LilaEffectSet = .unannotatedDefault) -> LilaType {
+        .function(params: paramTypes.map { LilaFunctionParam(type: $0) }, returnType: returnType, effects: effects)
     }
 
     public static func invocation(returnType: LilaType) -> LilaType {
@@ -803,7 +829,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .tuple(let elements):
             return try elements.contains(where: predicate)
         case .function(let params, let returnType, _):
-            return try params.contains(where: predicate) || predicate(returnType)
+            return try params.contains(where: { try predicate($0.type) }) || predicate(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return try predicate(returnType)
         case .associated(let base, _):
@@ -825,7 +851,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .tuple(let elements):
             for element in elements { try body(element) }
         case .function(let params, let returnType, _):
-            for param in params { try body(param) }
+            for param in params { try body(param.type) }
             try body(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             try body(returnType)
@@ -855,7 +881,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .tuple(try elements.map(transform))
         case .function(let params, let returnType, let effects):
             return .function(
-                params: try params.map(transform),
+                params: try params.map { LilaFunctionParam(type: try transform($0.type), isTake: $0.isTake) },
                 returnType: try transform(returnType),
                 effects: effects
             )
@@ -866,6 +892,27 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         case .associated(let base, let member):
             return .associated(base: try transform(base), member: member)
         }
+    }
+}
+
+/// Parameter descriptor inside a first-class function type `(take? T, ...) -> R`.
+/// Canonicalizes `single (const | mut) ptr` parameters to `isTake = true` so
+/// `(single mut ptr U) -> Out` and `(take single mut ptr U) -> Out` are equal.
+public struct LilaFunctionParam: Equatable, Hashable, Sendable {
+    public let type: LilaType
+    public let isTake: Bool
+
+    public init(type: LilaType, isTake: Bool = false) {
+        self.type = type
+        self.isTake = isTake || (type.pointerKind?.isSingle == true)
+    }
+
+    public var descriptionName: String {
+        isTake ? "take \(type.descriptionName)" : type.descriptionName
+    }
+
+    public var mangledName: String {
+        isTake ? "take:\(type.mangledName)" : type.mangledName
     }
 }
 
@@ -885,7 +932,7 @@ extension LilaType {
         "UInt8", "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
-        "Invocation", "LiThreadHandle", "ReflectType", "ReflectPointerAccess", "ReflectSideEffect",
+        "Invocation", "LiThreadHandle", "ReflectType", "ReflectPointerAccess", "ReflectParamAccess", "ReflectSideEffect",
         "Result", "Optional",
     ]
 

@@ -83,7 +83,7 @@ extension LilaTypeChecker {
         switch type {
         case .function(let params, let returnType, _):
             for param in params {
-                try ensureTypeReady(param, ctx: &ctx)
+                try ensureTypeReady(param.type, ctx: &ctx)
             }
             if returnType != .void {
                 try ensureTypeReady(returnType, ctx: &ctx)
@@ -696,7 +696,7 @@ extension LilaTypeChecker {
                 ctx.callable.returnType = m.returnType
                 ctx.callable.objectType = mangled
                 ctx.callable.selfType = type
-                ctx.callable.selfMode = .readOnly
+                ctx.callable.selfMode = m.isConsuming ? .consuming : .readOnly
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
@@ -709,6 +709,20 @@ extension LilaTypeChecker {
                 )
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.allowedEffects = isPureType ? .pure : m.annotations.effectiveEffects(default: defaultEffects)
+                if m.isConsuming {
+                    let dropEff = builtInOptionalOrResultDropEffects(
+                        unionType: type,
+                        methodName: m.name,
+                        ctx: ctx
+                    )
+                    ctx.callable.allowedEffects.formUnion(dropEff)
+                    // A struct with `deinit` is conservatively treated as impure by `satisfiesPureDeinit`
+                    // even if its `deinitEffects` are `.pure` or not yet lowered; avoid leaving `isPure`
+                    // true for built-in consuming methods whose dropped payload contains such a struct.
+                    if ctx.callable.allowedEffects.isPure && !satisfiesPureDeinit(type, ctx: ctx) {
+                        ctx.callable.allowedEffects = .all
+                    }
+                }
                 ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
                 ctx.callable.usedEffects = .pure
                 ctx.callable.invokedEffectAgnosticRequirement = false
@@ -752,6 +766,7 @@ extension LilaTypeChecker {
                 annotations: m.annotations,
                 visibility: m.visibility,
                 isMutating: false,
+                isConsuming: m.isConsuming,
                 name: m.name,
                 params: erasedParams,
                 returnType: ctx.program.env.eraseToRuntimeType(m.returnType),
@@ -759,6 +774,38 @@ extension LilaTypeChecker {
             ))
         }
         return methodsOut
+    }
+
+    static func builtInOptionalOrResultDropEffects(
+        unionType: LilaType,
+        methodName: String,
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard case .generic(let baseName, let args) = unionType else { return .pure }
+        if baseName == "Optional", args.count == 1 {
+            let tEff = deinitEffects(of: args[0], ctx: ctx)
+            switch methodName {
+            case "unwrapOr", "expect":
+                return tEff
+            default:
+                return .pure
+            }
+        }
+        if baseName == "Result", args.count == 2 {
+            let tEff = deinitEffects(of: args[0], ctx: ctx)
+            let eEff = deinitEffects(of: args[1], ctx: ctx)
+            switch methodName {
+            case "expect", "ok":
+                return eEff
+            case "expectErr", "err":
+                return tEff
+            case "unwrapOr":
+                return tEff.union(eEff)
+            default:
+                return .pure
+            }
+        }
+        return .pure
     }
 
     private static func lowerMonomorphizedUnionOperators(
@@ -836,42 +883,48 @@ extension LilaTypeChecker {
         let tArg = args.count >= 1 ? args[0] : .void
         let eArg = args.count >= 2 ? args[1] : .void
         let hasComptimeOnlyArg = args.contains(where: { containsComptimeOnlyType($0) })
-        let tRestricted = !satisfiesEscapable(
+        let tEscapableRestricted = !satisfiesEscapable(
             tArg,
             env: ctx.program.env,
             activeTypeParams: ctx.callable.activeTypeParams,
             localTypeParams: ctx.callable.localTypeParams
         )
-            || isNonCopyable(tArg, ctx: ctx)
             || containsLinkPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
             || containsComptimeOnlyType(tArg)
-        let eRestricted = !satisfiesEscapable(
+        let eEscapableRestricted = !satisfiesEscapable(
             eArg,
             env: ctx.program.env,
             activeTypeParams: ctx.callable.activeTypeParams,
             localTypeParams: ctx.callable.localTypeParams
         )
-            || isNonCopyable(eArg, ctx: ctx)
             || containsLinkPtr(eArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
             || containsComptimeOnlyType(eArg)
         // Tag-only predicates never copy or return the payload, so keep them available
         // through the normal union-method pipeline even for non-copyable/comptime-only payloads.
         if baseName == "Optional" {
-            if methodName == "isSome" || methodName == "isNone" { return false }
-            return tRestricted
+            switch methodName {
+            case "isSome", "isNone":
+                return false
+            case "unwrapOr", "unwrapOrElse", "expect", "orElse":
+                return tEscapableRestricted
+            case "filter":
+                return tEscapableRestricted || isNonCopyable(tArg, ctx: ctx)
+            default:
+                return tEscapableRestricted || isNonCopyable(tArg, ctx: ctx)
+            }
         }
         if baseName == "Result" {
             switch methodName {
             case "isOk", "isErr":
                 return false
             case "unwrapOr", "expect", "ok":
-                return isResultVoidT || tRestricted
+                return isResultVoidT || tEscapableRestricted
             case "unwrapOrElse":
-                return isResultVoidT || tRestricted || eRestricted
-            case "err":
-                return eRestricted
+                return isResultVoidT || tEscapableRestricted || eEscapableRestricted
+            case "expectErr", "err":
+                return eEscapableRestricted
             default:
-                return tRestricted || eRestricted
+                return tEscapableRestricted || eEscapableRestricted
             }
         }
         if hasComptimeOnlyArg { return true }
@@ -1467,7 +1520,7 @@ extension LilaTypeChecker {
                 ctx.callable.returnType = m.returnType
                 ctx.callable.objectType = mangled
                 ctx.callable.selfType = type
-                ctx.callable.selfMode = m.isMutating ? .mutating : .readOnly
+                ctx.callable.selfMode = m.isConsuming ? .consuming : (m.isMutating ? .mutating : .readOnly)
                 ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
                 ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
                 ctx.callable.currentMethodVisibility = m.visibility
@@ -1540,6 +1593,7 @@ extension LilaTypeChecker {
                 annotations: m.annotations,
                 visibility: m.visibility,
                 isMutating: m.isMutating,
+                isConsuming: m.isConsuming,
                 name: m.name,
                 params: erasedParams,
                 returnType: ctx.program.env.eraseToRuntimeType(m.returnType),
@@ -1747,6 +1801,7 @@ extension LilaTypeChecker {
             annotations: m.annotations,
             visibility: m.visibility,
             isMutating: forceNonMutating ? false : m.isMutating,
+            isConsuming: m.isConsuming,
             name: m.name,
             params: p,
             returnType: ret,
@@ -1827,7 +1882,7 @@ extension LilaTypeChecker {
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
             case .function(let params, let ret, _):
-                return params.allSatisfy { !containsAnyTypeParam($0, [tpName]) } && allowsVoidInReturnOrContainer(ret)
+                return params.allSatisfy { !containsAnyTypeParam($0.type, [tpName]) } && allowsVoidInReturnOrContainer(ret)
             case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
             case .int8, .int16, .int32, .int64,
@@ -1861,7 +1916,7 @@ extension LilaTypeChecker {
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
             case .function(let params, let ret, _):
-                return params.allSatisfy { !containsAnyTypeParam($0, [tpName]) } && allowsVoidInReturnOrContainer(ret)
+                return params.allSatisfy { !containsAnyTypeParam($0.type, [tpName]) } && allowsVoidInReturnOrContainer(ret)
             case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
             case .int8, .int16, .int32, .int64,
@@ -2028,7 +2083,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.invalidComptimeArgument(param: tp.name, expected: "a runtime function", actual: "compile-time function '\(fname)'")
                 }
                 let actual = LilaType.function(
-                    params: sig.params.map(\.type),
+                    params: sig.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                     returnType: sig.returnType,
                     effects: effectiveEffects(for: sig)
                 )
@@ -2067,7 +2122,7 @@ extension LilaTypeChecker {
             } else if case .generic(_, let args) = t {
                 if try !registerComptimeFunctions(in: args, ctx: &ctx) { return false }
             } else if case .function(let params, let ret, _) = t {
-                if try !registerComptimeFunctions(in: params + [ret], ctx: &ctx) { return false }
+                if try !registerComptimeFunctions(in: params.map(\.type) + [ret], ctx: &ctx) { return false }
             }
         }
         return true
@@ -2439,7 +2494,7 @@ extension LilaTypeChecker {
                 let expectedArgT = p.type.pointeeType ?? p.type
                 ctx.lastExprProvenance = .empty
                 let (cExpr, cType, cIso): (LilaExpr, LilaType, IsolationOrigin?)
-                if arg.marker == .take && p.isTake && isOptionalSinglePtr(p.type) != nil {
+                if arg.marker == .take && p.isTake && isMutableOptionalPlace(arg.expr, ctx: ctx) {
                     let (optExpr, optType) = try checkOptionalTake(targetExpr: arg.expr, expectedType: p.type, ctx: &ctx)
                     (cExpr, cType, cIso) = (optExpr, optType, nil)
                 } else {
@@ -2457,7 +2512,7 @@ extension LilaTypeChecker {
                     )
                 }
                 let tainted = ctx.lastExprContainsLocalAccess || paramAcceptsLocal || containsLocalType(cType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-                if p.isTake && arg.marker != .take {
+                if p.isTake && arg.marker != .take && (isNonCopyable(cType, ctx: ctx) || isAbstractType(cType, ctx: ctx)) {
                     try PureReadConditionValidator.forbidTake(ctx: ctx)
                 }
                 return ((cExpr, cType, cIso), cProv, tainted)
@@ -2643,17 +2698,6 @@ extension LilaTypeChecker {
                     "'link' pointer '\(linkHit)' cannot be captured in an invocation"
                 )
             }
-            if param.type.pointerKind?.isLocal != true
-                && containsUnwrappedIsolatedObject(param.type, env: ctx.program.env) {
-                throw LilaCompileError.isolationError(
-                    "isolated object '\(param.type.descriptionName)' cannot be captured in an invocation"
-                )
-            }
-        }
-        if containsUnwrappedIsolatedObject(resolvedRet, env: ctx.program.env) {
-            throw LilaCompileError.isolationError(
-                "isolated object '\(resolvedRet.descriptionName)' cannot be returned from an invocation"
-            )
         }
         if containsLocalType(resolvedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.pointerError("local type '\(resolvedRet.descriptionName)' cannot be returned from an invocation")
@@ -2663,10 +2707,13 @@ extension LilaTypeChecker {
             $0.type.pointerKind?.isLocal == true || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         }
         let argDescs = resolvedParams.map { p in
-            InvocationArgDescriptor(
+            let access: String = (p.type.pointerKind == nil && p.isTake)
+                ? "take"
+                : pointerAccessString(p.type.pointerKind)
+            return InvocationArgDescriptor(
                 name: p.name,
                 type: p.type,
-                access: pointerAccessString(p.type.pointerKind),
+                access: access,
                 isMutable: (p.type.pointerKind?.isMutable ?? false) || p.isMutable,
                 isTransferred: p.isTake
             )
@@ -2683,6 +2730,10 @@ extension LilaTypeChecker {
             }
             fnEff.formUnion(deinitEffects(of: resolvedRet, ctx: ctx))
         }
+        var capturedDeinitEff = LilaEffectSet.pure
+        for p in resolvedParams where p.isTake || p.type.pointerKind?.isSingle == true {
+            capturedDeinitEff.formUnion(deinitEffects(of: p.type, ctx: ctx))
+        }
         let desc = InvocationDescriptor(
             targetCanonicalName: targetCanonical,
             targetDisplayName: fnName,
@@ -2690,7 +2741,8 @@ extension LilaTypeChecker {
             returnType: resolvedRet,
             annotations: sig.annotations,
             effectiveEffects: fnEff,
-            containsLocalAccess: containsLocal
+            containsLocalAccess: containsLocal,
+            capturedDeinitEffects: capturedDeinitEff
         )
 
         var evalArgs: [LilaExpr] = []

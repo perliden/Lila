@@ -154,7 +154,7 @@ final class CBackendContext {
                          .refField, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
                          .allocPointer, .convertPointer, .derefPointer,
                          .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
-                         .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+                         .pushDropGuard, .pushConditionalDropGuard, .popDropGuard, .pushRegion, .popRegion,
                          .callDirect, .callIndirect, .lockMonitor, .unlockMonitor,
                          .createInvocation, .intrinsic, .compileError, .reflect, .reflectMethod:
                         break
@@ -442,7 +442,7 @@ final class CBackendContext {
         case .function(let sig):
             // Normalize captures out of function value type keys so closures with
             // identical call signatures share the same C helper/typedef name.
-            let norm = IRFunctionSignature(params: sig.params, returnType: sig.returnType, effects: sig.effects, captures: [])
+            let norm = IRFunctionSignature(params: sig.params, paramIsTake: sig.paramIsTake, returnType: sig.returnType, effects: sig.effects, captures: [])
             if let existing = fnKeyBySig[norm] { return existing }
             let key = "fn\(nextFnSigID)"
             nextFnSigID += 1
@@ -822,7 +822,7 @@ final class CBackendContext {
                          .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
                          .allocPointer, .convertPointer, .derefPointer,
                          .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
-                         .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+                         .pushDropGuard, .pushConditionalDropGuard, .popDropGuard, .pushRegion, .popRegion,
                          .callIndirect, .lockMonitor, .unlockMonitor,
                          .intrinsic, .compileError, .reflect:
                         break

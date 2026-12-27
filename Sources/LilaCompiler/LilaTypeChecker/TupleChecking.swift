@@ -567,7 +567,11 @@ extension LilaTypeChecker {
             )
         }
         if scopeIdx > 0 {
-            try checkLocalValuePureDeinit(type, context: "local variable '\(name)'", ctx: ctx)
+            ctx.program.pendingLocalDeinitChecks.append((
+                key: VarKey(scopeDepth: scopeIdx, name: name),
+                type: type,
+                context: "local variable '\(name)'"
+            ))
         }
         if visibility == .public && binding.isMutable {
             throw LilaCompileError.pointerError(

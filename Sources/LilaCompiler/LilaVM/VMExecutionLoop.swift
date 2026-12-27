@@ -563,12 +563,15 @@ extension LilaVM {
                 }
 
             case .pushDropGuard(let reg):
-                frame.guardedDropRegs.append(reg)
+                frame.guardedDrops.append(VMGuardedDrop(reg: reg, flagReg: nil))
+
+            case .pushConditionalDropGuard(let reg, let flagReg):
+                frame.guardedDrops.append(VMGuardedDrop(reg: reg, flagReg: flagReg))
 
             case .popDropGuard(let count):
-                let n = min(count, frame.guardedDropRegs.count)
+                let n = min(count, frame.guardedDrops.count)
                 if n > 0 {
-                    frame.guardedDropRegs.removeLast(n)
+                    frame.guardedDrops.removeLast(n)
                 }
 
             case .pushRegion(let objReg):

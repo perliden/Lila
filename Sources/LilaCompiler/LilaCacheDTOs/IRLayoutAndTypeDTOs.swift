@@ -125,6 +125,7 @@ indirect enum LilaCacheIRUnionSpecialKindDTO: Codable, Equatable, Hashable, Send
     case channelTryRecvResult
     case reflectSideEffect
     case reflectPointerAccess
+    case reflectParamAccess
 }
 
 indirect enum LilaCacheIRFsErrorVariantRoleDTO: Codable, Equatable, Hashable, Sendable {
@@ -153,6 +154,7 @@ struct LilaCacheIRUnionVariantRolesDTO: Codable, Equatable, Hashable, Sendable {
     let full: Int?
     let disconnected: Int?
     let value: Int?
+    let take: Int?
     let empty: Int?
     let closed: Int?
     let pure: Int?
@@ -248,6 +250,7 @@ struct LilaCacheIRMethodEntryDTO: Codable, Equatable, Hashable, Sendable {
     let methodID: Int
     let funcID: Int
     let isMutating: Bool
+    let isConsuming: Bool
     let visibility: LilaCacheIRVisibilityDTO
     let params: [LilaCacheIRParamDTO]
     let returnType: LilaCacheIRTypeDescriptorDTO
@@ -772,6 +775,8 @@ extension IRUnionSpecialKind {
             return .reflectSideEffect
         case .reflectPointerAccess:
             return .reflectPointerAccess
+        case .reflectParamAccess:
+            return .reflectParamAccess
         }
     }
 }
@@ -797,6 +802,8 @@ extension LilaCacheIRUnionSpecialKindDTO {
             return .reflectSideEffect
         case .reflectPointerAccess:
             return .reflectPointerAccess
+        case .reflectParamAccess:
+            return .reflectParamAccess
         }
     }
 }
@@ -884,6 +891,7 @@ extension IRUnionVariantRoles {
             full: self.full,
             disconnected: self.disconnected,
             value: self.value,
+            take: self.take,
             empty: self.empty,
             closed: self.closed,
             pure: self.pure,
@@ -922,6 +930,7 @@ extension LilaCacheIRUnionVariantRolesDTO {
             isolated: self.isolated,
             local: self.local,
             notAPointer: self.notAPointer,
+            take: self.take,
             fsErrorRoles: (self.fsErrorRoles).map { __v319 in (__v319).map { __v320 in (__v320).toModel() } },
             reflectSideEffectRoles: (self.reflectSideEffectRoles).map { __v321 in (__v321).toModel() },
             channelElementType: (self.channelElementType).map { __v322 in (__v322).toModel() }
@@ -1170,6 +1179,7 @@ extension IRMethodEntry {
             methodID: self.methodID,
             funcID: self.funcID,
             isMutating: self.isMutating,
+            isConsuming: self.isConsuming,
             visibility: (self.visibility).toCacheDTO(),
             params: (self.params).map { __v327 in (__v327).toCacheDTO() },
             returnType: (self.returnType).toCacheDTO(),
@@ -1185,6 +1195,7 @@ extension LilaCacheIRMethodEntryDTO {
             methodID: self.methodID,
             funcID: self.funcID,
             isMutating: self.isMutating,
+            isConsuming: self.isConsuming,
             visibility: (self.visibility).toModel(),
             params: (self.params).map { __v328 in (__v328).toModel() },
             returnType: (self.returnType).toModel(),

@@ -39,6 +39,12 @@ final class FunctionLowerer {
     var selfReg: IRReg? = nil
     var captureRegByKey: [CaptureKey: IRReg] = [:]
 
+    enum DropFlagNeed {
+        case alwaysLive
+        case alwaysMovedTopOfScope
+        case needsFlag
+    }
+
     // Scope & Cleanup tracking
     struct VarSlot {
         let name: String
@@ -47,8 +53,12 @@ final class FunctionLowerer {
         let reg: IRReg
         let moveFlagReg: IRReg?
         let isCaptured: Bool
-        let needsDrop: Bool
+        var needsDrop: Bool
+        var hasDropGuard: Bool = false
+        var guardPopped: Bool = false
     }
+
+    private var dropFlagNeeds: [String: DropFlagNeed] = [:]
 
     struct NestedFuncBinding {
         let reg: IRReg
@@ -237,6 +247,61 @@ final class FunctionLowerer {
 
         var paramScope = ScopeFrame(id: allocateScopeID())
         setupSelfRegister()
+        let selfNeedsDrop: Bool = {
+            guard selfContext?.mode == .consuming, let sReg = selfReg else { return false }
+            return needsDropForIRType(localType(sReg))
+        }()
+        let fnParams = lowerer.module.functions[funcID].params
+        let paramOffset = (selfReg != nil) ? 1 : 0
+        var initialDroppable: [String] = []
+        if selfNeedsDrop {
+            initialDroppable.append("self")
+        }
+        for (idx, p) in params.enumerated() {
+            let passMode: IRParamPassMode = fnParams.indices.contains(paramOffset + idx)
+                ? fnParams[paramOffset + idx].passMode
+                : lowerer.module.paramPassMode(for: p)
+            if comptimeInvParams[p.name] == nil,
+               passMode.calleeOwnsParameter,
+               lowerer.module.typeNeedsDrop(p.type) {
+                initialDroppable.append(p.name)
+            }
+        }
+        self.dropFlagNeeds = analyzeDropFlagNeeds(body: body, initialDroppable: initialDroppable)
+
+        if selfContext?.mode == .consuming, let sReg = selfReg {
+            let sIRType = localType(sReg)
+            let sLilaType = fnParams.first?.type.toLilaType() ?? .void
+            let flagReg: IRReg?
+            let hasGuard: Bool
+            if selfNeedsDrop {
+                let need = dropFlagNeeds["self"] ?? .needsFlag
+                switch need {
+                case .alwaysLive, .alwaysMovedTopOfScope:
+                    flagReg = nil
+                    emit(.pushDropGuard(reg: sReg))
+                case .needsFlag:
+                    let f = emitMoveFlag(name: "self")
+                    flagReg = f
+                    emit(.pushConditionalDropGuard(reg: sReg, flag: f))
+                }
+                hasGuard = true
+            } else {
+                flagReg = nil
+                hasGuard = false
+            }
+            paramScope.vars.append(VarSlot(
+                name: "self",
+                lilaType: sLilaType,
+                irType: sIRType,
+                reg: sReg,
+                moveFlagReg: flagReg,
+                isCaptured: false,
+                needsDrop: selfNeedsDrop,
+                hasDropGuard: hasGuard
+            ))
+        }
+
         try setupCapturePrologue(into: &paramScope)
         try setupParamPrologue(into: &paramScope)
         setupComptimeInvParams(into: &paramScope)
@@ -253,7 +318,7 @@ final class FunctionLowerer {
                 sType = selfContext.mode == .deinitializing
                     ? .ref(.syncObjectType(selfObjID))
                     : .syncObjectType(selfObjID)
-            } else if selfContext.mode != .readOnly {
+            } else if selfContext.mode != .readOnly && selfContext.mode != .consuming {
                 sType = .ref(.objectType(selfObjID))
             } else {
                 sType = .objectType(selfObjID)
@@ -301,7 +366,9 @@ final class FunctionLowerer {
     }
 
     private func setupParamPrologue(into paramScope: inout ScopeFrame) throws {
-        for p in params {
+        let fnParams = lowerer.module.functions[funcID].params
+        let paramOffset = (selfReg != nil) ? 1 : 0
+        for (idx, p) in params.enumerated() {
             let irT = try lowerer.module.lowerType(p.type)
             let pReg = allocReg(name: p.name, type: irT)
             paramRegs.append(pReg)
@@ -319,9 +386,29 @@ final class FunctionLowerer {
                 storageReg = pReg
             }
 
-            let passMode = lowerer.module.paramPassMode(for: p)
-            let needsDrop = !isCap && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
-            let flagReg: IRReg? = needsDrop ? emitMoveFlag(name: p.name) : nil
+            let passMode: IRParamPassMode = fnParams.indices.contains(paramOffset + idx)
+                ? fnParams[paramOffset + idx].passMode
+                : lowerer.module.paramPassMode(for: p)
+            let isComptimeInv = comptimeInvParams[p.name] != nil
+            let needsDrop = !isCap && !isComptimeInv && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
+            let flagReg: IRReg?
+            let hasGuard: Bool
+            if needsDrop {
+                let need = dropFlagNeeds[p.name] ?? .needsFlag
+                switch need {
+                case .alwaysLive, .alwaysMovedTopOfScope:
+                    flagReg = nil
+                    emit(.pushDropGuard(reg: storageReg))
+                case .needsFlag:
+                    let f = emitMoveFlag(name: p.name)
+                    flagReg = f
+                    emit(.pushConditionalDropGuard(reg: storageReg, flag: f))
+                }
+                hasGuard = true
+            } else {
+                flagReg = nil
+                hasGuard = false
+            }
             paramScope.vars.append(VarSlot(
                 name: p.name,
                 lilaType: p.type,
@@ -329,8 +416,214 @@ final class FunctionLowerer {
                 reg: storageReg,
                 moveFlagReg: flagReg,
                 isCaptured: isCap,
-                needsDrop: needsDrop
+                needsDrop: needsDrop,
+                hasDropGuard: hasGuard
             ))
+        }
+    }
+
+    /// Classifies droppable bindings as `.alwaysLive` (0 flags), `.alwaysMovedTopOfScope`
+    /// (0 flags, guard popped at move), or `.needsFlag` (stack bool drop flag).
+    private func analyzeDropFlagNeeds(
+        body: [LoweredStmt],
+        initialDroppable: [String]
+    ) -> [String: DropFlagNeed] {
+        var declCount: [String: Int] = [:]
+        var moveCount: [String: Int] = [:]
+        var unsafeMove: Set<String> = []
+        var reassigned: Set<String> = []
+        var topLevelStack: [String] = []
+        var cleanTopLevelMoves: Set<String> = []
+        var sawTerminatorAtTop = false
+
+        for name in initialDroppable {
+            declCount[name, default: 0] += 1
+            topLevelStack.append(name)
+        }
+
+        func recordMove(_ name: String, canPopTop: Bool) {
+            moveCount[name, default: 0] += 1
+            if canPopTop && !sawTerminatorAtTop && moveCount[name] == 1 && declCount[name] == 1
+                && !reassigned.contains(name) && topLevelStack.last == name {
+                topLevelStack.removeLast()
+                cleanTopLevelMoves.insert(name)
+            } else {
+                unsafeMove.insert(name)
+            }
+        }
+
+        func recordPatternNames(_ pat: LilaPattern, inTopLevel: Bool) {
+            switch pat {
+            case .binding(let n), .mutableBinding(let n), .identifier(let n):
+                declCount[n, default: 0] += 1
+                if inTopLevel {
+                    topLevelStack.append(n)
+                }
+            case .variant(_, _, let subs), .tuple(let subs):
+                for sub in subs { recordPatternNames(sub, inTopLevel: inTopLevel) }
+            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+                break
+            }
+        }
+
+        func walkExpr(_ expr: LoweredExpr, allowCleanMove: Bool) {
+            switch expr.kind {
+            case .take(let inner):
+                if case .variable(let name) = inner.kind {
+                    recordMove(name, canPopTop: allowCleanMove)
+                } else if case .selfRef = inner.kind {
+                    recordMove("self", canPopTop: allowCleanMove)
+                } else {
+                    walkExpr(inner, allowCleanMove: false)
+                }
+            case .createInvocation(_, let args, let movedVars, _):
+                for a in args { walkExpr(a, allowCleanMove: false) }
+                for m in movedVars { recordMove(m.varName, canPopTop: false) }
+            case .call(_, let args), .constructUnion(_, _, let args):
+                for (i, a) in args.enumerated() {
+                    walkExpr(a.expr, allowCleanMove: allowCleanMove && i == 0 && args.count == 1)
+                }
+            case .methodCall(let target, _, let args):
+                walkExpr(target, allowCleanMove: allowCleanMove && args.isEmpty)
+                for a in args { walkExpr(a.expr, allowCleanMove: false) }
+            case .callValue(let callee, let args):
+                walkExpr(callee, allowCleanMove: false)
+                for a in args { walkExpr(a.expr, allowCleanMove: false) }
+            case .numericConvert(_, let inner), .unary(_, let inner), .memberAccess(let inner, _),
+                 .comptimeExpr(let inner), .compileError(let inner), .mutBorrow(let inner),
+                 .allocPointer(_, let inner), .convertPointer(_, let inner), .tryExpr(let inner, _),
+                 .optionalTake(let inner, _):
+                walkExpr(inner, allowCleanMove: allowCleanMove)
+            case .binary(_, let lhs, let rhs):
+                walkExpr(lhs, allowCleanMove: false)
+                walkExpr(rhs, allowCleanMove: false)
+            case .intrinsicCall(_, _, let args), .reflectCall(_, _, let args):
+                for a in args { walkExpr(a, allowCleanMove: false) }
+            case .constructBuffer(let elems, _), .constructTuple(_, let elems):
+                for e in elems { walkExpr(e, allowCleanMove: false) }
+            case .constructObjectDirect(_, let fields):
+                for f in fields { walkExpr(f.expr, allowCleanMove: false) }
+            case .loweredClosure(_, _, let captures, _, _, let closBody):
+                for c in captures { walkExpr(c.initExpr, allowCleanMove: false) }
+                for s in closBody { walkStmt(s, atTopLevel: false) }
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .string, .boolean, .variable, .selfRef, .functionRef:
+                break
+            }
+        }
+
+        func walkStmt(_ stmt: LoweredStmt, atTopLevel: Bool) {
+            switch stmt {
+            case .letDecl(_, let name, let type, let value):
+                walkExpr(value, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+                declCount[name, default: 0] += 1
+                if atTopLevel && !sawTerminatorAtTop && lowerer.module.typeNeedsDrop(type) {
+                    topLevelStack.append(name)
+                }
+            case .varDecl(let name, let type, let value):
+                walkExpr(value, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+                declCount[name, default: 0] += 1
+                if atTopLevel && !sawTerminatorAtTop && lowerer.module.typeNeedsDrop(type) {
+                    topLevelStack.append(name)
+                }
+            case .letDestructure(_, let pat, _, let value, let bindingTypes):
+                walkExpr(value, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+                var names: [String] = []
+                func collectNames(_ p: LilaPattern) {
+                    switch p {
+                    case .binding(let n), .mutableBinding(let n), .identifier(let n):
+                        names.append(n)
+                    case .variant(_, _, let subs), .tuple(let subs):
+                        for sub in subs { collectNames(sub) }
+                    case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+                        break
+                    }
+                }
+                collectNames(pat)
+                for n in names {
+                    declCount[n, default: 0] += 1
+                    if atTopLevel && !sawTerminatorAtTop,
+                       let bt = bindingTypes[n],
+                       lowerer.module.typeNeedsDrop(bt) {
+                        topLevelStack.append(n)
+                    }
+                }
+            case .assignment(let name, let value):
+                reassigned.insert(name)
+                walkExpr(value, allowCleanMove: false)
+            case .memberAssignment(let target, _, let value):
+                walkExpr(target, allowCleanMove: false)
+                walkExpr(value, allowCleanMove: false)
+            case .ifElse(let cond, let thenB, let elseB):
+                walkExpr(cond, allowCleanMove: false)
+                for s in thenB { walkStmt(s, atTopLevel: false) }
+                if let elseB {
+                    for s in elseB { walkStmt(s, atTopLevel: false) }
+                }
+            case .whileLoop(let cond, let loopBody):
+                walkExpr(cond, allowCleanMove: false)
+                for s in loopBody { walkStmt(s, atTopLevel: false) }
+            case .forRangeLoop(let varName, let start, let end, _, let loopBody):
+                walkExpr(start, allowCleanMove: false)
+                walkExpr(end, allowCleanMove: false)
+                declCount[varName, default: 0] += 1
+                for s in loopBody { walkStmt(s, atTopLevel: false) }
+            case .matchStmt(let subject, let arms):
+                walkExpr(subject, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+                for arm in arms {
+                    recordPatternNames(arm.pattern, inTopLevel: false)
+                    if let g = arm.guardExpr { walkExpr(g, allowCleanMove: false) }
+                    for s in arm.body { walkStmt(s, atTopLevel: false) }
+                }
+                if atTopLevel { sawTerminatorAtTop = true }
+            case .returnStmt(let expr):
+                if let expr {
+                    walkExpr(expr, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+                }
+                if atTopLevel { sawTerminatorAtTop = true }
+            case .breakStmt, .continueStmt:
+                if atTopLevel { sawTerminatorAtTop = true }
+            case .block(let stmts), .comptimeBlock(let stmts):
+                for s in stmts { walkStmt(s, atTopLevel: false) }
+            case .expr(let expr):
+                walkExpr(expr, allowCleanMove: atTopLevel && !sawTerminatorAtTop)
+            case .funcDecl, .structDecl, .unionDecl, .objectDecl:
+                break
+            }
+        }
+
+        for stmt in body {
+            walkStmt(stmt, atTopLevel: true)
+        }
+
+        var result: [String: DropFlagNeed] = [:]
+        for (name, _) in declCount {
+            let moves = moveCount[name] ?? 0
+            if moves == 0 {
+                result[name] = .alwaysLive
+            } else if moves == 1 && cleanTopLevelMoves.contains(name)
+                && !unsafeMove.contains(name) && !reassigned.contains(name)
+                && (declCount[name] ?? 0) == 1 {
+                result[name] = .alwaysMovedTopOfScope
+            } else {
+                result[name] = .needsFlag
+            }
+        }
+        return result
+    }
+
+    func popTopGuardForAlwaysMovedSlot(name: String) {
+        guard activePartialTemps.isEmpty else { return }
+        for fIdx in stride(from: scopeStack.count - 1, through: 0, by: -1) {
+            if let vIdx = scopeStack[fIdx].vars.lastIndex(where: { $0.name == name }) {
+                if scopeStack[fIdx].vars[vIdx].hasDropGuard && !scopeStack[fIdx].vars[vIdx].guardPopped {
+                    emit(.popDropGuard(count: 1))
+                    scopeStack[fIdx].vars[vIdx].guardPopped = true
+                    scopeStack[fIdx].vars[vIdx].needsDrop = false
+                }
+                return
+            }
         }
     }
 
@@ -387,6 +680,10 @@ final class FunctionLowerer {
     }
 
     func emitScopeCleanup(_ frame: ScopeFrame, excludingReg: IRReg?) {
+        let activeGuards = frame.vars.reduce(0) { $0 + (($1.hasDropGuard && !$1.guardPopped) ? 1 : 0) }
+        if activeGuards > 0 {
+            emit(.popDropGuard(count: activeGuards))
+        }
         for v in frame.vars.reversed() {
             if v.isCaptured || !v.needsDrop { continue }
             if let excl = excludingReg, v.reg == excl { continue }
@@ -549,11 +846,13 @@ final class FunctionLowerer {
         let effectiveNeedsDrop = !isCap && needsDrop
         let storageReg: IRReg
         let flagReg: IRReg?
+        let hasGuard: Bool
         if isCap {
             let cell = allocReg(name: "\(name)_cell", type: .captureCell(irType))
             emit(.allocCell(dst: cell, initial: valueReg))
             storageReg = cell
             flagReg = nil
+            hasGuard = false
         } else {
             if reuseUnownedReg {
                 storageReg = valueReg
@@ -562,7 +861,22 @@ final class FunctionLowerer {
                 emit(.copy(dst: slot, src: valueReg))
                 storageReg = slot
             }
-            flagReg = effectiveNeedsDrop ? emitMoveFlag(name: name) : nil
+            if effectiveNeedsDrop {
+                let need = dropFlagNeeds[name] ?? .needsFlag
+                switch need {
+                case .alwaysLive, .alwaysMovedTopOfScope:
+                    flagReg = nil
+                    emit(.pushDropGuard(reg: storageReg))
+                case .needsFlag:
+                    let f = emitMoveFlag(name: name)
+                    flagReg = f
+                    emit(.pushConditionalDropGuard(reg: storageReg, flag: f))
+                }
+                hasGuard = true
+            } else {
+                flagReg = nil
+                hasGuard = false
+            }
         }
         scopeStack[scopeStack.count - 1].vars.append(VarSlot(
             name: name,
@@ -571,7 +885,8 @@ final class FunctionLowerer {
             reg: storageReg,
             moveFlagReg: flagReg,
             isCaptured: isCap,
-            needsDrop: effectiveNeedsDrop
+            needsDrop: effectiveNeedsDrop,
+            hasDropGuard: hasGuard
         ))
     }
 

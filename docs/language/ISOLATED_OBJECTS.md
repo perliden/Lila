@@ -21,14 +21,14 @@ This document specifies LILA's static, zero-overhead isolation model: `isolated`
 - `sync (const | mut) ptr` is forbidden anywhere reachable inside user composites and `isolated` fields.
 - Pointer-bearing data enters an `isolated` field only via fresh construction or `take`. Pointer-free copyable values carry no isolation provenance and copy freely.
 - **Scoped use & non-escape whitelist:** Isolated pointer-bearing access may only be used in place along `self.<field>`, passed to `view`/`mut` parameters, bound to `let alias: view T := self.<field>`, inspected via read-only borrow `match`, passed to `print`/`println` (when printable), or borrowed by `for..in`/`for view`/`for mut`. It cannot escape via return, globals, field assignment, closures (except read-only `link T` in non-escaping `view (...) -> R` callbacks inside `isolated object`), `invocation`, `newtype`, or custom operators.
-- Destructive `take self.slot` is allowed on `isolated var slot: Optional<single (const | mut) ptr T>`, leaving `None` behind.
+- Destructive `take self.slot` is allowed on `isolated var slot: Optional<T>` for any `!Copyable & Escapable` `T` (including inside `deinit`), leaving `None` behind.
 - **Transitive path isolation:** Any access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility.
 
 ---
 
 ## 2. Whole-Object `isolated object`
 
-- **Non-copyable by default:** Every `isolated object` is `!Copyable` and `!Frozen` (satisfies `NoDeinit` iff it declares no `deinit` and all fields satisfy `NoDeinit`). Wrap in `single (const | mut) ptr` to return, store in movable slots, or transfer across threads via `std.threads.launch`.
+- **Non-copyable & stack-movable by default:** Every `isolated object` is `!Copyable` and `!Frozen` (satisfies `NoDeinit` iff it declares no `deinit` and all fields satisfy `NoDeinit`). Whole `isolated object` values move directly via `take` (return via `return take g`, box via `let p: single mut ptr Graph := take g`, pass into `invocation`, channels, or `std.threads.launch` without requiring a `single mut ptr` wrapper when all fields are transferable).
 - **Single per-instance isolation domain:** All `isolated` fields of one instance share one `RegionHeap` and one isolation domain. Other instances (`other`) are accessible only via `public` methods and lock-free deeply immutable `public let` (`Frozen`) fields.
 - **Explicit `fn init`:** Any object whose field references a `where`-declared type or `link T` must declare an explicit `fn init` (preventing an auto-generated public constructor from exposing internal types).
 - **Teardown order:** `deinit` runs first (while `RegionHeap` is still live), then direct fields drop in reverse declaration order, and finally `RegionHeap` reclaims all internal `link T` nodes (freeing any owned `single` allocations and decrementing any `multiple const ptr` refcounts held by those nodes).

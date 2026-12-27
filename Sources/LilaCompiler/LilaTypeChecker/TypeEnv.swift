@@ -54,6 +54,7 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
     public let annotations: LilaAnnotations
     public let effectiveEffects: LilaEffectSet
     public let containsLocalAccess: Bool
+    public let capturedDeinitEffects: LilaEffectSet
 
     public var isPure: Bool { effectiveEffects.isPure }
 
@@ -64,7 +65,8 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
         returnType: LilaType,
         annotations: LilaAnnotations,
         effectiveEffects: LilaEffectSet,
-        containsLocalAccess: Bool
+        containsLocalAccess: Bool,
+        capturedDeinitEffects: LilaEffectSet = .pure
     ) {
         self.targetCanonicalName = targetCanonicalName
         self.targetDisplayName = targetDisplayName
@@ -73,6 +75,7 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
         self.annotations = annotations
         self.effectiveEffects = effectiveEffects
         self.containsLocalAccess = containsLocalAccess
+        self.capturedDeinitEffects = capturedDeinitEffects
     }
 
     public var fingerprint: String {
@@ -602,6 +605,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 .method(
                     annotations: .empty,
                     isMutating: false,
+                    isConsuming: false,
                     name: "compare",
                     params: [LilaParam(name: "other", type: .selfType)],
                     returnType: .int64
@@ -618,6 +622,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 .method(
                     annotations: .empty,
                     isMutating: false,
+                    isConsuming: false,
                     name: "hash",
                     params: [],
                     returnType: .uint64
@@ -718,6 +723,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
         rootScope.unions["Optional"] = Self.makeBuiltInOptionalUnion(annotations: pureAnn)
         rootScope.unions["ReflectPointerAccess"] = Self.makeBuiltInReflectPointerAccessUnion(
             annotations: pureAnn)
+        rootScope.unions["ReflectParamAccess"] = Self.makeBuiltInReflectParamAccessUnion(
+            annotations: pureAnn)
         rootScope.unions["ReflectSideEffect"] = Self.makeBuiltInReflectSideEffectUnion(
             annotations: pureAnn)
         self.scopes = [rootScope]
@@ -728,7 +735,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
         let localPureEToT = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                params: [.custom("E")], returnType: .custom("T"), effects: .pure)
+                params: [LilaFunctionParam(type: .custom("E"), isTake: true)],
+                returnType: .custom("T"),
+                effects: .pure
+            )
         )
         let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
         let optEType = LilaType.generic(name: "Optional", args: [.custom("E")])
@@ -771,56 +781,56 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "unwrapOr",
-                params: [LilaParam(name: "fallback", type: .custom("T"))], returnType: .custom("T"),
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "unwrapOr",
+                params: [LilaParam(name: "fallback", type: .custom("T"), isTake: true)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Ok", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Err", subpatterns: [.wildcard]),
-                                body: [.returnStmt(.variable("fallback"))]),
+                                body: [.returnStmt(.take(.variable("fallback")))]),
                         ])
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false,
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true,
                 name: "unwrapOrElse",
                 params: [LilaParam(name: "f", type: localPureEToT)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Ok", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Err", subpatterns: [.identifier("e")]),
                                 body: [
                                     .returnStmt(
-                                        .call(name: "f", args: [LilaCallArg(expr: .variable("e"))]))
+                                        .call(name: "f", args: [LilaCallArg(marker: .take, expr: .variable("e"))]))
                                 ]),
                         ])
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "expect",
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Ok", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Err", subpatterns: [.wildcard]),
@@ -834,11 +844,34 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "ok",
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expectErr",
+                params: [LilaParam(name: "message", type: .string)], returnType: .custom("E"),
+                body: [
+                    .matchStmt(
+                        subject: .take(.selfRef),
+                        arms: [
+                            LilaMatchArm(
+                                pattern: .variant(
+                                    typeName: nil, name: "Ok", subpatterns: [.wildcard]),
+                                body: [
+                                    .expr(
+                                        .call(
+                                            name: "__trap",
+                                            args: [LilaCallArg(expr: .variable("message"))]))
+                                ]),
+                            LilaMatchArm(
+                                pattern: .variant(
+                                    typeName: nil, name: "Err", subpatterns: [.identifier("e")]),
+                                body: [.returnStmt(.take(.variable("e")))]),
+                        ])
+                ]
+            ),
+            LilaObjectMethod(
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "ok",
                 params: [], returnType: optTType,
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
@@ -848,7 +881,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                                         .qualifiedVariant(
                                             typeName: "Optional", typeArgs: [.custom("T")],
                                             variant: "Some",
-                                            args: [LilaCallArg(expr: .variable("v"))]))
+                                            args: [LilaCallArg(expr: .take(.variable("v")))]))
                                 ]),
                             LilaMatchArm(
                                 pattern: .variant(
@@ -863,11 +896,11 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "err",
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "err",
                 params: [], returnType: optEType,
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
@@ -886,7 +919,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                                         .qualifiedVariant(
                                             typeName: "Optional", typeArgs: [.custom("E")],
                                             variant: "Some",
-                                            args: [LilaCallArg(expr: .variable("e"))]))
+                                            args: [LilaCallArg(expr: .take(.variable("e")))]))
                                 ]),
                         ])
                 ]
@@ -916,13 +949,17 @@ public struct LilaTypeEnv: Equatable, Sendable {
     private static func makeBuiltInOptionalUnion(annotations: LilaAnnotations) -> CheckedUnionDef {
         let localPureVoidToT = LilaType.pointer(
             .local(isMutable: false),
-            .function(params: [], returnType: .custom("T"), effects: .pure)
+            .function(paramTypes: [], returnType: .custom("T"), effects: .pure)
+        )
+        let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
+        let localPureVoidToOptT = LilaType.pointer(
+            .local(isMutable: false),
+            .function(paramTypes: [], returnType: optTType, effects: .pure)
         )
         let localPureTToBool = LilaType.pointer(
             .local(isMutable: false),
-            .function(params: [.custom("T")], returnType: .bool, effects: .pure)
+            .function(paramTypes: [.custom("T")], returnType: .bool, effects: .pure)
         )
-        let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
 
         let optionalMethodsList: [LilaObjectMethod] = [
             LilaObjectMethod(
@@ -960,35 +997,35 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "unwrapOr",
-                params: [LilaParam(name: "fallback", type: .custom("T"))], returnType: .custom("T"),
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "unwrapOr",
+                params: [LilaParam(name: "fallback", type: .custom("T"), isTake: true)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Some", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(typeName: nil, name: "None", subpatterns: []),
-                                body: [.returnStmt(.variable("fallback"))]),
+                                body: [.returnStmt(.take(.variable("fallback")))]),
                         ])
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false,
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true,
                 name: "unwrapOrElse",
                 params: [LilaParam(name: "fallbackFn", type: localPureVoidToT)],
                 returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Some", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(typeName: nil, name: "None", subpatterns: []),
                                 body: [.returnStmt(.call(name: "fallbackFn", args: []))]),
@@ -996,16 +1033,16 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "expect",
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
                                     typeName: nil, name: "Some", subpatterns: [.identifier("v")]),
-                                body: [.returnStmt(.variable("v"))]),
+                                body: [.returnStmt(.take(.variable("v")))]),
                             LilaMatchArm(
                                 pattern: .variant(typeName: nil, name: "None", subpatterns: []),
                                 body: [
@@ -1018,19 +1055,25 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "orElse",
-                params: [LilaParam(name: "alt", type: optTType)], returnType: optTType,
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "orElse",
+                params: [LilaParam(name: "f", type: localPureVoidToOptT)], returnType: optTType,
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
-                                    typeName: nil, name: "Some", subpatterns: [.wildcard]),
-                                body: [.returnStmt(.selfRef)]),
+                                    typeName: nil, name: "Some", subpatterns: [.identifier("v")]),
+                                body: [
+                                    .returnStmt(
+                                        .qualifiedVariant(
+                                            typeName: "Optional", typeArgs: [.custom("T")],
+                                            variant: "Some",
+                                            args: [LilaCallArg(expr: .take(.variable("v")))]))
+                                ]),
                             LilaMatchArm(
                                 pattern: .variant(typeName: nil, name: "None", subpatterns: []),
-                                body: [.returnStmt(.variable("alt"))]),
+                                body: [.returnStmt(.call(name: "f", args: []))]),
                         ])
                 ]
             ),
@@ -1108,6 +1151,12 @@ public struct LilaTypeEnv: Equatable, Sendable {
         -> CheckedUnionDef
     {
         makeBuiltInReflectReflectUnion(.pointerAccess, annotations: annotations)
+    }
+
+    private static func makeBuiltInReflectParamAccessUnion(annotations: LilaAnnotations)
+        -> CheckedUnionDef
+    {
+        makeBuiltInReflectReflectUnion(.paramAccess, annotations: annotations)
     }
 
     private static func makeBuiltInReflectSideEffectUnion(annotations: LilaAnnotations)
@@ -1334,10 +1383,14 @@ public struct LilaTypeEnv: Equatable, Sendable {
         // Scopes are visited innermost-first; names declared in an inner scope shadow outer variants.
         // Sorted union names keep candidate order deterministic.
         var shadowed = Set<String>()
+        let builtinReflectUnionNames = Set(BuiltinReflectUnionKind.allCases.map(\.name))
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             let scope = scopes[idx]
             for uName in scope.unions.keys.sorted() where !shadowed.contains(uName) {
                 if idx == 0 && moduleTree != nil && uName.contains(".") {
+                    continue
+                }
+                if idx == 0 && builtinReflectUnionNames.contains(uName) {
                     continue
                 }
                 if let uDef = scope.unions[uName],

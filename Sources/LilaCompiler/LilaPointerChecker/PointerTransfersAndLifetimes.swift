@@ -250,7 +250,7 @@ extension LilaTypeChecker {
         }
         if !targetKind.isMutable, isAddressablePath(rawValueExpr, ctx: ctx), srcKind == .local(isMutable: true), (allowLocalFieldStore || allowLocalReturn),
            let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
-            ctx.flow.movedVariables.insert(moveKey)
+            ctx.flow.markMoved(moveKey)
         }
         if targetKind.isMutable && isAddressablePath(rawValueExpr, ctx: ctx) && (isNonCopyable(inferredType, ctx: ctx) || srcKind.isMutable) {
             if let condCtx = ctx.readOnlyConditionContext {
@@ -260,7 +260,7 @@ extension LilaTypeChecker {
             }
             if allowLocalFieldStore || allowLocalReturn,
                let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
-                ctx.flow.movedVariables.insert(moveKey)
+                ctx.flow.markMoved(moveKey)
             } else if !isLocalVarStore {
                 throw LilaCompileError.pointerError(
                     "cannot copy mutable borrow '\(inferredType.descriptionName)' into \(contextDesc)"
@@ -288,7 +288,7 @@ extension LilaTypeChecker {
         if case .variable(let vName) = rawValueExpr {
             if let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx),
                (contextDesc == "__bufSet" || contextDesc == "__channelSend" || ctx.flow.bufTakeVariables.contains(moveKey)) {
-                ctx.flow.movedVariables.insert(moveKey)
+                ctx.flow.markMoved(moveKey)
                 return .take(.variable(vName))
             }
             let msg = forMultiple
@@ -442,7 +442,18 @@ extension LilaTypeChecker {
                 "cannot implicitly create '\(target.descriptionName)' from '\(inferredType.descriptionName)'; instantiate the synchronized object directly"
             )
         }
-        if isAddressablePath(rawValueExpr, ctx: ctx) {
+        if case .take = rawValueExpr {
+            guard targetKind.isSingle else {
+                throw LilaCompileError.pointerError(
+                    "promoting or absorbing via 'take' into '\(target.descriptionName)' is only allowed from a direct 'single ptr', not '\(inferredType.descriptionName)'"
+                )
+            }
+            if containsLocalType(targetPointee, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "cannot box non-escapable local value '\(targetPointee.descriptionName)' into '\(target.descriptionName)'"
+                )
+            }
+        } else if isAddressablePath(rawValueExpr, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "cannot implicitly create persistent pointer '\(target.descriptionName)' from existing ordinary value"
             )
@@ -501,7 +512,7 @@ extension LilaTypeChecker {
                 || (allowLocalReturn && contextDesc == "return statement"
                     && (ctx.callable.isInsideStdlib || containsLocalType(target, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)))
             if isPermittedMove, let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
-                ctx.flow.movedVariables.insert(moveKey)
+                ctx.flow.markMoved(moveKey)
                 return (isOwnershipTransferContext ? .take(.variable(moveKey.name)) : loweredValue, target, nil)
             }
             throw LilaCompileError.pointerError(

@@ -1763,7 +1763,7 @@ extension TypeAnnotation {
     private func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
         let start = input
         input = input.dropFirst()
-        var params: [LilaType] = []
+        var params: [LilaFunctionParam] = []
         try Spaces(includesLineBreaks: true).parse(&input)
         if input.first == ")" {
             input = input.dropFirst()
@@ -1772,6 +1772,16 @@ extension TypeAnnotation {
             while true {
                 try Spaces(includesLineBreaks: true).parse(&input)
                 let paramStart = input.startIndex
+                var isTake = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "take" {
+                    var afterTake = afterWord
+                    if LilaLexicon.skipSpacesNonThrowing(&afterTake, includesLineBreaks: true),
+                       let nextChar = afterTake.first,
+                       nextChar != ":", nextChar != ",", nextChar != ")", !afterTake.hasPrefix(":=") {
+                        isTake = true
+                        input = afterTake
+                    }
+                }
                 var paramName = ""
                 var nameProbe = input
                 if let (word, afterWord) = LilaLexicon.peekWord(nameProbe),
@@ -1798,7 +1808,8 @@ extension TypeAnnotation {
                         }
                     }
                 }
-                params.append(try TypeAnnotation().parse(&input))
+                let paramType = try TypeAnnotation().parse(&input)
+                params.append(LilaFunctionParam(type: paramType, isTake: isTake))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.hasPrefix(":=") {
                     let defaultStart = input.startIndex

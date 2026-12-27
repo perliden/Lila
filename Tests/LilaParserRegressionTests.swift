@@ -16,7 +16,7 @@ final class LilaParserRegressionTests: LilaTestCase {
         let expectedSimple = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                params: [.int32],
+                paramTypes: [.int32],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )
@@ -35,7 +35,7 @@ final class LilaParserRegressionTests: LilaTestCase {
         let boxedSimple = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                params: [.generic(name: "Box", args: [.constant(.string("a)b"))])],
+                paramTypes: [.generic(name: "Box", args: [.constant(.string("a)b"))])],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )
@@ -45,7 +45,7 @@ final class LilaParserRegressionTests: LilaTestCase {
         let boxedEscaped = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                params: [.generic(name: "Box", args: [.constant(.string("a\")b"))])],
+                paramTypes: [.generic(name: "Box", args: [.constant(.string("a\")b"))])],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )

@@ -436,7 +436,14 @@ extension LilaTypeChecker {
         ctx.callable.returnType = methodDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
-        ctx.callable.selfMode = .readOnly
+        ctx.callable.selfMode = methodDef.isConsuming ? .consuming : .readOnly
+        if methodDef.isConsuming, let explicitLifetime = methodDef.annotations.lifetime {
+            for src in explicitLifetime where src.paramName == "self" && !src.isCopy {
+                throw LilaCompileError.pointerError(
+                    "consuming 'take fn' method '\(displayName)' cannot use '@lifetime(\(src.description))'; use '@lifetime(copy self)' if returning a copied local provenance"
+                )
+            }
+        }
         ctx.callable.isInsideIsolatedObject = def.isIsolatedWhereType
         ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolatedWhereType
         ctx.callable.currentMethodVisibility = nil
@@ -501,6 +508,7 @@ extension LilaTypeChecker {
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,
             isMutating: false,
+            isConsuming: methodDef.isConsuming,
             name: methodDef.name,
             params: eraseParams(methodDef.params, env: ctx.program.env),
             returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
@@ -804,6 +812,11 @@ extension LilaTypeChecker {
     ) throws -> LilaObjectMethod? {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
         let displayName = "\(name).\(methodDef.name)"
+        if methodDef.isConsuming && def.isSynchronized {
+            throw LilaCompileError.synchronizedObjectError(
+                "consuming 'take fn' method '\(methodDef.name)' cannot be declared on synchronized object '\(name)'"
+            )
+        }
         let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
         let savedMemberAllow = ctx.callable.allowedWarnings
         ctx.callable.allowedWarnings = savedMemberAllow.union(methodDef.annotations.allowedWarnings)
@@ -814,7 +827,14 @@ extension LilaTypeChecker {
         ctx.callable.returnType = methodDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
-        ctx.callable.selfMode = methodDef.isMutating ? .mutating : .readOnly
+        ctx.callable.selfMode = methodDef.isConsuming ? .consuming : (methodDef.isMutating ? .mutating : .readOnly)
+        if methodDef.isConsuming, let explicitLifetime = methodDef.annotations.lifetime {
+            for src in explicitLifetime where src.paramName == "self" && !src.isCopy {
+                throw LilaCompileError.pointerError(
+                    "consuming 'take fn' method '\(displayName)' cannot use '@lifetime(\(src.description))'; use '@lifetime(copy self)' if returning a copied local provenance"
+                )
+            }
+        }
         ctx.callable.isInsideIsolatedObject = def.isIsolated
         ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
         ctx.callable.currentMethodVisibility = methodDef.visibility
@@ -898,6 +918,7 @@ extension LilaTypeChecker {
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,
             isMutating: methodDef.isMutating,
+            isConsuming: methodDef.isConsuming,
             name: methodDef.name,
             params: eraseParams(methodDef.params, env: ctx.program.env),
             returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),

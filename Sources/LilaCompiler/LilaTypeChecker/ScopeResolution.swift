@@ -953,6 +953,7 @@ extension LilaTypeChecker {
                 annotations: method.annotations,
                 visibility: method.visibility,
                 isMutating: false,
+                isConsuming: method.isConsuming,
                 name: method.name,
                 params: resolvedParams,
                 returnType: resolvedRet,
@@ -1419,6 +1420,7 @@ extension LilaTypeChecker {
                 annotations: method.annotations,
                 visibility: method.visibility,
                 isMutating: method.isMutating,
+                isConsuming: method.isConsuming,
                 name: method.name,
                 params: resolvedParams,
                 returnType: resolvedRet,
@@ -1669,7 +1671,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let annotations, _, _, _, _), .operatorReq(let annotations, _, _, _):
+                case .method(let annotations, _, _, _, _, _), .operatorReq(let annotations, _, _, _):
                     ctx.program.strictness.checkRedundantSideEffects(
                         annotations: annotations,
                         level: level,
@@ -2297,7 +2299,12 @@ extension LilaTypeChecker {
             return .channelHandle(try resolveComptimeAliasArg(elem, visiting: &visiting, ctx: &ctx))
         case .function(let params, let ret, let effects):
             return .function(
-                params: try params.map { try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx) },
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolveComptimeAliasArg($0.type, visiting: &visiting, ctx: &ctx),
+                        isTake: $0.isTake
+                    )
+                },
                 returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
                 effects: effects
             )
@@ -2755,7 +2762,7 @@ extension LilaTypeChecker {
                         }
                     case .field(_, _, let t):
                         try ensureTypeReady(t, ctx: &ctx)
-                    case .method(_, _, _, let params, let ret):
+                    case .method(_, _, _, _, let params, let ret):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     case .operatorReq(_, _, let params, let ret):

@@ -285,6 +285,17 @@ enum IRLayoutSpecialClassifier {
                 local: variantIndex(layout, "Local"),
                 notAPointer: variantIndex(layout, "NotAPointer")
             )
+        } else if name == BuiltinReflectUnionKind.paramAccess.name {
+            layout.specialKind = .reflectParamAccess
+            layout.variantRoles = IRUnionVariantRoles(
+                value: variantIndex(layout, "Value"),
+                single: variantIndex(layout, "Single"),
+                multiple: variantIndex(layout, "Multiple"),
+                sync: variantIndex(layout, "Sync"),
+                isolated: variantIndex(layout, "Isolated"),
+                local: variantIndex(layout, "Local"),
+                take: variantIndex(layout, "Take")
+            )
         }
     }
 }

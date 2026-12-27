@@ -203,6 +203,9 @@ extension LilaTypeChecker {
         guard let selfType = ctx.callable.selfType, ctx.callable.selfMode != nil else {
             throw LilaCompileError.selfOutsideObject
         }
+        if ctx.callable.selfMode == .consuming && ctx.flow.movedVariables.contains(selfMoveKey) {
+            throw LilaCompileError.pointerError("use of moved 'self' after 'take'")
+        }
         if case .tuple = selfType {
             let fieldType = try tupleElementType(selfType, member: member)
             return (.memberAccess(target: .selfRef, member: member), fieldType, nil)
@@ -294,10 +297,20 @@ extension LilaTypeChecker {
         let loweredTarget: LilaExpr
         let rawTargetType: LilaType
         let receiverProvenance: TwoComponentProvenance
+        var deferredTakeReceiver: (innerExpr: LilaExpr, checkedInner: LilaExpr, innerType: LilaType, innerProv: TwoComponentProvenance, saved: SpeculativeStateSnapshot)? = nil
         if let preT = preCheckedTarget {
             loweredTarget = preT.expr
             rawTargetType = preT.type
             receiverProvenance = preT.provenance
+        } else if case .take(let innerExpr) = targetExpr {
+            let saved = ctx.captureSpeculativeState()
+            ctx.lastExprProvenance = .empty
+            let (lt, rt) = try checkExpr(innerExpr, expectedType: nil, ctx: &ctx)
+            let prov = ctx.lastExprProvenance
+            loweredTarget = lt
+            rawTargetType = rt
+            receiverProvenance = prov
+            deferredTakeReceiver = (innerExpr, lt, rt, prov, saved)
         } else {
             ctx.lastExprProvenance = .empty
             let (lt, rt) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
@@ -307,8 +320,19 @@ extension LilaTypeChecker {
         }
         let targetType = unwrapPointerPointee(rawTargetType)
 
+        func finalizeNonConsumingTakeIfNeeded() throws -> (expr: LilaExpr, type: LilaType, prov: TwoComponentProvenance) {
+            if let deferred = deferredTakeReceiver {
+                ctx.restoreSpeculativeState(deferred.saved)
+                ctx.lastExprProvenance = .empty
+                let (lt, rt) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
+                return (lt, rt, ctx.lastExprProvenance)
+            }
+            return (loweredTarget, rawTargetType, receiverProvenance)
+        }
+
         // 0. Compile-time reflection descriptor methods
         if case .reflectDescriptor(let rType) = targetType {
+            let (lt, _, _) = try finalizeNonConsumingTakeIfNeeded()
             guard ctx.callable.isInComptimeContext else {
                 throw LilaCompileError.comptimeOnlyTypeUsedAtRuntime(
                     "reflection descriptor '\(rType.descriptionName)' cannot be used outside 'comptime'"
@@ -316,7 +340,7 @@ extension LilaTypeChecker {
             }
             let (e, t) = try checkReflectDescriptorMethod(
                 rType,
-                targetExpr: loweredTarget,
+                targetExpr: lt,
                 method: methodName,
                 args: args,
                 ctx: &ctx
@@ -329,6 +353,7 @@ extension LilaTypeChecker {
            case .generic(let baseName, let typeArgs) = targetType,
            (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
            let elemType = typeArgs.first {
+            let (lt, _, _) = try finalizeNonConsumingTakeIfNeeded()
             return try checkWithSliceMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
@@ -336,46 +361,56 @@ extension LilaTypeChecker {
                 expectedType: expectedType,
                 targetType: targetType,
                 elemType: elemType,
-                loweredTarget: loweredTarget,
+                loweredTarget: lt,
                 ctx: &ctx
             )
         }
 
         // 1. Abstract type parameter / associated type method call
         if isAbstractType(targetType, ctx: ctx) {
+            let caps = capabilities(for: targetType, ctx: ctx)
+            let isConsumingCall = caps.methods[methodName]?.first?.isConsuming == true
+            let (effLowered, effRawType, effProv) = isConsumingCall
+                ? (loweredTarget, rawTargetType, receiverProvenance)
+                : try finalizeNonConsumingTakeIfNeeded()
             return try checkAbstractTypeMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
+                rawTargetType: effRawType,
                 targetType: targetType,
-                loweredTarget: loweredTarget,
+                loweredTarget: effLowered,
                 args: args,
                 preCheckedArgs: preCheckedArgs,
                 preCheckedArgProvenances: preCheckedArgProvenances,
-                receiverProvenance: receiverProvenance,
+                receiverProvenance: effProv,
                 ctx: &ctx
             )
         }
 
         // 2. Concrete or generic object own method
         if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx), let method = objDef.methods[methodName] {
+            let (effLowered, effRawType, effProv) = method.isConsuming
+                ? (loweredTarget, rawTargetType, receiverProvenance)
+                : try finalizeNonConsumingTakeIfNeeded()
             return try checkConcreteObjectMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
-                rawTargetType: rawTargetType,
+                rawTargetType: effRawType,
                 targetType: targetType,
-                loweredTarget: loweredTarget,
+                loweredTarget: effLowered,
                 args: args,
                 objDef: objDef,
                 method: method,
                 preCheckedArgs: preCheckedArgs,
                 preCheckedArgProvenances: preCheckedArgProvenances,
-                receiverProvenance: receiverProvenance,
+                receiverProvenance: effProv,
                 ctx: &ctx
             )
         }
 
         // 2b. Field holding a function value: `obj.callback(args)`
         if let fieldType = try functionFieldType(of: targetType, member: methodName, target: targetExpr, ctx: &ctx), case .function = fieldType {
+            _ = try finalizeNonConsumingTakeIfNeeded()
             return try checkExprFull(
                 .callValue(callee: .memberAccess(target: targetExpr, member: methodName), args: args),
                 expectedType: expectedType,
@@ -401,17 +436,21 @@ extension LilaTypeChecker {
 
         // 2c. Concrete or generic union own method
         if let uInfo = checkedUnionInfo, let method = uInfo.def.methods[methodName] {
+            let (effLowered, effRawType, effProv) = method.isConsuming
+                ? (loweredTarget, rawTargetType, receiverProvenance)
+                : try finalizeNonConsumingTakeIfNeeded()
             return try checkUnionOwnMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
+                rawTargetType: effRawType,
                 targetType: targetType,
-                loweredTarget: loweredTarget,
+                loweredTarget: effLowered,
                 args: args,
                 unionDef: uInfo.def,
                 method: method,
                 preCheckedArgs: preCheckedArgs,
                 preCheckedArgProvenances: preCheckedArgProvenances,
-                receiverProvenance: receiverProvenance,
+                receiverProvenance: effProv,
                 ctx: &ctx
             )
         }
@@ -589,7 +628,7 @@ extension LilaTypeChecker {
         try ensureTypeReady(viewType, ctx: &ctx)
 
         let bodyExpectedType: LilaType = .function(
-            params: [viewType],
+            paramTypes: [viewType],
             returnType: expectedType ?? .inferred,
             effects: ctx.callable.allowedEffects
         )
@@ -612,7 +651,7 @@ extension LilaTypeChecker {
         guard case .function(let bParams, let bRet, let bEffects) = bodyFnType else {
             throw LilaCompileError.typeMismatch(expected: "function (\(viewType.descriptionName)) -> ...", actual: rawBodyType.descriptionName)
         }
-        guard bParams.count == 1 && isTypeAssignable(viewType, to: bParams[0]) else {
+        guard bParams.count == 1 && !bParams[0].isTake && isTypeAssignable(viewType, to: bParams[0].type) else {
             throw LilaCompileError.typeMismatch(
                 expected: "(\(viewType.descriptionName)) -> ...",
                 actual: bodyFnType.descriptionName
@@ -635,9 +674,184 @@ extension LilaTypeChecker {
         return (.callValue(callee: loweredBody, args: [LilaCallArg(expr: sliceExpr)]), bRet, nil)
     }
 
+    private struct ConsumingReceiverResolution {
+        let loweredTarget: LilaExpr
+        let receiverPath: AccessPath?
+        let moveKey: VarKey?
+        let isExclusive: Bool
+    }
+
+    private static func validateAndConsumeReceiverForConsumingMethod(
+        targetExpr: LilaExpr,
+        methodName: String,
+        rawTargetType: LilaType,
+        targetType: LilaType,
+        loweredTarget: LilaExpr,
+        ctx: inout CheckContext
+    ) throws -> ConsumingReceiverResolution {
+        let isExplicitTake: Bool
+        let innerExpr: LilaExpr
+        if case .take(let inner) = targetExpr {
+            isExplicitTake = true
+            innerExpr = inner
+        } else {
+            isExplicitTake = false
+            innerExpr = targetExpr
+        }
+
+        // Level 1 Pure-Read & Snapshot-First: forbid take fn on explicit take, !Copyable,
+        // abstract types, or Optional/Result containing sync pointers.
+        if ctx.readOnlyConditionContext != nil {
+            if isExplicitTake
+                || isNonCopyable(targetType, ctx: ctx)
+                || isAbstractType(targetType, ctx: ctx)
+                || containsSyncPtr(targetType, ctx: ctx) != nil {
+                try PureReadConditionValidator.forbidTake(ctx: ctx)
+            }
+        }
+
+        if isExplicitTake {
+            try PureReadConditionValidator.forbidTake(ctx: ctx)
+            if case .selfRef = innerExpr {
+                if ctx.callable.selfMode == .consuming {
+                    if ctx.flow.movedVariables.contains(selfMoveKey) {
+                        throw LilaCompileError.pointerError("use of moved 'self' after 'take'")
+                    }
+                    if ctx.callable.isPure && hasExternalMutableProvenance(.selfRef, ctx: ctx) {
+                        throw LilaCompileError.pureViolation(
+                            reason: "pure function cannot consume external 'self' via 'take fn' method '\(methodName)'"
+                        )
+                    }
+                    let moveKey: VarKey? = (isNonCopyable(targetType, ctx: ctx) || isAbstractType(targetType, ctx: ctx))
+                        ? selfMoveKey
+                        : nil
+                    return ConsumingReceiverResolution(
+                        loweredTarget: .take(.selfRef),
+                        receiverPath: resolveAccessPath(for: .selfRef, ctx: ctx),
+                        moveKey: moveKey,
+                        isExclusive: true
+                    )
+                }
+                if ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing {
+                    throw LilaCompileError.pointerError(
+                        "'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")' via 'take'"
+                    )
+                }
+                throw LilaCompileError.pointerError("'take' on 'self' is only allowed inside a 'take fn' consuming method")
+            }
+            if isMutableOptionalPlace(innerExpr, ctx: ctx) {
+                let (optTakeExpr, _) = try checkOptionalTake(targetExpr: innerExpr, expectedType: nil, ctx: &ctx)
+                return ConsumingReceiverResolution(
+                    loweredTarget: optTakeExpr,
+                    receiverPath: resolveAccessPath(for: innerExpr, ctx: ctx),
+                    moveKey: nil,
+                    isExclusive: true
+                )
+            }
+            if rawTargetType.isPointer {
+                throw LilaCompileError.pointerError(
+                    "cannot call consuming 'take fn' method '\(methodName)' through pointer or borrow '\(rawTargetType.descriptionName)'"
+                )
+            }
+            guard case .variable(let varName) = innerExpr else {
+                // Triggers partial-move / non-addressable diagnostic.
+                let (optTakeExpr, _) = try checkOptionalTake(targetExpr: innerExpr, expectedType: nil, ctx: &ctx)
+                return ConsumingReceiverResolution(
+                    loweredTarget: optTakeExpr,
+                    receiverPath: resolveAccessPath(for: innerExpr, ctx: ctx),
+                    moveKey: nil,
+                    isExclusive: true
+                )
+            }
+            let nonCopyableOrAbstract = isNonCopyable(targetType, ctx: ctx) || isAbstractType(targetType, ctx: ctx)
+            if !nonCopyableOrAbstract {
+                // §2.2 / §3.1: `(take opt)` is permitted on Copyable values (still copies, stays Live).
+                return ConsumingReceiverResolution(
+                    loweredTarget: loweredTarget,
+                    receiverPath: resolveAccessPath(for: innerExpr, ctx: ctx),
+                    moveKey: nil,
+                    isExclusive: false
+                )
+            }
+            guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
+                throw LilaCompileError.undefinedVariable(varName)
+            }
+            if depth == 0 {
+                throw LilaCompileError.pointerError(
+                    "whole-value 'take' is forbidden on global variable '\(varName)'; wrap it in 'var \(varName): Optional<T>' for destructive extraction"
+                )
+            }
+            let varKey = VarKey(scopeDepth: depth, name: varName)
+            if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth,
+               ctx.callable.structDeinitFields.contains(varName) {
+                throw LilaCompileError.pointerError(
+                    "cannot move field '\(varName)' of 'self' inside 'deinit'; only destructive 'take self.slot' on mutable 'Optional<T>' fields is allowed"
+                )
+            }
+            if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
+                throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'")
+            }
+            if ctx.closureCapturedVarNames.contains(varName) {
+                throw LilaCompileError.closureError(
+                    "'\(varName)' is captured by the closure and cannot be given away inside it, because the closure may be called more than once"
+                )
+            }
+            let takePath = binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: varName, fields: [])
+            try checkBorrowLocks(accessing: takePath, isWrite: true, ctx: ctx)
+            if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(takePath) }) {
+                throw LilaCompileError.pointerError(
+                    "cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
+                )
+            }
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            if ctx.callable.isPure && hasExternalMutableProvenance(.variable(varName), ctx: ctx) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot transfer external value '\(varName)' via 'take'"
+                )
+            }
+            let moveKey: VarKey? = (!ctx.callable.isCheckingMonomorphizedCopy || isNonCopyable(targetType, ctx: ctx)) ? varKey : nil
+            return ConsumingReceiverResolution(
+                loweredTarget: .take(loweredTarget),
+                receiverPath: takePath,
+                moveKey: moveKey,
+                isExclusive: true
+            )
+        }
+
+        // Non-explicit `take` receiver:
+        if rawTargetType.isPointer {
+            throw LilaCompileError.pointerError(
+                "cannot call consuming 'take fn' method '\(methodName)' through pointer or borrow '\(rawTargetType.descriptionName)'"
+            )
+        }
+        if case .selfRef = targetExpr {
+            if ctx.callable.selfMode == .consuming {
+                throw LilaCompileError.pointerError(
+                    "cannot call consuming 'take fn' method '\(methodName)' on 'self' without 'take'; use '(take self).\(methodName)(...)'"
+                )
+            }
+            throw LilaCompileError.pointerError(
+                "cannot call consuming 'take fn' method '\(methodName)' on borrowed 'self'"
+            )
+        }
+        if isAddressablePath(targetExpr, ctx: ctx)
+            && (isNonCopyable(targetType, ctx: ctx) || isAbstractType(targetType, ctx: ctx)) {
+            throw LilaCompileError.pointerError(
+                "calling consuming 'take fn' method '\(methodName)' on non-copyable value of type '\(targetType.descriptionName)' requires 'take'; use '(take ...).\(methodName)(...)'"
+            )
+        }
+        return ConsumingReceiverResolution(
+            loweredTarget: loweredTarget,
+            receiverPath: resolveAccessPath(for: targetExpr, ctx: ctx),
+            moveKey: nil,
+            isExclusive: false
+        )
+    }
+
     private static func checkAbstractTypeMethodCall(
         targetExpr: LilaExpr,
         methodName: String,
+        rawTargetType: LilaType,
         targetType: LilaType,
         loweredTarget: LilaExpr,
         args: [LilaCallArg],
@@ -669,15 +883,28 @@ extension LilaTypeChecker {
             reqEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = true
         }
+        let consumingRecv: ConsumingReceiverResolution?
+        if method.isConsuming {
+            consumingRecv = try validateAndConsumeReceiverForConsumingMethod(
+                targetExpr: targetExpr,
+                methodName: methodName,
+                rawTargetType: rawTargetType,
+                targetType: targetType,
+                loweredTarget: loweredTarget,
+                ctx: &ctx
+            )
+        } else {
+            consumingRecv = nil
+        }
         if method.isMutating {
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
         }
-        let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+        let recvPath = consumingRecv?.receiverPath ?? resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
             throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
-        if let rPath = recvPath {
+        if let rPath = recvPath, consumingRecv == nil {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
         }
         if method.isMutating,
@@ -714,10 +941,13 @@ extension LilaTypeChecker {
             preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
-            receiverIsExclusive: method.isMutating,
+            receiverIsExclusive: method.isMutating || (consumingRecv?.isExclusive ?? false),
             calleeEffects: reqEffects,
             ctx: &ctx
         )
+        if let moveKey = consumingRecv?.moveKey {
+            ctx.flow.markMoved(moveKey)
+        }
         let lifetimeSources = effectiveLifetimeSources(
             explicit: method.annotations.lifetime,
             isMethod: true,
@@ -748,7 +978,7 @@ extension LilaTypeChecker {
             argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
-        return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
+        return (.methodCall(target: consumingRecv?.loweredTarget ?? loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
     }
 
     private static func checkConcreteObjectMethodCall(
@@ -875,15 +1105,28 @@ extension LilaTypeChecker {
                 receiverType: rawTargetType
             )
         }
+        let consumingRecv: ConsumingReceiverResolution?
+        if method.isConsuming {
+            consumingRecv = try validateAndConsumeReceiverForConsumingMethod(
+                targetExpr: targetExpr,
+                methodName: methodName,
+                rawTargetType: rawTargetType,
+                targetType: targetType,
+                loweredTarget: loweredTarget,
+                ctx: &ctx
+            )
+        } else {
+            consumingRecv = nil
+        }
         if method.isMutating && (!objDef.isSynchronized || isLiteralSelf) {
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
         }
-        let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+        let recvPath = consumingRecv?.receiverPath ?? resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
             throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
-        if let rPath = recvPath {
+        if let rPath = recvPath, consumingRecv == nil {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
         }
         if method.isMutating,
@@ -912,6 +1155,16 @@ extension LilaTypeChecker {
                 return provs[srcIdx]
             }
         }
+        let legacyBaseTypeName: String
+        if case .generic(let baseName, _) = targetType {
+            legacyBaseTypeName = baseName
+        } else {
+            legacyBaseTypeName = objDef.name
+        }
+        let legacyTransferParams = LilaStdlibNames.legacyOwnedTransferParams(
+            typeName: legacyBaseTypeName,
+            methodName: methodName
+        )
         let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
             fullArgs,
             params: method.params,
@@ -919,12 +1172,16 @@ extension LilaTypeChecker {
             preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
-            receiverIsExclusive: method.isMutating,
+            receiverIsExclusive: method.isMutating || (consumingRecv?.isExclusive ?? false),
             calleeEffects: callEffects,
             defaultContext: .forObjectMember(objDef, visibility: method.visibility),
+            legacyOwnedTransferParams: legacyTransferParams,
             ctx: &ctx,
             stripMismatchedLabels: false
         )
+        if let moveKey = consumingRecv?.moveKey {
+            ctx.flow.markMoved(moveKey)
+        }
         if allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: method.params,
             args: fullArgs,
@@ -968,7 +1225,7 @@ extension LilaTypeChecker {
             argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
-        return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
+        return (.methodCall(target: consumingRecv?.loweredTarget ?? loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
     }
 
     private static func checkOptionalOrResultSpecialMethodCall(
@@ -986,7 +1243,7 @@ extension LilaTypeChecker {
         if unionDef.methods[methodName] == nil {
             let gatedMethods: Set<String> = isOptional
                 ? ["unwrapOr", "unwrapOrElse", "expect", "orElse", "filter"]
-                : ["unwrapOr", "unwrapOrElse", "expect", "ok", "err"]
+                : ["unwrapOr", "unwrapOrElse", "expect", "expectErr", "ok", "err"]
             if gatedMethods.contains(methodName) && containsLocalType(targetType, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "cannot call '\(methodName)' on '\(targetType.descriptionName)' with local payload; use 'match' instead"
@@ -999,6 +1256,7 @@ extension LilaTypeChecker {
     private static func checkUnionOwnMethodCall(
         targetExpr: LilaExpr,
         methodName: String,
+        rawTargetType: LilaType,
         targetType: LilaType,
         loweredTarget: LilaExpr,
         args: [LilaCallArg],
@@ -1026,7 +1284,14 @@ extension LilaTypeChecker {
             params: method.params,
             ctx: ctx
         )
-        let mEffects = effectiveMemberEffects(method.annotations, on: unionDef)
+        var mEffects = effectiveMemberEffects(method.annotations, on: unionDef)
+        if method.isConsuming {
+            mEffects.formUnion(builtInOptionalOrResultDropEffects(
+                unionType: targetType,
+                methodName: methodName,
+                ctx: ctx
+            ))
+        }
         let allowContainedLocal = ctx.callable.isPure && mEffects == .contained
         let isUnannotatedDefault = !method.annotations.hasExplicitEffectAnnotation && !unionDef.annotations.hasExplicitEffectAnnotation
         let unionMethodKey = "method:\(unionDef.callGraphID).\(methodName)"
@@ -1047,15 +1312,32 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
-        if LilaStrictnessTracker.isResultType(targetType) {
-            ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
+        let consumingRecv: ConsumingReceiverResolution?
+        if method.isConsuming {
+            consumingRecv = try validateAndConsumeReceiverForConsumingMethod(
+                targetExpr: targetExpr,
+                methodName: methodName,
+                rawTargetType: rawTargetType,
+                targetType: targetType,
+                loweredTarget: loweredTarget,
+                ctx: &ctx
+            )
+        } else {
+            consumingRecv = nil
         }
-        let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+        if LilaStrictnessTracker.isResultType(targetType) {
+            if case .take(let inner) = targetExpr {
+                ctx.program.strictness.consumeResultValueIfVariable(inner, env: ctx.program.env)
+            } else {
+                ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
+            }
+        }
+        let recvPath = consumingRecv?.receiverPath ?? resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
             throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
-        if let rPath = recvPath {
+        if let rPath = recvPath, consumingRecv == nil {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: false, ctx: ctx)
         }
         let bypassRules = !args.isEmpty && args.allSatisfy(\.isTypespecResolved)
@@ -1086,12 +1368,15 @@ extension LilaTypeChecker {
             preCheckedProvenances: alignedPreProvs,
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
-            receiverIsExclusive: false,
+            receiverIsExclusive: consumingRecv?.isExclusive ?? false,
             calleeEffects: mEffects,
             defaultContext: .forUnionMember(unionDef),
             ctx: &ctx,
             stripMismatchedLabels: false
         )
+        if let moveKey = consumingRecv?.moveKey {
+            ctx.flow.markMoved(moveKey)
+        }
         if allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: method.params,
             args: fullArgs,
@@ -1135,7 +1420,7 @@ extension LilaTypeChecker {
             argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
-        return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
+        return (.methodCall(target: consumingRecv?.loweredTarget ?? loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
     }
 
     static func effectiveEffects(for sig: CheckedFunctionSig) -> LilaEffectSet {
@@ -1526,7 +1811,7 @@ extension LilaTypeChecker {
                 }
                 let fnEff = effectiveEffects(for: fn)
                 let fnType = LilaType.function(
-                    params: fn.params.map(\.type),
+                    params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                     returnType: fn.returnType,
                     effects: fnEff
                 )

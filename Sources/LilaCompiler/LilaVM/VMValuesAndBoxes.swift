@@ -1268,7 +1268,9 @@ public enum VMValue: @unchecked Sendable, Equatable {
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
                 return LilaType.function(
-                    params: fn.paramTypes.map { $0.toLilaType() },
+                    params: fn.params.map {
+                        LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake)
+                    },
                     returnType: fn.returnType.toLilaType(),
                     effects: fn.effects.lilaEffectSet
                 ).descriptionName
@@ -1561,6 +1563,11 @@ public final class VMRegisterFile: @unchecked Sendable, Sequence {
     }
 }
 
+public struct VMGuardedDrop: Sendable {
+    public let reg: IRReg
+    public let flagReg: IRReg?
+}
+
 public final class VMCallFrame: @unchecked Sendable {
     public let funcID: IRFuncID
     public let function: BytecodeFunction
@@ -1568,7 +1575,7 @@ public final class VMCallFrame: @unchecked Sendable {
     public var registers: VMRegisterFile
     public var captures: [VMCaptureCell]
     public var heldMonitors: [VMSynchronizedBox] = []
-    public var guardedDropRegs: [IRReg] = []
+    public var guardedDrops: [VMGuardedDrop] = []
     /// Per-frame execution counts for diagnostic token occurrence selection.
     var diagnosticOpCounts: [String: Int] = [:]
     public var pushedRegionCount: Int = 0

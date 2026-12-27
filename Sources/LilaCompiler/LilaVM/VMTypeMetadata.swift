@@ -147,6 +147,30 @@ struct VMReflectPointerAccessMetadata: Equatable, Sendable {
     let notAPointerVariant: Int?
 }
 
+struct VMReflectParamAccessMetadata: Equatable, Sendable {
+    let unionID: IRTypeID
+    let valueVariant: Int?
+    let takeVariant: Int?
+    let singleVariant: Int?
+    let multipleVariant: Int?
+    let syncVariant: Int?
+    let isolatedVariant: Int?
+    let localVariant: Int?
+
+    func variantIndex(for access: String) -> Int? {
+        switch access {
+        case "value": return valueVariant
+        case "take": return takeVariant
+        case "single": return singleVariant
+        case "multiple": return multipleVariant
+        case "sync": return syncVariant
+        case "isolated": return isolatedVariant
+        case "local": return localVariant
+        default: return nil
+        }
+    }
+}
+
 struct VMTypeMetadata: Equatable, Sendable {
     let structs: [VMStructTypeInfo]
     let objects: [VMObjectTypeInfo]
@@ -168,6 +192,7 @@ struct VMTypeMetadata: Equatable, Sendable {
 
     let reflectSideEffect: VMReflectSideEffectMetadata?
     let reflectPointerAccess: VMReflectPointerAccessMetadata?
+    let reflectParamAccess: VMReflectParamAccessMetadata?
 
     init(module: BytecodeModule) {
         structs = module.structs.map(Self.buildStructInfo)
@@ -183,6 +208,7 @@ struct VMTypeMetadata: Equatable, Sendable {
         var fsErrorVariantIndexByCode: [LilaFsErrorCode: Int] = [:]
         var reflectSideEffect: VMReflectSideEffectMetadata?
         var reflectPointerAccess: VMReflectPointerAccessMetadata?
+        var reflectParamAccess: VMReflectParamAccessMetadata?
         var channelBuilders: [String: VMChannelElementMetadataBuilder] = [:]
         var channelTypesByMangled: [String: [LilaType]] = [:]
         func registerChannelType(_ type: LilaType) {
@@ -277,7 +303,7 @@ struct VMTypeMetadata: Equatable, Sendable {
                             closedVariant: closed
                         )
                     }
-                case .optional, .result, .fsError, .reflectSideEffect, .reflectPointerAccess:
+                case .optional, .result, .fsError, .reflectSideEffect, .reflectPointerAccess, .reflectParamAccess:
                     break
                 }
                 channelBuilders[channelKey] = builder
@@ -318,6 +344,17 @@ struct VMTypeMetadata: Equatable, Sendable {
                     localVariant: roles.local,
                     notAPointerVariant: roles.notAPointer
                 )
+            case .reflectParamAccess:
+                reflectParamAccess = VMReflectParamAccessMetadata(
+                    unionID: layout.id,
+                    valueVariant: roles.value,
+                    takeVariant: roles.take,
+                    singleVariant: roles.single,
+                    multipleVariant: roles.multiple,
+                    syncVariant: roles.sync,
+                    isolatedVariant: roles.isolated,
+                    localVariant: roles.local
+                )
             }
         }
         self.optionalString = optionalString
@@ -329,6 +366,7 @@ struct VMTypeMetadata: Equatable, Sendable {
         self.fsErrorVariantIndexByCode = fsErrorVariantIndexByCode
         self.reflectSideEffect = reflectSideEffect
         self.reflectPointerAccess = reflectPointerAccess
+        self.reflectParamAccess = reflectParamAccess
 
         var arrayElementTypes: [String: LilaType] = [:]
         var arrayObjectsByElement: [LilaType: VMObjectFieldMetadata] = [:]

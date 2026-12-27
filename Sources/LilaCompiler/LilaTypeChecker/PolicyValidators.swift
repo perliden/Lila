@@ -496,6 +496,7 @@ extension LilaTypeChecker {
                 }
             }
             if isWrite,
+               !binding.isTakeParam,
                let paramDepth = ctx.callable.paramScopeDepth,
                depth == paramDepth,
                ctx.callable.paramNames.contains(name) {

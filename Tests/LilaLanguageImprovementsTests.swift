@@ -507,7 +507,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             println(optNone.unwrapOr(7))
             println(optNone.unwrapOrElse(@sideEffects(Pure) fn() -> Int = 99))
             println(optSome.expect("present"))
-            println(optNone.orElse(Some(12)).unwrapOr(0))
+            println(optNone.orElse(@sideEffects(Pure) fn() -> Optional<Int> = Some(12)).unwrapOr(0))
             println(optSome.filter(@sideEffects(Pure) fn(x: Int) -> Bool = x > 30).isNone())
 
             let rOk: Result<Int, String> := Ok(88)

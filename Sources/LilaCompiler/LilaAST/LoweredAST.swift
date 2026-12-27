@@ -212,6 +212,7 @@ public struct LoweredObjectMethod: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let isMutating: Bool
+    public let isConsuming: Bool
     public let name: String
     public let params: [LilaParam]
     public let returnType: LilaType
@@ -222,6 +223,7 @@ public struct LoweredObjectMethod: Equatable, Sendable {
         annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .private,
         isMutating: Bool = false,
+        isConsuming: Bool = false,
         name: String,
         params: [LilaParam],
         returnType: LilaType,
@@ -231,6 +233,7 @@ public struct LoweredObjectMethod: Equatable, Sendable {
         self.annotations = annotations
         self.visibility = visibility
         self.isMutating = isMutating
+        self.isConsuming = isConsuming
         self.name = name
         self.params = params
         self.returnType = returnType

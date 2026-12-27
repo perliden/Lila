@@ -13,42 +13,42 @@ public fn isNone<local? T>(opt: view Optional<T>) -> Bool {
     return not isSome<T>(opt)
 }
 
-@sideEffects(Pure)
-public fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
-    match opt {
-        Some(v) => { return v }
-        None => { return fallback }
+@sideEffects(Contained)
+public fn unwrapOr<T>(take opt: Optional<T>, take fallback: T) -> T {
+    match take opt {
+        Some(v) => { return take v }
+        None => { return take fallback }
     }
 }
 
-@sideEffects(Pure)
-public fn unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @sideEffects(Pure) () -> T) -> T {
-    match opt {
-        Some(v) => { return v }
+@sideEffects(Contained)
+public fn unwrapOrElse<T>(take opt: Optional<T>, fallbackFn: @sideEffects(Pure) () -> T) -> T {
+    match take opt {
+        Some(v) => { return take v }
         None => { return fallbackFn() }
     }
 }
 
-@sideEffects(Pure)
-public fn expect<T>(opt: Optional<T>, message: String) -> T {
-    match opt {
-        Some(v) => { return v }
+@sideEffects(Contained)
+public fn expect<T>(take opt: Optional<T>, message: String) -> T {
+    match take opt {
+        Some(v) => { return take v }
         None => { __trap(message) }
     }
 }
 
-@sideEffects(Pure)
-public fn map<T, U>(opt: Optional<T>, f: @sideEffects(Pure) (T) -> U) -> Optional<U> {
-    match opt {
-        Some(v) => { return Some(f(v)) }
+@sideEffects(Contained)
+public fn map<T, U>(take opt: Optional<T>, f: @sideEffects(Pure) (take T) -> U) -> Optional<U> {
+    match take opt {
+        Some(v) => { return Some(f(take v)) }
         None => { return None }
     }
 }
 
-@sideEffects(Pure)
-public fn andThen<T, U>(opt: Optional<T>, f: @sideEffects(Pure) (T) -> Optional<U>) -> Optional<U> {
-    match opt {
-        Some(v) => { return f(v) }
+@sideEffects(Contained)
+public fn andThen<T, U>(take opt: Optional<T>, f: @sideEffects(Pure) (take T) -> Optional<U>) -> Optional<U> {
+    match take opt {
+        Some(v) => { return f(take v) }
         None => { return None }
     }
 }
@@ -67,18 +67,18 @@ public fn filter<T>(opt: Optional<T>, pred: @sideEffects(Pure) (T) -> Bool) -> O
     }
 }
 
-@sideEffects(Pure)
-public fn orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
-    match opt {
-        Some(v) => { return Some(v) }
-        None => { return alt }
+@sideEffects(Contained)
+public fn orElse<T>(take opt: Optional<T>, f: @sideEffects(Pure) () -> Optional<T>) -> Optional<T> {
+    match take opt {
+        Some(v) => { return Some(take v) }
+        None => { return f() }
     }
 }
 
-@sideEffects(Pure)
-public fn okOr<T, E>(opt: Optional<T>, err: E) -> Result<T, E> {
-    match opt {
-        Some(v) => { return Ok(v) }
-        None => { return Err(err) }
+@sideEffects(Contained)
+public fn okOr<T, E>(take opt: Optional<T>, take err: E) -> Result<T, E> {
+    match take opt {
+        Some(v) => { return Ok(take v) }
+        None => { return Err(take err) }
     }
 }

@@ -157,7 +157,7 @@ final class LilaASTVisitorTests: LilaTestCase {
 
     func testLilaTypeChildHelpers() {
         let fnType = LilaType.function(
-            params: [.int64, .generic(name: "Box", args: [.custom("T")])],
+            paramTypes: [.int64, .generic(name: "Box", args: [.custom("T")])],
             returnType: .pointer(.local(isMutable: false), .custom("U")),
             effects: .pure
         )
@@ -180,7 +180,7 @@ final class LilaASTVisitorTests: LilaTestCase {
         XCTAssertEqual(
             mapped,
             .function(
-                params: [.bool, .generic(name: "Box", args: [.custom("T")])],
+                paramTypes: [.bool, .generic(name: "Box", args: [.custom("T")])],
                 returnType: .pointer(.local(isMutable: false), .custom("U")),
                 effects: .pure
             )

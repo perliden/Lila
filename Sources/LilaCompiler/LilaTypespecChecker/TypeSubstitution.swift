@@ -8,6 +8,11 @@ import Foundation
 extension LilaTypeChecker {
     // MARK: - Type Unification & Substitution
 
+    private static func containsTypeParam(_ type: LilaType, in names: Set<String>) -> Bool {
+        if case .custom(let n) = type, names.contains(n) { return true }
+        return type.anyChild { containsTypeParam($0, in: names) }
+    }
+
     static func unifyType(
         pattern: LilaType,
         concrete: LilaType,
@@ -77,7 +82,13 @@ extension LilaTypeChecker {
                 return false
             }
             for (pArg, cArg) in zip(pParams, cParams) {
-                if !unifyType(pattern: pArg, concrete: cArg, typeParamNames: typeParamNames, bindings: &bindings) {
+                let pIsSingle = pArg.type.pointerKind?.isSingle == true
+                let cIsSingle = cArg.type.pointerKind?.isSingle == true
+                let takeCompatible = (pArg.isTake == cArg.isTake)
+                    || (pArg.isTake && !cArg.isTake && (containsTypeParam(pArg.type, in: typeParamNames) || pIsSingle || cIsSingle))
+                    || (!pArg.isTake && cArg.isTake && (pIsSingle || cIsSingle))
+                guard takeCompatible else { return false }
+                if !unifyType(pattern: pArg.type, concrete: cArg.type, typeParamNames: typeParamNames, bindings: &bindings) {
                     return false
                 }
             }
@@ -143,6 +154,35 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Per clarification A4: when a generic function type `(take T) -> R` is instantiated
+    /// with a concrete Copyable type `T` (not a `single ptr` and not an abstract type parameter),
+    /// normalize `isTake` to `false` so existing Copyable callers remain 100% source-compatible.
+    static func normalizeFunctionParamTake(_ type: LilaType, ctx: CheckContext) -> LilaType {
+        switch type {
+        case .function(let params, let returnType, let effects):
+            let normalizedParams = params.map { param -> LilaFunctionParam in
+                let normType = normalizeFunctionParamTake(param.type, ctx: ctx)
+                let shouldClearTake = param.isTake
+                    && !normType.isPointer
+                    && !isAbstractType(normType, ctx: ctx)
+                    && !isNonCopyable(normType, ctx: ctx)
+                return LilaFunctionParam(type: normType, isTake: shouldClearTake ? false : param.isTake)
+            }
+            return .function(
+                params: normalizedParams,
+                returnType: normalizeFunctionParamTake(returnType, ctx: ctx),
+                effects: effects
+            )
+        case .pointer, .generic, .tuple, .buffer, .channelHandle, .invocation, .threadHandle,
+             .localComposite, .associated:
+            return type.mapChildren { normalizeFunctionParamTake($0, ctx: ctx) }
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .selfType, .custom,
+             .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
+            return type
+        }
+    }
+
     static func substituteTypespecExprRaw(
         _ expr: LilaTypespecExpr,
         map: [String: LilaType],
@@ -180,12 +220,12 @@ extension LilaTypeChecker {
             return .associatedType(name: name, constraint: subConstraint)
         case .field(let isMutable, let name, let type):
             return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-        case .method(let annotations, let isMutating, let name, let params, let ret):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
             let subParams = params.map {
                 LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
+            return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: subParams, returnType: subRet)
         case .operatorReq(let annotations, let op, let params, let ret):
             let subParams = params.map {
                 LilaParam(
@@ -262,7 +302,8 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> LilaType {
         let raw = substituteTypeRaw(type, map: map, selfType: selfType)
-        return try resolveAssociatedType(raw, ctx: ctx)
+        let resolved = try resolveAssociatedType(raw, ctx: ctx)
+        return normalizeFunctionParamTake(resolved, ctx: ctx)
     }
 
     private static func substituteTypeParams(
@@ -327,6 +368,7 @@ extension LilaTypeChecker {
             annotations: method.annotations,
             visibility: method.visibility,
             isMutating: method.isMutating,
+            isConsuming: method.isConsuming,
             name: method.name,
             params: subParams,
             returnType: subRet,

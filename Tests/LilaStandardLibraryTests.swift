@@ -107,7 +107,7 @@ final class LilaStandardLibraryTests: LilaTestCase {
             assertEq(opt.expect(s, "must exist"), 4)
             assert(opt.andThen(s, halfIfEven) == Some(2), "andThen")
             assert(opt.filter(Some(-3), isPositive) == None, "filter")
-            assert(opt.orElse(n, Some(7)) == Some(7), "orElse")
+            assert(opt.orElse(n, @sideEffects(Pure) fn() -> Optional<Int> = Some(7)) == Some(7), "orElse")
             assert(opt.okOr(n, "missing") == Err("missing"), "okOr")
 
             // Result combinators

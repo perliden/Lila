@@ -138,7 +138,7 @@ private struct PublicSignatureVisibilityChecker {
                     }
                 case .field(_, _, let type):
                     try checkType(type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                case .method(_, _, _, let params, let returnType):
+                case .method(_, _, _, _, let params, let returnType):
                     for param in params {
                         try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                     }
@@ -323,7 +323,8 @@ extension LilaTypeChecker {
            case .function(let eParams, let eRet, let eEffects) = expected {
             guard aParams.count == eParams.count else { return false }
             for (ap, ep) in zip(aParams, eParams) {
-                if !isTypeAssignable(ep, to: ap) { return false }
+                guard ap.isTake == ep.isTake else { return false }
+                if !isTypeAssignable(ep.type, to: ap.type) { return false }
             }
             guard isTypeAssignable(aRet, to: eRet) else { return false }
             return aEffects.isSubset(of: eEffects)
@@ -496,7 +497,7 @@ extension LilaTypeChecker {
             return false
         }
         if scopeDepth <= 0 {
-            if scopeDepth == -1 && ctx.callable.selfMode == .initializing {
+            if scopeDepth == -1 && (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .consuming) {
                 return false
             }
             return true
@@ -509,6 +510,9 @@ extension LilaTypeChecker {
                 return true
             }
             if scopeDepth == paramDepth && ctx.callable.paramNames.contains(name) {
+                if let (binding, _) = ctx.program.env.lookupVariableWithDepth(name), binding.isTakeParam {
+                    return false
+                }
                 return true
             }
         }
@@ -527,7 +531,7 @@ extension LilaTypeChecker {
         }
         switch expr {
         case .selfRef:
-            return ctx.callable.selfMode != .initializing
+            return ctx.callable.selfMode != .initializing && ctx.callable.selfMode != .consuming
         case .variable(let name):
             guard let (_, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
                 return false

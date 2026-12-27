@@ -901,7 +901,7 @@ extension LilaTypeChecker {
         ) -> (expr: LilaExpr, type: LilaType) {
             let closureAnnotations = LilaAnnotations(sideEffects: effects)
             let fnType = LilaType.function(
-                params: params.map(\.type),
+                params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: returnType,
                 effects: effects
             )

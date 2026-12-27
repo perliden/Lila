@@ -307,7 +307,7 @@ private func collectTypeReferences(
         }
     case .function(let params, let returnType, _):
         for param in params {
-            collectTypeReferences(param, ignoring: ignoring, into: &refs)
+            collectTypeReferences(param.type, ignoring: ignoring, into: &refs)
         }
         collectTypeReferences(returnType, ignoring: ignoring, into: &refs)
     case .invocation(let returnType, _), .threadHandle(let returnType):
@@ -433,8 +433,8 @@ extension LilaCacheKeys {
         case .function(let params, let returnType, let effects):
             var keys: [String] = []
             for param in params {
-                guard let key = structuralTypeKey(param, ctx: ctx) else { return nil }
-                keys.append(key)
+                guard let key = structuralTypeKey(param.type, ctx: ctx) else { return nil }
+                keys.append(param.isTake ? "take \(key)" : key)
             }
             guard let retKey = structuralTypeKey(returnType, ctx: ctx) else { return nil }
             return "fn(\(keys.joined(separator: ",")))->\(retKey):\(effects.rawValue)"

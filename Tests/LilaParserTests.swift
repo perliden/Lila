@@ -648,9 +648,9 @@ final class LilaParserTests: LilaTestCase {
     }
 
     func testObjectSyntaxErrors() {
-        assertParseError("object P { private age: Int32 }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'age'", expectedLine: 1, expectedColumn: 20, file: #filePath, line: #line)
-        assertParseError("object P { public getAge() -> Int32 { return 1 } }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'getAge'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
-        assertParseError("object P { public init() {} }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found 'init'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
+        assertParseError("object P { private age: Int32 }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'take fn', 'operator', or 'type'), found 'age'", expectedLine: 1, expectedColumn: 20, file: #filePath, line: #line)
+        assertParseError("object P { public getAge() -> Int32 { return 1 } }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'take fn', 'operator', or 'type'), found 'getAge'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
+        assertParseError("object P { public init() {} }", messageContaining: "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'take fn', 'operator', or 'type'), found 'init'", expectedLine: 1, expectedColumn: 19, file: #filePath, line: #line)
         assertParseError("object P { mutating fn init() {} }", messageContaining: "'init' cannot be marked 'mutating'", expectedLine: 1, expectedColumn: 24, file: #filePath, line: #line)
         assertParseError("object P { fn init() -> Int32 {} }", messageContaining: "'init' cannot specify a return type", expectedLine: 1, expectedColumn: 22, file: #filePath, line: #line)
         assertParseError("object P { fn init() {}\n fn init(x: Int32) {} }", messageContaining: "duplicate 'init' in object 'P'", expectedLine: 2, expectedColumn: 5, file: #filePath, line: #line)
@@ -1004,7 +1004,7 @@ final class LilaParserTests: LilaTestCase {
             XCTAssertEqual(tp, [
                 LilaTypeParam(name: "T"),
                 .comptime(name: "N", type: .int64),
-                .comptime(name: "cmp", type: .function(params: [.custom("T"), .custom("T")], returnType: .bool)),
+                .comptime(name: "cmp", type: .function(paramTypes: [.custom("T"), .custom("T")], returnType: .bool)),
             ])
         } else {
             XCTFail("expected funcDecl")
@@ -1049,7 +1049,7 @@ final class LilaParserTests: LilaTestCase {
         XCTAssertEqual(parsed[0], .aliasTypeDecl(
             name: "PairFn",
             targetType: .function(
-                params: [.int64, .function(params: [.string], returnType: .bool)],
+                paramTypes: [.int64, .function(paramTypes: [.string], returnType: .bool)],
                 returnType: .void
             )
         ))
@@ -1189,7 +1189,7 @@ final class LilaParserTests: LilaTestCase {
                 name: "f",
                 typeParams: [],
                 params: [],
-                returnType: .function(params: [.int64], returnType: .void, effects: .unannotatedDefault),
+                returnType: .function(paramTypes: [.int64], returnType: .void, effects: .unannotatedDefault),
                 isSingleExprBody: true,
                 body: [.returnStmt(.variable("println"))]
             ),
@@ -1232,7 +1232,7 @@ final class LilaParserTests: LilaTestCase {
             .aliasTypeDecl(
                 name: "Cb",
                 targetType: .function(
-                    params: [.int64],
+                    paramTypes: [.int64],
                     returnType: .bool,
                     effects: .forbidding(.globalsWrite)
                 )

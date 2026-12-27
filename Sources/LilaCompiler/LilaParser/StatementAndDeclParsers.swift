@@ -1425,6 +1425,7 @@ private func parseObjectCallableMember(
     let headerStart = input.startIndex
     let headerMark = recorder?.mark() ?? 0
     var isMutating = false
+    var isConsuming = false
     if keyword == "mutating" {
         isMutating = true
         input = kwProbe
@@ -1432,11 +1433,31 @@ private func parseObjectCallableMember(
         if input.first == "@" {
             throw LilaSyntaxError("annotations must appear before 'mutating' (e.g. '@allow(...) mutating fn ...')", at: input)
         }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "take" {
+            throw LilaSyntaxError("'mutating' and 'take' cannot be combined on a method", at: input)
+        }
         if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
             throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
         }
         if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
             throw LilaSyntaxError("'deinit' cannot be marked 'mutating'", at: input)
+        }
+        try Keyword("fn").parse(&input)
+    } else if keyword == "take" {
+        isConsuming = true
+        input = kwProbe
+        try Spaces().parse(&input)
+        if input.first == "@" {
+            throw LilaSyntaxError("annotations must appear before 'take' (e.g. '@allow(...) take fn ...')", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "mutating" {
+            throw LilaSyntaxError("'take' and 'mutating' cannot be combined on a method", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
+            throw LilaSyntaxError("'operator' cannot be marked 'take'", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+            throw LilaSyntaxError("'deinit' cannot be marked 'take'", at: input)
         }
         try Keyword("fn").parse(&input)
     } else {
@@ -1453,6 +1474,9 @@ private func parseObjectCallableMember(
         }
         if isMutating {
             throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
+        }
+        if isConsuming {
+            throw LilaSyntaxError("'init' cannot be marked 'take'", at: memberPos)
         }
         guard !hasExistingInitializer else {
             throw LilaSyntaxError("duplicate 'init' in object '\(ownerName)'", at: memberPos, end: restAfterInit.startIndex)
@@ -1516,6 +1540,7 @@ private func parseObjectCallableMember(
         annotations: annotations,
         visibility: methodVis,
         isMutating: isMutating,
+        isConsuming: isConsuming,
         name: methodName,
         params: params,
         returnType: returnType,
@@ -1682,7 +1707,7 @@ private struct ObjectDeclarationParser: Parser {
                     input: &input
                 ))
 
-            case "mutating", "fn":
+            case "mutating", "take", "fn":
                 switch try parseObjectCallableMember(
                     keyword: kw,
                     keywordProbe: kwProbe,
@@ -1731,7 +1756,7 @@ private struct ObjectDeclarationParser: Parser {
 
             default:
                 throw LilaSyntaxError(
-                    "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found '\(kw)'",
+                    "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'take fn', 'operator', or 'type'), found '\(kw)'",
                     at: input
                 )
             }
@@ -2068,6 +2093,7 @@ private struct UnionMemberDeclarations {
 }
 
 private func parseUnionMethodMember(
+    isConsuming: Bool,
     keywordProbe kwProbe: Substring,
     unionName: String,
     variantNames: Set<String>,
@@ -2081,6 +2107,22 @@ private func parseUnionMethodMember(
         throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
     }
     input = kwProbe
+    if isConsuming {
+        try Spaces().parse(&input)
+        if input.first == "@" {
+            throw LilaSyntaxError("annotations must appear before 'take' (e.g. '@allow(...) take fn ...')", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "mutating" {
+            throw LilaSyntaxError("'take' and 'mutating' cannot be combined on a method", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
+            throw LilaSyntaxError("'operator' cannot be marked 'take'", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+            throw LilaSyntaxError("'deinit' cannot be marked 'take'", at: input)
+        }
+        try Keyword("fn").parse(&input)
+    }
     try Spaces().parse(&input)
     let memberPos = input
     if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
@@ -2112,6 +2154,7 @@ private func parseUnionMethodMember(
         annotations: annotations,
         visibility: explicitVisibility ?? .private,
         isMutating: false,
+        isConsuming: isConsuming,
         name: methodName,
         params: params,
         returnType: returnType,
@@ -2318,8 +2361,9 @@ private struct UnionDeclarationParser: Parser {
             case "deinit":
                 throw LilaSyntaxError("'deinit' is not supported on unions", at: input)
 
-            case "fn":
+            case "take", "fn":
                 methods.append(try parseUnionMethodMember(
+                    isConsuming: kw == "take",
                     keywordProbe: kwProbe,
                     unionName: unionName,
                     variantNames: variantNames,

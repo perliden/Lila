@@ -78,7 +78,7 @@ extension LilaTypeChecker {
         guard isClos && hasOmitted else { return false }
         let fnSig = pattern.pointeeType ?? pattern
         guard case .function(let pTypes, _, _) = fnSig else { return false }
-        return pTypes.contains { containsAnyTypeParam($0, paramNames) }
+        return pTypes.contains { containsAnyTypeParam($0.type, paramNames) }
     }
 
     static func closureExpectedHint(
@@ -88,7 +88,7 @@ extension LilaTypeChecker {
     ) -> LilaType? {
         let base = pattern.pointeeType ?? pattern
         if case .function(let pTypes, let rType, let effects) = base {
-            guard !pTypes.contains(where: { containsAnyTypeParam($0, paramNames) }) else {
+            guard !pTypes.contains(where: { containsAnyTypeParam($0.type, paramNames) }) else {
                 return nil
             }
             let hintRet: LilaType = containsAnyTypeParam(rType, paramNames) ? .inferred : rType
@@ -436,7 +436,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' variable, found '\(binding.type.descriptionName)'"
                 )
             }
-            ctx.flow.movedVariables.insert(varKey)
+            ctx.flow.markMoved(varKey)
             ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
             state.capturesSinglePtr = true
             let erasedType = ctx.program.env.eraseToRuntimeType(binding.type)
@@ -807,7 +807,7 @@ extension LilaTypeChecker {
             guard let exp = expectedType else { return nil }
             let base = exp.pointeeType ?? exp
             if case .function(let p, let r, let e) = base {
-                return (p, r, e)
+                return (p.map(\.type), r, e)
             }
             return nil
         }()

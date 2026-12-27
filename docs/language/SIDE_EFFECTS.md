@@ -152,11 +152,11 @@ To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, 
 
 ### Forbidden in Pure-Read Conditions
 
-- `take` moves or destructive extractions (including closure `[take x]` captures, `std.threads.join(take h)`, `oneshot.send(take tx, ...)`, `oneshot.recv(take rx)`).
+- `take` moves or destructive extractions (including closure `[take x]` captures, `take` on named `!Copyable` values, calling consuming `take fn` on a `!Copyable` receiver, `std.threads.join(take h)`, `oneshot.send(take tx, ...)`, `oneshot.recv(take rx)`).
 - `mut` borrow arguments and passing borrow-only mutable locals (`mut U`, `local MutSlice<T>`, `MutSliceIter<T>`) by value under Exclusive reborrow.
 - `mutating fn` calls (including `sync mut ptr T`, `Iterator.next()`, channel `send`/`trySend`/`recv`/`tryRecv`, and generic typespec requirements), plus `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` (which mutate endpoint refcounts and allocate a fresh `single mut ptr`).
 - Calls whose effective effects include `Globals.Write` or `Globals`.
-- **Snapshot-First for `synchronized object`:** All monitor-locking calls on external `sync (const | mut) ptr T` handles (both mutating and non-mutating), passing `sync (const | mut) ptr T` (or built-in containers holding it) as an argument or closure capture initializer, and calling higher-order callback methods on built-in containers holding `sync (const | mut) ptr T` (e.g., `optCounter.filter(...)`).
+- **Snapshot-First for `synchronized object`:** All monitor-locking calls on external `sync (const | mut) ptr T` handles (both mutating and non-mutating), passing `sync (const | mut) ptr T` (or built-in containers holding it) as an argument or closure capture initializer, calling higher-order callback methods on built-in containers holding `sync (const | mut) ptr T` (e.g., `optCounter.filter(...)`), and calling consuming `take fn` methods on `Optional<sync (const | mut) ptr C>` or `Result<sync (const | mut) ptr C, E>` (even though `sync` handles are `Copyable`).
 
 ### Permitted in Pure-Read Conditions
 

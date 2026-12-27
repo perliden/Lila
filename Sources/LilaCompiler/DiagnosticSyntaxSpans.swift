@@ -226,7 +226,8 @@ enum LilaSyntaxSignature {
             return "tuple([\(elements.map(typeSignature).joined(separator: ","))])"
         case .function(let params, let returnType, let effects):
             let effectTag = effects == .unannotatedDefault ? "_" : effects.canonicalString
-            return "function([\(params.map(typeSignature).joined(separator: ","))],\(typeSignature(returnType)),\(effectTag))"
+            let paramSigs = params.map { ($0.isTake ? "take " : "") + typeSignature($0.type) }
+            return "function([\(paramSigs.joined(separator: ","))],\(typeSignature(returnType)),\(effectTag))"
         case .invocation(let returnType, let effects):
             let effectTag = effects == .unannotatedDefault ? "_" : effects.canonicalString
             return "invocation(\(typeSignature(returnType)),\(effectTag))"
@@ -1268,7 +1269,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         case .tuple(let elements):
             return elements
         case .function(let params, let returnType, _):
-            return params + [returnType]
+            return params.map(\.type) + [returnType]
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return [returnType]
         case .int8, .int16, .int32, .int64,

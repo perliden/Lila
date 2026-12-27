@@ -72,6 +72,7 @@ public enum BytecodeOp: Equatable, Sendable {
     case dropValue(src: IRReg, drop: IRDropRecord)
     case dropIfLive(src: IRReg, flag: IRReg, drop: IRDropRecord)
     case pushDropGuard(reg: IRReg)
+    case pushConditionalDropGuard(reg: IRReg, flag: IRReg)
     case popDropGuard(count: Int)
     case pushRegion(obj: IRReg)
     case popRegion
@@ -550,6 +551,8 @@ public enum LilaBytecodeCompiler {
             return .dropIfLive(src: src, flag: flag, drop: drop)
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
+        case .pushConditionalDropGuard(let reg, let flag):
+            return .pushConditionalDropGuard(reg: reg, flag: flag)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
         case .pushRegion(let obj):
@@ -698,6 +701,8 @@ extension BytecodeOp {
             return "DROP_IF_LIVE r\(src), flag=r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)]"
         case .pushDropGuard(let reg):
             return "PUSH_DROP_GUARD r\(reg)"
+        case .pushConditionalDropGuard(let reg, let flag):
+            return "PUSH_COND_DROP_GUARD r\(reg), flag=r\(flag)"
         case .popDropGuard(let count):
             return "POP_DROP_GUARD #\(count)"
         case .pushRegion(let obj):

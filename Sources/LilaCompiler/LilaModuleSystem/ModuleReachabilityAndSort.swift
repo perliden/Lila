@@ -206,7 +206,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
         case .associated(let base, _):
             collectType(base)
         case .function(let params, let returnType, _):
-            for param in params { collectType(param) }
+            for param in params { collectType(param.type) }
             collectType(returnType)
         case .invocation(let result, _), .threadHandle(let result):
             collectType(result)
@@ -231,7 +231,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
                     if let constraint { collectTypespec(constraint) }
                 case .field(_, _, let type):
                     collectType(type)
-                case .method(_, _, _, let params, let returnType),
+                case .method(_, _, _, _, let params, let returnType),
                      .operatorReq(_, _, let params, let returnType):
                     for param in params { collectType(param.type) }
                     collectType(returnType)

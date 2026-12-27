@@ -317,8 +317,22 @@ extension LilaTypeChecker {
         guard ctx.program.pendingLocalDeinitChecks.count > start else { return }
         let pending = Array(ctx.program.pendingLocalDeinitChecks[start...])
         ctx.program.pendingLocalDeinitChecks.removeSubrange(start...)
-        for item in pending where !ctx.flow.movedVariables.contains(item.key) {
+        for item in pending where !ctx.flow.definitelyMovedVariables.contains(item.key) {
             try checkLocalValuePureDeinit(item.type, context: item.context, ctx: ctx)
+            if let binding = ctx.program.env.lookupVariable(item.key.name),
+               case .unique(let desc) = binding.invocationOrigin,
+               !desc.capturedDeinitEffects.isPure {
+                try requireEffects(
+                    desc.capturedDeinitEffects,
+                    operation: "dropping unexecuted invocation '\(item.key.name)'",
+                    ctx: &ctx
+                )
+                try requirePureCall(
+                    calleeIsPure: false,
+                    operation: "dropping unexecuted invocation '\(item.key.name)'",
+                    ctx: &ctx
+                )
+            }
         }
     }
 
@@ -402,13 +416,15 @@ extension LilaTypeChecker {
             )
             loweredBody = try checkStatementList(body, ctx: &ctx)
             try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
-            if !ctx.callable.isPure {
-                for param in params where param.isTake {
-                    let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
-                    if !ctx.flow.movedVariables.contains(paramKey) {
-                        try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: ctx)
-                    }
+            for param in params where param.isTake {
+                let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
+                if !ctx.flow.definitelyMovedVariables.contains(paramKey) {
+                    try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: ctx)
                 }
+            }
+            if selfMode == .consuming, let selfType = ctx.callable.selfType,
+               !ctx.flow.definitelyMovedVariables.contains(selfMoveKey) {
+                try checkLocalValuePureDeinit(selfType, context: "consuming receiver 'self'", ctx: ctx)
             }
             if ctx.callable.isDeferredComptimeTemplateSpecialization {
                 var usage: [String: (read: Bool, mutated: Bool)] = [:]
@@ -1912,7 +1928,11 @@ extension LilaTypeChecker {
 
         case .functionRef(let canon):
             if let fn = ctx.program.env.lookupFunctionByCanonical(canon), fn.typeParams.isEmpty {
-                return .concrete(.function(params: fn.params.map(\.type), returnType: fn.returnType, effects: effectiveEffects(for: fn)))
+                return .concrete(.function(
+                    params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                    returnType: fn.returnType,
+                    effects: effectiveEffects(for: fn)
+                ))
             }
             return .unknown
 
@@ -2114,7 +2134,7 @@ extension LilaTypeChecker {
             if case .concrete(.function(let expParams, let expRet, _)) = expected,
                expParams.count == targetEntry.paramSlots.count {
                 for i in expParams.indices {
-                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expParams[i]), inferredFuncs: &inferredFuncs, changed: &changed)
+                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expParams[i].type), inferredFuncs: &inferredFuncs, changed: &changed)
                 }
                 try unifyFunctionReturn(fnName: name, with: .concrete(expRet), inferredFuncs: &inferredFuncs, changed: &changed)
                 guard let updatedEntry = inferredFuncs[name] else { return .unknown }
@@ -2130,12 +2150,13 @@ extension LilaTypeChecker {
             let eff = targetEntry.isComptime
                 ? targetEntry.annotations.effectiveEffects(default: .contained)
                 : targetEntry.annotations.effectiveEffects(default: .unannotatedDefault)
-            return .concrete(.function(params: pTypes, returnType: rType, effects: eff))
+            return .concrete(.function(paramTypes: pTypes, returnType: rType, effects: eff))
         }
         if let fn = ctx.program.env.lookupFunctionOrAlias(name), fn.typeParams.isEmpty {
             let pTypes = resolveCandidateParamTypes(params: fn.params, ctx: ctx)
             let rType = resolveKnownType(fn.returnType, ctx: ctx)
-            return .concrete(.function(params: pTypes, returnType: rType, effects: effectiveEffects(for: fn)))
+            let fParams = zip(pTypes, fn.params).map { LilaFunctionParam(type: $0.0, isTake: $0.1.isTake) }
+            return .concrete(.function(params: fParams, returnType: rType, effects: effectiveEffects(for: fn)))
         }
         if let gfa = ctx.program.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.isEmpty {
             let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
@@ -2153,7 +2174,8 @@ extension LilaTypeChecker {
             if subParams.count == gfa.targetFunction.params.count,
                let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
                 let pTypes = resolveCandidateParamTypes(params: subParams, ctx: ctx)
-                return .concrete(.function(params: pTypes, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction)))
+                let fParams = zip(pTypes, subParams).map { LilaFunctionParam(type: $0.0, isTake: $0.1.isTake) }
+                return .concrete(.function(params: fParams, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction)))
             }
         }
         if let binding = ctx.program.env.lookupVariable(name) {
@@ -2180,7 +2202,7 @@ extension LilaTypeChecker {
     ) throws -> WhereSlotState {
         let calleeSlot = try inferWalkExpr(callee, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         if case .concrete(.function(let pTypes, let rType, _)) = calleeSlot {
-            try inferWalkPositionalArgs(args, paramTypes: pTypes, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            try inferWalkPositionalArgs(args, paramTypes: pTypes.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             return .concrete(rType)
         }
         try inferWalkUnknownArgs(args, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)

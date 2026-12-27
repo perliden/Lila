@@ -52,7 +52,7 @@ synchronized object Counter {
 | Visibility | `private` is **forbidden** everywhere. Fields and methods default to `isolated` (`isolated` or `public` allowed). `fn init` defaults to `public` and is `public`-only. |
 | `public` fields | Restricted to `public let` with `T: Frozen` (readable lock-free from any thread). `public var` is rejected. |
 | All fields | Must satisfy `Escapable & NoDeinit`. `NoDeinit` `isolated object` fields (with sealed `link` graphs) are permitted. |
-| Disallowed | `deinit`, custom `operator`s, reachable `sync (const \| mut) ptr` fields, reachable `link U` fields. |
+| Disallowed | `deinit`, `take fn`, custom `operator`s, reachable `sync (const \| mut) ptr` fields, reachable `link U` fields. |
 | `@lifetime` / borrows | **Forbidden:** No method (`public` or `isolated`) may declare `@lifetime(...)` or return `view T`, `mut T`, or any local composite, because monitor locks release on return. |
 
 ---
@@ -64,4 +64,4 @@ synchronized object Counter {
 - **Unborrowable:** Any `view`/`mut` targeting `sync (const | mut) ptr T` (or containers holding it) and all container borrow APIs (`at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`) are rejected.
 - **No equality / printing:** Built-in `==`/`!=` and `print`/`println` are rejected on `sync (const | mut) ptr T` and containers/tuples holding it.
 - **Capabilities:** `Escapable & Copyable & NoDeinit` (`!Frozen`).
-- **Pure-Read Conditions:** External monitor-locking calls, passing `sync (const | mut) ptr` (or containers holding it) as an argument/capture, and calling higher-order callbacks on sync-bearing containers are forbidden in Pure-Read Conditions. Lock-free `public let` reads and non-callback metadata (`count()`, `isEmpty()`, `isSome()`, etc.) remain allowed.
+- **Pure-Read Conditions:** External monitor-locking calls, passing `sync (const | mut) ptr` (or containers holding it) as an argument/capture, calling higher-order callbacks on sync-bearing containers, and calling consuming `take fn` methods on `Optional<sync (const | mut) ptr C>` or `Result<sync (const | mut) ptr C, E>` are forbidden in Pure-Read Conditions. Lock-free `public let` reads and non-callback metadata (`count()`, `isEmpty()`, `isSome()`, etc.) remain allowed.

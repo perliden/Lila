@@ -112,6 +112,7 @@ indirect enum LilaCachePortableIRInstDTO: Codable, Equatable, Hashable, Sendable
     case dropValue(src: Int, drop: LilaCachePortableIRDropRecordDTO)
     case dropIfLive(src: Int, flag: Int, drop: LilaCachePortableIRDropRecordDTO)
     case pushDropGuard(reg: Int)
+    case pushConditionalDropGuard(reg: Int, flag: Int)
     case popDropGuard(count: Int)
     case pushRegion(obj: Int)
     case popRegion
@@ -456,6 +457,8 @@ extension PortableIRInst {
             return .dropIfLive(src: src, flag: flag, drop: drop.toCacheDTO())
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
+        case .pushConditionalDropGuard(let reg, let flag):
+            return .pushConditionalDropGuard(reg: reg, flag: flag)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
         case .pushRegion(let obj):
@@ -879,6 +882,8 @@ extension LilaCachePortableIRInstDTO {
             return .dropIfLive(src: src, flag: flag, drop: drop.toModel())
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
+        case .pushConditionalDropGuard(let reg, let flag):
+            return .pushConditionalDropGuard(reg: reg, flag: flag)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
         case .pushRegion(let obj):

@@ -80,7 +80,7 @@ extension LilaTypeChecker {
             }
         case .function(let params, let returnType, _):
             return params.contains {
-                containsChannelEndpointType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                containsChannelEndpointType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
             } || containsChannelEndpointType(returnType, env: env, activeTypeParams: activeTypeParams, visited: &visited)
         case .associated(let base, _):
             return containsChannelEndpointType(base, env: env, activeTypeParams: activeTypeParams, visited: &visited)
@@ -274,12 +274,13 @@ extension LilaTypeChecker {
         }
         func checkSendValue(_ index: Int) throws -> LilaExpr {
             let raw = args[index]
-            guard raw.marker == .none else {
+            guard raw.marker == .none || raw.marker == .take else {
                 throw LilaCompileError.pointerError(
-                    "channel send intrinsic '\(op.rawValue)' expects an unmarked value argument"
+                    "channel send intrinsic '\(op.rawValue)' expects an unmarked or 'take' value argument"
                 )
             }
-            let (valExpr, valType, valIso) = try checkExprFull(raw.expr, expectedType: elementType, ctx: &ctx)
+            let effectiveRawExpr: LilaExpr = (raw.marker == .take) ? .take(raw.expr) : raw.expr
+            let (valExpr, valType, valIso) = try checkExprFull(effectiveRawExpr, expectedType: elementType, ctx: &ctx)
             if let origin = valIso {
                 throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be sent into a channel")
             }
@@ -289,7 +290,7 @@ extension LilaTypeChecker {
                 )
             }
             let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: raw.expr,
+                rawValueExpr: effectiveRawExpr,
                 loweredValue: valExpr,
                 inferredType: valType,
                 targetType: elementType,

@@ -559,14 +559,19 @@ public final class LilaIRLowerer {
 
     // MARK: - Registration Pass
 
-    func lowerParams(_ params: [LilaParam]) throws -> [IRParam] {
+    func lowerParams(_ params: [LilaParam], forceOwnedTransferParams: Set<String> = []) throws -> [IRParam] {
         try params.map {
             IRParam(
                 name: $0.name,
                 type: IRTypeDescriptor($0.type),
                 irType: try module.lowerType($0.type),
                 isTake: $0.isTake,
-                passMode: module.paramPassMode(for: $0.type, isTake: $0.isTake, isMutable: $0.isMutable),
+                passMode: module.paramPassMode(
+                    for: $0.type,
+                    isTake: $0.isTake,
+                    isMutable: $0.isMutable,
+                    forceOwnedTransfer: forceOwnedTransferParams.contains($0.name)
+                ),
                 requiresReference: module.requiresReferencePass($0.type)
             )
         }
@@ -908,7 +913,7 @@ public final class LilaIRLowerer {
         case .generic(_, let args):
             for arg in args { collectTupleTypes(in: arg, into: &found) }
         case .function(let params, let ret, _):
-            for param in params { collectTupleTypes(in: param, into: &found) }
+            for param in params { collectTupleTypes(in: param.type, into: &found) }
             collectTupleTypes(in: ret, into: &found)
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .custom, .selfType,
@@ -1065,11 +1070,14 @@ public final class LilaIRLowerer {
 
     private func registerUnionMethod(_ method: LoweredObjectMethod, on def: PendingUnionDef) throws {
         let uid = def.id
+        let selfIRType: IRType = method.isMutating ? .ref(.unionType(uid)) : .unionType(uid)
+        let selfPassMode: IRParamPassMode = method.isConsuming ? .ownedTransfer : (method.isMutating ? .borrowMutable : .borrowReadOnly)
+        let selfMode: LilaSelfMode = method.isConsuming ? .consuming : (method.isMutating ? .mutating : .readOnly)
         let selfParam = IRParam(
             name: "self",
             type: .custom(def.name),
-            irType: method.isMutating ? .ref(.unionType(uid)) : .unionType(uid),
-            passMode: method.isMutating ? .borrowMutable : .borrowReadOnly,
+            irType: selfIRType,
+            passMode: selfPassMode,
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
         let canonicalMethodName = "\(def.name).\(method.name)"
@@ -1087,6 +1095,7 @@ public final class LilaIRLowerer {
             name: method.name,
             funcID: fid,
             isMutating: method.isMutating,
+            isConsuming: method.isConsuming,
             visibility: IRVisibility(method.visibility),
             params: loweredParams,
             returnType: IRTypeDescriptor(method.returnType),
@@ -1096,7 +1105,7 @@ public final class LilaIRLowerer {
             funcID: fid,
             params: method.params,
             body: method.body,
-            selfContext: SelfContext(mode: method.isMutating ? .mutating : .readOnly, target: .union(uid)),
+            selfContext: SelfContext(mode: selfMode, target: .union(uid)),
             comptimeInvParams: specializedInvocationParams[canonicalMethodName] ?? [:]
         ))
     }
@@ -1271,7 +1280,12 @@ public final class LilaIRLowerer {
     ) throws {
         let oid = def.id
         let methodSelfType = method.isMutating ? mutSelfIRType : selfIRType
-        let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : (method.isMutating ? .borrowMutable : .borrowReadOnly)
+        let selfPassMode: IRParamPassMode = def.isSynchronized
+            ? .byValue
+            : (method.isConsuming ? .ownedTransfer : (method.isMutating ? .borrowMutable : .borrowReadOnly))
+        let selfMode: LilaSelfMode = method.isConsuming
+            ? .consuming
+            : (method.isMutating ? .mutating : .readOnly)
         let selfParam = IRParam(
             name: "self",
             type: .custom(def.name),
@@ -1280,7 +1294,17 @@ public final class LilaIRLowerer {
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
         let canonicalMethodName = "\(def.name).\(method.name)"
-        let loweredParams = try lowerParams(method.params)
+        let baseTypeName: String
+        if let monoRange = def.name.range(of: "__mono<") {
+            baseTypeName = String(def.name[..<monoRange.lowerBound])
+        } else {
+            baseTypeName = def.name
+        }
+        let legacyTransferParams = LilaStdlibNames.legacyOwnedTransferParams(
+            typeName: baseTypeName,
+            methodName: method.name
+        )
+        let loweredParams = try lowerParams(method.params, forceOwnedTransferParams: legacyTransferParams)
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
             displayName: canonicalMethodName,
@@ -1296,6 +1320,7 @@ public final class LilaIRLowerer {
             name: method.name,
             funcID: fid,
             isMutating: method.isMutating,
+            isConsuming: method.isConsuming,
             visibility: IRVisibility(method.visibility),
             params: loweredParams,
             returnType: IRTypeDescriptor(method.returnType),
@@ -1305,7 +1330,7 @@ public final class LilaIRLowerer {
             funcID: fid,
             params: method.params,
             body: method.body,
-            selfContext: SelfContext(mode: method.isMutating ? .mutating : .readOnly, target: .object(oid)),
+            selfContext: SelfContext(mode: selfMode, target: .object(oid)),
             comptimeInvParams: specializedInvocationParams[canonicalMethodName] ?? [:]
         ))
     }

@@ -296,7 +296,7 @@ public extension IRTypeDescriptor {
         case .tuple(let elements): self = .tuple(elements.map(IRTypeDescriptor.init))
         case .function(let params, let returnType, let effects):
             self = .function(
-                params: params.map(IRTypeDescriptor.init),
+                params: params.map { IRFunctionParamDescriptor(type: IRTypeDescriptor($0.type), isTake: $0.isTake) },
                 returnType: IRTypeDescriptor(returnType),
                 effects: IREffectSet(effects)
             )
@@ -339,7 +339,7 @@ public extension IRTypeDescriptor {
         case .tuple(let elements): return .tuple(elements.map { $0.toLilaType() })
         case .function(let params, let returnType, let effects):
             return .function(
-                params: params.map { $0.toLilaType() },
+                params: params.map { LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake) },
                 returnType: returnType.toLilaType(),
                 effects: effects.lilaEffectSet
             )

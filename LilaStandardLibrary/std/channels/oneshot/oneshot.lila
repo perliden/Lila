@@ -51,8 +51,8 @@ public fn create<T>() -> (single mut ptr OneShotSender<T>, single mut ptr OneSho
 }
 
 @sideEffects(Channels.Send)
-public fn send<T>(take tx: single mut ptr OneShotSender<T>, value: T) -> SendResult<T> {
-    return __channelOneShotSend<T>(tx, value)
+public fn send<T>(take tx: single mut ptr OneShotSender<T>, take value: T) -> SendResult<T> {
+    return __channelOneShotSend<T>(tx, take value)
 }
 
 @sideEffects(Channels.Recv, Blocking)

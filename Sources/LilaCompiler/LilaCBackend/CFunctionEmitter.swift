@@ -516,7 +516,7 @@ final class CFunctionEmitter {
             lines.append("    if (!\(ctx.regName(flag))) {")
             emitDropValue(src: src, dropType: drop.type, into: &lines, indent: "        ")
             lines.append("    }")
-        case .pushDropGuard, .popDropGuard:
+        case .pushDropGuard, .pushConditionalDropGuard, .popDropGuard:
             // v1 uses abort-on-panic semantics (see docs/C_CODEGEN_PLAN.md §2).
             break
         case .pushRegion(let obj):
@@ -568,7 +568,12 @@ final class CFunctionEmitter {
             emitAssign(dst: dst, expr: sym, type: type, retainNew: false, into: &lines)
         case .bool(let b): lines.append("    \(r) = \(b ? "true" : "false");")
         case .void: lines.append("    \(r) = (LilaUnit){0};")
-        case .uninitialized: lines.append("    \(r) = \(ctx.zeroExpr(for: type));")
+        case .uninitialized:
+            if case .unionType(let uid) = type {
+                lines.append("    \(r) = (lila_union_\(uid)){ .tag = 0xFFFFFFFFu };")
+            } else {
+                lines.append("    \(r) = \(ctx.zeroExpr(for: type));")
+            }
         case .invocationInfo:
             lines.append("    \(r) = (LilaUnit){0};")
         }
@@ -1170,7 +1175,7 @@ final class CFunctionEmitter {
             return d
         case .storeGlobal, .markGlobalMoved, .storeCell, .storeRef,
              .markMoved, .markLive, .checkNotMoved,
-             .dropValue, .dropIfLive, .pushDropGuard, .popDropGuard,
+             .dropValue, .dropIfLive, .pushDropGuard, .pushConditionalDropGuard, .popDropGuard,
              .pushRegion, .popRegion, .lockMonitor, .unlockMonitor, .compileError:
             return nil
         }

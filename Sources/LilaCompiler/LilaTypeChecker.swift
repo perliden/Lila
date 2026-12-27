@@ -291,8 +291,19 @@ public enum LilaTypeChecker {
         var abstractTypespecMethodCalls: [LilaExpr] = []
     }
 
+    enum MoveState: Equatable {
+        case live
+        case maybeMoved
+        case moved
+    }
+
+    static let selfMoveKey = VarKey(scopeDepth: -1, name: "self")
+
     struct FlowState {
+        /// Variables that MAY have been moved on at least one path (Moved ∪ MaybeMoved).
         var movedVariables: Set<VarKey> = []
+        /// Variables that are DEFINITELY moved on ALL paths reaching this program point.
+        var definitelyMovedVariables: Set<VarKey> = []
         var bufTakeVariables: Set<VarKey> = []
         var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
         var initState: InitDefiniteState? = nil
@@ -304,12 +315,33 @@ public enum LilaTypeChecker {
         var currentLoopBodyScopeDepth: Int? = nil
         var iteratedPaths: [AccessPath] = []
         var breakMovedVariables: Set<VarKey> = []
+        var breakDefinitelyMovedVariables: Set<VarKey> = []
+        var hasBreakEdge: Bool = false
         var breakMaybeAssignedLetFields: Set<String> = []
         var pendingExitBreakMoved: Set<VarKey> = []
+        var pendingExitBreakDefMoved: Set<VarKey> = []
+        var pendingExitHasBreakEdge: Bool = false
         var pendingExitBreakMaybeLet: Set<String> = []
+
+        func moveState(of key: VarKey) -> MoveState {
+            if definitelyMovedVariables.contains(key) { return .moved }
+            if movedVariables.contains(key) { return .maybeMoved }
+            return .live
+        }
+
+        mutating func markMoved(_ key: VarKey) {
+            movedVariables.insert(key)
+            definitelyMovedVariables.insert(key)
+        }
+
+        mutating func markLive(_ key: VarKey) {
+            movedVariables.remove(key)
+            definitelyMovedVariables.remove(key)
+        }
 
         mutating func resetForCallable() {
             movedVariables = []
+            definitelyMovedVariables = []
             bufTakeVariables = []
             activeLoopMovedCheck = nil
             initState = nil
@@ -321,13 +353,18 @@ public enum LilaTypeChecker {
             currentLoopBodyScopeDepth = nil
             iteratedPaths = []
             breakMovedVariables = []
+            breakDefinitelyMovedVariables = []
+            hasBreakEdge = false
             breakMaybeAssignedLetFields = []
             pendingExitBreakMoved = []
+            pendingExitBreakDefMoved = []
+            pendingExitHasBreakEdge = false
             pendingExitBreakMaybeLet = []
         }
 
         mutating func popScope(remainingScopeCount count: Int) {
             movedVariables = movedVariables.filter { $0.scopeDepth < count }
+            definitelyMovedVariables = definitelyMovedVariables.filter { $0.scopeDepth < count }
             isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
             escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
             bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }

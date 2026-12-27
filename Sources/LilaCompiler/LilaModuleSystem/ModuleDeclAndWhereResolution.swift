@@ -202,6 +202,7 @@ extension ModuleResolutionContext {
             annotations: m.annotations,
             visibility: m.visibility,
             isMutating: m.isMutating,
+            isConsuming: m.isConsuming,
             name: m.name,
             params: resParams,
             returnType: resRet,

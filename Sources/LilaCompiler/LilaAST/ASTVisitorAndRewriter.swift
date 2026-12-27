@@ -156,6 +156,7 @@ extension LilaASTRewriter {
             annotations: method.annotations,
             visibility: method.visibility,
             isMutating: method.isMutating,
+            isConsuming: method.isConsuming,
             name: method.name,
             params: try rewriteParams(method.params),
             returnType: try rewriteType(method.returnType),
@@ -249,10 +250,11 @@ extension LilaASTRewriter {
     /// `defaultRewriteTypespecExpr` to keep that recursive frame small.
     fileprivate mutating func rewriteTypespecMember(_ member: LilaTypespecMember) throws -> LilaTypespecMember {
         switch member {
-        case .method(let annotations, let isMutating, let name, let params, let returnType):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType):
             return .method(
                 annotations: annotations,
                 isMutating: isMutating,
+                isConsuming: isConsuming,
                 name: name,
                 params: try rewriteParams(params),
                 returnType: try rewriteType(returnType)

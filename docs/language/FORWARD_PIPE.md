@@ -97,7 +97,7 @@ take p
     |> consume(delta)              // multiline continuation supported
 ```
 
-* Supports `single (const | mut) ptr T` variables and destructive `take` on mutable `Optional<single (const | mut) ptr T>` places.
+* Supports any whole `!Copyable` variable or `take` parameter (including `single (const | mut) ptr T`, `isolated object`, `deinit` objects/structs, and non-copyable `local` composites — keeping backing container borrow locks active until the enclosing block exits) as well as destructive `take` on mutable `Optional<T>` places (`!Copyable & Escapable`).
 * Intermediate pipeline results are fresh rvalues and already move/construct directly without `take`, so `take` is only needed on the initial LHS.
 * Contextual `take` is preserved: `take` is treated as ownership transfer only when followed by required whitespace and a valid target starter that is not a binary keyword operator (`div`, `mod`, `shl`, `shr`, `bitAnd`, `bitOr`, `bitXor`, `and`, `or`, `xor`, `in`). Variables or functions named `take` continue to work in `take(x) |> f()`, `take |> f()`, `take.field |> f()`, `take[0] |> f()`, `take + 1 |> f()`, `take div 2 |> f()`, `take<Int>() |> f()`, and `x |> take()`.
 

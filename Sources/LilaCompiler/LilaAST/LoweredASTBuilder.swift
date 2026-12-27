@@ -150,7 +150,7 @@ public enum LoweredASTBuilder {
                 }
                 for fn in mod.functions {
                     functions[fn.name] = .function(
-                        params: fn.params.map { $0.type.toLilaType() },
+                        params: fn.params.map { LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake) },
                         returnType: fn.returnType.toLilaType(),
                         effects: fn.effects.lilaEffectSet
                     )
@@ -175,14 +175,14 @@ public enum LoweredASTBuilder {
                 }
                 for (name, sig) in env.instantiatedFunctions {
                     functions[name] = .function(
-                        params: sig.params.map { env.eraseToRuntimeType($0.type) },
+                        params: sig.params.map { LilaFunctionParam(type: env.eraseToRuntimeType($0.type), isTake: $0.isTake) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
                         effects: sig.annotations.effectiveEffects(default: .unannotatedDefault)
                     )
                 }
                 for (name, sig) in env.comptimeFunctions {
                     functions[name] = .function(
-                        params: sig.params.map { env.eraseToRuntimeType($0.type) },
+                        params: sig.params.map { LilaFunctionParam(type: env.eraseToRuntimeType($0.type), isTake: $0.isTake) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
                         effects: sig.annotations.effectiveEffects(default: .unannotatedDefault)
                     )
@@ -202,7 +202,7 @@ public enum LoweredASTBuilder {
                     }
                     for (_, sig) in top.functions where sig.typeParams.isEmpty {
                         functions[sig.canonicalName] = .function(
-                            params: sig.params.map { env.eraseToRuntimeType($0.type) },
+                            params: sig.params.map { LilaFunctionParam(type: env.eraseToRuntimeType($0.type), isTake: $0.isTake) },
                             returnType: env.eraseToRuntimeType(sig.returnType),
                             effects: sig.annotations.effectiveEffects(default: sig.canonicalName == "main" ? .all : .unannotatedDefault)
                         )
@@ -248,7 +248,7 @@ public enum LoweredASTBuilder {
             case .funcDecl(_, let annotations, _, let name, let typeParams, let params, let ret, _, _, _):
                 if typeParams.isEmpty {
                     declareFunction(name, type: .function(
-                        params: params.map(\.type),
+                        params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                         returnType: ret,
                         effects: annotations.effectiveEffects(default: name == "main" ? .all : .unannotatedDefault)
                     ))
@@ -687,7 +687,7 @@ public enum LoweredASTBuilder {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on function '\(name)'")
             }
             let fnType = LilaType.function(
-                params: params.map(\.type),
+                params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: returnType,
                 effects: annotations.effectiveEffects(default: name == "main" ? .all : .unannotatedDefault)
             )
@@ -892,6 +892,7 @@ public enum LoweredASTBuilder {
                 annotations: method.annotations,
                 visibility: method.visibility,
                 isMutating: method.isMutating,
+                isConsuming: method.isConsuming,
                 name: method.name,
                 params: method.params,
                 returnType: method.returnType,
@@ -1255,7 +1256,7 @@ public enum LoweredASTBuilder {
             bindings.append(contentsOf: params.map { ScopeBinding(name: $0.name, type: $0.type) })
             let loweredBody = try convertFunctionBody(body, bindings: bindings, selfType: nil)
             let fnType = LilaType.function(
-                params: params.map(\.type),
+                params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: returnType,
                 effects: annotations.effectiveEffects(default: .unannotatedDefault)
             )

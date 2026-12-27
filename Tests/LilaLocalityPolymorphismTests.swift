@@ -458,6 +458,22 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
             let mp: mut (single mut ptr Int) := mut p
             var opt := Optional<mut (single mut ptr Int)>.Some(mp)
             let extracted := take opt
+            let _ := opt.isNone()
+        }
+        """, matching: {
+            if case .pointerError(let msg) = $0.kind {
+                return msg.contains("use of moved variable 'opt' after 'take'")
+            }
+            return false
+        })
+
+        await assertCompileError("""
+        fn main() {
+            var p: single mut ptr Int := 1
+            let mp: mut (single mut ptr Int) := mut p
+            var opt := Optional<mut (single mut ptr Int)>.Some(mp)
+            let m: mut Optional<mut (single mut ptr Int)> := mut opt
+            let _ := take m
         }
         """, matching: { if case .pointerError = $0.kind { return true }; return false })
 

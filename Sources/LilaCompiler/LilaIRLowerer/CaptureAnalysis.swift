@@ -306,7 +306,10 @@ enum CaptureAnalyzer {
             let outerDepth = scopes.count - 1
             scopes[outerDepth][name] = VarEntry(
                 depth: outerDepth,
-                type: .function(params: params.map(\.type), returnType: returnType),
+                type: .function(
+                    params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                    returnType: returnType
+                ),
                 isRootOwned: nestingLevel == 0
             )
         }

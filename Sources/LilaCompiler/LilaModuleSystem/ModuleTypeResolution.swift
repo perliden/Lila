@@ -71,7 +71,12 @@ extension ModuleResolutionContext {
 
         case .function(let params, let ret, let effects):
             return .function(
-                params: try params.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                        isTake: $0.isTake
+                    )
+                },
                 returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                 effects: effects
             )
@@ -637,10 +642,10 @@ extension ModuleResolutionContext {
                     name: fName,
                     type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
-            case .method(let ann, let isMut, let mName, let params, let ret):
+            case .method(let ann, let isMut, let isCons, let mName, let params, let ret):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .method(annotations: ann, isMutating: isMut, name: mName, params: resP, returnType: resR)
+                return .method(annotations: ann, isMutating: isMut, isConsuming: isCons, name: mName, params: resP, returnType: resR)
             case .operatorReq(let ann, let op, let params, let ret):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)

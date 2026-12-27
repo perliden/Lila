@@ -6,8 +6,8 @@
 import Foundation
 
 extension ModuleResolutionContext {
-    /// Builtin union variant names belong to at most one synthetic union, so a
-    /// name maps to a single candidate union.
+    /// Unqualified built-in union variant names (`Ok`/`Err`, `Some`/`None`) belong to a single
+    /// built-in union; synthetic `Reflect*` unions must be referenced qualified.
     private func builtinUnionContainingVariant(_ name: String) -> String? {
         BuiltinReflectUnionKind.unionContainingVariant(name)
     }

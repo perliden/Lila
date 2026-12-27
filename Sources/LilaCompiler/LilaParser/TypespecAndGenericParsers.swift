@@ -180,7 +180,7 @@ private struct TypespecBodyParser: Parser {
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
                 throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', or 'operator')",
+                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', or 'operator')",
                     at: input
                 )
             }
@@ -202,7 +202,7 @@ private struct TypespecBodyParser: Parser {
                     memberIndex: members.count,
                     seenNames: &seenNames
                 )
-            case "mutating", "fn":
+            case "mutating", "take", "fn":
                 member = try parseMethodRequirement(
                     &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
                 )
@@ -212,7 +212,7 @@ private struct TypespecBodyParser: Parser {
                 )
             default:
                 throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', or 'operator'), found '\(kw)'",
+                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', or 'operator'), found '\(kw)'",
                     at: input
                 )
             }
@@ -350,12 +350,30 @@ private struct TypespecBodyParser: Parser {
         seenNames: inout Set<String>
     ) throws -> LilaTypespecMember {
         var isMutating = false
+        var isConsuming = false
         if keyword == "mutating" {
             isMutating = true
             input = kwProbe
             try Spaces().parse(&input)
+            if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "take" {
+                throw LilaSyntaxError("'mutating' and 'take' cannot be combined on a method", at: input)
+            }
             if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
                 throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
+            }
+            try Keyword("fn").parse(&input)
+        } else if keyword == "take" {
+            isConsuming = true
+            input = kwProbe
+            try Spaces().parse(&input)
+            if input.first == "@" {
+                throw LilaSyntaxError("annotations must appear before 'take' (e.g. '@allow(...) take fn ...')", at: input)
+            }
+            if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "mutating" {
+                throw LilaSyntaxError("'take' and 'mutating' cannot be combined on a method", at: input)
+            }
+            if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
+                throw LilaSyntaxError("'operator' cannot be marked 'take'", at: input)
             }
             try Keyword("fn").parse(&input)
         } else {
@@ -396,6 +414,7 @@ private struct TypespecBodyParser: Parser {
         return .method(
             annotations: annotations,
             isMutating: isMutating,
+            isConsuming: isConsuming,
             name: methodName,
             params: params,
             returnType: returnType

@@ -105,6 +105,8 @@ typespec Addable = object {
 - **Conformance arity & requirement labels:** Conforming methods must match exact parameter arity (extra defaulted parameters do **not** satisfy a shorter requirement), though matching-arity conforming methods may declare defaults on requirement-matching parameters. Generic calls through a typespec-constrained type parameter (`fn run<P: Parser>(p: P)`) resolve argument labels against the **typespec requirement's** parameter names, while concrete calls resolve against the concrete method's parameter names and defaults.
 - A `let` field requirement is satisfied by either `let` or `var`; a `var` requirement requires `var`.
 - A `mutating fn` requirement is satisfied by either `mutating fn` or non-mutating `fn`; a non-mutating requirement requires a non-mutating `fn`.
+- A consuming `take fn` requirement matches **exactly**: `take fn` must be implemented by `take fn`, and non-consuming `fn`/`mutating fn` requirements cannot be implemented by `take fn`.
+- Generic `take` parameters (`fn f<T>(take x: T)`) allow `Copyable` call sites with or without `take` (copying, leaving the binding `Live`), require `take` or a fresh rvalue for `!Copyable` call sites, and normalize `(take T) -> R` to `(T) -> R` when `T` is monomorphized to a concrete `Copyable` type.
 - All requirements must be satisfied by `public` members (`isolated` methods cannot satisfy typespec requirements).
 
 ### Marker Typespecs

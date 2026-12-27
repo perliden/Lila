@@ -256,7 +256,7 @@ extension LilaTypeChecker {
             let inType = ta[0]
             let outType = ta[1]
             let sliceType: LilaType = .generic(name: LilaStdlibNames.slice, args: [inType])
-            let fnType: LilaType = .function(params: [sliceType], returnType: outType, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [sliceType], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
@@ -271,7 +271,7 @@ extension LilaTypeChecker {
             let outType = ta[1]
             let ctxType = ta[2]
             let sliceType: LilaType = .generic(name: LilaStdlibNames.slice, args: [inType])
-            let fnType: LilaType = .function(params: [sliceType, ctxType], returnType: outType, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [sliceType, ctxType], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
@@ -288,7 +288,7 @@ extension LilaTypeChecker {
             try requireCount(3)
             let elemType = ta[0]
             let mutSliceType: LilaType = .pointer(.local(isMutable: true), .generic(name: LilaStdlibNames.mutSlice, args: [elemType]))
-            let fnType: LilaType = .function(params: [mutSliceType], returnType: .void, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [mutSliceType], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
@@ -300,7 +300,7 @@ extension LilaTypeChecker {
             let elemType = ta[0]
             let ctxType = ta[1]
             let mutSliceType: LilaType = .pointer(.local(isMutable: true), .generic(name: LilaStdlibNames.mutSlice, args: [elemType]))
-            let fnType: LilaType = .function(params: [mutSliceType, ctxType], returnType: .void, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [mutSliceType, ctxType], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
@@ -316,7 +316,7 @@ extension LilaTypeChecker {
             let inType = ta[0]
             let outType = ta[1]
             let viewElem: LilaType = .pointer(.local(isMutable: false), inType)
-            let fnType: LilaType = .function(params: [viewElem], returnType: outType, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [viewElem], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
@@ -331,7 +331,7 @@ extension LilaTypeChecker {
             let outType = ta[1]
             let ctxType = ta[2]
             let viewElem: LilaType = .pointer(.local(isMutable: false), inType)
-            let fnType: LilaType = .function(params: [viewElem, ctxType], returnType: outType, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [viewElem, ctxType], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
@@ -348,7 +348,7 @@ extension LilaTypeChecker {
             try requireCount(3)
             let elemType = ta[0]
             let mutElem: LilaType = .pointer(.local(isMutable: true), elemType)
-            let fnType: LilaType = .function(params: [mutElem], returnType: .void, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [mutElem], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
@@ -360,7 +360,7 @@ extension LilaTypeChecker {
             let elemType = ta[0]
             let ctxType = ta[1]
             let mutElem: LilaType = .pointer(.local(isMutable: true), elemType)
-            let fnType: LilaType = .function(params: [mutElem, ctxType], returnType: .void, effects: .contained)
+            let fnType: LilaType = .function(paramTypes: [mutElem, ctxType], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
             let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
             let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)

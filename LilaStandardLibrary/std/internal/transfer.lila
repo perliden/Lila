@@ -133,14 +133,12 @@ fileprivate comptime fn checkTypeTransferableImpl(
         return
     }
     if reflect.isStruct(t) or reflect.isObject(t) {
-        if reflect.isIsolated(t) and not behindSinglePtr {
-            compileError("type '" ++ tName ++ "' cannot cross threads: isolated object must be transferred via 'single (const | mut) ptr'")
-        }
+        let nextBehindSingle := behindSinglePtr or reflect.isIsolated(t)
         let nextVisited := cloneAndAppend(visited, tName)
         let fields := reflect.fields(t)
         var i := 0
         while i < fields.count() {
-            checkTypeTransferableImpl(fields[i].type(), behindSinglePtr, allowSync, nextVisited)
+            checkTypeTransferableImpl(fields[i].type(), nextBehindSingle, allowSync, nextVisited)
             i := i + 1
         }
         return

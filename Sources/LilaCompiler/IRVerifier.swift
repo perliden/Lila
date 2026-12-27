@@ -426,6 +426,12 @@ public enum IRVerifier {
                 detail: "self parameter must be \(expectedSelfType.displayName) for isMutating=\(method.isMutating)"
             )
         }
+        if method.isConsuming && selfParam.passMode != .ownedTransfer {
+            throw IRVerificationError.mismatchedSignature(
+                kind: "\(owner) method '\(method.name)'",
+                detail: "consuming method self parameter must use ownedTransfer pass mode, got \(selfParam.passMode)"
+            )
+        }
         guard method.returnIRType == fn.returnIRType else {
             throw IRVerificationError.mismatchedSignature(
                 kind: "\(owner) method '\(method.name)'",
@@ -629,6 +635,7 @@ public enum IRVerifier {
                 ("pure", roles.pure), ("contained", roles.contained),
                 ("single", roles.single), ("multiple", roles.multiple), ("sync", roles.sync),
                 ("isolated", roles.isolated), ("local", roles.local), ("notAPointer", roles.notAPointer),
+                ("take", roles.take),
             ]
             for (name, index) in numericRoles {
                 try checkRole(index, count: count, context: "\(context).\(name)")
@@ -685,6 +692,14 @@ public enum IRVerifier {
                     try requireRole(roles.isolated, count: count, context: context, role: "isolated")
                     try requireRole(roles.local, count: count, context: context, role: "local")
                     try requireRole(roles.notAPointer, count: count, context: context, role: "notAPointer")
+                case .reflectParamAccess:
+                    try requireRole(roles.value, count: count, context: context, role: "value")
+                    try requireRole(roles.take, count: count, context: context, role: "take")
+                    try requireRole(roles.single, count: count, context: context, role: "single")
+                    try requireRole(roles.multiple, count: count, context: context, role: "multiple")
+                    try requireRole(roles.sync, count: count, context: context, role: "sync")
+                    try requireRole(roles.isolated, count: count, context: context, role: "isolated")
+                    try requireRole(roles.local, count: count, context: context, role: "local")
                 }
             } else if !roles.isEmpty {
                 throw fail("\(context) has variant roles without a special-layout kind")
@@ -1178,7 +1193,7 @@ public enum IRVerifier {
              .refLocal, .refCell, .refPointer, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
              .allocPointer, .convertPointer, .derefPointer,
              .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
-             .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+             .pushDropGuard, .pushConditionalDropGuard, .popDropGuard, .pushRegion, .popRegion,
              .callIndirect, .lockMonitor, .unlockMonitor, .compileError:
             break
         }
@@ -1801,6 +1816,9 @@ public enum IRVerifier {
                 throw fail("pushRegion requires isolated object, got '\(module.objects[oid].name)'")
             }
 
+        case .pushConditionalDropGuard(_, let flag):
+            try expect(local(flag), .bool, "pushConditionalDropGuard flag")
+
         case .pushDropGuard, .popDropGuard, .popRegion:
             break
 
@@ -1977,7 +1995,7 @@ public enum IRVerifier {
         }
 
         switch inst {
-        case .pushDropGuard:
+        case .pushDropGuard, .pushConditionalDropGuard:
             dropGuardDepth += 1
         case .popDropGuard(let count):
             guard count >= 0 && dropGuardDepth >= count else {
@@ -2210,7 +2228,8 @@ public enum IRVerifier {
              .compileError(let src):
             return ([src], [])
 
-        case .storeCell(let cell, let src, _), .storeRef(let cell, let src, _), .dropIfLive(let src, let cell, _):
+        case .storeCell(let cell, let src, _), .storeRef(let cell, let src, _), .dropIfLive(let src, let cell, _),
+             .pushConditionalDropGuard(let src, let cell):
             return ([cell, src], [])
 
         case .makeClosure(let dst, _, let regs),

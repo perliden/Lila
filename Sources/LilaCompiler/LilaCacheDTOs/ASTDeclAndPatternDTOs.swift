@@ -104,6 +104,7 @@ struct LilaCacheLilaObjectMethodDTO: Codable, Equatable, Hashable, Sendable {
     let annotations: LilaCacheLilaAnnotationsDTO
     let visibility: LilaCacheLilaVisibilityDTO
     let isMutating: Bool
+    let isConsuming: Bool
     let name: String
     let params: [LilaCacheLilaParamDTO]
     let returnType: LilaCacheLilaTypeDTO
@@ -119,7 +120,7 @@ struct LilaCacheLilaTypespecRefDTO: Codable, Equatable, Hashable, Sendable {
 }
 
 indirect enum LilaCacheLilaTypespecMemberDTO: Codable, Equatable, Hashable, Sendable {
-    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
+    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
     case field(isMutable: Bool, name: String, type: LilaCacheLilaTypeDTO)
     case operatorReq(annotations: LilaCacheLilaAnnotationsDTO, op: LilaCacheLilaOperatorSymbolDTO, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
     case associatedType(name: String, constraint: LilaCacheLilaTypespecExprDTO?)
@@ -537,6 +538,7 @@ extension LilaObjectMethod {
             annotations: (self.annotations).toCacheDTO(),
             visibility: (self.visibility).toCacheDTO(),
             isMutating: self.isMutating,
+            isConsuming: self.isConsuming,
             name: self.name,
             params: (self.params).map { __v57 in (__v57).toCacheDTO() },
             returnType: (self.returnType).toCacheDTO(),
@@ -554,6 +556,7 @@ extension LilaCacheLilaObjectMethodDTO {
             annotations: (self.annotations).toModel(),
             visibility: (self.visibility).toModel(),
             isMutating: self.isMutating,
+            isConsuming: self.isConsuming,
             name: self.name,
             params: (self.params).map { __v60 in (__v60).toModel() },
             returnType: (self.returnType).toModel(),
@@ -586,8 +589,8 @@ extension LilaCacheLilaTypespecRefDTO {
 extension LilaTypespecMember {
     func toCacheDTO() -> LilaCacheLilaTypespecMemberDTO {
         switch self {
-        case .method(annotations: let __p0, isMutating: let __p1, name: let __p2, params: let __p3, returnType: let __p4):
-            return .method(annotations: (__p0).toCacheDTO(), isMutating: __p1, name: __p2, params: (__p3).map { __v65 in (__v65).toCacheDTO() }, returnType: (__p4).toCacheDTO())
+        case .method(annotations: let __p0, isMutating: let __p1, isConsuming: let __pCons, name: let __p2, params: let __p3, returnType: let __p4):
+            return .method(annotations: (__p0).toCacheDTO(), isMutating: __p1, isConsuming: __pCons, name: __p2, params: (__p3).map { __v65 in (__v65).toCacheDTO() }, returnType: (__p4).toCacheDTO())
         case .field(isMutable: let __p0, name: let __p1, type: let __p2):
             return .field(isMutable: __p0, name: __p1, type: (__p2).toCacheDTO())
         case .operatorReq(annotations: let __p0, op: let __p1, params: let __p2, returnType: let __p3):
@@ -601,8 +604,8 @@ extension LilaTypespecMember {
 extension LilaCacheLilaTypespecMemberDTO {
     func toModel() -> LilaTypespecMember {
         switch self {
-        case .method(annotations: let __p0, isMutating: let __p1, name: let __p2, params: let __p3, returnType: let __p4):
-            return .method(annotations: (__p0).toModel(), isMutating: __p1, name: __p2, params: (__p3).map { __v68 in (__v68).toModel() }, returnType: (__p4).toModel())
+        case .method(annotations: let __p0, isMutating: let __p1, isConsuming: let __pCons, name: let __p2, params: let __p3, returnType: let __p4):
+            return .method(annotations: (__p0).toModel(), isMutating: __p1, isConsuming: __pCons, name: __p2, params: (__p3).map { __v68 in (__v68).toModel() }, returnType: (__p4).toModel())
         case .field(isMutable: let __p0, name: let __p1, type: let __p2):
             return .field(isMutable: __p0, name: __p1, type: (__p2).toModel())
         case .operatorReq(annotations: let __p0, op: let __p1, params: let __p2, returnType: let __p3):

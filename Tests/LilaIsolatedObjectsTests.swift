@@ -696,21 +696,20 @@ final class LilaIsolatedObjectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(source), "true\n7\n42\n49\n")
 
-        // Bare isolated object cannot cross invocations or std.threads.launch
-        await assertThrowsAsync(try await run("""
-        isolated object Iso { var v: Int := 0 }
-        fn makeIso() -> Iso = Iso(v: 1)
+        // Bare isolated object can now cross invocations and std.threads.launch directly
+        let bareIsoResult = try await run("""
+        isolated object Iso {
+            var v: Int := 0
+            public fn get() -> Int = self.v
+        }
+        fn makeIso() -> Iso = Iso(v: 7)
         fn main() {
-            let _ := std.threads.launch(invocation makeIso())
+            let h := std.threads.launch(invocation makeIso())
+            let got := std.threads.join(take h)
+            println(got.get())
         }
-        """)) { err in
-            guard let typedErr = err as? LilaCompileError,
-                  case .isolationError(let msg) = typedErr.kind else {
-                XCTFail("Expected isolationError, got: \(err)")
-                return
-            }
-            XCTAssertTrue(msg.contains("cannot be returned from an invocation"))
-        }
+        """)
+        await assertEqualAsync(bareIsoResult, "7\n")
 
         // single mut ptr to isolated object containing non-transferable LiThreadHandle is rejected
         await assertThrowsAsync(try await run("""

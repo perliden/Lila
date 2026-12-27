@@ -178,7 +178,12 @@ enum LilaTypeResolver {
 
         case .function(let params, let returnType, let effects):
             return .function(
-                params: try params.map { try resolve($0, options: childOptions, lookup: &lookup) },
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolve($0.type, options: childOptions, lookup: &lookup),
+                        isTake: $0.isTake
+                    )
+                },
                 returnType: try resolve(returnType, options: childOptions, lookup: &lookup),
                 effects: effects
             )
@@ -815,7 +820,7 @@ extension LilaTypeChecker {
                     }
                     return .field(isMutable: isMutable, name: name, type: resType)
 
-                case .method(let annotations, let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
                     guard seenMembers.insert(name).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
@@ -852,6 +857,7 @@ extension LilaTypeChecker {
                     return .method(
                         annotations: annotations,
                         isMutating: isMutating,
+                        isConsuming: isConsuming,
                         name: name,
                         params: resParams,
                         returnType: resRet

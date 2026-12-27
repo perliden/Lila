@@ -18,7 +18,7 @@ import Foundation
 
 enum LilaCacheDTOFormat {
     /// Bump whenever any DTO record changes its persisted shape.
-    static let version = 3
+    static let version = 4
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.
@@ -225,13 +225,18 @@ indirect enum LilaCacheIRTypeDescriptorDTO: Codable, Equatable, Hashable, Sendab
     case pointer(LilaCacheIRPointerKindDTO, LilaCacheIRTypeDescriptorDTO)
     case associated(base: LilaCacheIRTypeDescriptorDTO, member: String)
     case tuple([LilaCacheIRTypeDescriptorDTO])
-    case function(params: [LilaCacheIRTypeDescriptorDTO], returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
+    case function(params: [LilaCacheIRFunctionParamDescriptorDTO], returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
     case invocation(returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
     case threadHandle(returnType: LilaCacheIRTypeDescriptorDTO)
     case constant(LilaCacheIRConstValueDTO)
     case reflectDescriptor(LilaCacheIRReflectTypeDTO)
     case localComposite(LilaCacheIRTypeDescriptorDTO)
     case inferred
+}
+
+struct LilaCacheIRFunctionParamDescriptorDTO: Codable, Equatable, Hashable, Sendable {
+    let type: LilaCacheIRTypeDescriptorDTO
+    let isTake: Bool
 }
 
 struct LilaCacheIRCaptureSignatureDTO: Codable, Equatable, Hashable, Sendable {
@@ -243,6 +248,7 @@ struct LilaCacheIRCaptureSignatureDTO: Codable, Equatable, Hashable, Sendable {
 
 struct LilaCacheIRFunctionSignatureDTO: Codable, Equatable, Hashable, Sendable {
     let params: [LilaCacheIRTypeDTO]
+    let paramIsTake: [Bool]
     let returnType: LilaCacheIRTypeDTO
     let effects: LilaCacheIREffectSetDTO
     let captures: [LilaCacheIRCaptureSignatureDTO]
@@ -822,7 +828,7 @@ extension IRTypeDescriptor {
         case .tuple(let __p0):
             return .tuple((__p0).map { __v18 in (__v18).toCacheDTO() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
-            return .function(params: (__p0).map { __v19 in (__v19).toCacheDTO() }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
+            return .function(params: (__p0).map { LilaCacheIRFunctionParamDescriptorDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toCacheDTO(), effects: (__p1).toCacheDTO())
         case .threadHandle(returnType: let __p0):
@@ -889,7 +895,7 @@ extension LilaCacheIRTypeDescriptorDTO {
         case .tuple(let __p0):
             return .tuple((__p0).map { __v21 in (__v21).toModel() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
-            return .function(params: (__p0).map { __v22 in (__v22).toModel() }, returnType: (__p1).toModel(), effects: (__p2).toModel())
+            return .function(params: (__p0).map { IRFunctionParamDescriptor(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toModel(), effects: (__p1).toModel())
         case .threadHandle(returnType: let __p0):
@@ -932,6 +938,7 @@ extension IRFunctionSignature {
     func toCacheDTO() -> LilaCacheIRFunctionSignatureDTO {
         LilaCacheIRFunctionSignatureDTO(
             params: (self.params).map { __v23 in (__v23).toCacheDTO() },
+            paramIsTake: self.paramIsTake,
             returnType: (self.returnType).toCacheDTO(),
             effects: (self.effects).toCacheDTO(),
             captures: (self.captures).map { __v24 in (__v24).toCacheDTO() }
@@ -943,6 +950,7 @@ extension LilaCacheIRFunctionSignatureDTO {
     func toModel() -> IRFunctionSignature {
         IRFunctionSignature(
             params: (self.params).map { __v25 in (__v25).toModel() },
+            paramIsTake: self.paramIsTake,
             returnType: (self.returnType).toModel(),
             effects: (self.effects).toModel(),
             captures: (self.captures).map { __v26 in (__v26).toModel() }

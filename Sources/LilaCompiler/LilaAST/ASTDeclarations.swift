@@ -249,6 +249,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let isMutating: Bool
+    public let isConsuming: Bool
     public let name: String
     public let params: [LilaParam]
     public let returnType: LilaType
@@ -261,6 +262,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .private,
         isMutating: Bool = false,
+        isConsuming: Bool = false,
         name: String,
         params: [LilaParam],
         returnType: LilaType,
@@ -272,6 +274,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         self.annotations = annotations
         self.visibility = visibility
         self.isMutating = isMutating
+        self.isConsuming = isConsuming
         self.name = name
         self.params = params
         self.returnType = returnType
@@ -304,18 +307,19 @@ public struct LilaTypespecRef: Equatable, Hashable, Sendable {
 }
 
 public enum LilaTypespecMember: Equatable, Hashable, Sendable {
-    case method(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)
+    case method(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)
     case field(isMutable: Bool, name: String, type: LilaType)
     case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
     case associatedType(name: String, constraint: LilaTypespecExpr?)
 
     public static func method(
         isMutating: Bool,
+        isConsuming: Bool = false,
         name: String,
         params: [LilaParam],
         returnType: LilaType
     ) -> LilaTypespecMember {
-        .method(annotations: .empty, isMutating: isMutating, name: name, params: params, returnType: returnType)
+        .method(annotations: .empty, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType)
     }
 
     public static func operatorReq(
@@ -544,6 +548,7 @@ public enum LilaForEachMode: Equatable, Hashable, Sendable {
 public enum LilaSelfMode: Equatable, Sendable {
     case readOnly
     case mutating
+    case consuming
     case initializing
     case deinitializing
 }

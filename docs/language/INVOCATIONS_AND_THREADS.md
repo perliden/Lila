@@ -12,7 +12,7 @@ This document specifies deferred call invocations (`invocation`, `Invocation<R>`
 
 - Arguments evaluate **eagerly left-to-right** when the `invocation` expression runs (before execution begins). Labeled arguments and omitted default parameter expressions are supported on `invocation f(...)`; explicit arguments evaluate left-to-right first, followed by omitted defaults left-to-right in declaration order. For `Optional<single (const | mut) ptr T>`, destructive `take opt` writes `None` back immediately during argument evaluation.
 - Calling a closure, function-valued variable, `comptime fn`, or a nested local function captured by another nested function is rejected.
-- Passing `isolated` fields/state, `link T`, or unwrapped `isolated object` values is rejected.
+- Passing `isolated` fields/state or standalone `link T` is rejected (bare transferable `isolated object` values move via `take`).
 - **Local captures (`view`, `mut`, local composites):** `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and lexical borrow locks so it cannot escape local scope or cross threads.
   - Note on reflection: `reflect.isLocal(ps[0].type())` returns `true` for a captured local argument in `reflect.args(inv)`, whereas `reflect.isLocal(reflect.typeOf(single const ptr Invocation<R>))` returns `false` because the handle type itself erases captured argument types. `std.threads.launch` enforces transferability by inspecting `reflect.args(inv)` / `reflect.params(inv)`.
   - Moving an invocation handle via `take` transfers its captured borrow locks while preserving each capture's original shared/exclusive mode. Passing multiple invocation values as sibling arguments therefore permits shared-read captures and field-disjoint mutable captures, but still rejects overlapping mutable accesses.
@@ -64,8 +64,9 @@ public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R
 1. **`Globals` ban:** The `@forbidSideEffects(Globals)` parameter type rejects any invocation permitting `Globals`, `Globals.Read`, or `Globals.Write` (`Outside`, `Concurrency`, and `Blocking` remain allowed).
 2. **Caller effect coverage:** Using `reflect.callerPermitsSideEffect`, `launch` verifies the caller permits `Threads` **and** every side effect required by the invocation.
 3. **Compile-time transferability (`std.internal.checkTypeTransferable`):** Recursively inspects every argument type and the return type:
-   - **Accepted:** `Frozen` values, `single (const | mut) ptr` (including to a sealed `isolated object` whose internal `link` graph is confined and whose external fields are transferable), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, functions forbidding `Globals`, and `Array`/`FixedArray`/`struct`/`object`/`union`/`newtype`/tuples whose elements/fields are transferable.
-   - **Rejected:** `!Escapable` (`view`, `mut`, local composites), `Invocation<R>`, `LiThreadHandle<R>`, bare `isolated object`, standalone `link T` (`ReflectPointerAccess.Isolated`), capturing closure pointers, functions permitting `Globals`, and types whose `deinit` (via `reflect.deinitSideEffects`) uses `Globals`.
+   - **Accepted:** `Frozen` values, bare transferable `isolated object`s (and composites/unions holding them), `single (const | mut) ptr` (including to a sealed `isolated object` whose internal `link` graph is confined and whose external fields are transferable), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, functions forbidding `Globals`, and `Array`/`FixedArray`/`struct`/`object`/`union`/`newtype`/tuples whose elements/fields are transferable.
+   - **Rejected:** `!Escapable` (`view`, `mut`, local composites), `Invocation<R>`, `LiThreadHandle<R>`, standalone `link T` (`ReflectPointerAccess.Isolated`), capturing closure pointers, functions permitting `Globals`, and types whose `deinit` (via `reflect.deinitSideEffects`) uses `Globals`.
+   - Dropping an unexecuted `Invocation<R>` runs `deinit` on captured bare `!Copyable` arguments in reverse declaration order and enforces their `effectiveDeinitEffects`.
 
 ### Joining, Detachment & Errors
 

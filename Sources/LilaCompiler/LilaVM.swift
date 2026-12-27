@@ -389,15 +389,21 @@ public final class LilaVM {
 
     /// Unlocks held monitors innermost-first and returns guarded register values
     /// in drop order (innermost frame/register last).
-    private func unlockHeldMonitorsAndCollectGuardedValues() -> [VMValue] {
+    private func unlockHeldMonitorsAndCollectGuardedValues() -> [(VMValue, IRType?)] {
         let threadName = LilaTaskContext.threadName
-        var guardedValues: [VMValue] = []
+        var guardedValues: [(VMValue, IRType?)] = []
         for frame in callStack.reversed() {
             for mon in frame.heldMonitors.reversed() {
                 mon.monitor.unlock(for: threadName)
             }
-            for reg in frame.guardedDropRegs.reversed() {
-                guardedValues.append(frame.registers[reg])
+            for entry in frame.guardedDrops.reversed() {
+                if let flagReg = entry.flagReg, case .bool(true) = frame.registers[flagReg] {
+                    continue
+                }
+                let localType: IRType? = frame.function.localTypes.indices.contains(entry.reg)
+                    ? frame.function.localTypes[entry.reg]
+                    : nil
+                guardedValues.append((frame.registers[entry.reg], localType))
             }
         }
         return guardedValues
@@ -422,8 +428,8 @@ public final class LilaVM {
 
         guard !guardedValues.isEmpty else { return }
         // Push in reverse of wanted drop order so LIFO dropStack pops nearest-first
-        for val in guardedValues.reversed() {
-            enqueueDrop(val)
+        for (val, type) in guardedValues.reversed() {
+            enqueueDrop(val, type: type)
         }
         do {
             try await drainDropsAsync()

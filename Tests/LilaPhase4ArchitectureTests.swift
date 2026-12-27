@@ -267,8 +267,8 @@ final class LilaPhase4ArchitectureTests: LilaTestCase {
         try visitor.walk(checked.lowered.statements)
         XCTAssertTrue(visitor.missingIDs.isEmpty, "Missing exprTypes entries: \(visitor.missingIDs)")
         XCTAssertEqual(visitor.callValueCalleeTypes.count, 2)
-        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64, .int64], returnType: .int64, effects: .pure)))
-        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64], returnType: .int64, effects: .pure)))
+        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(paramTypes: [.int64, .int64], returnType: .int64, effects: .pure)))
+        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(paramTypes: [.int64], returnType: .int64, effects: .pure)))
 
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
         XCTAssertNoThrow(try IRVerifier.verify(ir))

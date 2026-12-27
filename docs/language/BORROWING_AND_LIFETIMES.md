@@ -95,6 +95,7 @@ A mutable access (`mut x`, `mutating fn` receiver, or `mut` argument) may not ov
 
 - **Read lock:** Permits concurrent reads and additional read-only views; rejects mutations, mutable views, and `take`.
 - **Exclusive lock:** Rejects all direct reads, writes, borrows, and `take` on the locked root (access goes solely through the exclusive borrow or nested reborrows).
+- **Moving a `!Copyable` `local` composite:** Moving a non-copyable local composite (e.g., `consume(take plan)`, `take plan |> batch.collect()`) keeps its lexical borrow lock on the backing container active until `plan`'s enclosing block exits (no NLL early unlock); upward return still requires `@lifetime(copy param)`.
 - **Disjoint fields & sibling lock groups:** Distinct fields of a `local struct` (`pair.left` vs. `pair.right`) and bindings destructured from a local tuple (`let (var left, var right) := arr.splitAtMut(mid)`, `for mut (a, b) in pairs`, including nested `for mut ((a, b), c)`) form disjoint sibling lock groups that can be mutated and sub-split concurrently while keeping the backing root locked.
 - **Mutable globals:**
   - Passing a mutable global as a read-only borrowed argument/receiver into a call with `Globals.Write`/`Globals`, or as a `mut` argument/receiver into any `Globals*` call, is rejected.

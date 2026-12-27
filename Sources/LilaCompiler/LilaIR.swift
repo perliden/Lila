@@ -380,6 +380,7 @@ public enum IRUnionSpecialKind: String, Equatable, Hashable, Sendable {
     case channelTryRecvResult
     case reflectSideEffect
     case reflectPointerAccess
+    case reflectParamAccess
 }
 
 public enum IRFsErrorVariantRole: String, CaseIterable, Equatable, Hashable, Sendable {
@@ -408,6 +409,7 @@ public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
     public let full: Int?
     public let disconnected: Int?
     public let value: Int?
+    public let take: Int?
     public let empty: Int?
     public let closed: Int?
     public let pure: Int?
@@ -444,6 +446,7 @@ public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
         isolated: Int? = nil,
         local: Int? = nil,
         notAPointer: Int? = nil,
+        take: Int? = nil,
         fsErrorRoles: [IRFsErrorVariantRole?] = [],
         reflectSideEffectRoles: [IRReflectSideEffectVariantRole] = [],
         channelElementType: IRTypeDescriptor? = nil
@@ -456,6 +459,7 @@ public struct IRUnionVariantRoles: Equatable, Hashable, Sendable {
         self.full = full
         self.disconnected = disconnected
         self.value = value
+        self.take = take
         self.empty = empty
         self.closed = closed
         self.pure = pure
@@ -690,6 +694,7 @@ public struct IRMethodEntry: Equatable, Sendable {
     public var methodID: IRMethodID
     public let funcID: IRFuncID
     public let isMutating: Bool
+    public let isConsuming: Bool
     public let visibility: IRVisibility
     public let params: [IRParam]
     public let returnType: IRTypeDescriptor
@@ -700,6 +705,7 @@ public struct IRMethodEntry: Equatable, Sendable {
         methodID: IRMethodID = 0,
         funcID: IRFuncID,
         isMutating: Bool,
+        isConsuming: Bool = false,
         visibility: IRVisibility,
         params: [IRParam],
         returnType: IRTypeDescriptor,
@@ -709,6 +715,7 @@ public struct IRMethodEntry: Equatable, Sendable {
         self.methodID = methodID
         self.funcID = funcID
         self.isMutating = isMutating
+        self.isConsuming = isConsuming
         self.visibility = visibility
         self.params = params
         self.returnType = returnType
@@ -1384,6 +1391,7 @@ public enum IRInst: Equatable, Sendable {
     case dropValue(src: IRReg, drop: IRDropRecord)
     case dropIfLive(src: IRReg, flag: IRReg, drop: IRDropRecord)
     case pushDropGuard(reg: IRReg)
+    case pushConditionalDropGuard(reg: IRReg, flag: IRReg)
     case popDropGuard(count: Int)
     case pushRegion(obj: IRReg)
     case popRegion
@@ -1579,6 +1587,7 @@ public struct IRFunction: Equatable, Sendable {
     public var signature: IRFunctionSignature {
         IRFunctionSignature(
             params: params.map(\.irType),
+            paramIsTake: params.map { $0.passMode == .ownedTransfer },
             returnType: returnIRType,
             effects: effects,
             captures: captures
@@ -2333,7 +2342,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .tuple(let elements):
             return elements.contains(where: containsLinkPointer)
         case .function(let params, let returnType, _):
-            return params.contains(where: containsLinkPointer) || containsLinkPointer(returnType)
+            return params.contains { containsLinkPointer($0.type) } || containsLinkPointer(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return containsLinkPointer(returnType)
         case .associated(let base, _):
@@ -2442,7 +2451,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .generic(_, let args):
             return args.contains(where: lilaTypeContainsLocal)
         case .function(let params, let returnType, _):
-            return params.contains(where: lilaTypeContainsLocal) || lilaTypeContainsLocal(returnType)
+            return params.contains { lilaTypeContainsLocal($0.type) } || lilaTypeContainsLocal(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return lilaTypeContainsLocal(returnType)
         case .associated(let base, _):
@@ -2492,7 +2501,8 @@ public struct IRLayoutTable: Equatable, Sendable {
     public func paramPassMode(
         for lilaType: LilaType,
         isTake: Bool = false,
-        isMutable: Bool = false
+        isMutable: Bool = false,
+        forceOwnedTransfer: Bool = false
     ) -> IRParamPassMode {
         if case .pointer(let kind, _) = lilaType {
             switch kind {
@@ -2508,25 +2518,17 @@ public struct IRLayoutTable: Equatable, Sendable {
         if case .pendingHandle = lilaType {
             return .sharedPointer
         }
-        if isTake {
+        if isTake || forceOwnedTransfer {
             return .ownedTransfer
         }
         if isMutable {
             return .borrowMutable
         }
-        // Non-copyable value parameters own fresh rvalues passed by callers:
-        // the callee is responsible for dropping or moving the value into
-        // storage, and callers must not schedule duplicate temporary cleanup.
-        if !lilaType.isPointer,
-           !Self.lilaTypeContainsLocal(lilaType),
-           typeNeedsDrop(lilaType) {
-            return .ownedTransfer
-        }
         return isBorrowedValueType(lilaType) ? .borrowReadOnly : .byValue
     }
 
-    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
-        paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable)
+    public func paramPassMode(for param: LilaParam, forceOwnedTransfer: Bool = false) -> IRParamPassMode {
+        paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable, forceOwnedTransfer: forceOwnedTransfer)
     }
 
     public func lowerType(_ lilaType: LilaType) throws -> IRType {
@@ -2576,7 +2578,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return .pointer(IRPointerKind(kind), try lowerType(pointee))
         case .function(let params, let returnType, let effects):
             let sig = IRFunctionSignature(
-                params: try params.map { try lowerType($0) },
+                params: try params.map { try lowerType($0.type) },
+                paramIsTake: params.map(\.isTake),
                 returnType: try lowerType(returnType),
                 effects: IREffectSet(effects),
                 captures: []
@@ -2750,16 +2753,17 @@ public struct IRModule: Equatable, Sendable {
         layouts.requiresReferencePass(lilaType)
     }
 
-    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
-        layouts.paramPassMode(for: param)
+    public func paramPassMode(for param: LilaParam, forceOwnedTransfer: Bool = false) -> IRParamPassMode {
+        layouts.paramPassMode(for: param, forceOwnedTransfer: forceOwnedTransfer)
     }
 
     public func paramPassMode(
         for lilaType: LilaType,
         isTake: Bool = false,
-        isMutable: Bool = false
+        isMutable: Bool = false,
+        forceOwnedTransfer: Bool = false
     ) -> IRParamPassMode {
-        layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable)
+        layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable, forceOwnedTransfer: forceOwnedTransfer)
     }
 
     public func lowerType(_ lilaType: LilaType) throws -> IRType {
@@ -2843,7 +2847,7 @@ public struct IRModule: Equatable, Sendable {
                          .refField, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
                          .allocPointer, .convertPointer, .derefPointer,
                          .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
-                         .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+                         .pushDropGuard, .pushConditionalDropGuard, .popDropGuard, .pushRegion, .popRegion,
                          .callDirect, .callIndirect, .lockMonitor, .unlockMonitor,
                          .createInvocation, .compileError, .reflect, .reflectMethod:
                         break
@@ -3188,6 +3192,8 @@ extension IRInst {
             return "drop_if_live %r\(src), flag=%r\(flag) [\(drop.type.displayName), \(drop.destructor.abi.rawValue)\(Self.formatBufferDrop(drop, in: module))]"
         case .pushDropGuard(let reg):
             return "push_drop_guard %r\(reg)"
+        case .pushConditionalDropGuard(let reg, let flag):
+            return "push_cond_drop_guard %r\(reg), flag=%r\(flag)"
         case .popDropGuard(let count):
             return "pop_drop_guard #\(count)"
         case .pushRegion(let obj):

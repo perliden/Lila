@@ -395,16 +395,30 @@ final class TakeAndControlFlowTests: LilaTestCase {
             }
         }
 
-        // Destructive `take` on `Optional<(single mut ptr Int, Int)>`
+        // Destructive `take` on Copyable `Optional<(Int, Int)>`
         SoundnessTestSupport.assertCompileError("""
         fn main() {
-            var opt: Optional<(single mut ptr Int, Int)> := None
+            var opt: Optional<(Int, Int)> := None
             let _ := take opt
         }
         """) { err in
             guard case .pointerError = err.kind else {
                 return XCTFail("Expected pointerError, got \(err)")
             }
+        }
+
+        // Immutable `let Optional<T>` performs a whole-value move, marking `opt` Moved
+        SoundnessTestSupport.assertCompileError("""
+        fn main() {
+            let opt: Optional<(single mut ptr Int, Int)> := None
+            let _ := take opt
+            let _ := opt.isNone()
+        }
+        """) { err in
+            guard case .pointerError(let msg) = err.kind else {
+                return XCTFail("Expected pointerError, got \(err)")
+            }
+            XCTAssertTrue(msg.contains("use of moved variable 'opt' after 'take'"), "Unexpected error: \(msg)")
         }
 
         // Freezing `single mut ptr` holding reachable `sync mut ptr` to `single const ptr`

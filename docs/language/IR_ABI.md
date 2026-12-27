@@ -91,3 +91,12 @@ Monitor enter/exit (`lockMonitor`/`unlockMonitor`) is still explicitly balanced 
 ## 6. Exact IR Types (No `.any`)
 
 `IRType` and `IRBuiltinLayoutKind` have no `.any` case. Source/IR lowering emits exact types for every audited path (empty buffer literals, buffer-intrinsic pointer/ref wrappers, reflect descriptor method results, indirect calls, and unknown nominal/unsupported lookups throw `IRTypeLoweringError` instead of erasing). `IRVerifier` type compatibility no longer has an `.any` wildcard; synthetic/hand-built IR must use exact IR types, and buffer/intrinsic/reflect/verifier fixtures have been migrated accordingly. AST/checker diagnostic type descriptors (`LilaType`, `IRTypeDescriptor`) retain their existing source-level spellings; the removal applies to `IRType` and IR layout metadata only.
+
+---
+
+## 7. Generalized `take`, Consuming Methods & Drop Flags
+
+- **`IRMethodEntry.isConsuming`:** Records `take fn` consuming receivers; `self` is passed by value (`.objectType`/`.unionType`), not `.ref(...)`, and ownership transfers into the callee.
+- **`IRFunctionSignature.paramIsTake`:** Populated from AST function types and `IRFunction.params.map { $0.passMode == .ownedTransfer }` so indirect calls preserve `.ownedTransfer` semantics without dropping caller-side temporaries prematurely.
+- **Zero-overhead drop flags & `pushConditionalDropGuard`:** `FunctionLowerer` classifies droppable locals/parameters/`self` into `.alwaysLive` (0 flags, unconditional `pushDropGuard`), `.alwaysMovedTopOfScope` (0 flags, guard popped at the unique unconditional move site), and `.needsFlag` (stack `Bool` `isMoveFlag` local with `pushConditionalDropGuard(reg:flag:)` covering normal exit, early `return`, `break`/`continue`, and VM trap unwind). `take comptime` invocation descriptor parameters skip drop guards because `setupComptimeInvParams` replaces them with non-droppable `.invocationInfo` slots.
+- **C Backend `.uninitialized` Unions:** `case .uninitialized` emits sentinel tag `0xFFFFFFFFu` for `.unionType` so `storeRef(..., dropOld: true)` on first `init` assignment is a safe no-op matching `LilaVM`.

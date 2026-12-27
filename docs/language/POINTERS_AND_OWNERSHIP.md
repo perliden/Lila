@@ -34,25 +34,68 @@ Stack-scoped borrows use `view T` (read-only) and `mut T` (exclusive mutable). B
 
 There is no `new` keyword. Initializing or assigning a fresh value expression `T(...)` to a pointer-typed slot allocates on the heap (or on `self`'s `RegionHeap` for `link T`). Constructing a `synchronized object` (`Counter()`) directly produces a `sync mut ptr Counter`.
 
-### Static Moved-From Tracking
+### Generalized Whole-Value `take`
 
-Ownership transfer uses **`take`** on `single (const | mut) ptr T` variables and mutable `Optional<single (const | mut) ptr T>` places:
+Ownership transfer uses **`take`** on any whole **`!Copyable`** local variable or `take` parameter:
 
-- Parameter prefixes: `fn consume(take p: single const ptr Person)`
-- Call sites: `consume(take p)`
-- Closure captures: `fn [take p] (...)`
-- Invocations & threads: `invocation f(take p)`, `std.threads.launch`, `take comptime`
-- Returns: `return take p`
+- `single (const | mut) ptr T`
+- `isolated object` (stack-movable directly without wrapping in `single mut ptr`)
+- `deinit` objects and structs
+- Composites, unions, and tuples transitively containing any `!Copyable` field
+- Non-copyable `local` composites and unions (e.g., `local MutSlice<T>`, `local` `deinit` guards)
 
-After `take p`, `p` is statically moved-from until reassigned (if `var`). Moving `p` inside only some `if`/`match` arms leaves it moved after the join unless every non-moving arm diverges (`return`/`break` handled distinctly: `break` edges contribute their moved state to post-loop state). Moving a loop-outer `single ptr` inside a `while`/`for` loop body requires unconditional reinitialization before the next iteration/`continue` or exiting the loop. Partial moves of bare `single ptr` fields inside structs, objects, or tuples are forbidden (use `Optional<single ptr>` with destructive `take` instead). Fresh rvalues construct directly into pointer parameters/slots without `take`. Local non-copyable ordinary values (e.g., `deinit` structs, `isolated object`s) never use `take`—wrap them behind `single (const | mut) ptr T` to move across functions or threads.
+Valid positions include parameter prefixes (`fn consume(take g: Graph)`), call sites (`consume(take g)`), whole-value tuple destructuring (`let (a, b) := take pair`), consuming method receivers (`(take res).expect("...")`), `try (take res)` / `try take res`, `match take x`, `invocation f(take g)`, `std.threads.launch`, `std.channels` `send`/`trySend`, `take comptime`, and `return take g`. Boxing into a unique pointer (`let p: single mut ptr Graph := take g`, requiring `Graph: Escapable`) is permitted. Pointer-only conversions (freeze, `single -> multiple const ptr`, and `single mut ptr -> link T`) remain strictly restricted to direct `single ptr` moves.
 
-### Destructive `take` on `Optional<single (const | mut) ptr T>`
+**Exclusions:**
+- **Global whole-value `take`:** Forbidden on top-level `let`/`var` globals. Wrap movable global state in `var g: Optional<T>` for destructive extraction (requiring `@sideEffects(Globals.Write)`).
+- **Bare borrows:** Forbidden on bare `mut T` or `view T` (pass `mut T` via `mut` reborrow).
+- **Partial moves:** `take s.field` and `take pair.0` remain compile-time errors on non-`Optional` fields.
+- **Closure captures:** `[take x]` remains scoped to `single (const | mut) ptr T` and `Optional<single (const | mut) ptr T>`.
 
-**In a single step**, `take optPlace` extracts the `Optional<single (const | mut) ptr T>` value from a mutable place and writes `None` back—leaving the place initialized rather than moved-from:
+```lila
+isolated object Graph {
+    var count: Int := 0
+    public mutating fn addNode() { self.count := self.count + 1 }
+    public fn size() -> Int = self.count
+}
 
-- **Valid places:** mutable `var` binding, `take opt` parameter (cannot be reassigned via `:=`, only extracted via `take`), `mut` borrow, mutable field path (including through `let` `single mut ptr` or `self.<isolated var>`), and mutable tuple field (`take pair.0`).
-- **Multi-segment paths:** Every intermediate segment must be a mutable `var` inline value field or a `let`/`var` `single mut ptr` field (never `view`, `single const ptr`, or `multiple const ptr`).
-- **Rejected:** Inside `@sideEffects(Pure)`, on subscript `a[i]` (use `let slot := a.atMut(i)` then `take slot`), along any path traversing `link T`, under active borrow/`for` locks. Requires `Globals` on mutable globals. (`Optional.take()` does not exist.)
+fn buildGraph() -> Graph {
+    var g: Graph := Graph()
+    g.addNode()
+    return take g
+}
+
+fn boxGraph() -> single mut ptr Graph {
+    var g := buildGraph()
+    return take g    // Boxes `g` onto the heap without copying (`Graph: Escapable`)
+}
+```
+
+### Generic `take` Parameters & Copyable Ergonomics
+
+When a function declares `fn f<T>(take x: T)`:
+- **Concrete `Copyable` call site (`T = Int`):** Callers may pass `f(n)` (copying `n`, leaving `n` `Live`) or `f(take n)` (still copies).
+- **Concrete `!Copyable` call site (`T = Graph`):** Callers must write `f(take g)` on named variables (marking `g` `Moved`), or pass a fresh rvalue directly.
+- **Inside generic body on unconstrained `<T>`:** `take v` is always valid and parametrically marks `v` statically `Moved`. At monomorphization it lowers to a move if `T` is `!Copyable` and a copy if `T` is `Copyable`.
+- **Concrete non-generic `Copyable` parameter:** `fn bad(take x: Int)` remains a compile-time error.
+
+### Static Move Tracking (`Live`, `Moved`, `MaybeMoved`) & Drop Flags
+
+Every movable binding is statically `Live`, `Moved`, or `MaybeMoved`:
+- Any read, borrow (`view`/`mut`), method call, field/subscript write, or second `take` on a `Moved` or `MaybeMoved` binding is a compile-time error.
+- Whole-variable reassignment (`var x := ...; x := makeNew()`) transitions `x` back to `Live` (dropping the old value unconditionally if `Live`, or guarded by its drop flag if `MaybeMoved`). `let` bindings and `take` parameters cannot be reassigned after a move.
+- Conditional moves across `if`/`match` arms yield `MaybeMoved` at the join point and emit a hidden stack boolean drop flag covering normal scope exit, early `return`, `break`/`continue`, and runtime traps. Bindings statically `Live` or `Moved` on all paths emit zero drop-flag overhead.
+- Moving a binding declared outside a `while`/`for` loop inside the loop body is a compile-time error unless every path back to the header unconditionally reassigns or exits.
+- Unconditional moves transfer responsibility for `effectiveDeinitEffects(T)` to the destination; `MaybeMoved` bindings retain their drop-effect requirement in the source scope.
+- Taking a binding while an active lexical `view` or `mut` borrow lock is in scope, or overlapping within a single call/invocation/tuple literal (`f(take g, g)`, `(take g, g)`), is rejected. Moving a `local` composite keeps its backing container borrow lock active until the enclosing block exits.
+
+### Destructive `take` on `Optional<T>` & Precedence Rule
+
+Destructive `take optPlace` generalizes to `Optional<T>` for any `!Copyable & Escapable` `T`, atomically extracting the value and writing `None` back so `optPlace` stays `Live`:
+
+- **Mutable `Optional<T>` places → destructive extraction:** `var opt: Optional<T>`, `mut Optional<T>` borrows, and mutable dot-separated field/tuple paths ending in a `var` field of type `Optional<T>` (including through `let single mut ptr` or `self` in `mutating fn`/`take fn`/`init`/`deinit`) extract destructively, write `None` back, and keep the place `Live`. Permitted inside `deinit` (`take self.slot`) for clean resource handoff.
+- **Immutable `let` and `take` parameters of type `Optional<T>` → whole-value move:** `take opt` moves the entire `Optional<T>` value and marks `opt` statically `Moved` without mutating an immutable binding. (Bind `var opt := ...` explicitly if you need to inspect `opt.isNone()` after `take opt`.)
+- **Rejected:** Inside `@sideEffects(Pure)` on external roots, inside Level 1 Pure-Read Conditions, on subscript `a[i]` (use `let slot := a.atMut(i)` then `take slot`), along any path traversing `link T`, and under active borrow/`for` locks. Requires `@sideEffects(Globals.Write)` on mutable globals. (`Optional.take()` does not exist.)
 - **No implicit covariance:** Destructive `take` extracts the exact stored type. Expected-type `Some(take p)` or binding conversion freezes `single mut ptr -> single const ptr`.
 
 ---

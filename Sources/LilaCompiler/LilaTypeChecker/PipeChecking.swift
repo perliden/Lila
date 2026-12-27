@@ -232,7 +232,7 @@ extension LilaTypeChecker {
             let elemType = ta[0]
             let ctrl = try checkControl(0)
             let expectedSinkType: LilaType = .function(
-                params: [elemType],
+                paramTypes: [elemType],
                 returnType: .void,
                 effects: .unannotatedDefault
             )

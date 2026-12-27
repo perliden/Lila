@@ -1106,7 +1106,7 @@ final class LilaStep5Tests: LilaTestCase {
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: takeMarker)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
-                .pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found 'WrappedOpt'")
+                .pointerError("'take' applies only to non-copyable values, generic type parameters, or mutable 'Optional<T>' places, found copyable type 'WrappedOpt'")
             )
         }
 

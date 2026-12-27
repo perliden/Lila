@@ -9,11 +9,13 @@ import Foundation
 /// Built-in synthetic unions referenced by compile-time reflection.
 enum BuiltinReflectUnionKind: CaseIterable, Sendable {
     case pointerAccess
+    case paramAccess
     case sideEffect
 
     var name: String {
         switch self {
         case .pointerAccess: return "ReflectPointerAccess"
+        case .paramAccess: return "ReflectParamAccess"
         case .sideEffect: return "ReflectSideEffect"
         }
     }
@@ -22,6 +24,8 @@ enum BuiltinReflectUnionKind: CaseIterable, Sendable {
         switch self {
         case .pointerAccess:
             return ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"]
+        case .paramAccess:
+            return ["Value", "Take", "Single", "Multiple", "Sync", "Isolated", "Local"]
         case .sideEffect:
             return ["Pure", "Contained"] + LilaEffect.allCases.map(\.reflectVariantName)
         }
@@ -34,9 +38,8 @@ enum BuiltinReflectUnionKind: CaseIterable, Sendable {
         case "Some", "None":
             return "Optional"
         default:
-            for kind in allCases where kind.variantNames.contains(variantName) {
-                return kind.name
-            }
+            // Synthetic Reflect* unions must be referenced qualified; ReflectParamAccess
+            // also overlaps variant names with ReflectPointerAccess and user unions.
             return nil
         }
     }
@@ -48,6 +51,7 @@ enum ReflectReturnShape: Sendable {
     case int64
     case typeInfo
     case pointerAccess
+    case paramAccess
     case arrayFieldInfo
     case arrayVariantInfo
     case arrayParamInfo
@@ -62,6 +66,7 @@ enum ReflectReturnShape: Sendable {
         case .int64: return .int64
         case .typeInfo: return .reflectDescriptor(.typeInfo)
         case .pointerAccess: return .custom("ReflectPointerAccess")
+        case .paramAccess: return .custom("ReflectParamAccess")
         case .arrayFieldInfo:
             return .generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.fieldInfo)])
         case .arrayVariantInfo:
@@ -93,6 +98,13 @@ enum ReflectReturnShape: Sendable {
             guard let rpaID = module.unionIDByName[BuiltinReflectUnionKind.pointerAccess.name] else {
                 throw LilaIRLowererError.unsupportedConstruct(
                     "missing \(BuiltinReflectUnionKind.pointerAccess.name) union"
+                )
+            }
+            return .unionType(rpaID)
+        case .paramAccess:
+            guard let rpaID = module.unionIDByName[BuiltinReflectUnionKind.paramAccess.name] else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "missing \(BuiltinReflectUnionKind.paramAccess.name) union"
                 )
             }
             return .unionType(rpaID)
@@ -229,7 +241,7 @@ enum ReflectDescriptorMethodTable {
         .init(name: "isPublic", allowedTypes: [.fieldInfo], takesIndexArgument: false, returnShape: .bool),
         .init(name: "isIsolated", allowedTypes: [.fieldInfo], takesIndexArgument: false, returnShape: .bool),
         .init(name: "isTransferred", allowedTypes: [.paramInfo], takesIndexArgument: false, returnShape: .bool),
-        .init(name: "access", allowedTypes: [.paramInfo], takesIndexArgument: false, returnShape: .string),
+        .init(name: "access", allowedTypes: [.paramInfo], takesIndexArgument: false, returnShape: .paramAccess),
         .init(name: "fieldCount", allowedTypes: [.variantInfo], takesIndexArgument: false, returnShape: .int64),
         .init(name: "fieldName", allowedTypes: [.variantInfo], takesIndexArgument: true, returnShape: .string),
         .init(name: "fieldType", allowedTypes: [.variantInfo], takesIndexArgument: true, returnShape: .string),

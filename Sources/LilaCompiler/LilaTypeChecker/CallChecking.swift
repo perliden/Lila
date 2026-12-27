@@ -103,30 +103,46 @@ extension LilaTypeChecker {
 
     static func matchFunctionValueType(
         sig: CheckedFunctionSig,
-        expParams: [LilaType],
-        expRet: LilaType
+        expParams: [LilaFunctionParam],
+        expRet: LilaType,
+        ctx: CheckContext
     ) -> [String: LilaType]? {
         guard sig.params.count == expParams.count else { return nil }
         let paramNames = Set(sig.typeParams.map(\.name))
         var bindings: [String: LilaType] = [:]
         for (param, expParam) in zip(sig.params, expParams) {
-            _ = unifyType(
+            if !unifyType(
                 pattern: param.type,
-                concrete: expParam,
+                concrete: expParam.type,
                 typeParamNames: paramNames,
                 bindings: &bindings,
                 allowTopLevelPointerCoercion: true
-            )
+            ) {
+                return nil
+            }
         }
-        _ = unifyType(
+        if !unifyType(
             pattern: sig.returnType,
             concrete: expRet,
             typeParamNames: paramNames,
             bindings: &bindings,
             allowTopLevelPointerCoercion: true
-        )
+        ) {
+            return nil
+        }
         for tp in sig.typeParams where bindings[tp.name] == nil {
             return nil
+        }
+        for (param, expParam) in zip(sig.params, expParams) {
+            let subType = substituteTypeRaw(param.type, map: bindings, selfType: nil)
+            let paramIsTake: Bool
+            if param.isTake, !subType.isPointer, !isAbstractType(subType, ctx: ctx), !isNonCopyable(subType, ctx: ctx) {
+                // Per A4: generic (take T) normalizes to non-take when T binds to concrete Copyable.
+                paramIsTake = expParam.isTake
+            } else {
+                paramIsTake = param.isTake
+            }
+            guard paramIsTake == expParam.isTake else { return nil }
         }
         return bindings
     }
@@ -148,7 +164,7 @@ extension LilaTypeChecker {
         if sig.typeParams.isEmpty {
             let fnEff = effectiveEffects(for: sig)
             let fnType = LilaType.function(
-                params: sig.params.map(\.type),
+                params: sig.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: sig.returnType,
                 effects: fnEff
             )
@@ -188,7 +204,7 @@ extension LilaTypeChecker {
         }
         let fnEff = effectiveEffects(for: sig)
         let fnType = LilaType.function(
-            params: subParams.map(\.type),
+            params: subParams.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
             returnType: subRet,
             effects: fnEff
         )
@@ -326,7 +342,9 @@ extension LilaTypeChecker {
                     ctx: ctx
                 )
             }
-            let params = paramTypes.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element) }
+            let params = paramTypes.enumerated().map {
+                LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
+            }
             let loweredArgs = try checkCallArguments(args, params: params, calleeEffects: effects, ctx: &ctx)
             return (.callValue(callee: resolvedCallee, args: loweredArgs), returnType)
         }

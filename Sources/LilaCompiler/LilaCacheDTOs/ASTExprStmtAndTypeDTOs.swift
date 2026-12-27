@@ -277,13 +277,18 @@ indirect enum LilaCacheLilaTypeDTO: Codable, Equatable, Hashable, Sendable {
     case pointer(LilaCacheLilaPointerKindDTO, LilaCacheLilaTypeDTO)
     case associated(base: LilaCacheLilaTypeDTO, member: String)
     case tuple([LilaCacheLilaTypeDTO])
-    case function(params: [LilaCacheLilaTypeDTO], returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
+    case function(params: [LilaCacheLilaFunctionParamDTO], returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
     case invocation(returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
     case threadHandle(returnType: LilaCacheLilaTypeDTO)
     case constant(LilaCacheLilaConstValueDTO)
     case reflectDescriptor(LilaCacheLilaReflectTypeDTO)
     case localComposite(LilaCacheLilaTypeDTO)
     case inferred
+}
+
+struct LilaCacheLilaFunctionParamDTO: Codable, Equatable, Hashable, Sendable {
+    let type: LilaCacheLilaTypeDTO
+    let isTake: Bool
 }
 
 indirect enum LilaCacheLilaConstValueDTO: Codable, Equatable, Hashable, Sendable {
@@ -1301,7 +1306,7 @@ extension LilaType {
         case .tuple(let __p0):
             return .tuple((__p0).map { __v308 in (__v308).toCacheDTO() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
-            return .function(params: (__p0).map { __v309 in (__v309).toCacheDTO() }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
+            return .function(params: (__p0).map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toCacheDTO(), effects: (__p1).toCacheDTO())
         case .threadHandle(returnType: let __p0):
@@ -1368,7 +1373,7 @@ extension LilaCacheLilaTypeDTO {
         case .tuple(let __p0):
             return .tuple((__p0).map { __v311 in (__v311).toModel() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
-            return .function(params: (__p0).map { __v312 in (__v312).toModel() }, returnType: (__p1).toModel(), effects: (__p2).toModel())
+            return .function(params: (__p0).map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toModel(), effects: (__p1).toModel())
         case .threadHandle(returnType: let __p0):

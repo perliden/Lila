@@ -285,6 +285,7 @@ extension LilaTypeChecker {
         case takeSingleConstPtr
         case takeSingleMutPtr
         case takeOptionalSinglePtr
+        case takeValue
         case borrowed
         case byValue
 
@@ -294,7 +295,7 @@ extension LilaTypeChecker {
             case .mut, .localMutableView: return .exclusiveBorrow
             case .multipleConstPtr, .syncConstPtr, .syncMutPtr: return .persistentShared(isMutable: false)
             case .linkPtr: return .valueCopy
-            case .takeSingleConstPtr, .takeOptionalSinglePtr: return .ownedTransfer(isMutable: false)
+            case .takeSingleConstPtr, .takeOptionalSinglePtr, .takeValue: return .ownedTransfer(isMutable: false)
             case .takeSingleMutPtr: return .ownedTransfer(isMutable: true)
             case .borrowed: return .sharedBorrow(isExplicitLocal: false)
             case .byValue: return .valueCopy
@@ -304,7 +305,7 @@ extension LilaTypeChecker {
         var expectedMarker: LilaArgMarker {
             switch self {
             case .mut: return .mut
-            case .takeSingleConstPtr, .takeSingleMutPtr, .takeOptionalSinglePtr: return .take
+            case .takeSingleConstPtr, .takeSingleMutPtr, .takeOptionalSinglePtr, .takeValue: return .take
             case .view, .localMutableView, .multipleConstPtr, .linkPtr, .syncConstPtr, .syncMutPtr, .borrowed, .byValue: return .none
             }
         }
@@ -323,7 +324,7 @@ extension LilaTypeChecker {
             case .syncMutPtr: return { .pointer(.sync(isMutable: true), $0) }
             case .takeSingleConstPtr: return { .pointer(.single(isMutable: false), $0) }
             case .takeSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
-            case .takeOptionalSinglePtr, .localMutableView, .borrowed, .byValue: return { $0 }
+            case .takeOptionalSinglePtr, .takeValue, .localMutableView, .borrowed, .byValue: return { $0 }
             }
         }
     }
@@ -494,7 +495,7 @@ extension LilaTypeChecker {
             if policy.descendsLocalComposites { body(inner) }
         case .function(let params, let returnType, _):
             guard policy.descendsFunctionSignatures else { return }
-            for param in params { body(param) }
+            for param in params { body(param.type) }
             body(returnType)
         case .invocation(let returnType, _):
             if policy.descendsInvocationResults { body(returnType) }
@@ -1437,6 +1438,19 @@ extension LilaTypeChecker {
         return (isMut, pointee)
     }
 
+    static func optionalNonCopyableEscapablePayload(_ type: LilaType, ctx: CheckContext) -> LilaType? {
+        guard case .generic(let baseName, let args) = type,
+              baseName == "Optional", args.count == 1 else {
+            return nil
+        }
+        let payload = args[0]
+        guard isNonCopyable(payload, ctx: ctx),
+              !containsLocalType(payload, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) else {
+            return nil
+        }
+        return payload
+    }
+
     static func validatePointerType(
         _ type: LilaType,
         position: PointerTypePosition,
@@ -1461,7 +1475,7 @@ extension LilaTypeChecker {
             }
         }
         if isTake {
-            try validateTakePointerType(type, ctx: ctx)
+            try validateTakePointerType(type, position: position, ctx: ctx)
             return
         }
 
@@ -1485,7 +1499,7 @@ extension LilaTypeChecker {
             try validatePointerType(elem, position: .other(context: "buffer element"), isTake: false, ctx: ctx)
         case .function(let params, let ret, _):
             for p in params {
-                try validatePointerType(p, position: .functionTypeParam, isTake: false, ctx: ctx)
+                try validatePointerType(p.type, position: .functionTypeParam, isTake: p.isTake, ctx: ctx)
             }
             try validatePointerType(ret, position: .other(context: "function return type"), isTake: false, ctx: ctx)
         case .invocation(let ret, _):
@@ -1502,57 +1516,58 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func validateTakePointerType(_ type: LilaType, ctx: CheckContext) throws {
-        if let (_, optPointee) = isOptionalSinglePtr(type) {
-            if case .pointer = optPointee {
+    private static func validateTakePointerType(_ type: LilaType, position: PointerTypePosition, ctx: CheckContext) throws {
+        if case .pointer(let kind, let pointee) = type {
+            guard kind.isSingle else {
+                if kind.isLocal {
+                    throw LilaCompileError.pointerError(
+                        "'take' cannot be combined with borrow modifier '\(kind.modifierDescription)'"
+                    )
+                }
+                if case .multiple(isMutable: true) = kind {
+                    throw LilaCompileError.pointerError(
+                        "'take' is not allowed on '\(type.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)')"
+                    )
+                }
+                throw LilaCompileError.pointerError(
+                    "'take' is not allowed on '\(kind.modifierDescription)'"
+                )
+            }
+            if case .pointer = pointee {
                 throw LilaCompileError.pointerError(
                     "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
                 )
             }
-            if isSynchronizedObjectType(optPointee, env: ctx.program.env) {
+            if isSynchronizedObjectType(pointee, env: ctx.program.env) {
                 throw LilaCompileError.pointerError(
-                    "synchronized object '\(optPointee.descriptionName)' must use 'sync (const | mut) ptr \(optPointee.descriptionName)'"
+                    "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync (const | mut) ptr \(pointee.descriptionName)'"
                 )
             }
-            try validatePointerType(type, position: .other(context: "parameter"), isTake: false, ctx: ctx)
+            if !kind.isMutable, let offending = containsSyncPtr(pointee, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
+                )
+            }
+            try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTake: false, ctx: ctx)
             return
         }
-        guard case .pointer(let kind, let pointee) = type else {
+        if isSynchronizedObjectType(type, env: ctx.program.env) {
             throw LilaCompileError.pointerError(
-                "'take' parameter modifier requires 'single const ptr T', 'single mut ptr T', or 'Optional<single (const | mut) ptr T>', found '\(type.descriptionName)'"
+                "synchronized object '\(type.descriptionName)' cannot be passed via 'take'; use 'sync (const | mut) ptr \(type.descriptionName)'"
             )
         }
-        guard kind.isSingle else {
-            if kind.isLocal {
-                throw LilaCompileError.pointerError(
-                    "'take' cannot be combined with borrow modifier '\(kind.modifierDescription)'"
-                )
-            }
-            if case .multiple(isMutable: true) = kind {
-                throw LilaCompileError.pointerError(
-                    "'take' is not allowed on '\(type.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)')"
-                )
-            }
-            throw LilaCompileError.pointerError(
-                "'take' is not allowed on '\(kind.modifierDescription)'"
-            )
+        try validatePointerType(type, position: position, isTake: false, ctx: ctx)
+        if containsAbstractTypeParam(type, ctx: ctx) || isNonCopyable(type, ctx: ctx) {
+            return
         }
-        if case .pointer = pointee {
-            throw LilaCompileError.pointerError(
-                "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
-            )
-        }
-        if isSynchronizedObjectType(pointee, env: ctx.program.env) {
-            throw LilaCompileError.pointerError(
-                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync (const | mut) ptr \(pointee.descriptionName)'"
-            )
-        }
-        if !kind.isMutable, let offending = containsSyncPtr(pointee, ctx: ctx) {
-            throw LilaCompileError.pointerError(
-                "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-            )
-        }
-        try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTake: false, ctx: ctx)
+        throw LilaCompileError.pointerError(
+            "'take' parameter modifier requires a non-copyable or generic type, found copyable type '\(type.descriptionName)'"
+        )
+    }
+
+    static func containsAbstractTypeParam(_ type: LilaType, ctx: CheckContext) -> Bool {
+        if isAbstractType(type, ctx: ctx) { return true }
+        return type.anyChild { containsAbstractTypeParam($0, ctx: ctx) }
     }
 
     private static func validatePointerTypeKind(

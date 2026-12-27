@@ -440,7 +440,7 @@ extension LilaTypeChecker {
             }
             for mv in movedVars {
                 if let (_, depth) = ctx.program.env.lookupVariableWithDepth(mv.varName) {
-                    ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: mv.varName))
+                    ctx.flow.markMoved(VarKey(scopeDepth: depth, name: mv.varName))
                 }
             }
             let fnEff = effectiveEffects(for: fn)
@@ -472,7 +472,7 @@ extension LilaTypeChecker {
         case .loweredClosure(_, let annotations, _, let params, let returnType, _):
             let eff = annotations.effectiveEffects(default: .unannotatedDefault)
             let fnType = LilaType.function(
-                params: params.map(\.type),
+                params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: returnType,
                 effects: eff
             )
@@ -731,7 +731,7 @@ extension LilaTypeChecker {
             if let exp = expectedType?.pointeeType ?? expectedType,
                case .function(let expParams, let expRet, _) = exp {
                 let syn = try makeSyntheticSig(for: gfa, ctx: ctx)
-                if let bindings = matchFunctionValueType(sig: syn, expParams: expParams, expRet: expRet) {
+                if let bindings = matchFunctionValueType(sig: syn, expParams: expParams, expRet: expRet, ctx: ctx) {
                     let mappedArgs = try gfa.targetTypeArgs.map {
                         try substituteType($0, map: bindings, selfType: nil, ctx: ctx)
                     }
@@ -751,7 +751,7 @@ extension LilaTypeChecker {
             if !fn.typeParams.isEmpty {
                 if let exp = expectedType?.pointeeType ?? expectedType,
                    case .function(let expParams, let expRet, _) = exp,
-                   let bindings = matchFunctionValueType(sig: fn, expParams: expParams, expRet: expRet) {
+                   let bindings = matchFunctionValueType(sig: fn, expParams: expParams, expRet: expRet, ctx: ctx) {
                     let typeArgs = try fn.typeParams.map { tp -> LilaType in
                         guard let bound = bindings[tp.name] else {
                             throw LilaCompileError.typeMismatch(
@@ -805,7 +805,7 @@ extension LilaTypeChecker {
         }
         let fnEff = effectiveEffects(for: fn)
         return LilaType.function(
-            params: fn.params.map(\.type),
+            params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
             returnType: fn.returnType,
             effects: fnEff
         )
@@ -847,7 +847,9 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
         }
-        let params = paramTypes.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element) }
+        let params = paramTypes.enumerated().map {
+            LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
+        }
         let loweredArgs = try checkCallArguments(args, params: params, calleeEffects: effects, ctx: &ctx)
         // A named function reference callee is known statically: call it directly (no indirection).
         if case .functionRef(let canonical) = loweredCallee {
@@ -887,6 +889,9 @@ extension LilaTypeChecker {
         }
         guard let selfType = ctx.callable.selfType, ctx.callable.selfMode != nil else {
             throw LilaCompileError.selfOutsideObject
+        }
+        if ctx.callable.selfMode == .consuming && ctx.flow.movedVariables.contains(selfMoveKey) {
+            throw LilaCompileError.pointerError("use of moved 'self' after 'take'")
         }
         if let initState = ctx.flow.initState, let missing = initState.firstUninitializedField() {
             throw LilaCompileError.selfUsedBeforeInit(type: initState.objectName, uninitializedField: missing)
@@ -1286,12 +1291,27 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         try PureReadConditionValidator.forbidTake(ctx: ctx)
         if case .selfRef = inner {
+            if ctx.callable.selfMode == .consuming {
+                guard let selfType = ctx.callable.selfType else {
+                    throw LilaCompileError.pointerError("'self' is not available in this context")
+                }
+                if ctx.flow.movedVariables.contains(selfMoveKey) {
+                    throw LilaCompileError.pointerError("use of moved 'self' after 'take'")
+                }
+                if ctx.callable.isPure && hasExternalMutableProvenance(.selfRef, ctx: ctx) {
+                    throw LilaCompileError.pureViolation(reason: "pure function cannot transfer external 'self' via 'take'")
+                }
+                if isNonCopyable(selfType, ctx: ctx) || isAbstractType(selfType, ctx: ctx) {
+                    ctx.flow.markMoved(selfMoveKey)
+                }
+                ctx.lastExprProvenance = .empty
+                return (.take(.selfRef), selfType, nil)
+            }
             if ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing {
                 throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")' via 'take'"
                 )
             }
-            throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place"
-            )
+            throw LilaCompileError.pointerError("'take' on 'self' is only allowed inside a 'take fn' consuming method")
         }
         guard case .variable(let varName) = inner else {
             let (optExpr, optType) = try checkOptionalTake(targetExpr: inner, expectedType: expectedType, ctx: &ctx)
@@ -1300,20 +1320,26 @@ extension LilaTypeChecker {
         guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
             throw LilaCompileError.undefinedVariable(varName)
         }
-        var isOptionalTakePlace = isOptionalSinglePtr(binding.type) != nil
-        if !isOptionalTakePlace, case .pointer(let pk, let pt) = binding.type,
-           pk.isLocal && pk.isMutable, isOptionalSinglePtr(pt) != nil {
-            isOptionalTakePlace = true
+        // §2.3 Optional<T> precedence:
+        // - Mutable Optional<T> place (var opt, mut Optional<T>, global var) -> destructive extraction (stays Live)
+        // - Immutable let opt or take parameter of type Optional<T> -> whole-value move (becomes Moved)
+        let isMutLocalOpt: Bool
+        if case .pointer(let pk, let pt) = binding.type, pk.isLocal && pk.isMutable,
+           optionalNonCopyableEscapablePayload(pt, ctx: ctx) != nil {
+            isMutLocalOpt = true
+        } else {
+            isMutLocalOpt = false
         }
-        if isOptionalTakePlace {
+        let isOptionalWholeVarExtract = binding.isMutable && !binding.isTakeParam
+            && optionalNonCopyableEscapablePayload(binding.type, ctx: ctx) != nil
+        if isMutLocalOpt || isOptionalWholeVarExtract {
             let (optExpr, optType) = try checkOptionalTake(targetExpr: inner, expectedType: expectedType, ctx: &ctx)
             return (optExpr, optType, nil)
         }
         try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
         ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
         if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName) {
-            throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place"
-            )
+            throw LilaCompileError.pointerError("cannot move field '\(varName)' of 'self' inside 'deinit'; only destructive 'take self.slot' on mutable 'Optional<T>' fields is allowed")
         }
         if depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName), ctx.callable.enclosingLocalSelfContext {
             throw LilaCompileError.pointerError("nested function cannot capture field '\(varName)' of 'self' from 'deinit'"
@@ -1341,33 +1367,50 @@ extension LilaTypeChecker {
             )
         }
         if depth == 0 {
-            try checkGlobalWritePath(.variable(varName), ctx: &ctx)
-        } else {
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            throw LilaCompileError.pointerError(
+                "whole-value 'take' is forbidden on global variable '\(varName)'; wrap it in 'var \(varName): Optional<T>' for destructive extraction"
+            )
         }
+        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
         if ctx.callable.isPure && hasExternalMutableProvenance(.variable(varName), ctx: ctx) {
             throw LilaCompileError.pureViolation(
-                reason: "pure function cannot transfer external 'single' pointer '\(varName)' via 'take'"
+                reason: "pure function cannot transfer external value '\(varName)' via 'take'"
             )
         }
-        guard case .pointer(let kind, _) = binding.type else {
-            throw LilaCompileError.pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found '\(binding.type.descriptionName)'"
-            )
-        }
-        if kind.isLocal {
-            if kind.isMutable, case .pointer(.single, _) = binding.type.pointeeType {
-                throw LilaCompileError.pointerError(
-                    "'take' cannot extract from '\(binding.type.descriptionName)'; wrap the slot in 'Optional<single ... ptr ...>' instead"
+        if case .pointer(let kind, _) = binding.type {
+            if kind.isLocal {
+                if kind.isMutable, case .pointer(.single, _) = binding.type.pointeeType {
+                    throw LilaCompileError.pointerError(
+                        "'take' cannot extract from '\(binding.type.descriptionName)'; wrap the slot in 'Optional<single ... ptr ...>' instead"
+                    )
+                }
+                throw LilaCompileError.pointerError("local borrow '\(varName)' cannot escape via 'take'"
                 )
             }
-            throw LilaCompileError.pointerError("local borrow '\(varName)' cannot escape via 'take'"
+            if !kind.isSingle {
+                if ctx.callable.isCheckingMonomorphizedCopy && !isNonCopyable(binding.type, ctx: ctx) {
+                    return (.variable(varName), binding.type, nil)
+                }
+                throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' or whole non-copyable value, found '\(binding.type.descriptionName)'"
+                )
+            }
+        } else if containsAbstractTypeParam(binding.type, ctx: ctx) {
+            // §2.2: Inside generic bodies on unconstrained <T> (including composites like `Optional<T>`),
+            // `take` is always valid and uniformly marks the binding Moved parametrically; in Copyable
+            // monomorphization it lowers to a copy and leaves the source Live.
+        } else if !isNonCopyable(binding.type, ctx: ctx) {
+            // §2.2: Concrete Copyable `take` is allowed when targeting a generic `take` param or `take fn`.
+            // Caller (`checkTakeValueArgument` / consuming method check) validates target position.
+            if ctx.callable.isCheckingMonomorphizedCopy || expectedType.map({ isAbstractType($0, ctx: ctx) }) == true {
+                return (.variable(varName), binding.type, nil)
+            }
+            throw LilaCompileError.pointerError(
+                "'take' applies only to non-copyable values, generic type parameters, or mutable 'Optional<T>' places, found copyable type '\(binding.type.descriptionName)'"
             )
         }
-        guard case .single = kind else {
-            throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' variable or 'Optional<single (const | mut) ptr>' place, found '\(binding.type.descriptionName)'"
-            )
+        if !ctx.callable.isCheckingMonomorphizedCopy || isNonCopyable(binding.type, ctx: ctx) {
+            ctx.flow.markMoved(varKey)
         }
-        ctx.flow.movedVariables.insert(varKey)
         let origin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin
         ctx.lastExprInvocationOrigin = binding.invocationOrigin
         ctx.lastExprContainsLocalAccess = binding.containsLocalAccess
@@ -1402,7 +1445,11 @@ extension LilaTypeChecker {
             throw LilaCompileError.tryOutsideResultFunction(enclosingReturnType: rawRetType.descriptionName)
         }
         ctx.program.strictness.recordTryExpr(level: ctx.callable.strictness, suppress: ctx.callable.isCheckingMonomorphizedCopy)
-        ctx.program.strictness.consumeResultValueIfVariable(inner, env: ctx.program.env)
+        if case .take(let takenInner) = inner {
+            ctx.program.strictness.consumeResultValueIfVariable(takenInner, env: ctx.program.env)
+        } else {
+            ctx.program.strictness.consumeResultValueIfVariable(inner, env: ctx.program.env)
+        }
         let enclosingE = retArgs[1]
         let (loweredInner, innerType, innerIso): (LilaExpr, LilaType, IsolationOrigin?)
         if let expT = expectedType {
@@ -1443,7 +1490,7 @@ extension LilaTypeChecker {
             )
         }
         if isAddressablePath(inner, ctx: ctx) && isNonCopyable(innerType, ctx: ctx) {
-            throw LilaCompileError.pointerError("cannot copy non-copyable value of type '\(innerType.descriptionName)' in 'try'"
+            throw LilaCompileError.pointerError("cannot copy non-copyable value of type '\(innerType.descriptionName)' in 'try'; use 'try (take ...)'"
             )
         }
         recordVariableEscape(inner, type: actualT, context: "'try' expression", ctx: &ctx)

@@ -233,6 +233,7 @@ final class LilaCacheDTOTests: LilaTestCase {
                 .method(
                     annotations: .empty,
                     isMutating: false,
+                    isConsuming: false,
                     name: "area",
                     params: [],
                     returnType: .int64

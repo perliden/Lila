@@ -24,8 +24,9 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 - `comptime fn`: `staticAssert(condition: Bool, message: String)`
 
 ### `std.optional` & `std.result`
-- Locality-polymorphic checks (`@sideEffects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`.
-- Escapable helpers (`@sideEffects(Pure)`): `unwrapOr`, `unwrapOrElse`, `expect`, `map`, `andThen`, `filter`, `orElse`, `okOr` (and `ok`, `err`, `mapErr` on `Result`).
+- Locality-polymorphic checks (`@sideEffects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`. `Optional.filter` also remains `@sideEffects(Pure)` and requires `T: Escapable & Copyable`.
+- Built-in consuming `take fn` methods on `Optional<local? T>` and `Result<local? T, local? E>` are gated on `Escapable`: `expect`, `expectErr` (on `Result` and `Result<Void, local? E>`), `unwrapOr`, `unwrapOrElse` (`(take E) -> T` on `Result`), lazy `orElse(f: view @sideEffects(Pure) () -> Optional<T>)`, `ok`, and `err`.
+- Consuming free helpers (`@sideEffects(Contained)`, taking `take opt` / `take res` and directly callable on local values from `@sideEffects(Pure)` callers): `unwrapOr`, `unwrapOrElse`, `expect`, `expectErr`, `map`, `andThen`, lazy `orElse`, `okOr` (and `ok`, `err`, `mapErr`, `orElse` on `Result`).
 
 ### `std.cmp`
 - `union Ordering` (`Less | Equal | Greater`)

@@ -14,13 +14,13 @@ public object Sender<T> {
     }
 
     @sideEffects(Channels.Send, Blocking)
-    public mutating fn send(value: T) -> SendResult<T> {
-        return __channelSend<T>(self.handle, value)
+    public mutating fn send(take value: T) -> SendResult<T> {
+        return __channelSend<T>(self.handle, take value)
     }
 
     @sideEffects(Channels.Send)
-    public mutating fn trySend(value: T) -> TrySendResult<T> {
-        return __channelTrySend<T>(self.handle, value)
+    public mutating fn trySend(take value: T) -> TrySendResult<T> {
+        return __channelTrySend<T>(self.handle, take value)
     }
 
     @sideEffects(Channels.Send)

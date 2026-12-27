@@ -27,7 +27,7 @@ extension LilaTypeChecker {
 
     struct FlattenedRequirements {
         var associatedTypes: [(name: String, constraint: LilaTypespecExpr?)] = []
-        var methods: [(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
+        var methods: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
         var fields: [(isMutable: Bool, name: String, type: LilaType)] = []
         var operators: [(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)] = []
         var unions: [LilaTypespecExpr] = []
@@ -773,7 +773,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(_, let isMutating, _, _, _) where isMutating:
+                case .method(_, let isMutating, _, _, _, _) where isMutating:
                     return true
                 case .field(let isMutable, _, _) where isMutable:
                     return true
@@ -1006,7 +1006,7 @@ extension LilaTypeChecker {
             case .field(let isMutable, let name, let type):
                 let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
                 caps.fields[name] = (isMutable, subType)
-            case .method(let annotations, let isMutating, let name, let params, let ret):
+            case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
                 let subParams = params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
@@ -1015,6 +1015,7 @@ extension LilaTypeChecker {
                     annotations: annotations,
                     visibility: .public,
                     isMutating: isMutating,
+                    isConsuming: isConsuming,
                     name: name,
                     params: subParams,
                     returnType: subRet,
@@ -1115,10 +1116,12 @@ extension LilaTypeChecker {
                     existing.returnType == incoming.returnType
                 }) {
                     let existing = mergedList[idx]
+                    guard existing.isConsuming == incoming.isConsuming else { continue }
                     mergedList[idx] = LilaObjectMethod(
                         annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
                         visibility: existing.visibility,
                         isMutating: existing.isMutating && incoming.isMutating,
+                        isConsuming: existing.isConsuming,
                         name: existing.name,
                         params: existing.params,
                         returnType: existing.returnType,
@@ -1190,10 +1193,12 @@ extension LilaTypeChecker {
                         am.params.map(\.type) == bm.params.map(\.type) &&
                         am.returnType == bm.returnType
                     }) {
+                        guard am.isConsuming == bm.isConsuming else { continue }
                         common.append(LilaObjectMethod(
                             annotations: unionRequirementAnnotations(am.annotations, bm.annotations),
                             visibility: am.visibility,
                             isMutating: am.isMutating,
+                            isConsuming: am.isConsuming,
                             name: am.name,
                             params: am.params,
                             returnType: am.returnType,

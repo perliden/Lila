@@ -472,13 +472,23 @@ public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
     case pointer(IRPointerKind, IRTypeDescriptor)
     case associated(base: IRTypeDescriptor, member: String)
     case tuple([IRTypeDescriptor])
-    case function(params: [IRTypeDescriptor], returnType: IRTypeDescriptor, effects: IREffectSet)
+    case function(params: [IRFunctionParamDescriptor], returnType: IRTypeDescriptor, effects: IREffectSet)
     case invocation(returnType: IRTypeDescriptor, effects: IREffectSet)
     case threadHandle(returnType: IRTypeDescriptor)
     case constant(IRConstValue)
     case reflectDescriptor(IRReflectType)
     case localComposite(IRTypeDescriptor)
     case inferred
+}
+
+public struct IRFunctionParamDescriptor: Equatable, Hashable, Sendable {
+    public let type: IRTypeDescriptor
+    public let isTake: Bool
+
+    public init(type: IRTypeDescriptor, isTake: Bool = false) {
+        self.type = type
+        self.isTake = isTake
+    }
 }
 
 // MARK: - Callable signatures and captures
@@ -499,17 +509,27 @@ public struct IRCaptureSignature: Equatable, Hashable, Sendable {
 
 public struct IRFunctionSignature: Equatable, Hashable, Sendable {
     public let params: [IRType]
+    public let paramIsTake: [Bool]
     public let returnType: IRType
     public let effects: IREffectSet
     public let captures: [IRCaptureSignature]
 
     public init(
         params: [IRType],
+        paramIsTake: [Bool]? = nil,
         returnType: IRType,
         effects: IREffectSet = .unannotatedDefault,
         captures: [IRCaptureSignature] = []
     ) {
         self.params = params
+        if let paramIsTake, paramIsTake.count == params.count {
+            self.paramIsTake = paramIsTake
+        } else {
+            self.paramIsTake = params.map {
+                if case .pointer(.single, _) = $0 { return true }
+                return false
+            }
+        }
         self.returnType = returnType
         self.effects = effects
         self.captures = captures

@@ -232,7 +232,7 @@ extension FunctionLowerer {
                     return (valReg, .syncObjectType(oid))
                 }
                 return (selfReg, .syncObjectType(oid))
-            } else if selfContext.mode != .readOnly {
+            } else if selfContext.mode != .readOnly && selfContext.mode != .consuming {
                 let valReg = allocReg(type: .objectType(oid))
                 emit(.loadRef(dst: valReg, ref: selfReg))
                 return (valReg, .objectType(oid))
@@ -311,6 +311,26 @@ extension FunctionLowerer {
     }
 
     private func lowerTake(_ inner: LoweredExpr, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
+        if case .selfRef = inner.kind {
+            guard let selfReg else {
+                throw LilaIRLowererError.unsupportedConstruct("'take self' outside consuming method")
+            }
+            if case .variable(let v) = lookupBinding("self") {
+                if let flag = v.moveFlagReg {
+                    emit(.checkNotMoved(flag: flag, name: "self"))
+                    emit(.markMoved(flag: flag))
+                } else if v.hasDropGuard && !v.guardPopped {
+                    popTopGuardForAlwaysMovedSlot(name: "self")
+                }
+            }
+            let sType = localType(selfReg)
+            let dst = allocReg(type: sType)
+            emit(.copy(dst: dst, src: selfReg))
+            if recordIfTemp && needsDropForIRType(sType) {
+                recordTemp(dst, needsDrop: true)
+            }
+            return (dst, sType)
+        }
         guard case .variable(let varName) = inner.kind else {
             throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
         }
@@ -327,6 +347,8 @@ extension FunctionLowerer {
             if let flag = v.moveFlagReg {
                 emit(.checkNotMoved(flag: flag, name: varName))
                 emit(.markMoved(flag: flag))
+            } else if v.hasDropGuard && !v.guardPopped {
+                popTopGuardForAlwaysMovedSlot(name: varName)
             }
             let dst = allocReg(type: v.irType)
             emit(.copy(dst: dst, src: v.reg))
@@ -622,7 +644,8 @@ extension FunctionLowerer {
             let fn = lowerer.module.functions[fid]
             let (argRegs, argGuardBase) = try lowerCallArgs(
                 args,
-                paramTypes: fn.params.map { $0.type.toLilaType() }
+                paramTypes: fn.params.map { $0.type.toLilaType() },
+                passModes: fn.params.map(\.passMode)
             )
             let dst = allocReg(type: fn.returnIRType)
             emit(.callDirect(dst: dst, funcID: fid, args: argRegs))
@@ -762,13 +785,31 @@ extension FunctionLowerer {
     ) throws -> (reg: IRReg, irType: IRType) {
         let uLayout = lowerer.module.unions[uid]
         if let methodEntry = uLayout.methodEntry(named: methodName) {
-            recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
-            let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: methodEntry.params.map { $0.type.toLilaType() })
-            let receiverArgReg = methodEntry.isMutating ? try resolveMutableRef(targetExpr) : targetReg
+            let recvGuardBase = activePartialTemps.count
+            if methodEntry.isConsuming {
+                if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
+                    pushPartialTemp(rawTargetReg, needsDrop: true)
+                }
+            } else {
+                recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
+            }
+            let (argRegs, argGuardBase) = try lowerCallArgs(
+                args,
+                paramTypes: methodEntry.params.map { $0.type.toLilaType() },
+                passModes: methodEntry.params.map(\.passMode)
+            )
+            let receiverArgReg: IRReg
+            if methodEntry.isConsuming {
+                receiverArgReg = targetReg
+            } else if methodEntry.isMutating {
+                receiverArgReg = try resolveMutableRef(targetExpr)
+            } else {
+                receiverArgReg = targetReg
+            }
             let retIR = methodEntry.returnIRType
             let dst = allocReg(type: retIR)
             emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [receiverArgReg] + argRegs))
-            popPartialTemps(downTo: argGuardBase)
+            popPartialTemps(downTo: methodEntry.isConsuming ? recvGuardBase : argGuardBase)
             recordResultTempIfNeeded(dst, irType: retIR, recordIfTemp: recordIfTemp)
             return (dst, retIR)
         }
@@ -790,10 +831,19 @@ extension FunctionLowerer {
             throw LilaIRLowererError.unsupportedConstruct("unknown method '\(methodName)' on '\(objLayout.name)'")
         }
 
-        recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
+        let recvGuardBase = activePartialTemps.count
+        if methodEntry.isConsuming {
+            if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
+                pushPartialTemp(rawTargetReg, needsDrop: true)
+            }
+        } else {
+            recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
+        }
 
         let receiverArgReg: IRReg
         if objLayout.isSynchronized {
+            receiverArgReg = targetReg
+        } else if methodEntry.isConsuming {
             receiverArgReg = targetReg
         } else if methodEntry.isMutating {
             receiverArgReg = try resolveMutableRef(targetExpr)
@@ -803,7 +853,8 @@ extension FunctionLowerer {
 
         let (argRegs, argGuardBase) = try lowerCallArgs(
             args,
-            paramTypes: methodEntry.params.map { $0.type.toLilaType() }
+            paramTypes: methodEntry.params.map { $0.type.toLilaType() },
+            passModes: methodEntry.params.map(\.passMode)
         )
         let retIR = methodEntry.returnIRType
         let dst = allocReg(type: retIR)
@@ -818,7 +869,7 @@ extension FunctionLowerer {
         } else {
             emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [receiverArgReg] + argRegs))
         }
-        popPartialTemps(downTo: argGuardBase)
+        popPartialTemps(downTo: methodEntry.isConsuming ? recvGuardBase : argGuardBase)
         recordResultTempIfNeeded(dst, irType: retIR, recordIfTemp: recordIfTemp)
         return (dst, retIR)
     }
@@ -1268,13 +1319,20 @@ extension FunctionLowerer {
     func lowerArgValue(
         _ arg: LoweredCallArg,
         paramType: LilaType?,
+        passMode: IRParamPassMode? = nil,
         pushPartial: Bool
     ) throws -> IRReg {
         if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
             return try lowerPointerTypedArg(arg, paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial)
         }
         let (valReg, valType) = try lowerExpr(arg.expr)
-        let paramOwnsValue = paramType.map { paramConsumesFreshValue($0) } ?? false
+        let paramOwnsValue: Bool = {
+            if let passMode {
+                return passMode == .ownedTransfer
+                    && (paramType.map { !$0.isPointer && lowerer.module.typeNeedsDrop($0) } ?? false)
+            }
+            return paramType.map { paramConsumesFreshValue($0) } ?? false
+        }()
         if paramOwnsValue && !Self.isAddressableExpr(arg.expr) {
             // A fresh non-copyable value passed to an owned-transfer value parameter
             // moves into the callee; the caller must not schedule temporary cleanup on
@@ -1287,10 +1345,13 @@ extension FunctionLowerer {
         }
         if paramOwnsValue,
            case .variable(let varName) = arg.expr.kind,
-           case .variable(let slot) = lookupBinding(varName),
-           let flag = slot.moveFlagReg {
-            emit(.checkNotMoved(flag: flag, name: varName))
-            emit(.markMoved(flag: flag))
+           case .variable(let slot) = lookupBinding(varName) {
+            if let flag = slot.moveFlagReg {
+                emit(.checkNotMoved(flag: flag, name: varName))
+                emit(.markMoved(flag: flag))
+            } else if slot.hasDropGuard && !slot.guardPopped {
+                popTopGuardForAlwaysMovedSlot(name: varName)
+            }
         }
         recordArgTempOrPush(
             valReg,
@@ -1421,7 +1482,8 @@ extension FunctionLowerer {
     /// values also remain registered in the statement temp frame for normal cleanup.
     func lowerCallArgs(
         _ args: [LoweredCallArg],
-        paramTypes: [LilaType]?
+        paramTypes: [LilaType]?,
+        passModes: [IRParamPassMode]? = nil
     ) throws -> (regs: [IRReg], guardBase: Int) {
         let savedPartial = activePartialTemps.count
         let savedCollector = callArgTempCollector
@@ -1433,14 +1495,16 @@ extension FunctionLowerer {
             var ordered: [IRReg?] = Array(repeating: nil, count: args.count)
             for (i, arg) in args.enumerated() where !arg.isDefault {
                 let paramType: LilaType? = (paramTypes != nil && i < paramTypes!.count) ? paramTypes![i] : nil
-                ordered[i] = try lowerArgValue(arg, paramType: paramType, pushPartial: true)
+                let mode: IRParamPassMode? = (passModes != nil && i < passModes!.count) ? passModes![i] : nil
+                ordered[i] = try lowerArgValue(arg, paramType: paramType, passMode: mode, pushPartial: true)
             }
             let savedDefault = isLoweringDefaultArg
             isLoweringDefaultArg = true
             defer { isLoweringDefaultArg = savedDefault }
             for (i, arg) in args.enumerated() where arg.isDefault {
                 let paramType: LilaType? = (paramTypes != nil && i < paramTypes!.count) ? paramTypes![i] : nil
-                ordered[i] = try lowerArgValue(arg, paramType: paramType, pushPartial: true)
+                let mode: IRParamPassMode? = (passModes != nil && i < passModes!.count) ? passModes![i] : nil
+                ordered[i] = try lowerArgValue(arg, paramType: paramType, passMode: mode, pushPartial: true)
             }
             for i in 0..<args.count {
                 guard let reg = ordered[i] else {
@@ -1456,9 +1520,11 @@ extension FunctionLowerer {
                 } else {
                     paramType = nil
                 }
+                let mode: IRParamPassMode? = (passModes != nil && i < passModes!.count) ? passModes![i] : nil
                 result.append(try lowerArgValue(
                     arg,
                     paramType: paramType,
+                    passMode: mode,
                     pushPartial: true
                 ))
             }
@@ -1528,7 +1594,11 @@ extension FunctionLowerer {
                 initFieldRegs.append(emitConst(.uninitialized, type: f.irType))
             }
         }
-        let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: obj.initParams.map { $0.type.toLilaType() })
+        let (argRegs, argGuardBase) = try lowerCallArgs(
+            args,
+            paramTypes: obj.initParams.map { $0.type.toLilaType() },
+            passModes: obj.initParams.map(\.passMode)
+        )
         let objReg = allocReg(type: objIRType)
         if obj.isSynchronized {
             emit(.constructSyncObject(dst: objReg, typeID: oid, fields: initFieldRegs))
@@ -1578,7 +1648,11 @@ extension FunctionLowerer {
             }
         }
         emit(.popRegion)
-        let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: obj.initParams.map { $0.type.toLilaType() })
+        let (argRegs, argGuardBase) = try lowerCallArgs(
+            args,
+            paramTypes: obj.initParams.map { $0.type.toLilaType() },
+            passModes: obj.initParams.map(\.passMode)
+        )
         let dummyRet = allocReg(type: .void)
         emit(.callDirect(dst: dummyRet, funcID: initFuncID, args: [selfRef] + argRegs))
         popPartialTemps(downTo: argGuardBase)
@@ -1699,7 +1773,7 @@ extension FunctionLowerer {
         case .object(let oid):
             let obj = lowerer.module.objects[oid]
             let selfIRType: IRType = obj.isSynchronized ? .syncObjectType(oid) : .objectType(oid)
-            if obj.isSynchronized || selfContext.mode == .readOnly {
+            if obj.isSynchronized || selfContext.mode == .readOnly || selfContext.mode == .consuming {
                 let refReg = allocReg(type: .ref(selfIRType))
                 emit(.refLocal(dst: refReg, target: selfReg))
                 return (refReg, selfIRType, .custom(obj.name))
@@ -1829,7 +1903,9 @@ extension FunctionLowerer {
             case .nestedFunc(let nested):
                 let fn = lowerer.module.functions[nested.funcID]
                 return .function(
-                    params: fn.params.map { $0.type.toLilaType() },
+                    params: fn.params.map {
+                        LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake)
+                    },
                     returnType: fn.returnType.toLilaType(),
                     effects: fn.effects.lilaEffectSet
                 )
@@ -1891,7 +1967,7 @@ extension FunctionLowerer {
         if let recorded = lowerer.exprTypes[expr.id] {
             let base = recorded.pointeeType ?? recorded
             if case .function(let pTypes, let rType, _) = base {
-                return (pTypes, rType)
+                return (pTypes.map(\.type), rType)
             }
         }
         switch expr.kind {
@@ -1913,7 +1989,7 @@ extension FunctionLowerer {
             case .variable(let v):
                 let base = v.lilaType.pointeeType ?? v.lilaType
                 if case .function(let pTypes, let rType, _) = base {
-                    return (pTypes, rType)
+                    return (pTypes.map(\.type), rType)
                 }
                 return nil
             case nil:
@@ -1923,7 +1999,7 @@ extension FunctionLowerer {
                 let g = lowerer.module.globals[gid]
                 let base = g.type.toLilaType().pointeeType ?? g.type.toLilaType()
                 if case .function(let pTypes, let rType, _) = base {
-                    return (pTypes, rType)
+                    return (pTypes.map(\.type), rType)
                 }
             }
             return nil
@@ -1965,7 +2041,10 @@ extension FunctionLowerer {
         case .pointer(let k, let p): return .pointer(k.lilaPointerKind, inferLilaType(from: p))
         case .function(let sig):
             return .function(
-                params: sig.params.map(inferLilaType(from:)),
+                params: sig.params.enumerated().map { idx, pType in
+                    let isTake = sig.paramIsTake.indices.contains(idx) ? sig.paramIsTake[idx] : false
+                    return LilaFunctionParam(type: inferLilaType(from: pType), isTake: isTake)
+                },
                 returnType: inferLilaType(from: sig.returnType),
                 effects: sig.effects.lilaEffectSet
             )
@@ -2032,7 +2111,20 @@ extension FunctionLowerer {
         returnIRTypeOverride: IRType? = nil,
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
-        let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: paramTypes)
+        let calleeSig: IRFunctionSignature? = {
+            switch localType(calleeReg) {
+            case .function(let sig): return sig
+            case .pointer(_, .function(let sig)): return sig
+            default: return nil
+            }
+        }()
+        let passModes: [IRParamPassMode]? = paramTypes.map { pTypes in
+            pTypes.enumerated().map { idx, pt in
+                let isTake = calleeSig.map { idx < $0.paramIsTake.count && $0.paramIsTake[idx] } ?? false
+                return lowerer.module.paramPassMode(for: pt, isTake: isTake)
+            }
+        }
+        let (argRegs, argGuardBase) = try lowerCallArgs(args, paramTypes: paramTypes, passModes: passModes)
         let retIR = try returnIRTypeOverride ?? lowerer.module.lowerType(returnType)
         let dst = allocReg(type: retIR)
         emit(.callIndirect(dst: dst, callee: calleeReg, args: argRegs))
@@ -2197,7 +2289,7 @@ extension FunctionLowerer {
 
     private static func extractCallableSignature(from type: LilaType) -> (params: [LilaType]?, ret: LilaType) {
         if case .function(let pTypes, let rType, _) = (type.pointeeType ?? type) {
-            return (pTypes, rType)
+            return (pTypes.map(\.type), rType)
         }
         return (nil, .void)
     }

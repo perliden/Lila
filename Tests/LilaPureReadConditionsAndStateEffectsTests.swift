@@ -98,8 +98,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: LilaTestCase {
             gArr.add(4)
             gBox.x := 8
             gArr[0] := 99
-            let moved := take gPtr
-            gPtr := take moved
+            gPtr := Box(x: 9)
             let extracted := take gSlot
             match extracted {
                 Some(b) => { return b.x + gCount + gArr.count() + gBox.x }

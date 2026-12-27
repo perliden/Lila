@@ -882,7 +882,10 @@ extension FunctionLowerer {
             emit(.allocCell(dst: cellReg, initial: closureReg))
             scopeStack[scopeStack.count - 1].vars.append(VarSlot(
                 name: name,
-                lilaType: .function(params: params.map(\.type), returnType: returnType),
+                lilaType: .function(
+                    params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                    returnType: returnType
+                ),
                 irType: closureType,
                 reg: cellReg,
                 moveFlagReg: nil,

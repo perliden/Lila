@@ -162,6 +162,7 @@ public enum PortableIRInst: Equatable, Sendable {
     case dropValue(src: IRReg, drop: PortableIRDropRecord)
     case dropIfLive(src: IRReg, flag: IRReg, drop: PortableIRDropRecord)
     case pushDropGuard(reg: IRReg)
+    case pushConditionalDropGuard(reg: IRReg, flag: IRReg)
     case popDropGuard(count: Int)
     case pushRegion(obj: IRReg)
     case popRegion
@@ -750,6 +751,8 @@ struct PortableIRSymbolizationContext {
             return .dropIfLive(src: src, flag: flag, drop: try symbolizeDrop(drop))
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
+        case .pushConditionalDropGuard(let reg, let flag):
+            return .pushConditionalDropGuard(reg: reg, flag: flag)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
         case .pushRegion(let obj):
@@ -1264,6 +1267,8 @@ struct PortableIRResolutionContext {
             return .dropIfLive(src: src, flag: flag, drop: try resolveDrop(drop))
         case .pushDropGuard(let reg):
             return .pushDropGuard(reg: reg)
+        case .pushConditionalDropGuard(let reg, let flag):
+            return .pushConditionalDropGuard(reg: reg, flag: flag)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
         case .pushRegion(let obj):

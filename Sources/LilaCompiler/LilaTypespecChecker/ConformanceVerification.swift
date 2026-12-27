@@ -315,7 +315,7 @@ extension LilaTypeChecker {
     }
 
     private static func verifyMethodRequirements(
-        _ requirements: [(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)],
+        _ requirements: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)],
         on type: LilaType,
         typespecDisplay: String,
         ctx: CheckContext
@@ -333,6 +333,16 @@ extension LilaTypeChecker {
                     type: type,
                     typespec: typespecDisplay,
                     reason: "method '\(methodReq.name)' must be 'public'"
+                )
+            }
+            if methodReq.isConsuming != impl.isConsuming {
+                let reason = methodReq.isConsuming
+                    ? "method '\(methodReq.name)' must be marked 'take fn'"
+                    : "method '\(methodReq.name)' cannot be marked 'take fn'"
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: reason
                 )
             }
             if !methodReq.isMutating && impl.isMutating {
@@ -406,7 +416,7 @@ extension LilaTypeChecker {
     }
 
     private static func verifyMethodLifetime(
-        requirement methodReq: (annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType),
+        requirement methodReq: (annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType),
         implementation impl: LilaObjectMethod,
         on type: LilaType,
         typespecDisplay: String,
@@ -731,10 +741,10 @@ extension LilaTypeChecker {
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
-                case .method(let annotations, let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
                     let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
                     let resolvedRet = resolveReqType(ret)
-                    reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
+                    reqs.methods.append((annotations, isMutating, isConsuming, name, resolvedParams, resolvedRet))
                 case .operatorReq(let annotations, let op, let params, let ret):
                     let resolvedParams = params.map {
                         LilaParam(
@@ -847,10 +857,11 @@ extension LilaTypeChecker {
                         name: name,
                         type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
                     )
-                case .method(let annotations, let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
                     return .method(
                         annotations: annotations,
                         isMutating: isMutating,
+                        isConsuming: isConsuming,
                         name: name,
                         params: params.map {
                             LilaParam(
@@ -911,7 +922,12 @@ extension LilaTypeChecker {
             return .pointer(kind, resolveAssocWithMap(pointee, selfType: selfType, assocMap: assocMap))
         case .function(let params, let returnType, let effects):
             return .function(
-                params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
+                params: params.map {
+                    LilaFunctionParam(
+                        type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                        isTake: $0.isTake
+                    )
+                },
                 returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
                 effects: effects
             )
@@ -1025,6 +1041,7 @@ extension LilaTypeChecker {
             annotations: method.annotations,
             visibility: method.visibility,
             isMutating: method.isMutating,
+            isConsuming: method.isConsuming,
             name: method.name,
             params: subParams,
             returnType: subRet,

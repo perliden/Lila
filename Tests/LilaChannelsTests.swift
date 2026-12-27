@@ -253,6 +253,7 @@ final class LilaChannelsTests: LilaTestCase {
         struct Config { n: Int }
         @sideEffects(Contained)
         synchronized object Counter { isolated var v: Int := 0 }
+        isolated object Iso { var v: Int := 0 }
         @sideEffects(Pure) fn addOne(x: Int) -> Int = x + 1
         fn main() {
             let (a, b) := channel.bounded<Int>(4)
@@ -261,6 +262,7 @@ final class LilaChannelsTests: LilaTestCase {
             let (g, h) := channel.bounded<sync mut ptr Counter>(4)
             let (i, j) := channel.bounded<@sideEffects(Pure) (Int) -> Int>(4)
             let (k, l) := channel.bounded<(Int, String)>(4)
+            let (m, n) := channel.bounded<Iso>(4)
             println("ok")
         }
         """
@@ -293,9 +295,11 @@ final class LilaChannelsTests: LilaTestCase {
             fn main() { let _ := channel.bounded<Wrap>(4) }
             """,
             """
-            isolated object Iso { var v: Int := 0 }
+            var g: Int := 0
+            struct Bad { deinit { g := 1 } }
+            isolated object BadIso { var inner: Bad := Bad() }
             open std.channels { channel }
-            fn main() { let _ := channel.bounded<Iso>(4) }
+            fn main() { let _ := channel.bounded<BadIso>(4) }
             """
         ]
         for source in rejectedSources {

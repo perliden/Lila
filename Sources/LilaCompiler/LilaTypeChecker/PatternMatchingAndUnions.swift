@@ -629,8 +629,10 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [String: LilaType] {
         let isTakeScrutinee: Bool = {
-            if case .optionalTake = subjectExpr { return true }
-            return false
+            switch subjectExpr {
+            case .optionalTake, .take: return true
+            default: return false
+            }
         }()
         let isAddressable = !isTakeScrutinee && isAddressablePath(subjectExpr, ctx: ctx)
         let isReadOnlyViewScrutinee: Bool = {
@@ -909,9 +911,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
-        if !isAddressablePath(subjectExpr, ctx: ctx) {
-            try checkLocalValuePureDeinit(effectiveSubjectType, context: "match subject", ctx: ctx)
-        }
+        let subjectIsOwnedOrConsumed = !isAddressablePath(subjectExpr, ctx: ctx)
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []
@@ -959,6 +959,16 @@ extension LilaTypeChecker {
                     }
                     ctx.popScope()
                 }
+                if subjectIsOwnedOrConsumed {
+                    let discardedTypes = try collectDiscardedPatternTypes(
+                        loweredPattern,
+                        expectedType: effectiveSubjectType,
+                        ctx: &ctx
+                    )
+                    for discardedType in discardedTypes {
+                        try checkLocalValuePureDeinit(discardedType, context: "match subject", ctx: ctx)
+                    }
+                }
                 borrowedBindings = try prepareMatchArmBindings(
                     bindings: bindings,
                     subjectExpr: subjectExpr,
@@ -979,6 +989,14 @@ extension LilaTypeChecker {
                     loweredGuard = try checkMatchGuardExpr(gExpr, ctx: &ctx)
                 }
                 loweredBody = try checkStatementList(arm.body, ctx: &ctx)
+                if subjectIsOwnedOrConsumed {
+                    for (bName, bType, _) in bindings where borrowedBindings[bName] == nil {
+                        let bKey = VarKey(scopeDepth: armScopeIdx, name: bName)
+                        if ctx.flow.moveState(of: bKey) != .moved {
+                            try checkLocalValuePureDeinit(bType, context: "match subject", ctx: ctx)
+                        }
+                    }
+                }
             }
             let armState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
             armResults.append((state: armState, exits: branchAlwaysExits(loweredBody)))
@@ -1005,6 +1023,39 @@ extension LilaTypeChecker {
         }
 
         return .matchStmt(subject: loweredSubject, arms: loweredArms)
+    }
+
+    private static func collectDiscardedPatternTypes(
+        _ pattern: LilaPattern,
+        expectedType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> [LilaType] {
+        switch pattern {
+        case .wildcard:
+            return [expectedType]
+        case .intLiteral, .boolLiteral, .stringLiteral, .identifier, .binding, .mutableBinding:
+            return []
+        case .tuple(let subs):
+            guard case .tuple(let elems) = expectedType, elems.count == subs.count else {
+                return []
+            }
+            var out: [LilaType] = []
+            for (sub, elemType) in zip(subs, elems) {
+                out.append(contentsOf: try collectDiscardedPatternTypes(sub, expectedType: elemType, ctx: &ctx))
+            }
+            return out
+        case .variant(_, let vName, let subs):
+            guard let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx),
+                  let variant = info.def.variants.first(where: { $0.name == vName }),
+                  variant.fields.count == subs.count else {
+                return []
+            }
+            var out: [LilaType] = []
+            for (sub, field) in zip(subs, variant.fields) {
+                out.append(contentsOf: try collectDiscardedPatternTypes(sub, expectedType: field.type, ctx: &ctx))
+            }
+            return out
+        }
     }
 
     private static func validateTupleMatchSubject(

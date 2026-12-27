@@ -242,7 +242,7 @@ final class LilaConcurrencyTests: LilaTestCase {
             guard case .pureViolation(let reason) = err.kind else {
                 return XCTFail("Expected pureViolation, got \(err)")
             }
-            XCTAssertTrue(reason.contains("cannot own local variable 'inv'"), "reason: \(reason)")
+            XCTAssertTrue(reason.contains("via executing invocation") || reason.contains("cannot own local variable 'inv'"), "reason: \(reason)")
             XCTAssertTrue(reason.contains("IO.Console"), "reason: \(reason)")
         }
 
@@ -523,7 +523,7 @@ final class LilaConcurrencyTests: LilaTestCase {
             let a0Access := comptime reflect.args(inv).get(0).access()
             let a0Trans := comptime reflect.args(inv).get(0).isTransferred()
             let a2Access := comptime reflect.args(inv).get(2).access()
-            if argCnt == 3 and a0Trans and a0Access == "single" and a2Access == "local" {
+            if argCnt == 3 and a0Trans and a0Access == ReflectParamAccess.Single and a2Access == ReflectParamAccess.Local {
                 return "3->" ++ rName
             }
             return "bad"
@@ -742,24 +742,28 @@ final class LilaConcurrencyTests: LilaTestCase {
             XCTAssertEqual(message, "type 'view BadList' cannot cross threads: local borrow cannot cross threads")
         }
 
-        let bareIsoInUnionRejected = """
-        isolated object IsoItem { var v: Int := 0 }
-        union BadOpt =
+        let bareIsoInUnionAllowed = """
+        isolated object IsoItem {
+            var v: Int := 0
+            public fn get() -> Int = self.v
+        }
+        union MaybeIso =
             | SomeIso(item: IsoItem)
             | Empty
 
-        fn inspect(x: BadOpt) -> Int { return 1 }
+        fn inspect(take x: MaybeIso) -> Int {
+            match take x {
+                SomeIso(it) => { return it.get() }
+                Empty => { return 1 }
+            }
+        }
 
         fn main() {
-            let _ := std.threads.launch(invocation inspect(BadOpt.Empty))
+            let h := std.threads.launch(invocation inspect(MaybeIso.SomeIso(item: IsoItem(v: 9))))
+            println(std.threads.join(take h))
         }
         """
-        await assertCompileError(bareIsoInUnionRejected) { err in
-            guard case .isolationError(let message) = err.kind else {
-                return XCTFail("Expected isolationError, got \(err)")
-            }
-            XCTAssertEqual(message, "isolated object 'BadOpt' cannot be captured in an invocation")
-        }
+        try await assertEqualAsync(try await run(bareIsoInUnionAllowed), "9\n")
 
         let singlePtrIsoInUnionTransferable = """
         isolated object IsoItem {

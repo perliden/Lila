@@ -140,7 +140,7 @@ comptime {
         ReflectPointerAccess.Single => {}
         _ => { compileError("single const ptr pointerAccess failed") }
     }
-    if not ptrParams[0].isTransferred() or ptrParams[0].access() != "single" {
+    if not ptrParams[0].isTransferred() or ptrParams[0].access() != ReflectParamAccess.Single {
         compileError("param transfer metadata failed")
     }
     match reflect.pointerAccess(ptrParams[1].type()) {
