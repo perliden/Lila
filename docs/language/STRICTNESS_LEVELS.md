@@ -28,7 +28,7 @@
    @strictness(laborious)
    public module StrictHelpers {
        /// Doubles `x`.
-       @sideEffects(Pure)
+       @effects(Pure)
        public fn double(x: Int) -> Int = x * 2
    }
    ```
@@ -71,9 +71,9 @@ Narrower scopes may freely tighten or loosen strictness. `where` modules inherit
 | `unexaminedResult` | `Result<T, E>` not explicitly matched, returned, or forwarded on all paths | Off | Off | Error |
 | `nestedNonCapturingFunction` | Non-capturing nested `fn` inside a function body (instead of `where`) | Off | Warning | Warning |
 | `implicitNewtypeConversion` | Immediate single-step implicit conversion between a `newtype` and its underlying type | Off | Warning | Error |
-| `missingSideEffects` | Unannotated functions & method-bearing objects/unions | Off | Warning (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Error (includes `= expr`; preserves `where`, annotated-parent, `synchronized object`, field-only/variant-only types, `fn main()` exemptions) |
-| `redundantSideEffects` | Duplicate/subsumed effects in `@sideEffects`/`@forbidSideEffects`, or full-universe `@forbidSideEffects` | Off | Warning | Warning |
-| `broadSideEffects` | Explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` wider than used effects | Off | Off | Warning (suppressed on generics calling effect-agnostic typespecs, `@forbidSideEffects` headers, `fn main()`) |
+| `missingEffects` | Unannotated functions & method-bearing objects/unions | Off | Warning (exempts `where`, `= expr`, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Error (includes `= expr`; preserves `where`, annotated-parent, `synchronized object`, field-only/variant-only types, `fn main()` exemptions) |
+| `redundantEffects` | Duplicate/subsumed effects in `@effects`/`@banEffects`, duplicate `Adapts`, template zero-adapting-ops `Adapts`, or full-universe `@banEffects` | Off | Warning | Warning |
+| `broadEffects` | Explicit `@effects(Outside)` or `@effects(Concurrency)` wider than used effects | Off | Off | Warning (suppressed on non-Adapts generics calling effect-agnostic typespecs, `@banEffects` headers, `fn main()`; re-enabled on non-deferred `<Base>` usage for Adapts) |
 | `trappingNumericConversion` | Potentially trapping `TargetType(expr)` conversion (excludes concrete/bounded-generic lossless pairs, statically in-range untyped literals, and `newtype` wrap/unwrap) | Off | Warning | Warning |
 | `whereShadowing` | Declaration in a `where` module shadows an outer declaration | Warning | Warning | Warning |
 
@@ -83,12 +83,17 @@ Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debu
 
 ## 3. Notes on Specific Rules
 
-- **`missingSideEffects` & `@forbidSideEffects`:** An explicit `@forbidSideEffects(...)` on a type header counts as an explicit annotation, satisfying `[missingSideEffects]` for the header and its unannotated members. Side effects inside parameter default expressions (`name: Type := defaultExpr`) contribute to the callee's `usedEffects` for `[missingSideEffects]` suggestions and `[broadSideEffects]` checks.
+- **`missingEffects` & `@banEffects`:** An explicit `@banEffects(...)` on a type header counts as an explicit annotation, satisfying `[missingEffects]` for the header and its unannotated members. Side effects inside parameter default expressions (`name: Type := defaultExpr`) contribute to the callee's `usedEffects` for `[missingEffects]` suggestions and `[broadEffects]` checks.
 - **Effect-agnostic typespecs:** During parametric strictness analysis, calls to effect-agnostic typespec requirements contribute `Pure` to `usedEffects`.
+- **Adaptive generic declarations (`@effects(<Base>, Adapts)`):**
+  - Counts as an explicit annotation for `[missingEffects]`.
+  - `[broadEffects]` is re-enabled against non-deferred body usage in `<Base>` only (propagated adapting effects never contribute); it still fires only on `Outside`/`Concurrency` umbrella bases.
+  - `[redundantEffects]` also fires on duplicate `Adapts`, duplicate/subsumed entries in `<Base>`, and a template-level zero-adapting-operation check (syntactically over the generic template including closure bodies; suppressed if any branch of `comptime if`/`comptime match` contains an adapting-eligible operation; T-dependent drops count only when the dropped type is not statically proven `NoDeinit` from generic bounds).
+  - Existing `@allow(broadEffects)` / `@allow(redundantEffects)` suppress normally; no new warning IDs.
 - **Unexamined `Result`:** In `laborious`, every `Result<T, E>` value must be consumed by `match`, `return`, assignment/argument forwarding, or a consuming method before exiting scope or being overwritten; discarding with `_` is an error.
 - **`trappingNumericConversion`:** Fires under `moderate` and `laborious` (never escalates to an error) when `TargetType(expr)` can trap at runtime, including inside `comptime fn` and `comptime { ... }`. Lossless concrete pairs (`T -> T`, signed → wider signed, unsigned → wider unsigned, unsigned → strictly wider signed, `Float32 -> Float64`, any integer → float), lossless bounded-generic pairs (where every concrete `(f, t)` in `FromBound × ToBound` is lossless), statically in-range untyped numeric literals (including unary `-` and parentheses such as `Int8(-128)` and `Int8((-1))`), and `newtype` wrapping/unwrapping remain silent. Out-of-range untyped literals (such as `Int8(128)` or `UInt8(-1)`) still warn and trap if executed. Ordinary generic functions emit a single parametric warning rather than duplicating per instantiation; generic functions using `comptime if`/`comptime match` check winning elaborated branches. The hint omits `saturating*` whenever floating-point is possible and points to `std.convert.tryConvert<From, To>(...)` / `std.convert.saturatingConvert<From, To>(...)` when `To` is an abstract type parameter.
 - **`whereShadowing`:** Always emits a warning (never escalated to an error) when a `where` helper or type shadows an outer declaration; suppress on either the enclosing declaration or the `where` declaration with `@allow(whereShadowing)`.
-- **Doc comments:** `///` line comments and `/** ... */` block comments attach to the immediately following declaration and may appear before, between, or after prefix `@...` attributes (such as `@allow(...)`, `@sideEffects(...)`, and `@lifetime(...)`), while still preceding visibility and modifier keywords (`public`, `private`, `fileprivate`, `isolated`, `mutating`).
+- **Doc comments:** `///` line comments and `/** ... */` block comments attach to the immediately following declaration and may appear before, between, or after prefix `@...` attributes (such as `@allow(...)`, `@effects(...)`, and `@lifetime(...)`), while still preceding visibility and modifier keywords (`public`, `private`, `fileprivate`, `isolated`, `mutating`).
 
 ---
 
@@ -102,7 +107,7 @@ Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debu
 AllowAttr := '@allow' '(' Ident (',' Ident)* ')'
 ```
 
-- Parses in the same prefix attribute loop as `@sideEffects(...)`, `@forbidSideEffects(...)`, and `@lifetime(...)` — **before** visibility and modifier keywords (`public @allow(...) fn` is a parse error).
+- Parses in the same prefix attribute loop as `@effects(...)`, `@banEffects(...)`, and `@lifetime(...)` — **before** visibility and modifier keywords (`public @allow(...) fn` is a parse error).
 - May appear before or after `///` / `/** ... */` doc comments and in any order alongside other prefix `@...` attributes.
 - Multiple `@allow(...)` annotations on the same target union their ID sets; duplicate IDs (e.g., `@allow(unusedLocal, unusedLocal)`) deduplicate silently.
 - Excluded from `reflect.annotations` and `reflect.hasAnnotation`.
@@ -121,13 +126,13 @@ open std.math { sqrt }
 @allow(missingDocumentation)
 @strictness(laborious)
 public module Internal {
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn narrow(x: Int) -> Int32 {
         @allow(trappingNumericConversion)
         return Int32(x)
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn fromOpt(opt: Optional<Int>) -> Int32 {
         match opt {
             Some(x) => @allow(trappingNumericConversion) return Int32(x)
@@ -151,9 +156,9 @@ public module Internal {
 
 - **Always-warning IDs** (suppressible in all applicable modes, including `laborious`):
   - `trappingNumericConversion`
-  - `broadSideEffects`
+  - `broadEffects`
   - `nestedNonCapturingFunction`
-  - `redundantSideEffects`
+  - `redundantEffects`
   - `debugPrintInRelease`
   - `whereShadowing`
 - **Escalating IDs** (suppressible when `Warning` in `easy`/`moderate`; **not** suppressed when `Error` in `laborious`):
@@ -164,7 +169,7 @@ public module Internal {
   - `unnecessaryMutability`
   - `missingDocumentation`
   - `implicitNewtypeConversion`
-  - `missingSideEffects`
+  - `missingEffects`
 
 ### Validation Errors
 

@@ -18,24 +18,24 @@ fileprivate union PipeEnvelope<T> =
 fileprivate object PipeControl {
     private let handle: __PipeControlHandle
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn init(handle: __PipeControlHandle) {
         self.handle := handle
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn rawHandle() -> __PipeControlHandle {
         return self.handle
     }
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public object Pipe<T> {
     private var rx: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>
     private var workers: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>
     private var control: Optional<single mut ptr PipeControl>
 
-    @sideEffects(Contained)
+    @effects(Contained)
     private fn init(
         take rx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
         take workers: single mut ptr Array<single const ptr LiThreadHandle<Void>>,
@@ -46,22 +46,22 @@ public object Pipe<T> {
         self.control := Some(take control)
     }
 
-    @sideEffects(Contained)
+    @effects(Contained)
     private mutating fn takeRx() -> Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>> {
         return take self.rx
     }
 
-    @sideEffects(Contained)
+    @effects(Contained)
     private mutating fn takeWorkers() -> Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>> {
         return take self.workers
     }
 
-    @sideEffects(Contained)
+    @effects(Contained)
     private mutating fn takeControl() -> Optional<single mut ptr PipeControl> {
         return take self.control
     }
 
-    @sideEffects(Channels, Threads, Blocking)
+    @effects(Channels, Threads, Blocking)
     deinit {
         match take self.control {
             Some(ctrl) => {
@@ -83,28 +83,28 @@ public object Pipe<T> {
 // Internal Helpers
 // ============================================================================
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn validateBuffer(buffer: Int, name: String) -> Void {
     if buffer < 0 {
         __trap(name ++ " buffer must be non-negative")
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn validateBatchSize(batchSize: Int, name: String) -> Void {
     if batchSize < 0 {
         __trap(name ++ " batchSize must be non-negative")
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn validateWorkers(workers: Int, name: String) -> Void {
     if workers <= 0 {
         __trap(name ++ " workers must be positive")
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn resolveBatchSize<T>(batchSize: Int) -> Int {
     if batchSize > 0 {
         return batchSize
@@ -116,7 +116,7 @@ fileprivate fn resolveBatchSize<T>(batchSize: Int) -> Int {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn orderedWindow(buffer: Int, workers: Int) -> Int {
     let minWin := workers * 2
     if buffer > minWin {
@@ -125,7 +125,7 @@ fileprivate fn orderedWindow(buffer: Int, workers: Int) -> Int {
     return minWin
 }
 
-@sideEffects(Channels.Recv)
+@effects(Channels.Recv)
 fileprivate fn dropRxOpt<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>) -> Void {
     match take rxOpt {
         Some(rx) => {
@@ -135,7 +135,7 @@ fileprivate fn dropRxOpt<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<Pip
     }
 }
 
-@sideEffects(Threads, Blocking)
+@effects(Threads, Blocking)
 fileprivate fn joinAllWorkers(take workersOpt: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>) -> Void {
     match take workersOpt {
         Some(ws) => {
@@ -151,7 +151,7 @@ fileprivate fn joinAllWorkers(take workersOpt: Optional<single mut ptr Array<sin
     }
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 fileprivate fn unwrapControl(take ctrlOpt: Optional<single mut ptr PipeControl>) -> single mut ptr PipeControl {
     match take ctrlOpt {
         Some(ctrl) => {
@@ -163,7 +163,7 @@ fileprivate fn unwrapControl(take ctrlOpt: Optional<single mut ptr PipeControl>)
     }
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 fileprivate fn unwrapRx<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<PipeEnvelope<T>>>) -> single mut ptr MpmcReceiver<PipeEnvelope<T>> {
     match take rxOpt {
         Some(rx) => {
@@ -175,7 +175,7 @@ fileprivate fn unwrapRx<T>(take rxOpt: Optional<single mut ptr MpmcReceiver<Pipe
     }
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 fileprivate fn unwrapWorkers(take workersOpt: Optional<single mut ptr Array<single const ptr LiThreadHandle<Void>>>) -> single mut ptr Array<single const ptr LiThreadHandle<Void>> {
     match take workersOpt {
         Some(ws) => {
@@ -187,7 +187,7 @@ fileprivate fn unwrapWorkers(take workersOpt: Optional<single mut ptr Array<sing
     }
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 fileprivate fn makeRegisteredChannel<T>(
     ctrl: __PipeControlHandle,
     capacity: Int
@@ -197,7 +197,7 @@ fileprivate fn makeRegisteredChannel<T>(
     return (take tx, take rx)
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sendSingleOrBatch<Out>(
     tx: mut MpmcSender<PipeEnvelope<Out>>,
     seq: UInt64,
@@ -223,7 +223,7 @@ fileprivate fn sendSingleOrBatch<Out>(
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sendBatch<T>(
     tx: mut MpmcSender<PipeEnvelope<T>>,
     seq: UInt64,
@@ -235,7 +235,7 @@ fileprivate fn sendBatch<T>(
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sendEmpty<T>(
     tx: mut MpmcSender<PipeEnvelope<T>>,
     seq: UInt64
@@ -250,7 +250,7 @@ fileprivate fn sendEmpty<T>(
 // Worker Loops
 // ============================================================================
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sourceArrayWorker<T>(
     ctrl: __PipeControlHandle,
     take items: single mut ptr Array<T>,
@@ -304,7 +304,7 @@ fileprivate fn sourceArrayWorker<T>(
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn fromReceiverWorker<T>(
     ctrl: __PipeControlHandle,
     take extRx: single mut ptr MpmcReceiver<T>,
@@ -356,8 +356,8 @@ fileprivate fn fromReceiverWorker<T>(
     }
 }
 
-@sideEffects(Channels, Blocking)
-fileprivate fn stageWorker<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & Frozen>(
+@effects(Channels, Blocking)
+fileprivate fn stageWorker<In, Out, F: @effects(Contained) Callable(take In) -> Out & Frozen>(
     ctrl: __PipeControlHandle,
     take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
     take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
@@ -412,8 +412,8 @@ fileprivate fn stageWorker<In, Out, F: @sideEffects(Contained) Callable(take In)
     }
 }
 
-@sideEffects(Outside, Concurrency, Blocking)
-fileprivate fn stageIOWorker<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> Out & Copyable>(
+@effects(Outside, Concurrency, Blocking)
+fileprivate fn stageIOWorker<In, Out, F: @banEffects(Globals) Callable(take In) -> Out & Copyable>(
     ctrl: __PipeControlHandle,
     take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
     take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
@@ -473,8 +473,8 @@ fileprivate fn stageIOWorker<In, Out, F: @forbidSideEffects(Globals) Callable(ta
     }
 }
 
-@sideEffects(Channels, Blocking)
-fileprivate fn filterMapWorker<In, Out, F: @sideEffects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
+@effects(Channels, Blocking)
+fileprivate fn filterMapWorker<In, Out, F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
     ctrl: __PipeControlHandle,
     take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
     take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
@@ -575,7 +575,7 @@ fileprivate fn filterMapWorker<In, Out, F: @sideEffects(Contained) Callable(take
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sendFlatMapResult<Out>(
     tx: mut MpmcSender<PipeEnvelope<Out>>,
     seq: UInt64,
@@ -591,8 +591,8 @@ fileprivate fn sendFlatMapResult<Out>(
     return true
 }
 
-@sideEffects(Channels, Blocking)
-fileprivate fn flatMapWorker<In, Out, F: @sideEffects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
+@effects(Channels, Blocking)
+fileprivate fn flatMapWorker<In, Out, F: @effects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
     ctrl: __PipeControlHandle,
     take rx: single mut ptr MpmcReceiver<PipeEnvelope<In>>,
     take tx: single mut ptr MpmcSender<PipeEnvelope<Out>>,
@@ -664,7 +664,7 @@ fileprivate fn flatMapWorker<In, Out, F: @sideEffects(Contained) Callable(take I
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn rebatchWorker<T>(
     ctrl: __PipeControlHandle,
     take rx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
@@ -765,7 +765,7 @@ fileprivate fn rebatchWorker<T>(
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn sequencerWorker<T>(
     ctrl: __PipeControlHandle,
     take upRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
@@ -819,7 +819,7 @@ fileprivate fn sequencerWorker<T>(
     }
 }
 
-@sideEffects(Channels, Blocking)
+@effects(Channels, Blocking)
 fileprivate fn reordererWorker<T>(
     ctrl: __PipeControlHandle,
     take doneRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
@@ -910,7 +910,7 @@ fileprivate fn reordererWorker<T>(
     }
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 fileprivate fn toReceiverAdapterWorker<T>(
     ctrl: __PipeControlHandle,
     take upRx: single mut ptr MpmcReceiver<PipeEnvelope<T>>,
@@ -965,7 +965,7 @@ fileprivate fn toReceiverAdapterWorker<T>(
 // Public API: Sources
 // ============================================================================
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn from<T>(
     take items: single mut ptr Array<T>,
     buffer: Int := 64,
@@ -986,7 +986,7 @@ public fn from<T>(
     return Pipe<T>(take rx, take ws, take ctrlObj)
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn fromReceiver<T>(
     take rx: single mut ptr MpmcReceiver<T>,
     buffer: Int := 64
@@ -1005,11 +1005,11 @@ public fn fromReceiver<T>(
 }
 
 // ============================================================================
-// Public API: Middle Stages (Default @sideEffects(Contained))
+// Public API: Middle Stages (Default @effects(Contained))
 // ============================================================================
 
-@sideEffects(Channels, Threads, Blocking)
-public fn stage<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & Frozen>(
+@effects(Channels, Threads, Blocking)
+public fn stage<In, Out, F: @effects(Contained) Callable(take In) -> Out & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -1070,8 +1070,8 @@ public fn stage<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & F
     return Pipe<Out>(take outRx, take ws, take ctrlObj)
 }
 
-@sideEffects(Channels, Threads, Blocking)
-public fn filterMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
+@effects(Channels, Threads, Blocking)
+public fn filterMap<In, Out, F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -1132,8 +1132,8 @@ public fn filterMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> Opt
     return Pipe<Out>(take outRx, take ws, take ctrlObj)
 }
 
-@sideEffects(Channels, Threads, Blocking)
-public fn flatMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
+@effects(Channels, Threads, Blocking)
+public fn flatMap<In, Out, F: @effects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -1194,7 +1194,7 @@ public fn flatMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> singl
     return Pipe<Out>(take outRx, take ws, take ctrlObj)
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn rebatch<T>(
     take up: single mut ptr Pipe<T>,
     batchSize: Int := 512,
@@ -1220,8 +1220,8 @@ public fn rebatch<T>(
 // Public API: Opt-In I/O Middle Stage
 // ============================================================================
 
-@sideEffects(Outside, Concurrency, Blocking)
-public fn stageIO<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> Out & Copyable>(
+@effects(Outside, Concurrency, Blocking)
+public fn stageIO<In, Out, F: @banEffects(Globals) Callable(take In) -> Out & Copyable>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -1286,7 +1286,7 @@ public fn stageIO<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> O
 // Public API: Terminals
 // ============================================================================
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn collect<T>(
     take up: single mut ptr Pipe<T>
 ) -> single mut ptr Array<T> {
@@ -1330,7 +1330,7 @@ public fn collect<T>(
     return take result
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn takeN<T>(
     take up: single mut ptr Pipe<T>,
     count: Int
@@ -1386,8 +1386,8 @@ public fn takeN<T>(
     return take result
 }
 
-@sideEffects(Outside, Concurrency, Blocking)
-public fn forEach<T, local? F: @forbidSideEffects(Globals) Callable(take T) -> Void>(
+@effects(Channels, Threads, Blocking, Adapts)
+public fn forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(
     take up: single mut ptr Pipe<T>,
     sink: F
 ) -> Void {
@@ -1440,7 +1440,7 @@ public fn forEach<T, local? F: @forbidSideEffects(Globals) Callable(take T) -> V
     __pipeControlThrowIfTrapped(rawCtrl)
 }
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn toReceiver<T>(
     take up: single mut ptr Pipe<T>,
     buffer: Int := 64

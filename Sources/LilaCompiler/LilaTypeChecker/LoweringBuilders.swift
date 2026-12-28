@@ -53,6 +53,11 @@ extension LilaTypeChecker {
                 : opDecl.annotations.effectiveEffects(default: objDefault)
             let isUnannotatedDefault = !opDecl.annotations.hasExplicitEffectAnnotation && !owner.annotations.hasExplicitEffectAnnotation
             let allowContainedLocal = ctx.callable.isPure && opEff == .contained
+            let opKey = "op:\(owner.callGraphID).\(opDecl.op.mangledName)"
+            let adaptsSummary = opDecl.annotations.adaptsEffects
+                ? ctx.program.adaptsSummaries[opKey]
+                : nil
+            let adaptsScope = ctx.callable.isAdaptsScope
             if allowContainedLocal {
                 let operandExprs = operands.map(\.raw)
                 for expr in operandExprs where hasExternalMutableProvenance(expr, ctx: ctx) {
@@ -61,20 +66,34 @@ extension LilaTypeChecker {
                         let p = opDecl.params[idx]
                         if p.isTake || p.type.pointerKind?.isMutable == true || containsMutableLocal(p.type, ctx: ctx) {
                             throw LilaCompileError.pureViolation(
-                                reason: "pure function cannot call '@sideEffects(Contained)' operator '\(op.rawValue)' on external mutable state"
+                                reason: "pure function cannot call '@effects(Contained)' operator '\(op.rawValue)' on external mutable state"
                             )
                         }
                     }
                 }
             }
-            try EffectContractValidator.checkCallContract(
-                effects: opEff,
-                operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'",
-                pureOperation: "operator '\(op.rawValue)'",
-                isUnannotatedCalleeDefault: isUnannotatedDefault,
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
+            if opDecl.annotations.adaptsEffects && adaptsScope {
+                ctx.callable.sawAdaptingOperation = true
+                try ctx.withAdaptingOperation { inner in
+                    try EffectContractValidator.checkCallContract(
+                        effects: opEff,
+                        operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'",
+                        pureOperation: "operator '\(op.rawValue)'",
+                        isUnannotatedCalleeDefault: isUnannotatedDefault,
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                }
+            } else {
+                try EffectContractValidator.checkCallContract(
+                    effects: opEff,
+                    operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'",
+                    pureOperation: "operator '\(op.rawValue)'",
+                    isUnannotatedCalleeDefault: isUnannotatedDefault,
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &ctx
+                )
+            }
             for operand in operands {
                 try PureReadConditionValidator.forbidSyncPtrArgument(type: operand.type, ctx: ctx)
                 try IsolationTransferValidator.checkNoEscape(
@@ -99,6 +118,53 @@ extension LilaTypeChecker {
             for operand in operands {
                 recordVariableEscape(operand.raw, type: operand.type, context: "operator '\(op.rawValue)'", ctx: &ctx)
             }
+            let opArgs = finalOperands.map { LilaCallArg(expr: $0) }
+            let emptyProvs = Array(repeating: TwoComponentProvenance.empty, count: opArgs.count)
+            recordAdaptsCallMutationTargets(
+                params: opDecl.params,
+                args: opArgs,
+                argProvenances: emptyProvs,
+                ctx: ctx
+            )
+            if opDecl.annotations.adaptsEffects, let summary = adaptsSummary {
+                let objectDisplay = baseNominalDisplayName(owner.name)
+                let ownerBound: LilaEffectSet = owner.annotations.isPure
+                    ? .pure
+                    : owner.annotations.effectiveEffects(default: .unannotatedDefault)
+                try enforceAdaptsMemberHeaderBound(
+                    summary: summary,
+                    objectDisplayName: objectDisplay,
+                    memberName: "operator \(op.rawValue)",
+                    memberEffects: summary.effectiveEffects,
+                    objectBound: ownerBound
+                )
+                if adaptsScope {
+                    propagateAdaptsSummary(
+                        summary,
+                        calleeKey: opKey,
+                        params: opDecl.params,
+                        args: opArgs,
+                        argProvenances: emptyProvs,
+                        ctx: ctx
+                    )
+                } else {
+                    try enforceAdaptsSpecializationAtCallSite(
+                        summary: summary,
+                        calleeDisplayName: "\(ownerType.descriptionName).operator \(op.rawValue)",
+                        params: opDecl.params,
+                        args: opArgs,
+                        argProvenances: emptyProvs,
+                        ctx: &ctx
+                    )
+                }
+            } else if opDecl.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+                registerAdaptsDependencyEdge(
+                    calleeKey: opKey,
+                    args: opArgs,
+                    argProvenances: emptyProvs,
+                    ctx: ctx
+                )
+            }
             let methodName = objectOperatorMethodName(op: op, arity: arity)
             let args: [LilaCallArg] = finalOperands.enumerated().compactMap { idx, expr in
                 idx == targetIndex ? nil : LilaCallArg(expr: expr)
@@ -121,15 +187,30 @@ extension LilaTypeChecker {
                 guard let sig = caps.operators[key]?.first(where: { $0.params == [operandType] }) else {
                     return nil
                 }
+                let adaptsScope = ctx.callable.isAdaptsScope
+                if adaptsScope { ctx.callable.sawAdaptingOperation = true }
                 if let constraint = sig.annotations.typespecEffectConstraint {
-                    try EffectContractValidator.checkCallContract(
-                        effects: constraint.effects,
-                        operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
-                        pureOperation: "operator '\(op.rawValue)'",
-                        ctx: &ctx
-                    )
+                    if adaptsScope {
+                        try ctx.withAdaptingOperation { inner in
+                            try EffectContractValidator.checkCallContract(
+                                effects: constraint.effects,
+                                operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
+                                pureOperation: "operator '\(op.rawValue)'",
+                                ctx: &inner
+                            )
+                        }
+                    } else {
+                        try EffectContractValidator.checkCallContract(
+                            effects: constraint.effects,
+                            operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
+                            pureOperation: "operator '\(op.rawValue)'",
+                            ctx: &ctx
+                        )
+                    }
                 } else {
-                    ctx.callable.invokedEffectAgnosticRequirement = true
+                    if !adaptsScope {
+                        ctx.callable.invokedEffectAgnosticRequirement = true
+                    }
                 }
                 guard let unaryOp = op.unaryOp else {
                     throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no unary form")
@@ -174,14 +255,28 @@ extension LilaTypeChecker {
                     guard let sig = caps.operators[key]?.first(where: { $0.params == [lhsType, rhsType] }) else {
                         continue
                     }
+                    let adaptsScope = ctx.callable.isAdaptsScope
+                    if adaptsScope { ctx.callable.sawAdaptingOperation = true }
                     if let constraint = sig.annotations.typespecEffectConstraint {
-                        try EffectContractValidator.checkCallContract(
-                            effects: constraint.effects,
-                            operation: "operator '\(op.rawValue)'",
-                            ctx: &ctx
-                        )
+                        if adaptsScope {
+                            try ctx.withAdaptingOperation { inner in
+                                try EffectContractValidator.checkCallContract(
+                                    effects: constraint.effects,
+                                    operation: "operator '\(op.rawValue)'",
+                                    ctx: &inner
+                                )
+                            }
+                        } else {
+                            try EffectContractValidator.checkCallContract(
+                                effects: constraint.effects,
+                                operation: "operator '\(op.rawValue)'",
+                                ctx: &ctx
+                            )
+                        }
                     } else {
-                        ctx.callable.invokedEffectAgnosticRequirement = true
+                        if !adaptsScope {
+                            ctx.callable.invokedEffectAgnosticRequirement = true
+                        }
                     }
                     guard let binaryOp = op.binaryOp else {
                         throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no binary form")

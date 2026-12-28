@@ -201,7 +201,7 @@ final class LilaCompilationCacheTests: LilaTestCase {
 
     func testBuildModeIsPartOfCacheKey() async throws {
         let source = """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn announce(x: Int) -> Int {
             Debug.println(x)
             return x + 1
@@ -269,7 +269,9 @@ final class LilaCompilationCacheTests: LilaTestCase {
     }
 
     func testLRUEvictionKeepsCacheBoundedAndCompilationCorrect() async throws {
-        let cache = LilaCompilationCache.shared
+        let cache = LilaCompilationCache()
+        cache.setDiskCacheDirectory(nil)
+        cache.setEnabled(true)
         let source = """
         open std.collections { sort }
         fn main() {
@@ -278,33 +280,24 @@ final class LilaCompilationCacheTests: LilaTestCase {
             println(values.get(0))
         }
         """
-        let previous = cache.isEnabled
-        let previousDisk = cache.currentDiskCacheDirectory()
-        cache.setDiskCacheDirectory(nil)
-        cache.setEnabled(true)
-        cache.resetUserCaches()
-        cache.setMaxEntries(1)
-        defer {
-            cache.setMaxEntries(2048)
-            cache.setEnabled(previous)
-            cache.setDiskCacheDirectory(previousDisk)
-            cache.resetUserCaches()
+        try await LilaCompilationCache.withSharedCacheForTesting(cache) { cache in
+            cache.setMaxEntries(1)
+            let first = try await LilaRunner.runAndCaptureOutput(source: source)
+            let second = try await LilaRunner.runAndCaptureOutput(source: source)
+            XCTAssertEqual(first, "4\n")
+            XCTAssertEqual(second, "4\n")
+            let stats = cache.snapshotStats()
+            XCTAssertGreaterThan(stats.evictions, 0)
+            XCTAssertLessThanOrEqual(stats.stdlibResolutionEntries, 1)
+            XCTAssertLessThanOrEqual(stats.irChunkEntries, 1)
+            XCTAssertLessThanOrEqual(stats.stdlibHeaderEntries, 1)
+            XCTAssertLessThanOrEqual(stats.stdlibDeclEntries, 1)
+            XCTAssertLessThanOrEqual(stats.typeSpecializationEntries, 1)
+            XCTAssertLessThanOrEqual(stats.functionSpecializationEntries, 1)
+            let formatted = cache.formatStats()
+            XCTAssertTrue(formatted.contains("evictions="))
+            XCTAssertTrue(formatted.contains("entries=(resolution:"))
         }
-        let first = try await LilaRunner.runAndCaptureOutput(source: source)
-        let second = try await LilaRunner.runAndCaptureOutput(source: source)
-        XCTAssertEqual(first, "4\n")
-        XCTAssertEqual(second, "4\n")
-        let stats = cache.snapshotStats()
-        XCTAssertGreaterThan(stats.evictions, 0)
-        XCTAssertLessThanOrEqual(stats.stdlibResolutionEntries, 1)
-        XCTAssertLessThanOrEqual(stats.irChunkEntries, 1)
-        XCTAssertLessThanOrEqual(stats.stdlibHeaderEntries, 1)
-        XCTAssertLessThanOrEqual(stats.stdlibDeclEntries, 1)
-        XCTAssertLessThanOrEqual(stats.typeSpecializationEntries, 1)
-        XCTAssertLessThanOrEqual(stats.functionSpecializationEntries, 1)
-        let formatted = cache.formatStats()
-        XCTAssertTrue(formatted.contains("evictions="))
-        XCTAssertTrue(formatted.contains("entries=(resolution:"))
     }
 
     func testDiskCachePersistsAcrossMemoryResetAndRecoversFromCorruption() async throws {

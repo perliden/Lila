@@ -201,7 +201,7 @@ final class GenericsAndReflectionTests: LilaTestCase {
             }
         }
 
-        // Calling generic over effect-agnostic typespec from `@sideEffects(Pure)` with impure implementor
+        // Calling generic over effect-agnostic typespec from `@effects(Pure)` with impure implementor
         SoundnessTestSupport.assertCompileError("""
         typespec Ping = object { fn ping() -> Int }
         struct Impure implements Ping {
@@ -219,13 +219,13 @@ final class GenericsAndReflectionTests: LilaTestCase {
         object Impure implements Ping {
             let x: Int
             public fn init(x: Int) { self.x := x }
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public fn ping() -> Int {
                 println("ping")
                 return self.x
             }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn callPing<T: Ping>(p: T) -> Int = p.ping()
         fn main() {
             let _ := callPing(Impure(1))
@@ -252,7 +252,7 @@ final class GenericsAndReflectionTests: LilaTestCase {
             public fn get() -> Int = self.v
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         union PureUnion =
             | A(v: Int)
             | B
@@ -264,7 +264,7 @@ final class GenericsAndReflectionTests: LilaTestCase {
 
         fn fWithView(x: view Int) -> Int = 0
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn impureFn() -> Void {}
 
         comptime {
@@ -272,7 +272,7 @@ final class GenericsAndReflectionTests: LilaTestCase {
             if not reflect.isEscapable((view Int) -> Int) or reflect.isLocal((view Int) -> Int) {
                 compileError("plain function type with borrow param must be Escapable")
             }
-            if reflect.isFrozen(@sideEffects(Pure) (view Int) -> Int) {
+            if reflect.isFrozen(@effects(Pure) (view Int) -> Int) {
                 compileError("erased plain function type must NOT be Frozen")
             }
 
@@ -283,10 +283,10 @@ final class GenericsAndReflectionTests: LilaTestCase {
             }
 
             // Regression: pointer-wrapped closure & union effects
-            if not reflect.isPure(single const ptr @sideEffects(Pure) (Int) -> Int) {
+            if not reflect.isPure(single const ptr @effects(Pure) (Int) -> Int) {
                 compileError("Tier 2 pure closure must report isPure == true")
             }
-            if not reflect.isPure(view @sideEffects(Pure) (Int) -> Int) {
+            if not reflect.isPure(view @effects(Pure) (Int) -> Int) {
                 compileError("Tier 3 pure closure must report isPure == true")
             }
             if not reflect.isPure(PureUnion) {

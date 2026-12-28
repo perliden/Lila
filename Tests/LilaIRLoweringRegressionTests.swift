@@ -1095,8 +1095,8 @@ final class LilaIRLoweringRegressionTests: LilaTestCase {
             id: Int
             deinit { println("res") }
         }
-        @sideEffects(Pure) fn makeRes() -> Res = Res(id: 1)
-        @sideEffects(Pure) fn boom() -> Res {
+        @effects(Pure) fn makeRes() -> Res = Res(id: 1)
+        @effects(Pure) fn boom() -> Res {
             panic("boom")
             return Res(id: 2)
         }
@@ -1204,7 +1204,7 @@ final class LilaIRLoweringRegressionTests: LilaTestCase {
             id: Int
             deinit { println("done") }
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn makeRes() -> Res {
             println("make")
             return Res(id: 1)
@@ -1221,7 +1221,7 @@ final class LilaIRLoweringRegressionTests: LilaTestCase {
             id: Int
             deinit { println("joined") }
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn work() -> Res {
             println("work")
             return Res(id: 1)

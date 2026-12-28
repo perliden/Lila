@@ -728,25 +728,25 @@ final class LilaStep5Tests: LilaTestCase {
         let assocInFunctionType = """
         typespec Container = object {
             type Element
-            @sideEffects(IO.Console, Blocking)
-            fn forEach(f: @sideEffects(IO.Console, Blocking) (Element) -> Void)
+            @effects(IO.Console, Blocking)
+            fn forEach(f: @effects(IO.Console, Blocking) (Element) -> Void)
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object Pair<T> implements Container {
             type Element = T
             public let a: T
             public let b: T
-            @sideEffects(IO.Console, Blocking)
-            public fn forEach(f: @sideEffects(IO.Console, Blocking) (T) -> Void) {
+            @effects(IO.Console, Blocking)
+            public fn forEach(f: @effects(IO.Console, Blocking) (T) -> Void) {
                 f(self.a)
                 f(self.b)
             }
         }
-        @sideEffects(IO.Console, Blocking)
-        fn applyFirst<C: Container>(c: C, f: @sideEffects(IO.Console, Blocking) (C.Element) -> Void) {
+        @effects(IO.Console, Blocking)
+        fn applyFirst<C: Container>(c: C, f: @effects(IO.Console, Blocking) (C.Element) -> Void) {
             c.forEach(f)
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn show(n: Int32) { println(n) }
         fn main() {
             applyFirst(Pair<Int32>(a: 3, b: 4), show)
@@ -788,12 +788,12 @@ final class LilaStep5Tests: LilaTestCase {
         let intersectionCaps = """
         typespec HasXRead = object { let x: Int }
         typespec HasXWrite = object { var x: Int }
-        typespec HasElem = object { type Element; @sideEffects(Contained) fn get() -> Element }
+        typespec HasElem = object { type Element; @effects(Contained) fn get() -> Element }
         typespec NumElem = object { type Element: Number }
-        typespec PingMut = object { @sideEffects(Contained) mutating fn ping() -> Int }
-        typespec PingConst = object { @sideEffects(Contained) fn ping() -> Int }
+        typespec PingMut = object { @effects(Contained) mutating fn ping() -> Int }
+        typespec PingConst = object { @effects(Contained) fn ping() -> Int }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object Item implements HasXRead, HasXWrite, HasElem, NumElem, PingMut, PingConst {
             type Element = Int32
             public var x: Int := 1
@@ -801,7 +801,7 @@ final class LilaStep5Tests: LilaTestCase {
             public fn ping() -> Int { return 9 }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn tweak<T: HasXRead & HasXWrite & HasElem & NumElem & PingMut & PingConst>(v: T) -> Int {
             var local := v
             local.x := 10
@@ -863,7 +863,7 @@ final class LilaStep5Tests: LilaTestCase {
             return a.hash() == b.hash()
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureCompareNumber<T: Number>(a: T, b: T) -> Int {
             return a.compare(b)
         }
@@ -872,12 +872,12 @@ final class LilaStep5Tests: LilaTestCase {
             return checkOrd(a, b)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureHashSigned<T: SignedInt>(v: T) -> UInt64 {
             return v.hash()
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object UserId implements Comparable, Hashable {
             public let value: UInt64
 
@@ -1029,14 +1029,14 @@ final class LilaStep5Tests: LilaTestCase {
 
     func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() async throws {
         let source = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn summarizeLocal<T>(item: T, label: String) -> String {
             alias ValueType = T
             struct Box { val: ValueType }
             union MaybeBox =
                 | Empty
                 | Present(box: Box)
-            @sideEffects(Contained)
+            @effects(Contained)
             object Formatter {
                 public let prefix: String
                 public fn format(v: ValueType) -> String {

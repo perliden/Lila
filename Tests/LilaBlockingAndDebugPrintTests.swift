@@ -59,7 +59,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
     func testBlockingAcceptAndReflection() async throws {
         let accepted = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn compute() -> Int {
             return 21
         }
@@ -70,28 +70,28 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             return std.threads.join(take h)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn explicitPrint(msg: String) {
             print(msg)
             println("!")
         }
 
-        @sideEffects(Threads, Blocking)
+        @effects(Threads, Blocking)
         fn explicitJoin(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
 
-        @sideEffects(Time, Blocking)
+        @effects(Time, Blocking)
         fn explicitSleep() {
             std.time.sleep(std.time.durationFromMilliseconds(1))
         }
 
-        @sideEffects(IO, Environment, Time, Random, Blocking)
+        @effects(IO, Environment, Time, Random, Blocking)
         fn allOutsideAndBlocking() -> Int {
             return 7
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn outsideReflectionCheck() -> Bool {
             comptime {
                 let allEff := reflect.sideEffects(allOutsideAndBlocking)
@@ -115,7 +115,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             return true
         }
 
-        @sideEffects(IO)
+        @effects(IO)
         fn nonBlockingIOReflectionCheck() -> Bool {
             comptime {
                 if reflect.callerPermitsSideEffect(ReflectSideEffect.Blocking) {
@@ -128,7 +128,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             return true
         }
 
-        @sideEffects(Time)
+        @effects(Time)
         synchronized object ClockMonitor {
             isolated var ticks: Int := 0
             public mutating fn record() -> Int64 {
@@ -137,7 +137,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             }
         }
 
-        @forbidSideEffects(Globals, Blocking, Threads, Sync)
+        @banEffects(Globals, Blocking, Threads, Sync)
         synchronized object NonBlockingMonitor {
             isolated var value: Int := 0
             public mutating fn bump() -> Int {
@@ -164,20 +164,20 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         XCTAssertEqual(stdout, "unannotated-ok\n21\nhi!\n21\ntrue\ntrue\ntrue\n1\n")
         XCTAssertEqual(stderr, "")
         XCTAssertFalse(
-            warnings.contains { $0.description.contains("[redundantSideEffects]") },
-            "five Outside siblings should not emit redundantSideEffects, got: \(warnings)"
+            warnings.contains { $0.description.contains("[redundantEffects]") },
+            "five Outside siblings should not emit redundantEffects, got: \(warnings)"
         )
 
         // Five Outside siblings also produce no redundancy warning in laborious
         let fiveSiblingsLab = """
-        @sideEffects(IO, Environment, Time, Random, Blocking)
+        @effects(IO, Environment, Time, Random, Blocking)
         fn allFive() -> Int = 1
         fn main() { let _ := allFive() }
         """
         let labRes = try await runIO(fiveSiblingsLab, strictness: .laborious)
         XCTAssertFalse(
-            labRes.warnings.contains { $0.description.contains("[redundantSideEffects]") },
-            "five Outside siblings should not emit redundantSideEffects in laborious, got: \(labRes.warnings)"
+            labRes.warnings.contains { $0.description.contains("[redundantEffects]") },
+            "five Outside siblings should not emit redundantEffects in laborious, got: \(labRes.warnings)"
         )
     }
 
@@ -185,7 +185,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
     func testBlockingParseAndEffectRejections() async throws {
         await assertParseError("""
-        @sideEffects(Outside.Blocking)
+        @effects(Outside.Blocking)
         fn bad() {}
         fn main() {}
         """) { err in
@@ -193,7 +193,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertParseError("""
-        @sideEffects(none, Blocking)
+        @effects(none, Blocking)
         fn bad() {}
         fn main() {}
         """) { err in
@@ -201,7 +201,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertParseError("""
-        @sideEffects(Pure, Blocking)
+        @effects(Pure, Blocking)
         fn bad() {}
         fn main() {}
         """) { err in
@@ -210,7 +210,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
         // IO.Console without Blocking cannot call readLine (non-blocking println is allowed)
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn bad() { let _ := std.io.readLine() }
         fn main() {}
         """) { err in
@@ -223,7 +223,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(IO.FileSystem)
+        @effects(IO.FileSystem)
         fn bad() { let _ := std.fs.exists("x") }
         fn main() {}
         """) { err in
@@ -235,9 +235,9 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             XCTAssertEqual(allowed, "IO.FileSystem")
         }
 
-        // @sideEffects(Contained) cannot call std.threads.join
+        // @effects(Contained) cannot call std.threads.join
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
@@ -251,9 +251,9 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             XCTAssertEqual(allowed, "Contained")
         }
 
-        // @sideEffects(Time) cannot call std.time.sleep
+        // @effects(Time) cannot call std.time.sleep
         await assertCompileError("""
-        @sideEffects(Time)
+        @effects(Time)
         fn bad() {
             std.time.sleep(std.time.durationFromMilliseconds(1))
         }
@@ -269,13 +269,13 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
     }
 
     func testSynchronizedObjectBlockingAndLaunchRejections() async throws {
-        // Header rejections: Blocking, IO.Console+Blocking, @forbidSideEffects(Globals), Threads, Sync
+        // Header rejections: Blocking, IO.Console+Blocking, @banEffects(Globals), Threads, Sync
         for ann in [
-            "@sideEffects(Blocking)",
-            "@sideEffects(IO.Console, Blocking)",
-            "@forbidSideEffects(Globals)",
-            "@sideEffects(Threads)",
-            "@sideEffects(Sync)",
+            "@effects(Blocking)",
+            "@effects(IO.Console, Blocking)",
+            "@banEffects(Globals)",
+            "@effects(Threads)",
+            "@effects(Sync)",
         ] {
             let src = """
             \(ann)
@@ -301,7 +301,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         await assertCompileError("""
         synchronized object BadMethod {
             isolated var v: Int := 0
-            @sideEffects(Blocking)
+            @effects(Blocking)
             public fn waitHere() {}
         }
         fn main() {}
@@ -332,7 +332,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Blocking)
+        @effects(Blocking)
         fn waitHelper(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
@@ -354,7 +354,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
         // Direct and transitive blocking readLine inside synchronized object caught by effect checking
         await assertCompileError("""
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn readHelper() { let _ := std.io.readLine() }
         synchronized object ReadTransitive {
             isolated var v: Int := 0
@@ -372,7 +372,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
         // Direct and transitive std.threads.launch enforced by Threads side effect
         await assertCompileError("""
-        @sideEffects(Pure) fn work() -> Int = 1
+        @effects(Pure) fn work() -> Int = 1
         synchronized object LaunchDirect {
             isolated var v: Int := 0
             public fn go() {
@@ -390,8 +390,8 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure) fn work() -> Int = 1
-        @sideEffects(Threads)
+        @effects(Pure) fn work() -> Int = 1
+        @effects(Threads)
         fn launchHelper() {
             let _ := std.threads.launch(invocation work())
         }
@@ -416,10 +416,10 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
     func testBlockingStrictnessAndRedundancyDiagnostics() async throws {
         let redundantSrc = """
-        @sideEffects(Concurrency, Threads)
+        @effects(Concurrency, Threads)
         fn sub() {}
 
-        @sideEffects(Blocking, Blocking)
+        @effects(Blocking, Blocking)
         fn dup() {}
 
         fn main() {
@@ -434,11 +434,11 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             let res = try await runIO(redundantSrc, strictness: level)
             let msgs = res.warnings.map(\.description)
             XCTAssertTrue(
-                msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'Threads'") && $0.contains("'Concurrency'") },
+                msgs.contains { $0.contains("[redundantEffects]") && $0.contains("'Threads'") && $0.contains("'Concurrency'") },
                 "missing subsumed warning in \(level): \(msgs)"
             )
             XCTAssertTrue(
-                msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("duplicate side effect 'Blocking'") },
+                msgs.contains { $0.contains("[redundantEffects]") && $0.contains("duplicate side effect 'Blocking'") },
                 "missing duplicate warning in \(level): \(msgs)"
             )
         }
@@ -454,7 +454,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             return res
         }
 
-        @sideEffects(Pure) fn work() -> Int = 1
+        @effects(Pure) fn work() -> Int = 1
 
         fn main() {
             callsPrintln()
@@ -465,11 +465,11 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         let mod = try await runIO(suggestSrc, strictness: .moderate)
         let modMsgs = mod.warnings.map(\.description)
         XCTAssertTrue(
-            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsPrintln'") && $0.contains("IO.Console") },
+            modMsgs.contains { $0.contains("[missingEffects]") && $0.contains("'callsPrintln'") && $0.contains("IO.Console") },
             "expected IO.Console suggestion, got: \(modMsgs)"
         )
         XCTAssertTrue(
-            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsJoin'") && $0.contains("Threads, Blocking") },
+            modMsgs.contains { $0.contains("[missingEffects]") && $0.contains("'callsJoin'") && $0.contains("Threads, Blocking") },
             "expected Threads, Blocking suggestion, got: \(modMsgs)"
         )
     }
@@ -480,23 +480,23 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         let src = """
         open std.convert { intToString }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureWithDebug(x: Int) -> Int {
             Debug.println("pure-fn:" ++ intToString(x))
-            let clos := @sideEffects(Pure) fn (y: Int) -> Int {
+            let clos := @effects(Pure) fn (y: Int) -> Int {
                 Debug.println("pure-clos:" ++ intToString(y))
                 return y + 1
             }
             return clos(x)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn noneWithDebug(x: Int) -> Int {
             Debug.println("none-fn")
             return x * 2
         }
 
-        @sideEffects(Time)
+        @effects(Time)
         fn timeWithDebug() -> Int64 {
             Debug.println("time-fn")
             return std.time.unixTimestampMs()
@@ -511,7 +511,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn checkCond(tag: String, ok: Bool) -> Bool {
             Debug.println(tag)
             return ok
@@ -575,15 +575,15 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
     }
 
     func testDebugPrintlnArgumentCheckingAndPrintableBans() async throws {
-        // Calling a global-mutating function inside Debug.println(...) within @sideEffects(Pure) is rejected
+        // Calling a global-mutating function inside Debug.println(...) within @effects(Pure) is rejected
         await assertCompileError("""
         var g: Int := 0
-        @sideEffects(Globals)
+        @effects(Globals)
         fn readAndBump() -> Int {
             g := g + 1
             return g
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() {
             Debug.println(readAndBump())
         }
@@ -598,12 +598,12 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         // Same check still runs in release mode so release never hides errors
         await assertCompileError("""
         var g: Int := 0
-        @sideEffects(Globals)
+        @effects(Globals)
         fn readAndBump() -> Int {
             g := g + 1
             return g
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() {
             Debug.println(readAndBump())
         }
@@ -624,7 +624,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
 
         // Non-printable types rejected: Void, function, Invocation<R>, sync mut ptr T, link T
         await assertCompileError("""
-        @sideEffects(Pure) fn nothing() {}
+        @effects(Pure) fn nothing() {}
         fn main() { Debug.println(nothing()) }
         """) { err in
             XCTAssertEqual(err, .typeMismatch(expected: "non-Void value", actual: "Void"))
@@ -638,7 +638,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure) fn one() -> Int = 1
+        @effects(Pure) fn one() -> Int = 1
         fn main() {
             let inv := invocation one()
             Debug.println(inv)
@@ -685,7 +685,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
     func testDebugPrintlnStrictnessInvisibilityAndReleaseStripping() async throws {
         // In debug builds, Debug.println adds zero effects to inferred effect sets
         let broadLabSrc = """
-        @sideEffects(Outside)
+        @effects(Outside)
         fn pureWithDebug(x: Int) -> Int {
             Debug.println(x)
             return x + 1
@@ -698,7 +698,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         let debugLab = try await runIO(broadLabSrc, strictness: .laborious, buildMode: .debug)
         let debugMsgs = debugLab.warnings.map(\.description)
         XCTAssertTrue(
-            debugMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'pureWithDebug'") && $0.contains("replace with '@sideEffects(Pure)'") },
+            debugMsgs.contains { $0.contains("[broadEffects]") && $0.contains("'pureWithDebug'") && $0.contains("replace with '@effects(Pure)'") },
             "Debug.println must not pollute pureWithDebug effect inference, got: \(debugMsgs)"
         )
 
@@ -716,7 +716,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         let debugMod = try await runIO(missingModSrc, strictness: .moderate, buildMode: .debug)
         let debugModMsgs = debugMod.warnings.map(\.description)
         XCTAssertTrue(
-            debugModMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'unannotatedWithDebug'") && $0.contains("@sideEffects(Pure)") },
+            debugModMsgs.contains { $0.contains("[missingEffects]") && $0.contains("'unannotatedWithDebug'") && $0.contains("@effects(Pure)") },
             "Debug.println must not pollute unannotatedWithDebug effect inference, got: \(debugModMsgs)"
         )
 
@@ -724,7 +724,7 @@ final class LilaBlockingAndDebugPrintTests: LilaTestCase {
         let releaseSrc = """
         var calls: Int := 0
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn sideEffectArg() -> String {
             calls := calls + 1
             return "SHOULD_NOT_RUN"

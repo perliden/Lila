@@ -1,7 +1,7 @@
 // Example demonstrating pointers, ownership (take), deterministic cleanup (deinit), and local borrows in LILA:
 // - Explicit pointer grammar: single const ptr T, single mut ptr T, multiple const ptr T
 // - take ownership transfer (passing, returning, fresh temporary without take, reassigning after take)
-// - Deterministic deinit on struct and @sideEffects(IO.Console) object:
+// - Deterministic deinit on struct and @effects(IO.Console) object:
 //   - Reverse-order cleanup at scope exit
 //   - Immediate cleanup on reassignment
 //   - Callee cleanup after take
@@ -22,7 +22,7 @@ struct Resource {
     }
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 object Guard {
     public let id: Int
     deinit {
@@ -35,7 +35,7 @@ struct Pair {
     b: Guard
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn inspectReadOnly(d: view Data) {
     println(d.value)
 }
@@ -48,19 +48,19 @@ fn forwardMutate(d: mut Data, v: Int) {
     setValue(mut d, v)
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn sumTwice(a: view Data, b: view Data) -> Int {
     return a.value + b.value
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn showAliasedLocal(d: view Data) {
     let alias1 := d
     let alias2 := d
     println(alias1.value + alias2.value)
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn consumeResource(take r: single const ptr Resource) {
     println(100 + r.id)
 }

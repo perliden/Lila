@@ -1,18 +1,18 @@
 module std.assert
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn panic(message: String) -> Void {
     __trap(message)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn assert(condition: Bool, message: String) -> Void {
     if not condition {
         __trap("assertion failed: " ++ message)
     }
 }
 
-@sideEffects(Contained)
+@effects(Pure, Adapts)
 public fn assertEq<T: Equatable>(actual: T, expected: T) -> Void {
     if actual != expected {
         __trap("assertion failed: expected " ++ __formatValue<T>(expected) ++ ", got " ++ __formatValue<T>(actual))

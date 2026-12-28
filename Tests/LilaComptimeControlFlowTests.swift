@@ -137,7 +137,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         let source = """
         var globalMut: Int := 0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureWithDisabledTrace(x: Int) -> Int {
             comptime if false {
                 println("trace")
@@ -180,7 +180,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn deadStrictnessSilent() -> Int {
             comptime if false {
                 let unusedDead: Int := 1
@@ -431,7 +431,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn callerAware(take comptime job: single const ptr Invocation<Int>) -> Int {
             comptime if reflect.callerPermitsSideEffect(ReflectSideEffect.IOConsole) {
                 return 1
@@ -440,16 +440,16 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureJob() -> Int = 1
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn callPure() -> Int {
             var job: single const ptr Invocation<Int> := invocation pureJob()
             return callerAware(take job)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn callIO() -> Int {
             var job: single const ptr Invocation<Int> := invocation pureJob()
             return callerAware(take job)
@@ -476,7 +476,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         @strictness(laborious)
         module M {
             /// Logs when `T` is primitive.
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             public fn maybeLog<T>(x: T, msg: String) -> Int {
                 comptime if reflect.kind(T) == "primitive" {
                     println(msg)
@@ -494,7 +494,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
 
         open M
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let _ := maybeLog<Int>(1, "hi")
             let _ := maybeLog<NonPrim>(NonPrim(v: 2), "unused-here")
@@ -711,7 +711,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
     func testRejectWinningBranchErrors() async {
         await assertCompileError(
             """
-            @sideEffects(Pure)
+            @effects(Pure)
             fn f() -> Int {
                 comptime if true {
                     println("bad")
@@ -825,7 +825,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         // Effectful global let
         await assertCompileError(
             """
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             fn effectfulFlag() -> Bool {
                 println("effect")
                 return true
@@ -984,7 +984,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         await assertCompileError(
             """
             @strictness(laborious)
-            @sideEffects(Contained)
+            @effects(Contained)
             fn neverUses<T>(unused: Int) -> Int {
                 comptime if reflect.kind(T) == "primitive" {
                     return 1
@@ -993,7 +993,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
                 }
             }
             struct S { x: Int }
-            @sideEffects(Contained)
+            @effects(Contained)
             fn main() {
                 let _ := neverUses<Int>(1)
                 let _ := neverUses<S>(2)

@@ -15,12 +15,12 @@ open std.random { Rng }
 open std.io { writeLine }
 open std.fs as fs
 
-@sideEffects(Pure)
+@effects(Pure)
 fn isEven(x: Int) -> Bool {
     return x mod 2 == 0
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn squareInt(x: Int) -> Int = x * x
 
 fn main() {

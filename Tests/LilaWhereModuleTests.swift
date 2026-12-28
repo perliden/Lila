@@ -56,7 +56,7 @@ final class LilaWhereModuleTests: LilaTestCase {
 
         fn withAnnotatedBraceless(x: Int) -> Int = helper(x)
         where
-            @sideEffects(Pure) fn helper(v) = v + 10
+            @effects(Pure) fn helper(v) = v + 10
 
         fn main() {
             println(emptyWhere(4))
@@ -662,15 +662,15 @@ final class LilaWhereModuleTests: LilaTestCase {
 
     func testFirstClassEscapingAndConcurrency() async throws {
         let source = """
-        fn makeAdder() -> @sideEffects(Pure) (Int) -> Int {
+        fn makeAdder() -> @effects(Pure) (Int) -> Int {
             return addTen
         }
         where
-            @sideEffects(Pure) fn addTen(x) = x + 10
+            @effects(Pure) fn addTen(x) = x + 10
 
-        @sideEffects(Pure) fn worker(n: Int) -> Int = double(n)
+        @effects(Pure) fn worker(n: Int) -> Int = double(n)
         where
-            @sideEffects(Pure) fn double(v) = v * 2
+            @effects(Pure) fn double(v) = v * 2
 
         fn main() {
             let adder := makeAdder()
@@ -750,20 +750,20 @@ final class LilaWhereModuleTests: LilaTestCase {
                 fn combine(x, y) = x + y
         }
 
-        @sideEffects(IO.Console, Blocking) object Resource {
+        @effects(IO.Console, Blocking) object Resource {
             private var id: Int
             public fn init(id: Int) { self.id := id }
-            @sideEffects(IO.Console, Blocking) deinit {
+            @effects(IO.Console, Blocking) deinit {
                 logCleanup(self.id)
             }
             where
-                @sideEffects(IO.Console, Blocking) fn logCleanup(v: Int) {
+                @effects(IO.Console, Blocking) fn logCleanup(v: Int) {
                     print("deinit ")
                     println(v)
                 }
         }
 
-        @sideEffects(IO.Console, Blocking) fn runScoped() {
+        @effects(IO.Console, Blocking) fn runScoped() {
             let _ := Resource(id: 99)
         }
 
@@ -865,19 +865,19 @@ final class LilaWhereModuleTests: LilaTestCase {
 
     func testSideEffectsAndPurityInheritance() async throws {
         let validSource = """
-        @sideEffects(IO.Console, Blocking) fn logIt(msg: String) {
+        @effects(IO.Console, Blocking) fn logIt(msg: String) {
             emit(msg)
         }
         where {
-            // Unannotated inherits @sideEffects(IO.Console)
+            // Unannotated inherits @effects(IO.Console)
             fn emit(s) { println(s) }
-            // Restricting to @sideEffects(Pure) is allowed
-            @sideEffects(Pure) fn tag(x) = x + 1
+            // Restricting to @effects(Pure) is allowed
+            @effects(Pure) fn tag(x) = x + 1
         }
 
-        @sideEffects(Pure) fn pureCalc(x: Int) -> Int = doublePure(x)
+        @effects(Pure) fn pureCalc(x: Int) -> Int = doublePure(x)
         where {
-            // Unannotated inside @sideEffects(Pure) inherits @sideEffects(Pure)
+            // Unannotated inside @effects(Pure) inherits @effects(Pure)
             fn doublePure(v) = v * 2
         }
 
@@ -894,9 +894,9 @@ final class LilaWhereModuleTests: LilaTestCase {
 
         // Exceeding enclosing bound fails
         await assertCompileError("""
-        @sideEffects(Pure) fn badPure(x: Int) -> Int = noisy(x)
+        @effects(Pure) fn badPure(x: Int) -> Int = noisy(x)
         where {
-            @sideEffects(IO.Console, Blocking) fn noisy(v: Int) -> Int {
+            @effects(IO.Console, Blocking) fn noisy(v: Int) -> Int {
                 println(v)
                 return v
             }
@@ -913,9 +913,9 @@ final class LilaWhereModuleTests: LilaTestCase {
             XCTAssertNotNil(err.span)
         }
 
-        // Unannotated helper calling println inside @sideEffects(Pure) function fails pure check
+        // Unannotated helper calling println inside @effects(Pure) function fails pure check
         await assertCompileError("""
-        @sideEffects(Pure) fn badInherited(x: Int) -> Int = noisy(x)
+        @effects(Pure) fn badInherited(x: Int) -> Int = noisy(x)
         where {
             fn noisy(v: Int) -> Int {
                 println(v)

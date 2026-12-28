@@ -339,6 +339,13 @@ extension LilaTypeChecker {
             allowContainedLocalCallInPure: Bool = false,
             ctx: inout CheckContext
         ) throws {
+            if ctx.callable.isAdaptsScope && ctx.callable.adaptsCollector == nil && ctx.callable.checkingAdaptingOperation {
+                return
+            }
+            if let collector = ctx.callable.adaptsCollector,
+               !ctx.callable.isCheckingAdaptsDefaultExpression {
+                collector.recordEffects(required, source: operation)
+            }
             try PureReadConditionValidator.forbidEffectsInCondition(
                 operation: operation,
                 required: required,
@@ -359,11 +366,11 @@ extension LilaTypeChecker {
                 return
             }
             if allowContainedLocalCallInPure && required == .contained && ctx.callable.isPure {
-                // Direct call to a named @sideEffects(Contained) callable whose mutated/taken
+                // Direct call to a named @effects(Contained) callable whose mutated/taken
                 // targets were already proven function-local only; does not violate purity.
                 // NOTE: Indirect calls (closures, function values, invocations, abstract typespec
                 // requirements) stay strict (`actual ⊆ allowed`). Investigate in the future whether
-                // indirect @sideEffects(Contained) calls can also be safely relaxed in @sideEffects(Pure).
+                // indirect @effects(Contained) calls can also be safely relaxed in @effects(Pure).
                 return
             }
             if recordUsage && !required.isPure {
@@ -378,7 +385,7 @@ extension LilaTypeChecker {
             guard required.isSubset(of: ctx.callable.allowedEffects) else {
                 let opDesc: String
                 if ctx.isCheckingUnannotatedUnboxedClosureBody && required.hasAnyGlobals {
-                    opDesc = "\(operation) (unannotated closures forbid Globals by default; annotate explicitly with '@sideEffects(\(required.canonicalString))')"
+                    opDesc = "\(operation) (unannotated closures forbid Globals by default; annotate explicitly with '@effects(\(required.canonicalString))')"
                 } else {
                     opDesc = operation
                 }
@@ -399,6 +406,9 @@ extension LilaTypeChecker {
             recordUsage: Bool = true,
             ctx: inout CheckContext
         ) throws {
+            if ctx.callable.isAdaptsScope && ctx.callable.adaptsCollector == nil && ctx.callable.checkingAdaptingOperation {
+                return
+            }
             if ctx.callable.isPure && !calleeIsPure {
                 throw LilaCompileError.pureViolation(reason: "pure function cannot call non-pure \(operation)")
             }
@@ -540,17 +550,19 @@ extension LilaTypeChecker {
             objectDefault: LilaEffectSet,
             objectIsPure: Bool,
             isMutating: Bool = false,
-            allowLifetime: Bool = false
+            allowLifetime: Bool = false,
+            allowAdapts: Bool = false
         ) throws -> LilaEffectSet {
             try validateAnnotations(
                 annotations,
                 context: "\(objectName).\(memberName)",
                 isMutating: isMutating,
-                allowLifetime: allowLifetime
+                allowLifetime: allowLifetime,
+                allowAdapts: allowAdapts
             )
             if objectIsPure && isMutating {
                 throw LilaCompileError.pureViolation(
-                    reason: "mutating method '\(objectName).\(memberName)' is not allowed on '@sideEffects(Pure)' object"
+                    reason: "mutating method '\(objectName).\(memberName)' is not allowed on '@effects(Pure)' object"
                 )
             }
             if annotations.isPure || objectIsPure {

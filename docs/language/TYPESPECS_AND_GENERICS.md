@@ -65,25 +65,25 @@ LILA pre-defines nine **sealed**, compiler-derived typespecs:
 `Callable` is a sealed, compiler-derived behavioral typespec (orthogonal to `Escapable`) that reuses LILA's function-signature grammar inside generic bounds, typespec intersection aliases, and associated type constraints:
 
 ```text
-[@sideEffects(...) | @forbidSideEffects(...)] Callable(P1, P2, ...) -> R
+[@effects(...) | @banEffects(...)] Callable(P1, P2, ...) -> R
 ```
 
 ```lila
-typespec Mapper<In, Out> = @sideEffects(Contained) Callable(take In) -> Out & Frozen
+typespec Mapper<In, Out> = @effects(Contained) Callable(take In) -> Out & Frozen
 
-@sideEffects(Pure)
-fn applyTwice<T, F: @sideEffects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
+@effects(Pure)
+fn applyTwice<T, F: @effects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn runWithLocal<T, local? F: Callable(T) -> Void>(x: T, f: F) -> Void = f(x)
 ```
 
 - **Explicit return type required:** `-> R` is always required (including `-> Void`).
-- **Valid positions & sealing:** Permitted in generic parameter bounds (`<F: ...>`, `<local? F: ...>`), `&` intersection aliases (any term may carry a leading `@sideEffects(...)` or `@forbidSideEffects(...)` before `Callable`), and associated type constraints. User declarations cannot write `implements Callable(...) -> ...`, and `Callable` is disallowed inside `|` typespec unions in v1.
+- **Valid positions & sealing:** Permitted in generic parameter bounds (`<F: ...>`, `<local? F: ...>`), `&` intersection aliases (any term may carry a leading `@effects(...)` or `@banEffects(...)` before `Callable`), and associated type constraints. User declarations cannot write `implements Callable(...) -> ...`, and `Callable` is disallowed inside `|` typespec unions in v1.
 - **Conflicting intersections:** Intersecting two `Callable` bounds with incompatible signatures is rejected at declaration time; intersecting same-signature `Callable` bounds combines their effect contracts (`reqA ∩ reqB`).
 - **Locality & return constraint:** Unannotated `<F: Callable(...)>` implicitly requires `F: Escapable`; `<local? F: Callable(...)>` accepts both escapable and `!Escapable` callables. In v1, the return type `R` must satisfy `Escapable` (parameter slots `Pi` may be `!Escapable`).
 - **Parameter modes & `Callable(take P)` normalization:** Each slot accepts by-value `T`, `take T`, `view T`, or `mut T` (positional-only; no labels or defaults). Declaring concrete `Callable(take Int) -> Int` is rejected at declaration time (matching Generalized `take`). When a generic `P` in `Callable(take P)` instantiates to a `Copyable` type, it accepts by-value `P`; when `P` instantiates to `!Copyable`, it requires `take P` (plus backward-compatible bare `single (const | mut) ptr U`). Matching is contravariant in parameters and covariant in return type.
-- **Effect contracts:** Annotated `Callable` bounds verify `concreteEffects ⊆ reqEffects` (plus purity when `Pure`). Unannotated `Callable` bounds are **effect-agnostic**—calls to `f(...)` are deferred parametrically and verified at monomorphization against the caller's allowed effects, Pure-Read Conditions, global borrow locks, `synchronized object` ceilings, and `comptime`. Calling a monomorphized unboxed callable inside `@sideEffects(Pure)` follows direct-call rules (a `@sideEffects(Contained)` callable is permitted iff all mutated/taken arguments are purely function-local).
+- **Effect contracts:** Annotated `Callable` bounds verify `concreteEffects ⊆ reqEffects` (plus purity when `Pure`). Unannotated `Callable` bounds are **effect-agnostic**—calls to `f(...)` are deferred parametrically and verified at monomorphization against the caller's allowed effects, Pure-Read Conditions, global borrow locks, `synchronized object` ceilings, and `comptime`. Calling a monomorphized unboxed callable inside `@effects(Pure)` follows direct-call rules (a `@effects(Contained)` callable is permitted iff all mutated/taken arguments are purely function-local).
 - **Bidirectional inference:** When calling a generic function with `f: F` where `F: [...] Callable(P1, ..., Pn) -> R` and passing a closure literal (including via `|>`), type parameters already resolved from earlier arguments substitute into `P1, ..., Pn`, propagate into omitted closure parameter annotations, type-check the closure body (under the default non-`Globals` ceiling unless annotated), unify the inferred return type against `R`, verify `F`'s bounds, and bind `F := __LilaClosure_N`.
 
 ---
@@ -98,7 +98,7 @@ Three built-in behavioral typespecs cannot be redefined and may be implemented b
 | `Comparable` | `fn compare(other: Self) -> Int` |
 | `Hashable` | `fn hash() -> UInt64` |
 
-Built-in value types carry compiler-registered `@sideEffects(Pure)` conformances (so `@sideEffects(Pure)` generic callers like `min<T: Comparable>` succeed at monomorphization):
+Built-in value types carry compiler-registered `@effects(Pure)` conformances (so `@effects(Pure)` generic callers like `min<T: Comparable>` succeed at monomorphization):
 
 | Built-In Types | Compiler-Registered Conformances |
 | :--- | :--- |
@@ -172,8 +172,8 @@ A `sealed typespec` with no `for` list permits no user conformances.
 
 ### Effect-Agnostic vs. Explicit-Contract Requirements
 
-- **Unannotated requirement:** Effect-agnostic—no effect check occurs at `implements` time. Calls inside generic bodies are deferred parametrically and effect-checked at monomorphization against the concrete implementation (including enclosing `@sideEffects`/`Pure` bounds, Pure-Read Conditions, mutable-global borrow locks, `synchronized object` ceilings, and `comptime`).
-- **Explicit requirement (`@sideEffects(...)` or `@forbidSideEffects(...)`):** Hard contract verified both at `implements` time (`implEffects ⊆ reqEffects`, plus `Pure` when required) and parametrically inside generic bodies.
+- **Unannotated requirement:** Effect-agnostic—no effect check occurs at `implements` time. Calls inside generic bodies are deferred parametrically and effect-checked at monomorphization against the concrete implementation (including enclosing `@effects`/`Pure` bounds, Pure-Read Conditions, mutable-global borrow locks, `synchronized object` ceilings, and `comptime`).
+- **Explicit requirement (`@effects(...)` or `@banEffects(...)`):** Hard contract verified both at `implements` time (`implEffects ⊆ reqEffects`, plus `Pure` when required) and parametrically inside generic bodies. When a conforming method is declared `@effects(<Base>, Adapts)` and its concrete specialization exceeds the contract, the violation is reported lazily on first contract use; instantiating any generic declaration whose type-parameter bound requires that explicit contract with such a specialization is rejected immediately at instantiation.
 - **Combination under `&`:** An explicit contract overrides an effect-agnostic requirement. Two explicit contracts intersect (`reqA ∩ reqB`, requiring `Pure` if either specifies `Pure`).
 - **Combination under `|`:** If either branch is effect-agnostic, the combined requirement is effect-agnostic. If both are explicit, allowed sets union (`reqA ∪ reqB`, `Pure` only if both are `Pure`).
 
@@ -203,6 +203,38 @@ A `sealed typespec` with no `for` list permits no user conformances.
 - **Recursion ban & fixed-point classification:** Any union participating in a direct or mutual recursion cycle cannot declare `<local? T>` or hold local payloads—all local unions remain stack-allocated. Across direct or mutual recursion cycles, `Copyable`, `NoDeinit`, and `Frozen` follow greatest-fixed-point semantics: a cycle satisfies the capability unless some member in the cycle transitively violates it (independent of query order).
 - **Restrictions:** Explicit `view T`/`mut T` on a bare `<local? T>` parameter is rejected; wrapping a conditionally local composite (`view Optional<T>`) remains valid. User `<local? T>` types still reject `sync (const | mut) ptr`.
 - **Reborrowing & storage:** Passing a borrow-only mutable local (`mut U`, `local MutSlice<U>`) to a `<local? T>` value parameter or constructor (`Some(elem)`, `pick(m1, m2, flag)`) requires no call-site `mut` and holds an Exclusive `cursorLock`. Conditionally local types use inline stack-compatible storage, run `deinit` before releasing borrow locks, and allow `var` bindings on structs/unions (`var opt: Optional<view Int> := None`).
+
+### Adaptive Generic Effects (`@effects(<Base>, Adapts)`)
+
+Generic functions/methods that wrap effect-agnostic `Callable` bounds or behavioral typespec requirements can state the exact base effects of their own body and propagate the concrete effects of adapting operations to callers at monomorphization:
+
+```lila
+@effects(Pure, Adapts)
+fn min<T: Comparable>(a: T, b: T) -> T {
+    if a.compare(b) <= 0 { return a }
+    return b
+}
+
+@effects(Contained, Adapts)
+fn countItems<T, I: Iterator<T>>(it: mut I) -> Int {
+    var n := 0
+    for _ in it { n := n + 1 }
+    return n
+}
+
+object BoxedKey<T: Comparable> implements Comparable {
+    public let key: T
+    @effects(Pure, Adapts)
+    public fn compare(other: BoxedKey<T>) -> Int = self.key.compare(other.key)
+}
+```
+
+* **Positions & genericity:** Allowed on generic top-level/nested `fn`, generic `where` helpers declaring their own type parameter, and methods/`fn init`/operators on generic `object`/`local object`/`isolated object`/`union`. Rejected on non-generic declarations, `fn main()`, `deinit`, `comptime fn`, `synchronized object` members, type headers, typespec requirements/`Callable` bounds/function types, and closures. `Adapts` is a contextual token only inside `@effects(...)`/`@banEffects(...)` (inside `@banEffects` it is an `invalidAnnotation` error; bare `@effects(Adapts)` and combining `Pure`/`Contained` with ambient effects alongside `Adapts` are `invalidAnnotation` errors).
+* **Deferred operations only:** Declaration-time checking enforces ownership/borrow/Pure structural rules and all non-deferred effects against `<Base>`. Only effect-allowance checking defers for the four adapting categories: generic `Callable` invocations (and callback intrinsics such as `__pipeCallSinkGuarded<T,F>`), behavioral typespec method/operator dispatches, nested Adapts calls with open type arguments, and T-dependent generic drop deinit effects. Concrete called Adapts specializations (all type arguments concrete) are ordinary concrete operations.
+* **Where helpers & nested fns:** Unannotated `where` helpers and unannotated nested non-generic functions inside an Adapts declaration inherit `<Base>` without `Adapts`; generic `where` helpers may explicitly opt into `<Base> ⊆ enclosingBound`. Generic object/union methods with `Adapts` must satisfy the header bound at declaration; concrete specialization header violations fail lazily on first member use (`[methodExceedsObjectEffects]`), not when merely naming/constructing the generic type. Generic wrapper `Box<T>.deinit` keeps its explicit body check under its own fixed bound while structural `T` field teardown propagates `effectiveDeinitEffects(T)` at drop sites (with shallow `reflect.deinitSideEffects` reporting only direct effects).
+* **Summary & callers:** Each specialization computes `effectiveEffects`/`isPure`, signature-conservative mutation indices/self mutation plus actual body mutation sets, and effect origins. `Pure` callers allow `Pure` specializations, or `Contained` specializations whose mutated/taken targets map to caller-local roots (matching existing direct-`Contained` local-target rules). Pure-Read Conditions reject specializations with actual mutated parameters/self. No new Pure sync/channel restriction is introduced. `pure-deinit` reuses existing rules verbatim.
+* **Closures/defaults:** Closure literal bodies inherit the enclosing Adapts deferral context (constructing/returning does not widen; invoking contributes concrete `__call` effects). Adapting operations in omitted default expressions are excluded from callee summaries/stamped function-item effects and checked against the caller only when omitted.
+* **Function items, invocations, reflection:** Instantiated Adapts function items carry specialized effects and derive `Frozen` from them (`min<Int>` Frozen, `min<LoggingId>` with `IO.Console` not Frozen). `invocation f<T>(...)` stamps specialization effects immediately. `reflect.sideEffects`/`hasSideEffect`/`isPure` report specialized/stamped effects on function-item `ReflectType`s and `Invocation<R>` targets; `reflect.annotations` continues to report `"effects"` only.
 
 ### Compile-Time Generic Parameters (`comptime`)
 

@@ -1,20 +1,20 @@
 // Example demonstrating the side-effect & purity system, union typespecs, typespec aliases, and Equatable in LILA:
-// - Default @forbidSideEffects(Globals) vs explicit @sideEffects(Contained) vs unrestricted main()
+// - Default @banEffects(Globals) vs explicit @effects(Contained) vs unrestricted main()
 // - 4-domain effect hierarchy: Outside (IO, Environment, Time, Random), Concurrency, Blocking, Globals
-// - Immutable global let (effect-free when Frozen) vs mutable global var (requires @sideEffects(Globals))
-// - @sideEffects(Pure) functions, @sideEffects(Pure) objects, @sideEffects(Pure) fn init, and local var mutation inside @sideEffects(Pure)
+// - Immutable global let (effect-free when Frozen) vs mutable global var (requires @effects(Globals))
+// - @effects(Pure) functions, @effects(Pure) objects, @effects(Pure) fn init, and local var mutation inside @effects(Pure)
 // - Object effect bounds and method narrowing
 // - Annotated first-class function types and effect/purity subtyping
-// - Behavioral typespecs with @sideEffects(Pure) and @sideEffects(...) contracts
+// - Behavioral typespecs with @effects(Pure) and @effects(...) contracts
 // - Union typespec constraints (|), typespec aliases, and built-in Equatable conformance
 
 let APP_VERSION: Int := 1
 var eventCount: Int := 0
 
-@sideEffects(Contained)
+@effects(Contained)
 fn add(a: Int, b: Int) -> Int = a + b
 
-@sideEffects(Pure)
+@effects(Pure)
 fn sumUpTo(n: Int) -> Int {
     var acc := 0
     for i in 1..n {
@@ -23,43 +23,43 @@ fn sumUpTo(n: Int) -> Int {
     return acc + APP_VERSION
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 object PureTag {
     public let code: Int
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn init(code: Int) {
         self.code := code
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn getCode() -> Int = self.code
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn logConsole(msg: String) {
     println(msg)
 }
 
-@sideEffects(IO.FileSystem)
+@effects(IO.FileSystem)
 fn writeFileStub() -> Int = 10
 
-@sideEffects(IO.Network)
+@effects(IO.Network)
 fn pingNetworkStub() -> Int = 20
 
-@sideEffects(IO)
+@effects(IO)
 fn runAllIO(label: String) -> Int {
     logConsole("IO: " ++ label)
     return writeFileStub() + pingNetworkStub()
 }
 
-@sideEffects(Environment, Time, Random, Globals)
+@effects(Environment, Time, Random, Globals)
 fn recordEnvironmentTick() -> Int {
     eventCount := eventCount + 1
     return eventCount
 }
 
-@sideEffects(IO.Console, Globals)
+@effects(IO.Console, Globals)
 object Logger {
     public let prefix: String
 
@@ -67,63 +67,63 @@ object Logger {
         self.prefix := prefix
     }
 
-    // Inherits @sideEffects(IO.Console, Globals) from Logger
+    // Inherits @effects(IO.Console, Globals) from Logger
     public fn logEvent(msg: String) {
         eventCount := eventCount + 1
         println(self.prefix ++ ": " ++ msg)
     }
 
-    // Narrows to @sideEffects(IO.Console)
-    @sideEffects(IO.Console)
+    // Narrows to @effects(IO.Console)
+    @effects(IO.Console)
     public fn printOnly(msg: String) {
         println(self.prefix ++ " (print-only): " ++ msg)
     }
 
-    // Narrows to @sideEffects(Pure)
-    @sideEffects(Pure)
+    // Narrows to @effects(Pure)
+    @effects(Pure)
     public fn label() -> String = self.prefix
 }
 
 // Annotated function types and effect/purity subtyping
-fn applyPure(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int = f(x)
+fn applyPure(f: @effects(Pure) (Int) -> Int, x: Int) -> Int = f(x)
 
-@sideEffects(IO)
-fn invokeLogger(logger: @sideEffects(IO) (String) -> Void, msg: String) {
+@effects(IO)
+fn invokeLogger(logger: @effects(IO) (String) -> Void, msg: String) {
     logger(msg)
 }
 
-// Behavioral typespec contracts with @sideEffects(Pure) and @sideEffects
+// Behavioral typespec contracts with @effects(Pure) and @effects
 typespec PureDigest = object {
-    @sideEffects(Pure)
+    @effects(Pure)
     fn digest() -> Int
 }
 
 typespec Printable = object {
-    @sideEffects(IO.Console)
+    @effects(IO.Console)
     fn display()
 }
 
 alias DigestSpec = PureDigest
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 object Key implements DigestSpec, Printable, Equatable {
     public let value: Int
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn digest() -> Int = self.value
 
-    @sideEffects(IO.Console)
+    @effects(IO.Console)
     public fn display() {
         println(self.value)
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public operator ==(a: Self, b: Self) -> Bool = a.value == b.value
-    @sideEffects(Pure)
+    @effects(Pure)
     public operator !=(a: Self, b: Self) -> Bool = a.value != b.value
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn getDigest<T: DigestSpec>(item: T) -> Int = item.digest()
 
 fn areEqual<T: Equatable>(a: T, b: T) -> Bool = a == b
@@ -147,14 +147,14 @@ fn main() {
     println(logger.label())
     println(eventCount)
 
-    // @sideEffects(Pure) function satisfies @sideEffects(Pure), unannotated (@forbidSideEffects(Globals)), and broader effect function types
-    let pureFn: @sideEffects(Pure) (Int) -> Int := sumUpTo
+    // @effects(Pure) function satisfies @effects(Pure), unannotated (@banEffects(Globals)), and broader effect function types
+    let pureFn: @effects(Pure) (Int) -> Int := sumUpTo
     let plainFn: (Int) -> Int := sumUpTo
     println(applyPure(pureFn, 3))
     println(plainFn(3))
 
-    // @sideEffects(IO.Console) satisfies @sideEffects(IO)
-    let ioFn: @sideEffects(IO) (String) -> Void := logConsole
+    // @effects(IO.Console) satisfies @effects(IO)
+    let ioFn: @effects(IO) (String) -> Void := logConsole
     invokeLogger(ioFn, "subtyped IO callback")
 
     let k1 := Key(value: 100)

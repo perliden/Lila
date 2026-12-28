@@ -83,15 +83,15 @@ final class LilaTupleTests: LilaTestCase {
     func testDestructuringOwnershipCleanupAndFileScopeVisibility() async throws {
         let source = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn makePair() -> (Res, Res) {
             return (Res(id: 1), Res(id: 2))
         }
         public let (A, B) := (1, "hi")
         fileprivate let (var c, d) := (0, 2)
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bump() { c := c + 1 }
-        @sideEffects(Globals, IO.Console, Blocking)
+        @effects(Globals, IO.Console, Blocking)
         fn main() {
             {
                 let (_, x) := makePair()
@@ -168,7 +168,7 @@ final class LilaTupleTests: LilaTestCase {
     func testTupleMatchPatternsExhaustivenessAndPayloadModes() async throws {
         let source = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn classify(a: Optional<Int>, b: Optional<Int>) -> Int {
             match (a, b) {
                 (Some(x), Some(y)) => return x + y
@@ -176,16 +176,16 @@ final class LilaTupleTests: LilaTestCase {
                 (None, _) => return 0
             }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn get(ok: Bool) -> Result<(Int, String), String> {
             if ok { return Ok((7, "hi")) }
             return Err("bad")
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn makeRes() -> (Res, Int) {
             return (Res(id: 5), 2)
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             println(classify(Some(2), Some(3)))
             match get(true) {
@@ -213,7 +213,7 @@ final class LilaTupleTests: LilaTestCase {
 
     func testTuplePointersSyncLinkAndShallowMutability() async throws {
         let source = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter { isolated var v: Int := 0 }
         struct Box { v: Int }
         fn main() {
@@ -274,7 +274,7 @@ final class LilaTupleTests: LilaTestCase {
         let source = """
         open std.threads
         struct Box { v: Int }
-        @sideEffects(Pure) fn make() -> (Int, single mut ptr Box) {
+        @effects(Pure) fn make() -> (Int, single mut ptr Box) {
             return (42, Box(v: 7))
         }
         comptime {
@@ -462,7 +462,7 @@ final class LilaTupleTests: LilaTestCase {
             return false
         }
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object C { isolated var v: Int := 0 }
         fn main() {
             let c := C()
@@ -474,7 +474,7 @@ final class LilaTupleTests: LilaTestCase {
             return false
         }
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object C { isolated var v: Int := 0 }
         struct Holder { t: (sync mut ptr C, Int) }
         fn main() {}

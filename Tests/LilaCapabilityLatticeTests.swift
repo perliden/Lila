@@ -45,7 +45,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             deinit {}
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var count: Int := 0
             public mutating fn inc() { self.count := self.count + 1 }
@@ -149,8 +149,8 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             checkCaps<LiThreadHandle<Int>>("LiThreadHandle<Int>", true, false, false, false)
 
             // Closures / function types
-            checkCaps<@sideEffects(Pure) (Int) -> Int>("pure fn", true, true, true, false)
-            checkCaps<@sideEffects(IO.Console) (Int) -> Int>("io fn", true, true, true, false)
+            checkCaps<@effects(Pure) (Int) -> Int>("pure fn", true, true, true, false)
+            checkCaps<@effects(IO.Console) (Int) -> Int>("io fn", true, true, true, false)
             checkCaps<single const ptr (Int) -> Int>("owned closure", true, false, true, false)
             checkCaps<view (Int) -> Int>("local closure", false, true, true, false)
         }
@@ -323,7 +323,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
 
         // synchronized object allows NoDeinit isolated object field
         let okSync = """
-        @sideEffects(Contained)
+        @effects(Contained)
         isolated object IsoBox {
             isolated var head: Optional<link Node> := None
             public fn init() {}
@@ -331,7 +331,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
         } where {
             struct Node { v: Int }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Holder {
             isolated var box: IsoBox
             public fn init() { self.box := IsoBox() }
@@ -367,7 +367,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
 
         struct Box { v: Int }
 
-        fn callLocal(f: view @sideEffects(Pure) () -> Int) -> Int = f()
+        fn callLocal(f: view @effects(Pure) () -> Int) -> Int = f()
 
         fn main() {
             let b := Box(v: 41)
@@ -388,7 +388,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             let value: T
             deinit {}
         }
-        fn callLocal(f: view @sideEffects(Pure) () -> Int) -> Int = f()
+        fn callLocal(f: view @effects(Pure) () -> Int) -> Int = f()
         fn main() {
             let n := 1
             let g := Guard<view Int>(value: n)
@@ -398,7 +398,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
 
         // Local closure rejects MutSlice<Int> (!Copyable)
         await assertCompileFails("""
-        fn callLocal(f: view @sideEffects(Pure) () -> Int) -> Int = f()
+        fn callLocal(f: view @effects(Pure) () -> Int) -> Int = f()
         fn main() {
             var items: Array<Int> := [1, 2]
             var ms := items.asMutSlice()
@@ -409,7 +409,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
         // Local closure rejects combining view capture with [take p]
         await assertCompileFails("""
         struct Box { v: Int }
-        fn callLocal(f: view @sideEffects(Pure) () -> Int) -> Int = f()
+        fn callLocal(f: view @effects(Pure) () -> Int) -> Int = f()
         fn main() {
             let b := Box(v: 1)
             let v: view Box := b

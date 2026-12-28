@@ -1014,7 +1014,7 @@ struct ParsedAnnotationBlock {
     let docComment: String?
 }
 
-/// Parses one or more `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)` / `@allow(...)`
+/// Parses one or more `@effects(...)` / `@banEffects(...)` / `@lifetime(...)` / `@allow(...)`
 /// annotations before declarations, requirements, or function/`Invocation<R>` types.
 struct AnnotationListParser: Parser {
     var allowNewlinesBetween = true
@@ -1030,6 +1030,8 @@ struct AnnotationListParser: Parser {
         var rawSideEffectTokens: [LilaEffect]? = nil
         var forbiddenSideEffectTokens: [LilaEffect]? = nil
         var duplicateTierTokens: [String] = []
+        var adaptsEffects = false
+        var adaptsCount = 0
         var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
         var allowedWarnings = LilaAllowedWarnings.empty
@@ -1057,35 +1059,43 @@ struct AnnotationListParser: Parser {
 
             switch annName {
             case "pure":
-                throw LilaSyntaxError("'@pure' was removed; use '@sideEffects(Pure)'", at: annPos)
+                throw LilaSyntaxError("'@pure' was removed; use '@effects(Pure)'", at: annPos)
 
             case "sideEffects":
+                throw LilaSyntaxError("'@sideEffects' was renamed to '@effects'", at: annPos)
+
+            case "forbidSideEffects":
+                throw LilaSyntaxError("'@forbidSideEffects' was renamed to '@banEffects'", at: annPos)
+
+            case "effects":
                 guard rawSideEffectTokens == nil else {
-                    throw LilaSyntaxError("duplicate '@sideEffects' annotation", at: annPos)
+                    throw LilaSyntaxError("duplicate '@effects' annotation", at: annPos)
                 }
                 guard forbiddenSideEffectTokens == nil else {
-                    throw LilaSyntaxError("'@sideEffects' cannot be combined with '@forbidSideEffects'", at: annPos)
+                    throw LilaSyntaxError("'@effects' cannot be combined with '@banEffects'", at: annPos)
                 }
                 var cursor = afterWord
-                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "sideEffects", allowTiers: true)
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "effects", allowTiers: true)
                 sideEffects = parsed.effects
                 rawSideEffectTokens = parsed.rawTokens
                 duplicateTierTokens = parsed.duplicateTierTokens
-                rawNames.append("sideEffects")
+                adaptsEffects = parsed.adaptsCount > 0
+                adaptsCount = parsed.adaptsCount
+                rawNames.append("effects")
                 input = cursor
 
-            case "forbidSideEffects":
+            case "banEffects":
                 guard forbiddenSideEffectTokens == nil else {
-                    throw LilaSyntaxError("duplicate '@forbidSideEffects' annotation", at: annPos)
+                    throw LilaSyntaxError("duplicate '@banEffects' annotation", at: annPos)
                 }
                 guard rawSideEffectTokens == nil else {
-                    throw LilaSyntaxError("'@forbidSideEffects' cannot be combined with '@sideEffects'", at: annPos)
+                    throw LilaSyntaxError("'@banEffects' cannot be combined with '@effects'", at: annPos)
                 }
                 var cursor = afterWord
-                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "forbidSideEffects", allowTiers: false)
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "banEffects", allowTiers: false)
                 sideEffects = LilaEffectSet.forbidding(parsed.effects)
                 forbiddenSideEffectTokens = parsed.rawTokens
-                rawNames.append("forbidSideEffects")
+                rawNames.append("banEffects")
                 input = cursor
 
             case "lifetime":
@@ -1115,6 +1125,8 @@ struct AnnotationListParser: Parser {
                         rawSideEffectTokens: rawSideEffectTokens,
                         forbiddenSideEffectTokens: forbiddenSideEffectTokens,
                         duplicateTierTokens: duplicateTierTokens,
+                        adaptsEffects: adaptsEffects,
+                        adaptsCount: adaptsCount,
                         lifetime: lifetime,
                         rawNames: rawNames,
                         allowedWarnings: allowedWarnings
@@ -1137,6 +1149,8 @@ struct AnnotationListParser: Parser {
             rawSideEffectTokens: rawSideEffectTokens,
             forbiddenSideEffectTokens: forbiddenSideEffectTokens,
             duplicateTierTokens: duplicateTierTokens,
+            adaptsEffects: adaptsEffects,
+            adaptsCount: adaptsCount,
             lifetime: lifetime,
             rawNames: rawNames,
             allowedWarnings: allowedWarnings
@@ -1165,6 +1179,10 @@ struct AnnotationListParser: Parser {
             switch LilaWarningID.parseAllowID(String(rawID)) {
             case .warning(let id):
                 result.insert(id)
+            case .renamed(let id, let to):
+                throw LilaLocatedCompileError(
+                    .allowRenamedWarning(id: id, to: to), at: idStart, end: idEnd
+                )
             case .errorOnly(let id):
                 throw LilaLocatedCompileError(.allowErrorOnlyDiagnostic(id: id), at: idStart, end: idEnd)
             case .unknown(let id):
@@ -1197,6 +1215,7 @@ struct AnnotationListParser: Parser {
         let effects: LilaEffectSet
         let rawTokens: [LilaEffect]
         let duplicateTierTokens: [String]
+        let adaptsCount: Int
     }
 
     private func parseSideEffectsArguments(
@@ -1221,6 +1240,7 @@ struct AnnotationListParser: Parser {
 
         var sawPure = false
         var sawContained = false
+        var adaptsCount = 0
         var duplicateTierTokens: [String] = []
         var rawTokens: [LilaEffect] = []
         while true {
@@ -1254,10 +1274,12 @@ struct AnnotationListParser: Parser {
                 if !allowTiers {
                     throw LilaSyntaxError("'@\(annotationName)(none)' is not allowed; list specific ambient side effects to forbid", at: itemPos)
                 }
-                throw LilaSyntaxError("'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'", at: itemPos)
+                throw LilaSyntaxError("'none' side effect was renamed to 'Contained'; use '@effects(Contained)'", at: itemPos)
             }
 
-            if fullName == "Pure" || fullName == "Contained" {
+            if fullName == "Adapts" {
+                adaptsCount += 1
+            } else if fullName == "Pure" || fullName == "Contained" {
                 if !allowTiers {
                     throw LilaSyntaxError("'@\(annotationName)(\(fullName))' is not allowed; list specific ambient side effects to forbid", at: itemPos)
                 }
@@ -1289,10 +1311,38 @@ struct AnnotationListParser: Parser {
             }
         }
 
-        if sawPure && (sawContained || !rawTokens.isEmpty) {
+        if annotationName == "banEffects" && adaptsCount > 0 {
+            throw LilaCompileError.invalidAnnotation(
+                "'Adapts' is not allowed inside '@banEffects(...)'"
+            )
+        }
+        if annotationName == "effects" && adaptsCount > 0 && !sawPure && !sawContained && rawTokens.isEmpty {
+            throw LilaCompileError.invalidAnnotation(
+                "'Adapts' requires an explicit base effect set, e.g. '@effects(Contained, Adapts)' or '@effects(Pure, Adapts)'"
+            )
+        }
+        if sawPure && sawContained {
+            if adaptsCount > 0 {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Pure' and 'Contained' cannot be combined"
+                )
+            }
+            throw LilaSyntaxError("'Pure' cannot be combined with other side-effect categories", at: annPos)
+        }
+        if sawPure && !rawTokens.isEmpty {
+            if adaptsCount > 0 {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Pure' cannot be combined with other side-effect categories alongside 'Adapts'"
+                )
+            }
             throw LilaSyntaxError("'Pure' cannot be combined with other side-effect categories", at: annPos)
         }
         if sawContained && !rawTokens.isEmpty {
+            if adaptsCount > 0 {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Contained' cannot be combined with other side-effect categories alongside 'Adapts'"
+                )
+            }
             throw LilaSyntaxError("'Contained' cannot be combined with other side-effect categories", at: annPos)
         }
         let effects: LilaEffectSet
@@ -1306,7 +1356,8 @@ struct AnnotationListParser: Parser {
         return SideEffectArguments(
             effects: effects,
             rawTokens: (sawPure || sawContained) ? [] : rawTokens,
-            duplicateTierTokens: duplicateTierTokens
+            duplicateTierTokens: duplicateTierTokens,
+            adaptsCount: adaptsCount
         )
     }
 
@@ -1562,6 +1613,11 @@ struct TypeAnnotation: Parser {
 
     private func parseAnnotatedType(_ input: inout Substring) throws -> LilaType {
         let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
+        if annotations.adaptsEffects {
+            throw LilaCompileError.invalidAnnotation(
+                "'Adapts' is not allowed on function types or 'Invocation<R>'"
+            )
+        }
         try Spaces(includesLineBreaks: false).parse(&input)
         if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
             return try parseFunctionType(&input, annotations: annotations)

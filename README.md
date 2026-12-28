@@ -25,7 +25,7 @@ Further reading: [docs/LANGUAGE_REFERENCE.md](docs/LANGUAGE_REFERENCE.md), [docs
 - **Second-class borrows implementation completed (upwards borrowing): slices, iterators, `for`, and lifetimes** — `@lifetime(...)`, `Slice<T>` / `MutSlice<T>` / `StringSlice`, locality-polymorphic generics (`<local? T>`), external iterators (`Iterator<local? Item>`, `SliceIter`, `MutSliceIter`), and `for view` / `for mut` / `for var`.
 - **Channels** — `std.channels` with split-endpoint `oneshot`, 1:1 SPSC `channel`, and N:1 `mpsc` (bounded and rendezvous) plus debug self-deadlock detection.
 - **Tuples** — native `(T1, T2, ...)` types with positional `.0`/`.1` access, destructuring `let`, tuple `match` patterns with product exhaustiveness, tuple `for` loops, and reflection support.
-- **Side-effect system reorganization** — 4-domain orthogonal lattice (`Outside`, `Concurrency`, `Blocking`, `Globals`), `@sideEffects(Pure)` and `@sideEffects(Contained)`, `@forbidSideEffects(...)`, and updated defaults/ceilings.
+- **Side-effect system reorganization** — 4-domain orthogonal lattice (`Outside`, `Concurrency`, `Blocking`, `Globals`), `@effects(Pure)` and `@effects(Contained)`, `@banEffects(...)`, and updated defaults/ceilings.
 - **Several other language refinements** — unified built-in capability lattice (`Escapable`, `Copyable`, `NoDeinit`, `Frozen`, `Number`), `isolated object` and `synchronized object` refinements, `match` as a statement, and non-mutating pure-read `if` conditions.
 - **A ton of cleanups and bug fixes** — compiler modularization, pre-backend IR & stdlib boundary audit, expression-level `SourceSpan` diagnostics and VM runtime trap localization, and fixes across all compiler phases and the VM.
 
@@ -194,7 +194,7 @@ struct Resource {
     deinit { println(id) }
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn consumeResource(take r: single const ptr Resource) {
     println(100 + r.id)
 }
@@ -233,35 +233,35 @@ See [Examples/pointers.lila](Examples/pointers.lila), [docs/language/POINTERS_AN
 
 ## 4. Side-effect system
 
-Functions declare what effects they may have using a **4-domain orthogonal lattice** plus two bottom tiers (`Pure` and `Contained`). **Unannotated functions default to `@forbidSideEffects(Globals)`** (permitting `Outside`, `Concurrency`, and `Blocking`, while forbidding global state); `main()` allows all effects.
+Functions declare what effects they may have using a **4-domain orthogonal lattice** plus two bottom tiers (`Pure` and `Contained`). **Unannotated functions default to `@banEffects(Globals)`** (permitting `Outside`, `Concurrency`, and `Blocking`, while forbidding global state); `main()` allows all effects.
 
 | Annotation / Domain | Meaning |
 |---|---|
-| `@sideEffects(Pure)` | Zero ambient effects and zero caller-visible mutation (local `var` mutation is allowed) |
-| `@sideEffects(Contained)` | Zero ambient effects; permits mutating `mut`/`take`/`self` targets |
+| `@effects(Pure)` | Zero ambient effects and zero caller-visible mutation (local `var` mutation is allowed) |
+| `@effects(Contained)` | Zero ambient effects; permits mutating `mut`/`take`/`self` targets |
 | `Outside` | `IO` (`IO.Console`, `IO.FileSystem`, `IO.Network`), `Environment`, `Time`, `Random` |
 | `Concurrency` | `Channels` (`Channels.Send`, `Channels.Recv`), `Threads`, `Sync` (`Sync.Read`, `Sync.Write`) |
 | `Blocking` | Operations that may park, sleep, or block the current thread |
 | `Globals` | `Globals.Read`, `Globals.Write` — reading/mutating non-`Frozen` or `var` globals |
-| `@forbidSideEffects(...)` | Ceiling annotation permitting all effects except those listed |
+| `@banEffects(...)` | Ceiling annotation permitting all effects except those listed |
 
 Effects are hierarchical (`IO` subsumes `IO.Console`, `Concurrency` subsumes `Channels`, `Threads`, `Sync`), and the compiler verifies that every call stays within the caller's permitted effects. Function types can carry annotations, with effect subtyping.
 
 ```lila
 let APP_VERSION: Int := 1      // Frozen immutable global: effect-free
-var eventCount: Int := 0       // mutable global: needs @sideEffects(Globals)
+var eventCount: Int := 0       // mutable global: needs @effects(Globals)
 
-@sideEffects(Pure)
+@effects(Pure)
 fn sumUpTo(n: Int) -> Int {
     var acc := 0
-    for i in 1..n { acc := acc + i }   // local mutation is fine in @sideEffects(Pure)
+    for i in 1..n { acc := acc + i }   // local mutation is fine in @effects(Pure)
     return acc + APP_VERSION
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn logConsole(msg: String) { println(msg) }
 
-@sideEffects(Globals)
+@effects(Globals)
 fn tick() -> Int {
     eventCount := eventCount + 1
     return eventCount
@@ -302,14 +302,14 @@ Strictness is purely a compile-time layer: **fundamental safety (types, pointers
 ### Synchronized objects
 A `synchronized object` provides shared, heap-allocated mutable state guarded by a per-instance reentrant FIFO monitor. Constructing one returns a `sync mut ptr T` handle directly (which implicitly downgrades one-way to read-only `sync const ptr T`).
 
-- Defaults to `@sideEffects(Contained)` with a hard ceiling of `@forbidSideEffects(Globals, Blocking, Threads, Sync)` — preventing lock-ordering deadlocks.
+- Defaults to `@effects(Contained)` with a hard ceiling of `@banEffects(Globals, Blocking, Threads, Sync)` — preventing lock-ordering deadlocks.
 - `isolated var` fields are mutable state confined to `self` and guarded by the monitor; `public let` (`Frozen`) fields are lock-free.
 - `mutating fn` methods may be called even on a `let` `sync mut ptr` binding (interior mutability).
 
 From [Examples/synchronized_objects.lila](Examples/synchronized_objects.lila):
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 synchronized object Counter {
     isolated var value: Int := 0
 
@@ -432,9 +432,9 @@ Reflection covers fields (name, type, visibility, mutability, `isolated`), union
 At runtime, an `Invocation<R>` hides its contents. But at compile time every `invocation f(args)` expression knows exactly which function and arguments it has. A function whose parameter is `take comptime` is **compiled once per call site** (like a generic), keyed by the target function, return type, effects, and each argument's type and access kind. The `comptime` block inside `launch` then runs on that specialized copy and can see the real arguments of this particular call:
 
 ```lila
-@sideEffects(Threads)
+@effects(Threads)
 public fn launch<R>(
-    take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
+    take comptime function: single const ptr @banEffects(Globals) Invocation<R>
 ) -> single const ptr LiThreadHandle<R> {
     comptime {
         // 1. Effects: every effect of the job must be permitted by the caller
@@ -460,7 +460,7 @@ public fn launch<R>(
 }
 ```
 
-1. **Compile time:** the `comptime` block (and the parameter's `@forbidSideEffects(Globals)` contract) rejects the program if any argument, return type, or effect is unsafe to move to another thread. `checkTypeTransferable` (shared with `std.channels`) recursively walks types, rejecting `!Escapable` borrows, standalone `link T`, bare `isolated object`, invocation/handle types, and `Globals`-touching `deinit`s.
+1. **Compile time:** the `comptime` block (and the parameter's `@banEffects(Globals)` contract) rejects the program if any argument, return type, or effect is unsafe to move to another thread. `checkTypeTransferable` (shared with `std.channels`) recursively walks types, rejecting `!Escapable` borrows, standalone `link T`, bare `isolated object`, invocation/handle types, and `Globals`-touching `deinit`s.
 2. **Runtime:** once checks pass, the invocation is handed to the real spawner `__spawnUnchecked`, which is private to standard-library modules so user code cannot bypass the checks.
 
 A wrapper that forwards an invocation to `launch` must mark its own parameter `take comptime` too, or the visibility is lost and the call is rejected. See [docs/language/INVOCATIONS_AND_THREADS.md](docs/language/INVOCATIONS_AND_THREADS.md).

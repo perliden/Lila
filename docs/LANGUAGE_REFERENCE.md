@@ -207,7 +207,7 @@ fn numericDemo() {
 ```lila
 open std.convert { NumericConversionError, tryInt8, tryUInt8, saturatingUInt8 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn safeConversions(x: Int, f: Float) -> (Result<Int8, NumericConversionError>, Result<UInt8, NumericConversionError>, UInt8) {
     let checkedInt := tryInt8(x)        // Ok(Int8(x)) or Err(NumericConversionError.OutOfRange)
     let checkedFloat := tryUInt8(f)     // Err(NotANumber) / Err(Infinite) / Err(OutOfRange) / Ok(...)
@@ -291,7 +291,7 @@ To prevent subtle partial-move, conditional-mutation, and lock-ordering / TOCTOU
 3. Every `match` arm boolean `if` guard.
 4. The right-hand operand of short-circuiting `and` and `or` in **any** expression position (`let`, `var`, assignment, `return`, `while`, call arguments, etc.). Outside `if`/`else if`/`match` guards, the leftmost LHS of `and`/`or` evaluates unconditionally and is unrestricted; `while cond` itself is unrestricted on its top-level LHS.
 
-**Forbidden in Pure-Read Conditions** (equivalent forbidden-effect mask `@forbidSideEffects(Globals.Write, Sync)`):
+**Forbidden in Pure-Read Conditions** (equivalent forbidden-effect mask `@banEffects(Globals.Write, Sync)`):
 * `take` moves or destructive extractions (including closure `[take x]` captures, `take` on named `!Copyable` values, calling `take fn` on a `!Copyable` receiver, and channel functions taking `take`).
 * `mut` borrow arguments and passing borrow-only mutable locals (`mut U`, `local MutSlice<T>`, `MutSliceIter<T>`) by value under Exclusive reborrow.
 * `mutating fn` method calls (including on `sync mut ptr T`, `Iterator.next()`, channel `send`/`recv`, and generic typespec requirements), plus `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` (which mutate endpoint reference counts and allocate a fresh `single mut ptr`).
@@ -305,7 +305,7 @@ To prevent subtle partial-move, conditional-mutation, and lock-ordering / TOCTOU
 * Non-mutating `self.<method>()` calls inside a `synchronized object`'s own method (where `self`'s monitor is already held).
 * Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.). (Note: `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are rejected.)
 * **Channel, `Blocking` & `Threads` interaction:** The mask forbids `Globals.Write` and `Sync`—non-mutating, non-`take` `Blocking`, `Outside`, or `Threads` calls (such as `std.io.readLine()` and `std.time.sleep(...)`) are permitted by the effect mask; channel `send`/`trySend`/`recv`/`tryRecv` are rejected because they are `mutating fn` methods; `std.threads.join(take handle)` and `oneshot.send(take tx, ...)`/`oneshot.recv(take rx)` are rejected because of `take`.
-* `@sideEffects(Globals.Read)` helpers, `Debug.println(...)`, and local `var` mutations strictly inside a closure literal body defined within the condition.
+* `@effects(Globals.Read)` helpers, `Debug.println(...)`, and local `var` mutations strictly inside a closure literal body defined within the condition.
 
 See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) for the complete Pure-Read Condition specification.
 
@@ -467,7 +467,7 @@ fn loopExamples() {
    * Explicit opt-in exception to immutable loop bindings that matches explicit `Iterator<Item>` conformance only (unambiguously selecting `Iterator<Item>` even on dual-conforming types).
    * Rejects ranges, structural-only collections, `view`/`mut` combinations, and bare `view U` or `mut U` `Item` types (since LILA forbids `var` on bare borrows). Binds `var item: Item` per iteration for movable values and local composites (such as `local MutSlice<T>` or `local Slice<T>`).
 4. **Unqualified `for item in expr` (Explicit `Iterator<Item>` vs. Structural Collection):**
-   * **Explicit `Iterator<Item>`:** Dispatches to `Iterator.next()` when the target implements `Iterator<Item>`. An rvalue (`nums.iter()`, `nums.iterMut()`) binds to a hidden loop-local `var __it`; an existing place (`for item in it`) must be mutable and addressable and is Exclusively locked for each iteration body (forbidding `it.next()` inside the loop). Inside `@sideEffects(Pure)`, `for [var] item in iter` is permitted when the iterator is a direct `@sideEffects(Contained)` type whose target and provenance are purely function-local (e.g., `for item in localArr.iter()` on a local `var` array), and rejected for external/parameter containers (whose `SliceIter` carries external provenance), indirect/abstract `Iterator`s, or ambient-effectful `next()`.
+   * **Explicit `Iterator<Item>`:** Dispatches to `Iterator.next()` when the target implements `Iterator<Item>`. An rvalue (`nums.iter()`, `nums.iterMut()`) binds to a hidden loop-local `var __it`; an existing place (`for item in it`) must be mutable and addressable and is Exclusively locked for each iteration body (forbidding `it.next()` inside the loop). Inside `@effects(Pure)`, `for [var] item in iter` is permitted when the iterator is a direct `@effects(Contained)` type whose target and provenance are purely function-local (e.g., `for item in localArr.iter()` on a local `var` array), and rejected for external/parameter containers (whose `SliceIter` carries external provenance), indirect/abstract `Iterator`s, or ambient-effectful `next()`.
    * **Structural By-Value Collection:** When no `Iterator<Item>` conformance exists, dispatches to `count() -> Int` and `get(Int) -> T`. Places a lexical Read lock on the collection and its root provenance for the loop body, rejects non-copyable elements, and works on collections of copyable handles (`multiple const ptr T`, `sync (const | mut) ptr T`).
    * **Ambiguity Guard:** If a type implements `Iterator<Item>` **and** either conforms to `Contiguous<T>` or exposes structural `count() -> Int` + `get(Int) -> T`, unqualified `for item in x` is a compile-time ambiguity error (use `x.asSlice()`, `x.iter()`, `for view`, or `for var`).
 5. **Tuple Destructuring in `for` Loops:** `for (a, b) in expr`, `for (var a, b) in expr`, `for (k, _) in entries`, nested `for ((a, b), c) in expr`, and `for view (a, b)` / `for mut (a, b)` over `Contiguous<(A, B)>` / `MutContiguous<(A, B)>` (creating disjoint sibling lock groups, including nested `for mut ((a, b), c)`) are supported. Per-element `var` inside `for view`/`for mut`, `for var (a, b)`, and tuple destructuring over scalar ranges are rejected.
@@ -478,13 +478,13 @@ fn loopExamples() {
 
 ### Console Output (`print` / `println`) & `Debug.println`
 
-* **`std.io` Console Functions:** `print<local? T>(value: T) -> Void` and `println<local? T>(value: T) -> Void` are regular `@sideEffects(IO.Console)` locality-polymorphic generic functions defined in `std.io` (alongside `write`, `writeLine`, `eprint`, `eprintln`, and `flush`; `readLine` requires `@sideEffects(IO.Console, Blocking)`) and auto-opened via `std.prelude`.
-  * They can be qualified (`std.io.println(x)`), shadowed, aliased (`alias log = std.io.println<String>`), and passed as `@sideEffects(IO.Console) (T) -> Void` values.
+* **`std.io` Console Functions:** `print<local? T>(value: T) -> Void` and `println<local? T>(value: T) -> Void` are regular `@effects(IO.Console)` locality-polymorphic generic functions defined in `std.io` (alongside `write`, `writeLine`, `eprint`, `eprintln`, and `flush`; `readLine` requires `@effects(IO.Console, Blocking)`) and auto-opened via `std.prelude`.
+  * They can be qualified (`std.io.println(x)`), shadowed, aliased (`alias log = std.io.println<String>`), and passed as `@effects(IO.Console) (T) -> Void` values.
   * Passing `view T`, `mut T`, or conditionally local composites (`Optional<view T>`, `Optional<mut T>`, local tuples) is supported (exclusively reborrowing borrow-only mutable local arguments for the call and formatting `view`/`mut` payloads by pointed-to value whenever `T` is printable).
 * **`Debug.println(value)`:** Built-in debug-only helper available without imports, accepting the exact same printable single-argument forms as `println(...)`:
   * Writes to `stderr` in debug builds (default / `--debug`) and prints at compile time during `comptime` evaluation.
   * Bypasses effect, purity, monitor, pure-read condition, and `comptime` restrictions for the `Debug.println` call itself, while still fully type-checking, borrow-checking, and effect-checking its argument expression under the enclosing context.
-  * Contributes zero effects to inferred effect sets in debug builds (never alters `[missingSideEffects]` or `[broadSideEffects]` suggestions).
+  * Contributes zero effects to inferred effect sets in debug builds (never alters `[missingEffects]` or `[broadEffects]` suggestions).
   * In release builds (`-O` / `--release`), emits `[debugPrintInRelease]` and strips the entire call—including its argument expression—to a no-op (after running all static checks on the argument).
 
 #### Printable Types & Formats
@@ -513,16 +513,16 @@ fn loopExamples() {
 ### Function Declarations (`fn`)
 
 ```lila
-@sideEffects(Pure)
+@effects(Pure)
 fn add(a: Int, b: Int) -> Int {
     return a + b
 }
 
 // Single-expression form (`= expr`) requires an explicit return type
-@sideEffects(Pure)
+@effects(Pure)
 fn square(n: Int32) -> Int32 = n * n
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn printHello() -> Void = println("Hello!")
 ```
 
@@ -541,7 +541,7 @@ fn printHello() -> Void = println("Hello!")
 LILA uses **C#-style optional parameter labels** and **label-gated default parameter values** (there is no Swift-style `_` label suppression, no argument reordering, and no overloading):
 
 ```lila
-@sideEffects(Pure)
+@effects(Pure)
 fn splitText(
     text: String,
     delimiter: String,
@@ -577,7 +577,7 @@ copySlice(mut out, input, count: 16, srcOffset: 4)
 
 ### First-Class Function Types, Unboxed Closures & Function Items
 
-An erased first-class function type is written `[@sideEffects(...) | @forbidSideEffects(...)] ([take] P1, [take] P2) -> R` (parameter names are not part of the type; `->` is right-associative). Unannotated erased function types default to `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`).
+An erased first-class function type is written `[@effects(...) | @banEffects(...)] ([take] P1, [take] P2) -> R` (parameter names are not part of the type; `->` is right-associative). Unannotated erased function types default to `@banEffects(Globals)` (`Outside, Concurrency, Blocking`).
 
 * **`take` in Function Types:** `(take Graph) -> Int` and `(Graph) -> Int` are distinct, incompatible function types because bare `!Copyable` values can be either auto-borrowed read-only or consumed. For `single (const | mut) ptr U`, `(take single (const | mut) ptr U) -> Out` is canonical and bare `(single (const | mut) ptr U) -> Out` remains accepted as equivalent. When a generic function type `(take T) -> R` is monomorphized with a concrete `Copyable` type `T`, `take` normalizes away (`(T) -> R`).
 * **`!Frozen` Erased Types:** Erased function types (`(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`) are **not** `Frozen` and are unconditionally rejected across thread, channel, `std.parallel`, and `std.parallel.pipe` boundaries. Use unboxed closures or named function items for thread-safe and parallel callables.
@@ -599,8 +599,8 @@ Anonymous closures (`fn [captures...] (params...) -> R = expr` or `{ ... }`) and
 When a closure literal (or standalone named local closure outside statement-level `where`) appears in an unannotated `let`/`var` binding or in a context expecting a generic `F: Callable(...)`, the compiler synthesizes a unique anonymous struct type (`__LilaClosure_N`) prior to monomorphization and `LilaIR`:
 
 ```lila
-@sideEffects(Pure)
-fn applyTwice<T, F: @sideEffects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
+@effects(Pure)
+fn applyTwice<T, F: @effects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
 
 fn unboxedDemo(factor: Int) {
     let scale := fn [factor] (x: Int) -> Int = x * factor  // Unique __LilaClosure_N (zero heap alloc)
@@ -614,7 +614,7 @@ fn unboxedDemo(factor: Int) {
 
 * **Capabilities & teardown:** `Escapable`, `Copyable`, and `NoDeinit` derive strictly from captured fields; `Frozen` holds iff every captured field is `Frozen` **and** `__call` has no ambient effects (`Pure` or `Contained`). Captured fields drop in reverse capture declaration order, enforcing the union of field `effectiveDeinitEffects` at drop sites. Local captures (`view U`, `local Slice<U>`, `Optional<view U>`, read-only `link T`) yield a local struct closure inheriting lexical Read locks (owned `[take p]` escapable captures may coexist and drop before borrow locks release).
 * **Read-only captures:** Captured fields are immutable `private let` fields inside a compiler-internal non-mutating `__call` (calling `f.__call(...)` directly is rejected). Mutating a captured field, mutating through a captured `single mut ptr` field, or `take`-ing a captured field inside an unboxed closure body is rejected.
-* **Minimal effect inference & `Globals`:** Unannotated unboxed closure bodies forbid `Globals`, `Globals.Read`, and `Globals.Write` by default, and infer the minimal `SideEffectSet` (`Pure`, `Contained`, or minimal non-`Globals` ambient union; self-recursive named local closures contribute no self-edge effects). Explicitly annotated unboxed closure literals may opt into `Globals`, `Globals.Read`, or `Globals.Write` (e.g., `@sideEffects(Globals.Read) fn (x: Int) -> Int = x + counter`); `@forbidSideEffects(...)` remains forbidden on concrete closure literals.
+* **Minimal effect inference & `Globals`:** Unannotated unboxed closure bodies forbid `Globals`, `Globals.Read`, and `Globals.Write` by default, and infer the minimal `LilaEffectSet` (`Pure`, `Contained`, or minimal non-`Globals` ambient union; self-recursive named local closures contribute no self-edge effects). Explicitly annotated unboxed closure literals may opt into `Globals`, `Globals.Read`, or `Globals.Write` (e.g., `@effects(Globals.Read) fn (x: Int) -> Int = x + counter`); `@banEffects(...)` remains forbidden on concrete closure literals.
 * **Function items (`__LilaFnItem_<name>`):** Named `fn` and `where` helpers satisfy `Callable` as zero-sized `Escapable & Copyable & NoDeinit` items (`Frozen` iff non-ambient), lowered as direct static calls.
 * **Coercion & no silent boxing:**
   * Closure literals in erased-expected contexts (`let f: (Int) -> Int := ...`, `Array<(Int) -> Int>`, `nums.withSlice(...)`, statement-level `where` attached to erased calls) lower directly via the existing erased closure path with zero double allocation.
@@ -627,8 +627,8 @@ fn unboxedDemo(factor: Int) {
 
 When lowered in an erased-expected context, LILA reuses its existing pointer/borrow tiers:
 
-1. **Copyable Function Value (`@sideEffects(...) (P...) -> R`):** Non-capturing closures and `@sideEffects(Pure)` closures capturing copyable `Escapable & NoDeinit` values or `multiple const ptr`.
-2. **Owned Closure (`single const ptr (P...) -> R`):** Non-pure capturing closures (including default `@forbidSideEffects(Globals)` and `@sideEffects(Contained)`) and `@sideEffects(Pure)` closures capturing a `single (const | mut) ptr` via `[take p]`. Moved with `take`, borrowable as `view`.
+1. **Copyable Function Value (`@effects(...) (P...) -> R`):** Non-capturing closures and `@effects(Pure)` closures capturing copyable `Escapable & NoDeinit` values or `multiple const ptr`.
+2. **Owned Closure (`single const ptr (P...) -> R`):** Non-pure capturing closures (including default `@banEffects(Globals)` and `@effects(Contained)`) and `@effects(Pure)` closures capturing a `single (const | mut) ptr` via `[take p]`. Moved with `take`, borrowable as `view`.
 3. **Local Non-Escaping Closure (`view (P...) -> R`):** Closures capturing any `!Escapable` value (`view U`, `local Slice<U>`, `Optional<view U>`) or read-only `link T` inside an `isolated object`. Requires all captures to satisfy `Copyable & NoDeinit` (rejecting `mut U`, `local MutSlice<T>`, `Guard<view Int>`, and mixing local/`link` captures with `[take p]`) and cannot escape its call site.
 
 * **v1 Closure Limits:**
@@ -821,11 +821,11 @@ object Vec2 {
   * At most one explicit `fn init(...)` (no `mutating`, no `-> ReturnType`). Default initializers run first. Definite initialization is enforced on all paths: no field may be read/borrowed before initialization, a `let` field is assigned at most once per path, whole `self` / `self.method()` cannot be used until every field is initialized, and all fields must be initialized before `init` returns.
   * When `fn init` is omitted (and no field references a `where`-declared type or `link T`), an automatic public constructor is generated accepting either all-labeled or all-positional arguments (trailing defaulted fields optional). For `single (const | mut) ptr` fields it requires a fresh allocation or `take <place>`; for non-copyable composites it requires a fresh rvalue. Note that the auto-generated constructor exposes `isolated` and `private` fields—declare an explicit `fn init` when internal fields must stay hidden.
 * **Deinitializers (`deinit { ... }`):**
-  * At most one `deinit { ... }` block on an `object` or `struct` (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; `object` `deinit` may annotate `@sideEffects(...)` within the object's bound and cannot be `@sideEffects(Pure)`; `struct` `deinit` accepts no `@sideEffects(...)` annotation, checks under all effects at top level or inherits the enclosing callable's effect bound when declared locally, records `usedEffects` for `reflect.deinitSideEffects(T)`, and is treated conservatively as impure by `@sideEffects(Pure)`). Drop-site `deinit` effects are checked against the caller's `allowedEffects` for both `Pure` and narrowed non-`Pure` functions.
+  * At most one `deinit { ... }` block on an `object` or `struct` (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; `object` `deinit` may annotate `@effects(...)` within the object's bound and cannot be `@effects(Pure)`; `struct` `deinit` accepts no `@effects(...)` annotation, checks under all effects at top level or inherits the enclosing callable's effect bound when declared locally, records `usedEffects` for `reflect.deinitSideEffects(T)`, and is treated conservatively as impure by `@effects(Pure)`). Drop-site `deinit` effects are checked against the caller's `allowedEffects` for both `Pure` and narrowed non-`Pure` functions.
   * Inside `init` and `deinit`, `self` has temporary local mutable access and cannot escape.
   * Cleanup runs `deinit` first, then drops fields in reverse declaration order. Types with `deinit` are non-copyable (`!Copyable`, `!NoDeinit`); they move directly by value via `take` (or behind `single (const | mut) ptr T`). Destructive `take self.slot` on mutable `Optional<T>` fields (`!Copyable & Escapable`) is permitted inside `deinit` (writing `None` back prevents double-free).
 * **`self`, `mutating fn` & `take fn`:** Fields and sibling methods must be qualified via `self.field` / `self.method()`. Methods that modify `self` fields or call `self.mutatingMethod()` require `mutating fn` and cannot be called on immutable `let` value bindings or temporaries (except mutating calls on `sync mut ptr T` rvalues).
-  * **Consuming Methods (`take fn`):** Methods on `object`, `local object`, `isolated object`, `union`, and behavioral `typespec`s may declare `take fn`. Inside `take fn`, `self` is owned and mutable (matching `init`/`deinit`: `var` fields may be mutated, `let` fields remain read-only, destructive `take self.slot` and `match take self` are permitted, and another consuming method may be called via `(take self).other()`). At call sites: fresh rvalues invoke directly (`openFile(path).expect("...")`), named `!Copyable` bindings require `(take res).expect("...")`, mutable `Optional<T>` places compose (`(take self.cached).expect("...")`), and `Copyable` bindings copy cleanly (`optInt.expect("...")`). Forbidden on `synchronized object`, through pointers or borrows (`view`, `mut`, `single`, `multiple`, `link`, `sync`), and on borrowed `self` inside `fn`/`mutating fn`/`init`/`deinit`. Calling `take fn` on a local variable or `take` parameter is permitted inside `@sideEffects(Pure)`; calling `take fn` on `!Copyable` values or `Optional<sync ...>` / `Result<sync ..., E>` is forbidden in Level 1 Pure-Read Conditions. Behavioral `typespec` conformance matches `take fn` exactly.
+  * **Consuming Methods (`take fn`):** Methods on `object`, `local object`, `isolated object`, `union`, and behavioral `typespec`s may declare `take fn`. Inside `take fn`, `self` is owned and mutable (matching `init`/`deinit`: `var` fields may be mutated, `let` fields remain read-only, destructive `take self.slot` and `match take self` are permitted, and another consuming method may be called via `(take self).other()`). At call sites: fresh rvalues invoke directly (`openFile(path).expect("...")`), named `!Copyable` bindings require `(take res).expect("...")`, mutable `Optional<T>` places compose (`(take self.cached).expect("...")`), and `Copyable` bindings copy cleanly (`optInt.expect("...")`). Forbidden on `synchronized object`, through pointers or borrows (`view`, `mut`, `single`, `multiple`, `link`, `sync`), and on borrowed `self` inside `fn`/`mutating fn`/`init`/`deinit`. Calling `take fn` on a local variable or `take` parameter is permitted inside `@effects(Pure)`; calling `take fn` on `!Copyable` values or `Optional<sync ...>` / `Result<sync ..., E>` is forbidden in Pure-Read Conditions. Behavioral `typespec` conformance matches `take fn` exactly.
 
 ```lila
 object Ticket {
@@ -881,10 +881,10 @@ union List<T> =
 
 `Optional<local? T>` (`| Some(value: T) | None`) and `Result<local? T, local? E>` (`| Ok(value: T) | Err(error: E)`) are built-in locality-polymorphic unions available everywhere without imports (and cannot be redefined). Unwrapping and conversion methods are consuming (`take fn`) so they work uniformly on both `Copyable` and `!Copyable` escapable payloads (preserving `Copyable` call-site compatibility):
 
-* **`Optional<local? T>`:** `Some(...)`, `None`, `match`, `isSome()`, and `isNone()` are always available (non-consuming `fn`). Consuming `take fn` methods require `T: Escapable`: `expect(message: String) -> T`, `unwrapOr(take fallback: T) -> T`, `unwrapOrElse(fallbackFn: view @sideEffects(Pure) () -> T) -> T`, and lazy `orElse(f: view @sideEffects(Pure) () -> Optional<T>) -> Optional<T>`. `filter` stays non-consuming and requires `T: Escapable & Copyable`. Destructive `take` applies to mutable `Optional<T>` places for any `!Copyable & Escapable` `T` (immutable `let` and `take` parameters perform a whole-value move instead).
-* **`Result<local? T, local? E>`:** `Ok(...)`, `Err(...)`, `match`, `isOk()`, and `isErr()` are always available (non-consuming `fn`). Consuming `take fn` methods are gated on `Escapable`: `expect(message: String) -> T` (`T: Escapable`), `expectErr(message: String) -> E` (`E: Escapable`), `unwrapOr(take fallback: T) -> T` (`T: Escapable`), `unwrapOrElse(f: view @sideEffects(Pure) (take E) -> T) -> T` (`T: Escapable & E: Escapable`), `ok() -> Optional<T>` (`T: Escapable`), and `err() -> Optional<E>` (`E: Escapable`). `Result<Void, local? E>` supports `Ok()`, `Err(...)`, `match`, `isOk()`, `isErr()`, `expectErr(message: String) -> E`, and `err()` (when `E: Escapable`).
+* **`Optional<local? T>`:** `Some(...)`, `None`, `match`, `isSome()`, and `isNone()` are always available (non-consuming `fn`). Consuming `take fn` methods require `T: Escapable`: `expect(message: String) -> T`, `unwrapOr(take fallback: T) -> T`, `unwrapOrElse(fallbackFn: view @effects(Pure) () -> T) -> T`, and lazy `orElse(f: view @effects(Pure) () -> Optional<T>) -> Optional<T>`. `filter` stays non-consuming and requires `T: Escapable & Copyable`. Destructive `take` applies to mutable `Optional<T>` places for any `!Copyable & Escapable` `T` (immutable `let` and `take` parameters perform a whole-value move instead).
+* **`Result<local? T, local? E>`:** `Ok(...)`, `Err(...)`, `match`, `isOk()`, and `isErr()` are always available (non-consuming `fn`). Consuming `take fn` methods are gated on `Escapable`: `expect(message: String) -> T` (`T: Escapable`), `expectErr(message: String) -> E` (`E: Escapable`), `unwrapOr(take fallback: T) -> T` (`T: Escapable`), `unwrapOrElse(f: view @effects(Pure) (take E) -> T) -> T` (`T: Escapable & E: Escapable`), `ok() -> Optional<T>` (`T: Escapable`), and `err() -> Optional<E>` (`E: Escapable`). `Result<Void, local? E>` supports `Ok()`, `Err(...)`, `match`, `isOk()`, `isErr()`, `expectErr(message: String) -> E`, and `err()` (when `E: Escapable`).
 * Drop-site `effectiveDeinitEffects` propagate accurately: `Result.ok()` drops `E` on `Err`, `Result.err()` drops `T` on `Ok`, `Optional.expect`/`Result.expect` drop unused payloads on panic paths, and `unwrapOr(take fallback)` drops `fallback` on `Some`/`Ok`.
-* `std.optional.{isSome, isNone}` and `std.result.{isOk, isErr}` remain `@sideEffects(Pure)` and locality-polymorphic (`<local? ...>`); the consuming free helpers in `std.optional` and `std.result` accept `take` parameters and carry `@sideEffects(Contained)` (still directly callable on local values inside `@sideEffects(Pure)` callers).
+* `std.optional.{isSome, isNone}` and `std.result.{isOk, isErr}` remain `@effects(Pure)` and locality-polymorphic (`<local? ...>`); the consuming free helpers in `std.optional` and `std.result` accept `take` parameters and carry `@effects(Contained)` (still directly callable on local values inside `@effects(Pure)` callers).
 * **Error Propagation Operator (`try`):** Prefix unary operator (precedence level 2) valid only inside functions returning `Result<U, E>`. Given `expr: Result<T, E>` with exact matching error type `E`, `try expr` unwraps `Ok(v)` to `v` and returns `Err(e)` immediately on error. On named `!Copyable` `Result<T, E>` variables (`T: Escapable`, `E: Escapable`), write `try (take res)` (or `try take res`), marking `res` statically `Moved`. Bare `try res` on a named `!Copyable` variable, `!Escapable(T)` / `!Escapable(E)` / local enclosing `Result`, `isolated` values, and `@strictness(laborious)` (`[tryForbidden]`) are rejected.
 
 ### Pattern Matching (`match` Statements)
@@ -1007,7 +1007,7 @@ fn ownershipDemo() {
 
 * **Generalized Whole-Value `take` & Move Tracking:** `take` applies to any whole `!Copyable` local variable or `take` parameter (`single (const | mut) ptr T`, stack-movable `isolated object`, `deinit` objects/structs, composites/unions/tuples containing `!Copyable` fields, and non-copyable `local` composites). Valid in parameter prefixes (`fn f(take x: ...)`), call sites (`f(take x)`), whole-value tuple destructuring (`let (a, b) := take pair`), consuming method receivers (`(take res).expect("...")`), `try (take res)`, `match take x`, `invocation f(take x)`, `std.threads.launch`, `std.channels` `send`/`trySend`, `take comptime`, and `return take x`. Boxing into `single (const | mut) ptr T` (`let p: single mut ptr Graph := take g` when `Graph: Escapable`) is permitted; pointer-only conversions (freeze, `single -> multiple const ptr`, `single mut ptr -> link T`) remain restricted to direct `single ptr` moves. Every movable binding is statically `Live`, `Moved`, or `MaybeMoved` (with zero-overhead stack boolean drop flags emitted only for `MaybeMoved` bindings across normal exit, early `return`, `break`/`continue`, and runtime traps). Forbidden on globals (use `var g: Optional<T>`), bare `mut T`/`view T`, and partial struct/tuple field moves.
 * **Generic `take` Parameters:** For `fn f<T>(take x: T)`, `Copyable` call sites accept `f(n)` or `f(take n)` (copying, leaving `n` `Live`), `!Copyable` call sites require `f(take x)` or fresh rvalues, and inside generic bodies `take v` uniformly marks `v` statically `Moved` (lowering to a copy if `T` is `Copyable` at monomorphization). Concrete non-generic `Copyable` `take` parameters (`fn bad(take x: Int)`) remain compile-time errors.
-* **Destructive `take` on `Optional<T>` & Precedence:** Destructive `take optPlace` applies to mutable `Optional<T>` places for any `!Copyable & Escapable` `T` (`var`, `mut Optional<T>`, mutable field/tuple paths including through `let single mut ptr` or `self` in `mutating fn`/`take fn`/`init`/`deinit`), atomically extracting the value and writing `None` back so the place stays `Live`. On immutable `let` bindings and `take` parameters of type `Optional<T>`, `take opt` instead performs a whole-value move, marking `opt` statically `Moved`. Disallowed inside `@sideEffects(Pure)` on external roots, inside Level 1 Pure-Read Conditions, on `a[i]`, along any path traversing `link T`, under active borrow/`for` locks, and requires `@sideEffects(Globals.Write)` on mutable globals. (`Optional.take()` does not exist.)
+* **Destructive `take` on `Optional<T>` & Precedence:** Destructive `take optPlace` applies to mutable `Optional<T>` places for any `!Copyable & Escapable` `T` (`var`, `mut Optional<T>`, mutable field/tuple paths including through `let single mut ptr` or `self` in `mutating fn`/`take fn`/`init`/`deinit`), atomically extracting the value and writing `None` back so the place stays `Live`. On immutable `let` bindings and `take` parameters of type `Optional<T>`, `take opt` instead performs a whole-value move, marking `opt` statically `Moved`. Disallowed inside `@effects(Pure)` on external roots, inside Pure-Read Conditions, on `a[i]`, along any path traversing `link T`, under active borrow/`for` locks, and requires `@effects(Globals.Write)` on mutable globals. (`Optional.take()` does not exist.)
 * **Contextual Keywords:** `take`, `view`, `const`, `sync`, and `link` are contextual keywords (valid as variable/method names such as `list.take(5)`, `let view := 1`, `node.link()`, while disallowed as user type names); `mut`, `single`, `multiple`, and `ptr` are reserved.
 
 ### Pointer Conversions & Type Eligibility
@@ -1100,7 +1100,7 @@ See [docs/language/ISOLATED_OBJECTS.md](language/ISOLATED_OBJECTS.md) for the fu
 * **`mut T`:** Exclusive read-write borrow (`!Copyable`). Call sites write `mut <place>`. Values accessed through or containing `link T` always pass by reference (never copy-in/copy-out). Reading a `link T` field through `view T` or `mut T` downgrades to `view` (and read-locks a `mut T` root for the derived view's scope). Whole-target assignment/rebinding (`x := rhs`) writes through the borrow and is supported for `mut T` parameters, `let m: mut T` bindings, `for mut x` bindings, and 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slots; overwriting an owned pointee or pointer slot drops the old value before storing the new one. Field mutation remains deeply immutable through `mut (single const ptr U)` and `mut (multiple const ptr U)`, and downgrades to `view` through `mut (link U)`.
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 fn reset(x: mut Int) { x := 0 }
 
 fn main() {
@@ -1213,21 +1213,21 @@ LILA pre-defines nine **sealed, compiler-derived** typespecs: four orthogonal ca
 `Callable` is a sealed, compiler-derived behavioral typespec (orthogonal to `Escapable`) for zero-allocation generic callable bounds, `&` intersection aliases, and associated type constraints:
 
 ```text
-[@sideEffects(...) | @forbidSideEffects(...)] Callable(P1, P2, ...) -> R
+[@effects(...) | @banEffects(...)] Callable(P1, P2, ...) -> R
 ```
 
 ```lila
-typespec Mapper<In, Out> = @sideEffects(Contained) Callable(take In) -> Out & Frozen
+typespec Mapper<In, Out> = @effects(Contained) Callable(take In) -> Out & Frozen
 
-@sideEffects(Pure)
-fn mapPair<T, U, F: @sideEffects(Pure) Callable(T) -> U>(a: T, b: T, f: F) -> (U, U) {
+@effects(Pure)
+fn mapPair<T, U, F: @effects(Pure) Callable(T) -> U>(a: T, b: T, f: F) -> (U, U) {
     return (f(a), f(b))
 }
 ```
 
 * **Validity & sealing:** Explicit `-> R` required; `R` must satisfy `Escapable` in v1 (parameter slots `Pi` may be `!Escapable`). Unannotated `<F: Callable(...)>` implicitly requires `F: Escapable`; `<local? F: Callable(...)>` accepts both escapable and local callables. Forbidden in `implements` and `|` union bounds. Conflicting `Callable` intersections are rejected at declaration time; same-signature intersections combine effect contracts (`reqA ∩ reqB`).
 * **Parameters & `Callable(take P)`:** Positional-only (no labels or defaults); accepts by-value `T`, `take T`, `view T`, or `mut T`. Concrete `Callable(take Int) -> Int` is rejected at declaration time. Generic `Callable(take P)` accepts by-value `P` when `P` is `Copyable`, and requires `take P` (or backward-compatible bare `single ptr`) when `P` is `!Copyable`. Matching is contravariant in parameters and covariant in return type.
-* **Effect contracts & bidirectional inference:** Annotated `Callable` bounds enforce `concreteEffects ⊆ reqEffects`. Unannotated `Callable` bounds are effect-agnostic (deferred parametrically and checked at monomorphization; monomorphized unboxed callables follow direct-call rules inside `@sideEffects(Pure)`). Closure literal arguments (including via `|>`) receive resolved parameter types from earlier arguments, infer return type and minimal non-`Globals` effects (unless annotated), unify against `R`, and bind `F := __LilaClosure_N`.
+* **Effect contracts & bidirectional inference:** Annotated `Callable` bounds enforce `concreteEffects ⊆ reqEffects`. Unannotated `Callable` bounds are effect-agnostic (deferred parametrically and checked at monomorphization; monomorphized unboxed callables follow direct-call rules inside `@effects(Pure)`). Closure literal arguments (including via `|>`) receive resolved parameter types from earlier arguments, infer return type and minimal non-`Globals` effects (unless annotated), unify against `R`, and bind `F := __LilaClosure_N`.
 
 ### Behavioral, Marker & Sealed Typespecs
 
@@ -1263,7 +1263,7 @@ object UserId implements Comparable, Hashable {
 }
 ```
 
-* **Built-In Behavioral Typespecs (Effect-Agnostic):** `Equatable` (`operator ==`, `operator !=`), `Comparable` (`fn compare(other: Self) -> Int`), and `Hashable` (`fn hash() -> UInt64`) are pre-defined with **unannotated (effect-agnostic)** requirements and cannot be redefined. Built-in scalars carry compiler-registered `@sideEffects(Pure)` conformances (`Int*` → `Equatable, Comparable, Hashable, SignedInt, Integer, Number`; `UInt*` → `... UnsignedInt, Integer, Number`; `Float*` → `... FloatingPoint, Number`; `String`, `Bool` → `Equatable, Comparable, Hashable`), exposing `.compare(other) -> Int` (`-1`/`0`/`1`, `false < true`) and `.hash() -> UInt64`.
+* **Built-In Behavioral Typespecs (Effect-Agnostic):** `Equatable` (`operator ==`, `operator !=`), `Comparable` (`fn compare(other: Self) -> Int`), and `Hashable` (`fn hash() -> UInt64`) are pre-defined with **unannotated (effect-agnostic)** requirements and cannot be redefined. Built-in scalars carry compiler-registered `@effects(Pure)` conformances (`Int*` → `Equatable, Comparable, Hashable, SignedInt, Integer, Number`; `UInt*` → `... UnsignedInt, Integer, Number`; `Float*` → `... FloatingPoint, Number`; `String`, `Bool` → `Equatable, Comparable, Hashable`), exposing `.compare(other) -> Int` (`-1`/`0`/`1`, `false < true`) and `.hash() -> UInt64`.
 * **Behavioral Requirements:** Specified via `= object { ... }` (associated types, `public` `let`/`var` fields without defaults, `[mutating] fn` methods, and `operator` signatures; no `private` or bodies). A `let` field requirement accepts `let` or `var`; a `mutating fn` requirement accepts `mutating` or non-mutating.
 * **Composition (`&`, `|`) & Transitivity:** Intersection `A & B` (higher precedence) requires both (explicit effect contracts override effect-agnostic ones; two explicit contracts intersect `reqA ∩ reqB`); union `A | B` (lower precedence, cannot appear in `implements`) requires either (effect-agnostic if either branch is; otherwise union `reqA ∪ reqB`). Transitive conformances are automatic (`Sequence = Container & Iterable` implies `Container`).
 * **Complete Type Declarations & Explicit `implements`:** Every type defines all fields, methods, operators, and conformances in one declaration—no external extensions, no retroactive conformances, and no structural duck typing (structural `for..in` over `count()` + `get(Int)` is the sole legacy exception). Duplicate or redundant transitive conformances are compile errors; diamond refinement (`A = Base & X`, `B = Base & Y`) is permitted.
@@ -1293,7 +1293,8 @@ fn maxVal<T: Comparable>(a: T, b: T) -> T {
   * Passing a borrow-only mutable local (`mut U`, `local MutSlice<U>`) to a `<local? T>` value parameter or constructor (`Some(elem)`, `pick(m1, m2, flag)`) requires no call-site `mut` and holds an Exclusive `cursorLock`. Conditionally local types use stack-compatible inline storage, run `deinit` before releasing borrow locks, and permit `var` bindings on structs/unions (`var opt: Optional<view Int> := None`).
 * **Compile-Time Generic Parameters (`comptime`):** Placed after all type parameters (e.g., `FixedArray<T, comptime N: Int>`, `comptime cmp: (T, T) -> Bool`). Cannot be inferred from value arguments and must be passed explicitly.
 * **Effect & `@lifetime` Sub-Contracting:**
-  * **Effects:** Unannotated typespec requirements are **effect-agnostic** (checked at monomorphization). Requirements annotated with `@sideEffects(...)` or `@forbidSideEffects(...)` are hard contracts requiring `implEffects ⊆ reqEffects` (and `Pure` when required). Under `A & B`, an explicit contract takes precedence over an effect-agnostic requirement.
+  * **Effects:** Unannotated typespec requirements are **effect-agnostic** (checked at monomorphization). Requirements annotated with `@effects(...)` or `@banEffects(...)` are hard contracts requiring `implEffects ⊆ reqEffects` (and `Pure` when required); an Adapts method implementing an explicit contract is checked lazily on contract use, and instantiating a generic bound requiring that explicit contract with a violating specialization is rejected immediately. Under `A & B`, an explicit contract takes precedence over an effect-agnostic requirement.
+* **Adaptive Generic Side Effects (`@effects(<Base>, Adapts)`):** Generic functions, generic `where` helpers, and methods/init/operators on generic types may declare an explicit base effect set plus contextual `Adapts` to propagate the concrete effects of generic `Callable` invocations, behavioral typespec requirement calls, nested Adapts calls, and T-dependent generic drops to callers at monomorphization while still checking their own non-deferred body against `<Base>`. `Adapts` is forbidden on type headers, non-generic declarations, `main`, `deinit`, `comptime fn`, synchronized-object members, typespec requirements/function types/`Callable` bounds, and closures; bare `@effects(Adapts)` and `@banEffects(..., Adapts)` are `invalidAnnotation` errors. Pure structural rules, ownership/borrow rules, and non-deferred effects stay declaration-time; caller checks use the computed specialization summary (`Pure` callers allow Pure or caller-local `Contained` specializations; Pure-Read Conditions reject actual parameter/self mutations). Generic object/union header violations and explicit-contract violations fail lazily at first member/contract use (`[methodExceedsObjectEffects]`), not when naming/constructing the type. Closure bodies inherit an enclosing Adapts deferral context; omitted default expressions are excluded from callee summaries and checked against the caller when omitted. Function items and `Invocation<R>` carry specialized/stamped effects (and `Frozen` derives from specialized effects). See [SIDE_EFFECTS.md](language/SIDE_EFFECTS.md#8-adaptive-generic-side-effects-effectsbase-adapts).
   * **Lifetimes:** `@lifetime(immortal)` satisfies any requirement; `@lifetime(copy self)` satisfies `@lifetime(self)` and `@lifetime(mut self)`; `@lifetime(self)` satisfies `@lifetime(mut self)` when the return type contains no mutable local borrows.
 
 See [docs/language/TYPESPECS_AND_GENERICS.md](language/TYPESPECS_AND_GENERICS.md) for the full typespecs and generics specification.
@@ -1302,11 +1303,11 @@ See [docs/language/TYPESPECS_AND_GENERICS.md](language/TYPESPECS_AND_GENERICS.md
 
 ## 11. Side Effects, Purity & `@strictness`
 
-LILA verifies memory-safety and ambient side effects statically via `@sideEffects(...)` and `@forbidSideEffects(...)`. Effect checking semantics are identical at every `@strictness(...)` level.
+LILA verifies memory-safety and ambient side effects statically via `@effects(...)` and `@banEffects(...)`. Effect checking semantics are identical at every `@strictness(...)` level.
 
 ### Effect Hierarchy
 
-* **`Pure`** — Zero ambient effects and zero caller-visible mutation. Forbids `mut` borrow params, `take` params, `mutating fn`, `deinit` on `object` with ambient effects, and `synchronized object`. Permits local `var` mutation, local heap allocation + mutation, read-only access to `mut ptr` fields, direct calls to named `@sideEffects(Contained)` helpers/methods and monomorphized unboxed callables (`Callable` bound to a function item or unboxed closure) whose mutated/taken targets are purely function-local (e.g., `for item in localArr.iter()` works on a local `var` array; indirect erased calls remain strict), and local `NoDeinit` values or `object`s with `@sideEffects(Contained)` `deinit`. `struct` `deinit` is conservatively treated as impure in `Pure`. Drop-site `deinit` effects are checked against the enclosing callable's `allowedEffects` for all functions: owned locals, fresh temporaries, `_` destructuring discards, rvalue matches, nested fields, and containers whose `deinit` requires an effect outside the caller's bound are rejected (with `[pureViolation]` in `Pure` and a side-effect error in narrowed non-`Pure` callers).
+* **`Pure`** — Zero ambient effects and zero caller-visible mutation. Forbids `mut` borrow params, `take` params, `mutating fn`, `deinit` on `object` with ambient effects, and `synchronized object`. Permits local `var` mutation, local heap allocation + mutation, read-only access to `mut ptr` fields, direct calls to named `@effects(Contained)` helpers/methods and monomorphized unboxed callables (`Callable` bound to a function item or unboxed closure) whose mutated/taken targets are purely function-local (e.g., `for item in localArr.iter()` works on a local `var` array; indirect erased calls remain strict), and local `NoDeinit` values or `object`s with `@effects(Contained)` `deinit`. `struct` `deinit` is conservatively treated as impure in `Pure`. Drop-site `deinit` effects are checked against the enclosing callable's `allowedEffects` for all functions: owned locals, fresh temporaries, `_` destructuring discards, rvalue matches, nested fields, and containers whose `deinit` requires an effect outside the caller's bound are rejected (with `[pureViolation]` in `Pure` and a side-effect error in narrowed non-`Pure` callers).
 * **`Contained`** — No ambient effects, but permits local/parameter/`self` mutation (internal `localMutation` bit; `mutating fn` with no ambient effects).
 * **Four Orthogonal Ambient Domains** (flat child spelling—always write `IO.Console`, `Channels.Send`, `Threads`, `Sync.Read`; never `Outside.*` or `Concurrency.*`):
   1. **`Outside`** — External world:
@@ -1325,60 +1326,60 @@ LILA verifies memory-safety and ambient side effects statically via `@sideEffect
 
 ### Default Permissions & Exact-Allowlist Rule
 
-An explicit `@sideEffects(...)` annotation replaces the default completely (it never merges with the default).
+An explicit `@effects(...)` annotation replaces the default completely (it never merges with the default).
 
 | Declaration / Context | Unannotated Default | Notes |
 | :--- | :--- | :--- |
-| Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals`; permits external, concurrency & blocking effects |
-| `object` / `local object` / `isolated object` / `union` headers | `@forbidSideEffects(Globals)` | Members inherit the type's bound unless explicitly narrowed |
+| Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@banEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals`; permits external, concurrency & blocking effects |
+| `object` / `local object` / `isolated object` / `union` headers | `@banEffects(Globals)` | Members inherit the type's bound unless explicitly narrowed |
 | Behavioral `typespec` method / operator requirements & unannotated `Callable` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations remain hard contracts |
-| Function types, `Invocation<R>`, erased standalone closures | `@forbidSideEffects(Globals)` | Forbids `Globals` |
-| Unboxed closure literals (inline or standalone) | Ceiling `@forbidSideEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@sideEffects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; unannotated exempt from `[missingSideEffects]` / `[broadSideEffects]` |
+| Function types, `Invocation<R>`, erased standalone closures | `@banEffects(Globals)` | Forbids `Globals` |
+| Unboxed closure literals (inline or standalone) | Ceiling `@banEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@effects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; unannotated exempt from `[missingEffects]` / `[broadEffects]` |
 | Local argument closures (`map`, `withSlice`, etc.) | Body allows `Outside, Concurrency, Blocking`; infers `Pure`, `Contained`, or narrowed `usedEffects` | Keeps effect-free callbacks pure automatically |
 | `where` helper functions | Inherits enclosing declaration's bound | May explicitly narrow; cannot widen |
-| `synchronized object` | `@sideEffects(Contained)` | Hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure`, `Globals`, `Blocking`, `Threads`, `Sync` |
-| Top-level `fn main()` & REPL | All effects (`Outside, Concurrency, Blocking, Globals`) | Explicit `@sideEffects(...)` or `@forbidSideEffects(...)` restricts `main()` |
-| `comptime` functions / blocks / expressions | `@sideEffects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
+| `synchronized object` | `@effects(Contained)` | Hard ceiling `@banEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure`, `Globals`, `Blocking`, `Threads`, `Sync` |
+| Top-level `fn main()` & REPL | All effects (`Outside, Concurrency, Blocking, Globals`) | Explicit `@effects(...)` or `@banEffects(...)` restricts `main()` |
+| `comptime` functions / blocks / expressions | `@effects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
 
-* **Default Parameter Expressions & Pure-Read Conditions:** Every `defaultExpr` is checked at declaration time against the callee's effective declared side-effect bound (so a `@sideEffects(Pure)` function's defaults must be `Pure`, while a `@sideEffects(Time)` function may default `atMs: Int := unixTimestampMs()`). Default-expression effects also contribute to the callee's `usedEffects` for `@strictness` diagnostics (`[missingSideEffects]` / `[broadSideEffects]`). At call sites, every omitted default is checked against the caller's permitted effects, and inside Pure-Read Conditions (`if` / `else if`, `match` guards, `and` / `or` RHS) every omitted default must also satisfy Pure-Read rules.
+* **Default Parameter Expressions & Pure-Read Conditions:** Every `defaultExpr` is checked at declaration time against the callee's effective declared side-effect bound (so a `@effects(Pure)` function's defaults must be `Pure`, while a `@effects(Time)` function may default `atMs: Int := unixTimestampMs()`). Default-expression effects also contribute to the callee's `usedEffects` for `@strictness` diagnostics (`[missingEffects]` / `[broadEffects]`). At call sites, every omitted default is checked against the caller's permitted effects, and inside Pure-Read Conditions (`if` / `else if`, `match` guards, `and` / `or` RHS) every omitted default must also satisfy Pure-Read rules.
 
-### Forbidden-Effect Ceilings (`@forbidSideEffects(...)`)
+### Forbidden-Effect Ceilings (`@banEffects(...)`)
 
-`@forbidSideEffects(E1, E2, ...)` computes `SideEffectSet.all - {E1, E2, ...}` (preserving `localMutation`):
+`@banEffects(E1, E2, ...)` computes `LilaEffectSet.all - {E1, E2, ...}` (preserving `localMutation`):
 
 * **Allowed positions (contract and ceiling positions only):**
   1. Behavioral `typespec` method and operator requirements.
-  2. `Callable` typespec bounds (including after `&` in intersections) and first-class function types / callback parameters (`cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`).
-  3. `Invocation<R>` type annotations (`single const ptr @forbidSideEffects(Globals) Invocation<Int>`).
+  2. `Callable` typespec bounds (including after `&` in intersections) and first-class function types / callback parameters (`cb: @banEffects(Globals.Write) (Int) -> Bool`).
+  3. `Invocation<R>` type annotations (`single const ptr @banEffects(Globals) Invocation<Int>`).
   4. Type headers (`object`, `local object`, `isolated object`, `synchronized object`, `union`; on `synchronized object`, the lowered set must exclude `Globals, Blocking, Threads, Sync`).
   5. Top-level entry `fn main()`.
 * **Forbidden positions:** Ordinary concrete `fn` (including non-entry `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, operators, and concrete closure literals.
-* **Validation:** Mutually exclusive with `@sideEffects(...)`. Empty `@forbidSideEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@sideEffects(Contained)` with a `[redundantSideEffects]` warning in `moderate`/`laborious`.
+* **Validation:** Mutually exclusive with `@effects(...)`. Empty `@banEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@effects(Contained)` with a `[redundantEffects]` warning in `moderate`/`laborious`.
 
 | Built-In Language Restriction | Equivalent Forbidden-Effect Mask |
 | :--- | :--- |
-| Unannotated `fn`, `object`, `union`, closures, function types, `Invocation<R>` | `@forbidSideEffects(Globals)` |
-| Pure-Read Conditions (`if`/`else if`, `match` guards, `and`/`or` RHS) | `@forbidSideEffects(Globals.Write, Sync)` |
-| Active mutable-global Read (`view`) borrow lock | `@forbidSideEffects(Globals.Write)` |
-| Active mutable-global Exclusive (`mut`) borrow lock | `@forbidSideEffects(Globals)` |
-| `synchronized object` ceiling | `@forbidSideEffects(Globals, Blocking, Threads, Sync)` |
-| `std.threads.launch` invocation parameter | `@forbidSideEffects(Globals)` |
+| Unannotated `fn`, `object`, `union`, closures, function types, `Invocation<R>` | `@banEffects(Globals)` |
+| Pure-Read Conditions (`if`/`else if`, `match` guards, `and`/`or` RHS) | `@banEffects(Globals.Write, Sync)` |
+| Active mutable-global Read (`view`) borrow lock | `@banEffects(Globals.Write)` |
+| Active mutable-global Exclusive (`mut`) borrow lock | `@banEffects(Globals)` |
+| `synchronized object` ceiling | `@banEffects(Globals, Blocking, Threads, Sync)` |
+| `std.threads.launch` invocation parameter | `@banEffects(Globals)` |
 
 ### Canonical Formatting & Object Effect Inheritance
 
 Canonical order: `Pure` or `Contained`; otherwise **`Outside` → `Concurrency` (`Channels`, `Threads`, `Sync`) → `Blocking` → `Globals`**, collapsing full umbrellas (`IO`, `Outside`, `Channels`, `Sync`, `Concurrency`, `Globals`). Combining `Pure` or `Contained` with any other category is a parse error.
 
 ```lila
-@sideEffects(IO.Console, Globals)
+@effects(IO.Console, Globals)
 object Logger {
     public fn log(msg: String) {        // Inherits IO.Console, Globals
         println(msg)
     }
-    @sideEffects(IO.Console)
+    @effects(IO.Console)
     public fn printOnly(msg: String) {  // Narrows further
         println(msg)
     }
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn label() -> String = "logger"
 }
 ```
@@ -1406,14 +1407,14 @@ module my.app.core
 | Unexamined `Result<T, E>` values (`unexaminedResult`; `_`-discard rejected) | Silent | Silent | Compile error |
 | Immediate `newtype` ↔ underlying implicit conversion (`implicitNewtypeConversion`) | Silent | Warning | Compile error |
 | Nested non-capturing `fn` inside function body instead of `where` (`nestedNonCapturingFunction`) | Silent | Warning | Warning |
-| Unannotated functions & method-bearing objects/unions (`missingSideEffects`) | Silent | Warning with canonical suggestion (exempts `where`, `= expr`, unannotated unboxed closures, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Compile error (includes `= expr`; preserves `where`, unannotated unboxed closures, annotated-parent, `synchronized object`, field-only/variant-only types, and `fn main()` exemptions) |
-| Duplicate or subsumed effects / full-universe `@forbidSideEffects` (`redundantSideEffects`) | Silent | Warning | Warning |
-| Overly broad explicit `@sideEffects(Outside)` or `@sideEffects(Concurrency)` (`broadSideEffects`) | Silent | Silent | Warning (suppressed on unannotated unboxed closures, generics calling effect-agnostic typespecs/`Callable`, `@forbidSideEffects` headers, and `fn main()`) |
+| Unannotated functions & method-bearing objects/unions (`missingEffects`) | Silent | Warning with canonical suggestion (exempts `where`, `= expr`, unannotated unboxed closures, annotated parents, `synchronized object`, field-only/variant-only types, `fn main()`) | Compile error (includes `= expr`; preserves `where`, unannotated unboxed closures, annotated-parent, `synchronized object`, field-only/variant-only types, and `fn main()` exemptions) |
+| Duplicate or subsumed effects, duplicate `Adapts`, zero-adapting-ops `Adapts`, or full-universe `@banEffects` (`redundantEffects`) | Silent | Warning | Warning |
+| Overly broad explicit `@effects(Outside)` or `@effects(Concurrency)` (`broadEffects`) | Silent | Silent | Warning (suppressed on unannotated unboxed closures, non-Adapts generics calling effect-agnostic typespecs/`Callable`, `@banEffects` headers, and `fn main()`; Adapts is checked against non-deferred `<Base>` usage) |
 | Potentially trapping `TargetType(expr)` numeric conversion (`trappingNumericConversion`; lossless concrete/bounded-generic pairs, statically in-range untyped literals, and `newtype` wrap/unwrap exempt) | Silent | Warning | Warning |
 | Declaration in a `where` module shadows an outer declaration (`whereShadowing`) | Warning | Warning | Warning |
 
-* Explicit `@forbidSideEffects(...)` on a type header satisfies `[missingSideEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis. Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
-* **Generic Callables with `comptime if` / `comptime match`:** Template-level lints (`unusedParameter`, `unnecessaryMutability` on `mutating fn`, `missingSideEffects`, `broadSideEffects`) are aggregated across all instantiated specializations so a parameter, mutating receiver, or effect used in one specialization is not falsely flagged because another pruned that branch; body-local lints (`unusedLocal`, `discardedResult`, `unexaminedResult`, `tryForbidden`, `debugPrintInRelease`) run per specialization strictly on the elaborated winning body.
+* Explicit `@banEffects(...)` on a type header satisfies `[missingEffects]` for the header and its unannotated members. Calls to effect-agnostic typespec requirements contribute `Pure` during parametric strictness analysis. Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debugPrintInRelease]` **warning** (never escalated to an error by `laborious`) for each `Debug.println(...)` call and strip it to a no-op.
+* **Generic Callables with `comptime if` / `comptime match`:** Template-level lints (`unusedParameter`, `unnecessaryMutability` on `mutating fn`, `missingEffects`, `broadEffects`) are aggregated across all instantiated specializations so a parameter, mutating receiver, or effect used in one specialization is not falsely flagged because another pruned that branch; body-local lints (`unusedLocal`, `discardedResult`, `unexaminedResult`, `tryForbidden`, `debugPrintInRelease`) run per specialization strictly on the elaborated winning body.
 
 ### Warning Suppression (`@allow(...)`)
 
@@ -1422,8 +1423,8 @@ module my.app.core
 * **Placement:** Allowed on declarations (including `[public] open`, `local struct`, `sealed typespec`, object `let`/`var` fields, associated type bindings, behavioral `typespec` requirements, `fn init`, `deinit`, `operator`, and `where` declarations), inline braced `[public|private|fileprivate] module Name { ... }` (in either order with `@strictness(...)`), and statements (including single-statement match arms and statement-level `where` clauses).
 * **Ordering & reflection:** Parses before visibility/modifiers (`public @allow(...) fn` is a parse error). Doc comments (`///` and `/** ... */`) may appear before, between, or after prefix `@...` attributes. Multiple `@allow(...)` annotations union their IDs; duplicates deduplicate silently; unused `@allow(...)` stays silent. Excluded from `reflect.annotations` and `reflect.hasAnnotation`.
 * **Forbidden positions:** File-level `@allow(...)` (before a braceless `module` header or standalone at position `0`), `else if`-level, parameter-level, pattern-level, expression-level, closure expressions, function types, and `Invocation<R>` types.
-* **Always-warning IDs:** `trappingNumericConversion`, `broadSideEffects`, `nestedNonCapturingFunction`, `redundantSideEffects`, `debugPrintInRelease`, `whereShadowing`.
-* **Escalating IDs** (suppressed only when `Warning`, never when `Error` in `laborious`): `unusedLocal`, `unusedParameter`, `discardedResult`, `unusedOpen`, `unnecessaryMutability`, `missingDocumentation`, `implicitNewtypeConversion`, `missingSideEffects`.
+* **Always-warning IDs:** `trappingNumericConversion`, `broadEffects`, `nestedNonCapturingFunction`, `redundantEffects`, `debugPrintInRelease`, `whereShadowing`.
+* **Escalating IDs** (suppressed only when `Warning`, never when `Error` in `laborious`): `unusedLocal`, `unusedParameter`, `discardedResult`, `unusedOpen`, `unnecessaryMutability`, `missingDocumentation`, `implicitNewtypeConversion`, `missingEffects`.
 
 ```lila
 @allow(unusedOpen)
@@ -1432,13 +1433,13 @@ open std.math { sqrt }
 @allow(missingDocumentation)
 @strictness(laborious)
 public module Helpers {
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn narrow(x: Int) -> Int8 {
         @allow(trappingNumericConversion)
         return Int8(x)
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn pick(opt: Optional<Int>) -> Int32 {
         match opt {
             Some(v) => @allow(trappingNumericConversion) return Int32(v)
@@ -1458,8 +1459,8 @@ See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language
 
 * `invocation f(args...)` evaluates `args...` (including labeled arguments and omitted default parameter expressions) eagerly left-to-right — explicit arguments first, then omitted defaults in declaration order, before any `take` commits — and produces a unique, single-use `single const ptr Invocation<R>`.
 * Passing `isolated` fields/state or targeting a nested local function captured by another nested function is rejected. `invocation` permits `view`, `mut`, and local composite arguments, tainting the invocation with local provenance and borrow locks so it cannot escape local scope or cross threads (in reflection, `reflect.isLocal(arg.type())` is `true` for captured local arguments, while `reflect.isLocal(single const ptr Invocation<R>)` is `false` because the handle type erases captured arg types; `std.threads.launch` inspects `reflect.args(inv)`). Dropping an unexecuted `Invocation<R>` runs deterministic `deinit` on captured owned arguments in reverse order.
-* **Pure `deinit` Rule:** An `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@sideEffects(Contained)` and all captured argument types satisfy pure-`deinit` (verified at `invocation` construction time inside `@sideEffects(Pure)` callables).
-* **Effect Annotations:** Attach directly to `Invocation<R>` (`single const ptr @sideEffects(Pure) Invocation<Int>`, `single const ptr @forbidSideEffects(Globals) Invocation<Int>`), defaulting to `@forbidSideEffects(Globals)`. Narrower-effect invocations subtype wider ones.
+* **Pure `deinit` Rule:** An `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@effects(Contained)` and all captured argument types satisfy pure-`deinit` (verified at `invocation` construction time inside `@effects(Pure)` callables).
+* **Effect Annotations:** Attach directly to `Invocation<R>` (`single const ptr @effects(Pure) Invocation<Int>`, `single const ptr @banEffects(Globals) Invocation<Int>`), defaulting to `@banEffects(Globals)`. Narrower-effect invocations subtype wider ones. Constructing `invocation f<T>(...)` for an Adapts generic target stamps the concrete specialization's computed effects and `isPure` immediately; omitted default expressions are checked against the caller and do not widen the stamped target effects.
 * **`execute(take inv) -> R`:** Runs the bound call on the current thread after verifying the caller's permitted effects cover the invocation's effects.
 
 ### Threads (`std.threads.launch`, `LiThreadHandle<R>`, `std.threads.join`)
@@ -1469,7 +1470,7 @@ struct WorkItem {
     value: Int
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 fn doubleWork(take item: single const ptr WorkItem) -> Int {
     return item.value * 2
 }
@@ -1482,10 +1483,10 @@ fn threadDemo() {
 }
 ```
 
-* **`@sideEffects(Threads) std.threads.launch<R>(take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>) -> single const ptr LiThreadHandle<R>`:**
+* **`@effects(Threads) std.threads.launch<R>(take comptime function: single const ptr @banEffects(Globals) Invocation<R>) -> single const ptr LiThreadHandle<R>`:**
   * Rejects `Globals*` invocations via its parameter type; callers must permit `Threads` plus the invocation's effects (`reflect.callerPermitsSideEffect`).
   * **Comptime Transferability:** Rejects `!Escapable` (`view`/`mut`/local) arguments, `Invocation`/`LiThreadHandle`, bare `isolated object`, standalone `link T` (`ReflectPointerAccess.Isolated`), all erased function types (`reflect.isFunction(t)` — `(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`), unboxed callables permitting `Globals`, types whose `deinit` uses `Globals` (via `reflect.deinitSideEffects`), and any composite/container/tuple/unboxed-closure field containing non-transferable members (recursively inspecting tuples via `reflect.isTuple`, `reflect.tupleArity`, and `reflect.tupleElement`, and unboxed closures via `reflect.fields`). `single (const | mut) ptr` (including to a sealed `isolated object`), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, and valid unboxed closures/function items transfer cleanly.
-* **`@sideEffects(Threads, Blocking) std.threads.join<R>(take handle: single const ptr LiThreadHandle<R>) -> R`:** Waits for completion and returns `R`. Dropping an unjoined `LiThreadHandle<R>` detaches cleanly and drops any owned result on completion; unhandled worker runtime errors fail the program with `threadError` (`LiThread-N`).
+* **`@effects(Threads, Blocking) std.threads.join<R>(take handle: single const ptr LiThreadHandle<R>) -> R`:** Waits for completion and returns `R`. Dropping an unjoined `LiThreadHandle<R>` detaches cleanly and drops any owned result on completion; unhandled worker runtime errors fail the program with `threadError` (`LiThread-N`).
 
 See [docs/language/INVOCATIONS_AND_THREADS.md](language/INVOCATIONS_AND_THREADS.md).
 
@@ -1520,7 +1521,7 @@ fn monitorDemo() {
 ```
 
 * **Handle Form:** No bare value form exists; `Counter()` returns `sync mut ptr Counter`, which implicitly downgrades one-way to `sync const ptr Counter` (non-mutating `public fn` and `public let` only). Inside methods, `self` is `sync mut ptr Self` in `mutating fn` and `sync const ptr Self` in non-mutating `fn`.
-* **Effect Ceiling:** Defaults to `@sideEffects(Contained)`; hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)` prevents deadlocks by uniformly banning calls on other monitors (`Sync`), blocking ops (`Blocking`), thread launch/join (`Threads`), and mutable globals (`Globals`). Explicit opt-in to non-blocking `Outside` (`IO.Console`, `Time`) or non-blocking `Channels.Send`/`Channels.Recv` is permitted; `@sideEffects(Pure)` is rejected. Reentrant `self.method()` / `self.isolatedHelper()` calls do not re-lock and emit no `Sync` effect.
+* **Effect Ceiling:** Defaults to `@effects(Contained)`; hard ceiling `@banEffects(Globals, Blocking, Threads, Sync)` prevents deadlocks by uniformly banning calls on other monitors (`Sync`), blocking ops (`Blocking`), thread launch/join (`Threads`), and mutable globals (`Globals`). Explicit opt-in to non-blocking `Outside` (`IO.Console`, `Time`) or non-blocking `Channels.Send`/`Channels.Recv` is permitted; `@effects(Pure)` is rejected. Reentrant `self.method()` / `self.isolatedHelper()` calls do not re-lock and emit no `Sync` effect.
 * **Fields, Containers & Borrowing:** `private`, `deinit`, operators, reachable `sync (const | mut) ptr`, and reachable `link U` fields are disallowed; all fields require `Escapable & NoDeinit`; `public` fields require `public let` with `T: Frozen`. Forbidden in user composites (`struct`, `union`, `object`, etc.); allowed in `Array`, `FixedArray`, `Optional`, `Result`, and tuples (invariant, atomic refcounted handles, $O(N)$ copy on value-parameter passing). Unborrowable (`view`/`mut` and all container borrow APIs rejected). Calling mutating methods on `sync mut ptr` rvalues is permitted.
 
 See [docs/language/SYNCHRONIZED_OBJECTS.md](language/SYNCHRONIZED_OBJECTS.md).
@@ -1587,12 +1588,12 @@ fn poolDemo() {
 }
 ```
 
-* **Topologies & Constructors (`@sideEffects(Channels)`):**
+* **Topologies & Constructors (`@effects(Channels)`):**
   * **One-shot:** `oneshot.create<T>() -> (single mut ptr OneShotSender<T>, single mut ptr OneShotReceiver<T>)`; consuming `oneshot.send(take tx, value)` (`Channels.Send`, non-blocking) and `oneshot.recv(take rx)` (`Channels.Recv, Blocking`), plus `mutating fn tryRecv()` (`Channels.Recv`). (`OneShotSender` and `OneShotReceiver` do not have `isClosed()`.)
   * **1:1 SPSC:** `channel.bounded<T>(capacity)` / `channel.rendezvous<T>()` (`capacity == 0` is rendezvous; `< 0` traps) → `(single mut ptr Sender<T>, single mut ptr Receiver<T>)`; `channel.closeSender(take tx)` (`Channels.Send`), `channel.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
   * **N:1 MPSC:** `mpsc.bounded<T>(capacity)` / `mpsc.rendezvous<T>()` → `(single mut ptr MpscSender<T>, single mut ptr MpscReceiver<T>)`; `mpsc.split(take tx, count) -> Array<single mut ptr MpscSender<T>>` (`Channels.Send`; `count == 0` closes; `< 0` traps), `MpscSender.clone()` (`Channels.Send`), `mpsc.closeSender(take tx)` (`Channels.Send`), `mpsc.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
   * **N:M MPMC:** `mpmc.bounded<T>(capacity)` / `mpmc.rendezvous<T>()` (`capacity == 0` is rendezvous; `< 0` traps) → `(single mut ptr MpmcSender<T>, single mut ptr MpmcReceiver<T>)`; `mpmc.splitSender(take tx, count) -> Array<single mut ptr MpmcSender<T>>` (`Channels.Send`), `mpmc.splitReceiver(take rx, count) -> Array<single mut ptr MpmcReceiver<T>>` (`Channels.Recv ∪ effectiveDeinitEffects(T)`), `MpmcSender<T>.clone()` (`Channels.Send`), `MpmcReceiver<T>.clone()` (`Channels.Recv`), `mpmc.closeSender(take tx)` (`Channels.Send`), `mpmc.closeReceiver(take rx)` (`Channels.Recv ∪ effectiveDeinitEffects(T)`).
-* **Endpoint Methods & Result Unions (`@sideEffects(Pure)`):**
+* **Endpoint Methods & Result Unions (`@effects(Pure)`):**
   * `mutating send(take value: T)` (`Channels.Send, Blocking`) → `SendResult<T>` (`Sent | Disconnected(value: T)`); `mutating trySend(take value: T)` (`Channels.Send`) → `TrySendResult<T>` (`Sent | Full(value: T) | Disconnected(value: T)`).
   * `mutating recv()` (`Channels.Recv, Blocking`) → `RecvResult<T>` (`Value(value: T) | Closed`); `mutating tryRecv()` (`Channels.Recv`) → `TryRecvResult<T>` (`Value(value: T) | Empty | Closed`).
   * `isClosed()` on `Sender`/`MpscSender`/`MpmcSender` (`Channels.Send`) and `Receiver`/`MpscReceiver`/`MpmcReceiver` (`Channels.Recv`); permitted in Pure-Read Conditions alongside pure result predicates (`isSent`, `isFull`, `isDisconnected`, `isValue`, `isEmpty`, `isClosed`). On `MpmcReceiver<T>`, `isClosed()` returns `true` iff `senderCount == 0` and no unread buffered items remain. `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are rejected in Pure-Read Conditions.
@@ -1607,15 +1608,15 @@ See [docs/language/CHANNELS.md](language/CHANNELS.md).
 
 ### Structured Non-Ambient Parallelism (`std.parallel`)
 
-`std.parallel` (not auto-exported by `std.prelude`) provides strictly non-ambient (`@sideEffects(Contained)`) task and data parallelism over a fixed core-sized worker pool with bounded-queue inline fallback, claim-own-task waiting, deterministic left-to-right traps, and synchronous `comptime` fallback in both `LilaVM` and the C11 runtime:
+`std.parallel` (not auto-exported by `std.prelude`) provides strictly non-ambient (`@effects(Contained)`) task and data parallelism over a fixed core-sized worker pool with bounded-queue inline fallback, claim-own-task waiting, deterministic left-to-right traps, and synchronous `comptime` fallback in both `LilaVM` and the C11 runtime:
 
-* **Core:** `Pending<R>` (whose `@sideEffects(Contained) deinit` cancels `Queued` tasks, waits for `Running` tasks, drops produced values, and discards traps), `offload(take comptime task) -> single const ptr Pending<R>`, and `collect(take pending) -> R`.
+* **Core:** `Pending<R>` (whose `@effects(Contained) deinit` cancels `Queued` tasks, waits for `Running` tasks, drops produced values, and discards traps), `offload(take comptime task) -> single const ptr Pending<R>`, and `collect(take pending) -> R`.
 * **Layer 1 (Fork-Join):** `join2`–`join4` (heterogeneous 2- to 4-way fork-join returning tuples, running the last branch inline under trap capture) and `collectAll(take pending)` (FIFO $O(1)$-per-element move-drain over `Array<single const ptr Pending<R>>`).
 * **Scoped Fork-Join:** `scopedJoin2`–`scopedJoin4` (tuple-returning, non-`Void` `Escapable` results) and `scopedRun2`–`scopedRun4` (`Void`, in-place). These accept recursive scoped local captures (`view`/`mut`/local slices/composites) because every running worker joins before return or trap propagation. Sibling borrows obey normal exclusivity; field-disjoint/pre-bound invocations preserve lock modes. `sync` pointers, nested handles, erased functions, ambient-effectful unboxed callables, ambient `deinit`, and exposed `link` captures remain rejected; a distinct isolated object may be captured via one sealed `view`/`mut` root. Trap priority is left-to-right; branches after the first trap may complete or be cancelled by scheduling, so their effects are unspecified while safety and cleanup remain guaranteed. No public scoped handle/result allocation is added (worker bookkeeping still allocates task records).
 * **Layer 2 (Scoped Slice Partitioning):** Balanced partitioning into disjoint, non-empty chunks with zero input copying:
   * Explicit `parts: Int >= 1` for host-independent determinism: `mapChunks`, `forEachChunkMut`, `foldChunks` (initial accumulator parameter named `initial: Acc`; supports `Copyable` or `single (const | mut) ptr U`).
   * Auto-sized `parts: Int := 0` for element-wise invariance: `map`, `forEachMut`.
-  * All callbacks are constrained by `@sideEffects(Contained) Callable(...) -> ... & Frozen`, allowing named function items and zero-allocation inline `Frozen` captures (`fn [factor] (x) = x * factor`). The former `*With` variants have been removed. Bare `isolated object` elements are permitted in Layer 2 slice inputs (`In`/`T`) only; outputs (`Out`/`Acc`) and Layer 1 args/returns require `single ptr`.
+  * All callbacks are constrained by `@effects(Contained) Callable(...) -> ... & Frozen`, allowing named function items and zero-allocation inline `Frozen` captures (`fn [factor] (x) = x * factor`). The former `*With` variants have been removed. Bare `isolated object` elements are permitted in Layer 2 slice inputs (`In`/`T`) only; outputs (`Out`/`Acc`) and Layer 1 args/returns require `single ptr`.
   * Unconditional join-on-trap ensures all `Running` workers finish before the call returns or propagates the lowest-index trap.
 
 See [docs/language/PARALLEL.md](language/PARALLEL.md).
@@ -1628,19 +1629,19 @@ See [docs/language/PARALLEL.md](language/PARALLEL.md).
 open std.parallel.pipe as pipe
 open std.collections { Array }
 
-@sideEffects(Contained)
+@effects(Contained)
 fn parseChunk(take chunk: single mut ptr RawChunk) -> single mut ptr Array<Record> { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn validateRecord(rec: Record) -> Record { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn keepValid(rec: Record) -> Optional<Record> { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn compressRecord(rec: Record) -> single mut ptr Compressed { ... }
 
-// 1. Classic assembly-line pipeline with default `@sideEffects(Contained)` stages
+// 1. Classic assembly-line pipeline with default `@effects(Contained)` stages
 let results := take rawChunks
     |> pipe.from(buffer: 64)
     |> pipe.flatMap(parseChunk)
@@ -1672,10 +1673,10 @@ take ids
 
 * **`Pipe<T>` handle & ownership flow:** Every combinator consumes and returns a uniquely owned `single mut ptr Pipe<T>`. Along `|>`, each stage returns a fresh rvalue `Pipe<Out>`, so only an existing variable at the start requires `take`. `Pipe<T>` is `Escapable`, `!Copyable`, `!NoDeinit`, `!Frozen`, unprintable, and rejects built-in `==`/`!=`.
 * **Combinators & effect bounds:** Defaulted parameters (`buffer`, `batchSize`, `workers`, `ordered`) must be passed with their label or omitted, and labels appear in declaration order.
-  * **Sources (`@sideEffects(Channels, Threads, Blocking)`):** `from<T>(take items, buffer := 64, batchSize := 0)`, `fromReceiver<T>(take rx, buffer := 64)`.
-  * **Default middle stages (`@sideEffects(Channels, Threads, Blocking)`, `F: @sideEffects(Contained) Callable(take In) -> ... & Frozen`):** `stage`, `filterMap`, `flatMap` (returns `single mut ptr Array<Out>`), `rebatch(batchSize := 512, buffer := 64)`. (`stageWith` has been removed in favor of inline captures.)
-  * **Opt-in I/O middle stage (`@sideEffects(Outside, Concurrency, Blocking)`, `F: @forbidSideEffects(Globals) Callable(take In) -> Out & Copyable`):** `stageIO`.
-  * **Terminals:** `collect`, `takeN(count: Int)`, `toReceiver(buffer := 64)` (`@sideEffects(Channels, Threads, Blocking)`); `forEach<T, local? F: @forbidSideEffects(Globals) Callable(take T) -> Void>(take up, sink: F)` (`@sideEffects(Outside, Concurrency, Blocking)` — runs on the calling thread, permitting both local view captures and `[take x]` owned sinks). Narrowed callers invoking `stageIO` or `forEach` must allow `Outside, Concurrency, Blocking`.
+  * **Sources (`@effects(Channels, Threads, Blocking)`):** `from<T>(take items, buffer := 64, batchSize := 0)`, `fromReceiver<T>(take rx, buffer := 64)`.
+  * **Default middle stages (`@effects(Channels, Threads, Blocking)`, `F: @effects(Contained) Callable(take In) -> ... & Frozen`):** `stage`, `filterMap`, `flatMap` (returns `single mut ptr Array<Out>`), `rebatch(batchSize := 512, buffer := 64)`. (`stageWith` has been removed in favor of inline captures.)
+  * **Opt-in I/O middle stage (`@effects(Outside, Concurrency, Blocking)`, `F: @banEffects(Globals) Callable(take In) -> Out & Copyable`):** `stageIO`.
+  * **Terminals:** `collect`, `takeN(count: Int)`, `toReceiver(buffer := 64)` (`@effects(Channels, Threads, Blocking)`); `forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(take up, sink: F)` (`@effects(Channels, Threads, Blocking, Adapts)` — runs on the calling thread, permits local view captures and `[take x]` owned sinks, and propagates the concrete sink's effects through `__pipeCallSinkGuarded<T,F>`). Narrowed callers invoking `stageIO` must allow `Outside, Concurrency, Blocking`; `forEach` callers need only cover `Channels, Threads, Blocking` plus the sink's effects.
 * **Auto micro-batching & ZST/non-copyable safety:** `batchSize == 0` uses body-level `comptime if` to batch non-`String` `Copyable` primitives (`512` elements) and default `String`, structs, objects, and `single` pointers to `Single` (`1`). Explicit `batchSize > 1` uses internal O(1) move-drain helpers safe for non-copyable types and zero-sized structs (including ZSTs declaring `deinit`). `rebatch` flushes partial batches on normal EOF, drops them on cancellation, and skips internal `Empty` tombstones.
 * **Ordering, cancellation & trap propagation:** With `ordered: true` and `workers > 1`, a sequencer and reorderer maintain a credit-gated window (`max(buffer, workers * 2)`) using `Empty` tombstones for zero-output `filterMap`/`flatMap` envelopes. An internal `PipeControl` handle cancels all registered internal channels and abortable external `fromReceiver` waits on `Pipe<T>.deinit`, `takeN`, worker traps, `forEach` sink traps, or dropping the last receiver from `toReceiver`. Worker traps are captured and deterministically re-raised by `collect`, `takeN`, and `forEach` after joining all workers; abandoned `Pipe<T>.deinit`, `takeN(count: 0)`, and `toReceiver` cancel and join cleanly while discarding worker traps.
 * **Transferability & transitive `deinit` effects:** Uses `std.internal.checkTypeTransferableNoSync` (v1 rejects `Void` and `sync (const | mut) ptr` inside `Pipe<T>` in addition to `!Escapable`, bare `isolated object`, standalone `link T`, `Invocation`, `LiThreadHandle`, nested `Pipe<U>`, all erased function types (`reflect.isFunction(t)`), unboxed callables permitting `Globals` (or capturing non-transferable fields), and types with transitive `Globals`-using `deinit`). Shallow `reflect.deinitSideEffects(Pipe<T>)` reports `[Channels, Threads, Blocking]`; static drop-site checking on `Pipe<T>.deinit` and every `std.parallel.pipe` combinator propagates `effectiveDeinitEffects(T)`.
@@ -1711,19 +1712,19 @@ fn arrayDemo() {
 ### Contiguous Typespecs, Slices, `StringSlice` & Iterators
 
 * **`Contiguous<T>` & `MutContiguous<T>` (`std.collections`):**
-  * `Contiguous<T>` explicitly requires `@sideEffects(Pure)`: `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> view T`, and `@lifetime(self) fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>)`.
-  * `MutContiguous<T>` refines `Contiguous<T>` and explicitly requires `@sideEffects(Contained)`: `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)`.
+  * `Contiguous<T>` explicitly requires `@effects(Pure)`: `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> view T`, and `@lifetime(self) fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>)`.
+  * `MutContiguous<T>` refines `Contiguous<T>` and explicitly requires `@effects(Contained)`: `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)`.
 * **`Slice<T>` & `MutSlice<T>`:**
   * `local object Slice<T>` (`Copyable`, Read-locks backing container): all borrow-returning methods carry `@lifetime(copy self)`. `emptySlice<T>() -> local Slice<T>` (`@lifetime(immortal)`) locks nothing.
   * `local object MutSlice<T>` (`!Copyable`, Exclusively locks backing container): all borrow-returning methods carry `@lifetime(copy self)` (via `@lifetime` sub-contracting). Pass as `param: local MutSlice<T>` or `param: mut MutSlice<T>`.
 * **`Iterator<local? Item>`, `SliceIter<T>` & `MutSliceIter<T>`:**
   * `typespec Iterator<local? Item> = object { @lifetime(mut self) mutating fn next() -> Optional<Item> }` (`next()` is **effect-agnostic**).
-  * `SliceIter<T>` (`implements Iterator<view T>`, `@lifetime(copy self) @sideEffects(Contained) next()`) allows multiple concurrent `let a := it.next(); let b := it.next()` views under a Read lock. `MutSliceIter<T>` (`implements Iterator<mut T>`) holds an Exclusive `cursorLock` on `self` per live element.
-  * Free generic helpers `tryAt` (`@sideEffects(Contained)`), `tryAtMut` (`@sideEffects(Contained)`), `iter` (`@sideEffects(Contained) @lifetime(c)`), and `iterMut` (`@sideEffects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
+  * `SliceIter<T>` (`implements Iterator<view T>`, `@lifetime(copy self) @effects(Contained) next()`) allows multiple concurrent `let a := it.next(); let b := it.next()` views under a Read lock. `MutSliceIter<T>` (`implements Iterator<mut T>`) holds an Exclusive `cursorLock` on `self` per live element.
+  * Free generic helpers `tryAt` (`@effects(Contained)`), `tryAtMut` (`@effects(Contained)`), `iter` (`@effects(Contained) @lifetime(c)`), and `iterMut` (`@effects(Contained) @lifetime(mut c)`) support custom escapable `Contiguous`/`MutContiguous` implementors.
 * **`StringSlice` (`std.string`, `std.prelude`):** Zero-copy UTF-8 byte window created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte, endByte) -> local StringSlice`, and `toString() -> String` (traps on invalid range or mid-code-point split). It formats as its logical UTF-8 text, and `==`/`!=` compare logical byte content across slices with different backing strings or offsets.
 * **`Range<T>`, `ClosedRange<T>` & Bracket Slicing Sugar:** `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]`, `c[start..]`, `c[..<end]`, `c[..end]`, `c[..]`) returning `local Slice<T>` under a Read lock. Non-`Int` ranges, assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String`/`StringSlice` are compile errors.
-* **`std.convert` Numeric Conversions:** `public union NumericConversionError implements Equatable = | OutOfRange | NotANumber | Infinite`; `@sideEffects(Pure)` checked conversions (`tryConvert<From: Number, To: Number>`, `tryInt8`…`tryInt64`, `tryUInt8`…`tryUInt64`, `tryFloat32`, `tryFloat64`, `tryInt`, `tryFloat`) with exact 1-to-1 parity with trapping `TargetType(expr)`; and `@sideEffects(Pure)` saturating integer conversions (`saturatingConvert<From: Integer, To: Integer>`, `saturatingInt8`…`saturatingUInt64`, `saturatingInt`).
-* **Other Standard Library Modules:** `std.collections` also includes `Deque<T>`, `Map<K: Hashable & Equatable, V>`, `Set<T: Hashable & Equatable>`, and algorithms (`contains`, `indexOf`, `map`, `filter`, `fold`, `any`); `std.string` includes `StringBuilder`; additional modules cover `std.assert`, `std.cmp`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.result`, `std.threads`, and `std.time`. See [docs/language/STANDARD_LIBRARY.md](language/STANDARD_LIBRARY.md).
+* **`std.convert` Numeric Conversions:** `public union NumericConversionError implements Equatable = | OutOfRange | NotANumber | Infinite`; `@effects(Pure)` checked conversions (`tryConvert<From: Number, To: Number>`, `tryInt8`…`tryInt64`, `tryUInt8`…`tryUInt64`, `tryFloat32`, `tryFloat64`, `tryInt`, `tryFloat`) with exact 1-to-1 parity with trapping `TargetType(expr)`; and `@effects(Pure)` saturating integer conversions (`saturatingConvert<From: Integer, To: Integer>`, `saturatingInt8`…`saturatingUInt64`, `saturatingInt`).
+* **Other Standard Library Modules:** `std.collections` also includes `Deque<T>`, `Map<K: Hashable & Equatable, V>`, `Set<T: Hashable & Equatable>`, and algorithms (`contains`, `indexOf`, `binarySearch`, `sort` are `@effects(Pure, Adapts)`; `map`, `filter`, `fold`, `any`); `std.string` includes `StringBuilder`; additional modules cover `std.assert` (`assertEq` is `@effects(Pure, Adapts)`), `std.cmp` (`compare`, `min`, `max`, `clamp` are `@effects(Pure, Adapts)`), `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.path`, `std.random`, `std.result`, `std.threads`, and `std.time`. See [docs/language/STANDARD_LIBRARY.md](language/STANDARD_LIBRARY.md).
 
 ---
 
@@ -1731,7 +1732,7 @@ fn arrayDemo() {
 
 ### `comptime` Constructs & Resource Bounds
 
-Compile-time evaluation runs after static type checking and generic monomorphization under `@sideEffects(Contained)`:
+Compile-time evaluation runs after static type checking and generic monomorphization under `@effects(Contained)`:
 
 * **`comptime fn`:** Executes exclusively at compile time; cannot declare ambient effects or be referenced at runtime; stripped before execution.
 * **`take comptime` Parameters:** Runtime or generic functions may declare `take comptime job: single const ptr Invocation<R>`, specializing each statically unique call site so `comptime` blocks/expressions can inspect the invocation via `reflect.*`.
@@ -1744,7 +1745,7 @@ Compile-time evaluation runs after static type checking and generic monomorphiza
 
 `comptime if` and `comptime match` are strictly block-scoped statements inside callable bodies (top-level `fn` / `comptime fn`, methods, `init`, `deinit`, operators, `where` helpers, closures) and `comptime { ... }` blocks. Dead branches are still lexed and parsed as valid LILA syntax, then pruned before name resolution, type/ownership/borrow/effect checking, strictness lints, generic monomorphization, nested `comptime`/`compileError(...)` evaluation, and IR/VM lowering:
 
-* **`comptime if`:** `comptime if cond { ... } else if cond2 { ... } else { ... }`. Shares the same-line `} else {` / `} else if` rule with runtime `if`; every `else if` is implicitly compile-time (writing `else comptime if` is a parse error). Conditions must have type `Bool` and evaluate under `@sideEffects(Contained)` without depending on runtime variables, local `let` bindings (even those initialized from `comptime <expr>`), ordinary `comptime fn` parameters, mutable or non-`Frozen` globals, or ambient effects. Omitting `else` makes a false condition a no-op.
+* **`comptime if`:** `comptime if cond { ... } else if cond2 { ... } else { ... }`. Shares the same-line `} else {` / `} else if` rule with runtime `if`; every `else if` is implicitly compile-time (writing `else comptime if` is a parse error). Conditions must have type `Bool` and evaluate under `@effects(Contained)` without depending on runtime variables, local `let` bindings (even those initialized from `comptime <expr>`), ordinary `comptime fn` parameters, mutable or non-`Frozen` globals, or ambient effects. Omitting `else` makes a false condition a no-op.
 * **`comptime match`:** Statement-only (`comptime match expr { pattern [if guard] => body }`); expression position is a parse error. Supports unions, tuples, `Bool`, fixed-width integers (`Int*`/`UInt*`), and `String` (`ReflectType` is rejected — use `comptime if` or `comptime match reflect.kind(t)`). All arm patterns are validated against the scrutinee's type (variants, subpattern types, exhaustiveness, reachability, duplicate bindings, and a ban on `var` pattern bindings); guards and arm bodies are checked lazily in source order. Payload bindings in the winning arm are immutable compile-time constants (and usable at runtime when representable; reflection descriptors remain confined to `comptime`).
 * **Scoping & Flow State:** Both constructs execute their winner in a fresh lexical block scope (no bindings leak past `}`), perform no branch join across pruned branches (moves, borrows, definite `self` initialization, and definite return reflect only the winning branch), and reject statement-level `where` clauses attached directly to the `comptime if` / `comptime match`.
 * **Disallowed at Top Level:** Neither construct is valid directly at file/module top level outside `comptime { ... }`. For mutual recursion cycles across `comptime if` conditions / `comptime fn`, the compiler reports a circular dependency diagnostic naming the cycle chain.
@@ -1786,7 +1787,7 @@ Inside `comptime` contexts (and abstractly inside generics / `take comptime` fun
 | `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type()`, `.access()` returning `ReflectParamAccess` (`Value \| Take \| Single \| Multiple \| Sync \| Isolated \| Local`), `.isMutable()`, `.isTransferred()`) |
 | `reflect.returnType(target)` | `ReflectType` return type handle of a function or `Invocation` |
 | `reflect.annotations(target)` / `reflect.hasAnnotation(target, name)` | `Array<String>` / `Bool` |
-| `reflect.sideEffects(target)` / `getFuncSideEffects(f)` / `getObjSideEffects(T)` / `callerSideEffects()` | `Array<ReflectSideEffect>` (`Pure`, `Contained`, `Outside`, `IO`, `IOConsole`, `IOFileSystem`, `IONetwork`, `Environment`, `Time`, `Random`, `Concurrency`, `Channels`, `ChannelsSend`, `ChannelsRecv`, `Threads`, `Sync`, `SyncRead`, `SyncWrite`, `Blocking`, `Globals`, `GlobalsRead`, `GlobalsWrite`; `sideEffects(target)` also accepts `ReflectType` of unboxed callables; `getObjSideEffects(T)` returns `[Contained]` for non-object types) |
+| `reflect.sideEffects(target)` / `getFuncSideEffects(f)` / `getObjSideEffects(T)` / `callerSideEffects()` | `Array<ReflectSideEffect>` (`Pure`, `Contained`, `Outside`, `IO`, `IOConsole`, `IOFileSystem`, `IONetwork`, `Environment`, `Time`, `Random`, `Concurrency`, `Channels`, `ChannelsSend`, `ChannelsRecv`, `Threads`, `Sync`, `SyncRead`, `SyncWrite`, `Blocking`, `Globals`, `GlobalsRead`, `GlobalsWrite`; `sideEffects(target)` also accepts `ReflectType` of unboxed callables and reports specialized Adapts function-item and stamped `Invocation<R>` effects; `getObjSideEffects(T)` returns `[Contained]` for non-object types) |
 | `reflect.hasSideEffect(target, effect)` / `reflect.callerPermitsSideEffect(effect)` | `Bool` (accepts `ReflectType` of unboxed callables; hierarchy-aware check: `hasSideEffect(_, Pure)` is `eff.isPure`; `hasSideEffect(_, Contained)` is `!eff.hasAmbientEffects`; `callerPermitsSideEffect(Pure)` is always `true`; `callerPermitsSideEffect(Contained)` is `!callerEffects.isPure`) |
 | `reflect.isPure(target)` | `Bool` (accepts `ReflectType` of unboxed callables) |
 

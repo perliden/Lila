@@ -44,6 +44,7 @@ extension LilaTypeChecker {
         var usedEffects: LilaEffectSet = .pure
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
+        var sawAdaptingOperation: Bool = false
         var specializationCount: Int = 0
         var allowedWarnings: LilaAllowedWarnings = .empty
     }
@@ -484,7 +485,7 @@ extension LilaTypeChecker {
 
     // MARK: - Isolated VM Evaluation
 
-    private static func tryFastEvalPureSelector(_ expr: LilaExpr) -> VMValue? {
+    private static func tryFastEvalPureSelector(_ expr: LilaExpr, env: LilaTypeEnv) -> VMValue? {
         if case .boolean(let b) = expr {
             return .bool(b)
         }
@@ -492,31 +493,23 @@ extension LilaTypeChecker {
             return .string(s)
         }
         if case .reflectCall(let method, let targetType, let args) = expr,
-           let targetType,
-           args.isEmpty {
-            if method == "name" {
-                return .string(targetType.descriptionName)
-            }
-            if method == "typeOf" {
-                return .reflectType(targetType)
-            }
-            return nil
+           let targetType {
+            guard args.isEmpty else { return nil }
+            return LilaReflectTypeQuery.evaluateTargeted(
+                method: method,
+                type: targetType,
+                source: .env(env)
+            )
         }
         if case .unary(.not, let inner) = expr,
-           let val = tryFastEvalPureSelector(inner),
+           let val = tryFastEvalPureSelector(inner, env: env),
            case .bool(let b) = val {
             return .bool(!b)
         }
-        if case .binary(let op, let lhs, let rhs) = expr,
-           let lVal = tryFastEvalPureSelector(lhs),
-           let rVal = tryFastEvalPureSelector(rhs) {
-            if op == .logicalAnd, case .bool(let a) = lVal, case .bool(let b) = rVal {
-                return .bool(a && b)
-            }
-            if op == .logicalOr, case .bool(let a) = lVal, case .bool(let b) = rVal {
-                return .bool(a || b)
-            }
-            if op == .equal || op == .notEqual {
+        if case .binary(let op, let lhs, let rhs) = expr {
+            if (op == .equal || op == .notEqual),
+               let lVal = tryFastEvalPureSelector(lhs, env: env),
+               let rVal = tryFastEvalPureSelector(rhs, env: env) {
                 let eq: Bool?
                 if case .string(let a) = lVal, case .string(let b) = rVal {
                     eq = (a == b)
@@ -531,6 +524,37 @@ extension LilaTypeChecker {
                     return .bool(op == .equal ? eq : !eq)
                 }
             }
+            if (op == .equal || op == .notEqual), let eq = tryFastEquality(lhs, rhs) {
+                return .bool(op == .equal ? eq : !eq)
+            }
+            guard let lVal = tryFastEvalPureSelector(lhs, env: env),
+                  let rVal = tryFastEvalPureSelector(rhs, env: env) else {
+                return nil
+            }
+            if op == .logicalAnd, case .bool(let a) = lVal, case .bool(let b) = rVal {
+                return .bool(a && b)
+            }
+            if op == .logicalOr, case .bool(let a) = lVal, case .bool(let b) = rVal {
+                return .bool(a || b)
+            }
+        }
+        return nil
+    }
+
+    private static func tryFastEquality(_ lhs: LilaExpr, _ rhs: LilaExpr) -> Bool? {
+        if case .reflectCall(let method, let targetType, let args) = lhs,
+           method == "pointerAccess", let targetType, args.isEmpty,
+           case .constructUnion(let unionName, let variant, let variantArgs) = rhs,
+           unionName == BuiltinReflectUnionKind.pointerAccess.name,
+           variantArgs.isEmpty {
+            return LilaReflectPointerAccessVariant.classify(targetType).rawValue == variant
+        }
+        if case .reflectCall(let method, let targetType, let args) = rhs,
+           method == "pointerAccess", let targetType, args.isEmpty,
+           case .constructUnion(let unionName, let variant, let variantArgs) = lhs,
+           unionName == BuiltinReflectUnionKind.pointerAccess.name,
+           variantArgs.isEmpty {
+            return LilaReflectPointerAccessVariant.classify(targetType).rawValue == variant
         }
         return nil
     }
@@ -542,7 +566,8 @@ extension LilaTypeChecker {
         preseededVMValues: [(name: String, type: LilaType, value: VMValue)] = [],
         ctx: inout CheckContext
     ) throws -> (value: VMValue, module: BytecodeModule) {
-        if preseededVMValues.isEmpty, let fastVal = tryFastEvalPureSelector(expr) {
+        if preseededVMValues.isEmpty,
+           let fastVal = tryFastEvalPureSelector(expr, env: ctx.program.env) {
             return (fastVal, BytecodeModule())
         }
         try ensureReachableDeclarationsLowered(from: expr, ctx: &ctx)
@@ -1312,6 +1337,9 @@ extension LilaTypeChecker {
         agg.usedEffects.formUnion(ctx.callable.usedEffects)
         agg.violatesPurity = agg.violatesPurity || ctx.callable.violatesPurity
         agg.invokedEffectAgnosticRequirement = agg.invokedEffectAgnosticRequirement || ctx.callable.invokedEffectAgnosticRequirement
+        agg.sawAdaptingOperation = agg.sawAdaptingOperation
+            || ctx.callable.sawAdaptingOperation
+            || (ctx.program.adaptsTemplateMayAdapt[templateKey] ?? false)
         ctx.program.templateStrictnessAggregates[templateKey] = agg
     }
 
@@ -1358,6 +1386,13 @@ extension LilaTypeChecker {
                 level: agg.level,
                 suppress: false,
                 suppressBroadWarning: agg.invokedEffectAgnosticRequirement,
+                allowedWarnings: agg.allowedWarnings
+            )
+            strictness.checkAdaptsOperationWarning(
+                annotations: agg.annotations,
+                sawAdaptingOperation: agg.sawAdaptingOperation,
+                level: agg.level,
+                suppress: false,
                 allowedWarnings: agg.allowedWarnings
             )
         }

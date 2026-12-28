@@ -30,7 +30,7 @@ final class LilaStep7Tests: LilaTestCase {
             | EmptyInput
             | OutOfBounds
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn describe(err: ParseError) {
             match err {
                 UnexpectedToken(token, line) => {
@@ -107,7 +107,7 @@ final class LilaStep7Tests: LilaTestCase {
 
         alias IntEither = Either<Int, String>
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn showEither(r: Either<Int, String>) {
             match r {
                 Left(value) => { println(value) }
@@ -524,7 +524,7 @@ final class LilaStep7Tests: LilaTestCase {
             | Active
             | Paused(reason: String)
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn sameStatus<T: Marker & Equatable>(a: T, b: T) {
             println(a == b)
         }

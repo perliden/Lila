@@ -70,12 +70,12 @@ final class LilaParallelTests: LilaTestCase {
             n: Int
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn compute(take w: single mut ptr Work) -> Int {
             return w.n * w.n
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn failWork(x: Int) -> Int {
             if x == 0 {
                 panic("boom-ignored")
@@ -109,27 +109,27 @@ final class LilaParallelTests: LilaTestCase {
             v: Int
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeBox(cfg: multiple const ptr Config, take raw: single mut ptr BoxVal) -> single mut ptr BoxVal {
             raw.v := raw.v * cfg.factor
             return take raw
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn label(n: Int) -> String = "n=" ++ std.convert.intToString(n)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn ratio(a: Float64, b: Float64) -> Float64 = a / b
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn isEven(n: Int) -> Bool = (n mod 2) == 0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn joinInPure() -> (Int, String) {
             return join2(invocation addPure(3, 4), invocation label(7))
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addPure(a: Int, b: Int) -> Int = a + b
 
         fn main() {
@@ -167,7 +167,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testJoin2LeftToRightTrapDeterminism() async throws {
         let source = header + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapA() -> Int {
             var x := 0
             if x == 0 {
@@ -176,7 +176,7 @@ final class LilaParallelTests: LilaTestCase {
             return 1
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapB() -> Int {
             var x := 0
             if x == 0 {
@@ -199,15 +199,15 @@ final class LilaParallelTests: LilaTestCase {
             id: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn heavyHash(seed: Int) -> Int = seed * 10 + 1
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeItem(id: Int) -> single mut ptr Item {
             return Item(id: id)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn computeAll(seeds: Array<Int>) -> Array<Int> {
             let handles: single mut ptr Array<single const ptr Pending<Int>> := []
             for seed in seeds {
@@ -216,7 +216,7 @@ final class LilaParallelTests: LilaTestCase {
             return collectAll(take handles)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn computePairComptime(a: Int, b: Int) -> Int {
             let (x, y) := join2(invocation heavyHash(a), invocation heavyHash(b))
             let p := offload(invocation heavyHash(x + y))
@@ -253,7 +253,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testCollectAllLowestIndexTrapWinsAndZstDeinit() async throws {
         let trapSource = header + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn maybeFail(id: Int) -> Int {
             if id == 1 { panic("fail-index-1") }
             if id == 2 { panic("fail-index-2") }
@@ -274,11 +274,11 @@ final class LilaParallelTests: LilaTestCase {
 
         let zstSource = header + """
         object Token {
-            @sideEffects(Contained)
+            @effects(Contained)
             deinit {}
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeToken(x: Int) -> Token {
             return Token()
         }
@@ -300,7 +300,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testLayer2BalancedPartitioningBoundaries() async throws {
         let source = header + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn chunkLen(c: local Slice<Int>) -> Int = c.count()
 
         fn main() {
@@ -329,37 +329,37 @@ final class LilaParallelTests: LilaTestCase {
 
         isolated object Cell {
             var v: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(v: Int) { self.v := v }
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn scale(k: Int) { self.v := self.v * k }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.v
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn scaleChunk(chunk: mut MutSlice<Float64>, factor: Float64) {
             for mut x in chunk {
                 x := x * factor
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn doubleElem(x: mut Int) {
             x := x * 2
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bumpItem(item: mut single mut ptr Item) {
             item.value := item.value + 100
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn scaleCell(c: mut Cell) {
             c.scale(3)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn localMutInPure() -> Int {
             var localArr: Array<Int> := [1, 2, 3, 4]
             {
@@ -419,7 +419,7 @@ final class LilaParallelTests: LilaTestCase {
             total: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumFloatChunk(chunk: local Slice<Float64>) -> Float64 {
             var total := 0.0
             for view x in chunk {
@@ -428,22 +428,22 @@ final class LilaParallelTests: LilaTestCase {
             return total
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn combineFloat(a: Float64, b: Float64) -> Float64 = (a * 1.0000001) + b
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn parallelSum(nums: Array<Float64>) -> Float64 {
             return foldChunks(nums.asSlice(), initial: 0.0, mapChunk: sumFloatChunk, combine: combineFloat, parts: 4)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn sumToBox(chunk: local Slice<Int>) -> single mut ptr Acc {
             var t := 0
             for view x in chunk { t := t + x }
             return Acc(total: t)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn combineBox(take a: single mut ptr Acc, take b: single mut ptr Acc) -> single mut ptr Acc {
             a.total := a.total + b.total
             return take a
@@ -453,14 +453,14 @@ final class LilaParallelTests: LilaTestCase {
             bias: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumWithBias(chunk: local Slice<Int>, tbl: multiple const ptr BigTable) -> Int {
             var t := 0
             for view x in chunk { t := t + x + tbl.bias }
             return t
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addInt(a: Int, b: Int) -> Int = a + b
 
         fn main() {
@@ -490,13 +490,13 @@ final class LilaParallelTests: LilaTestCase {
             add: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyCfg(x: view Int, cfg: ScaleCfg) -> Int = (x * cfg.mul) + cfg.add
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn innerSquare(x: view Int) -> Int = x * x
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn outerMapRow(row: view Array<Int>) -> Int {
             let sq := map(row.asSlice(), innerSquare, parts: 4)
             var s := 0
@@ -504,13 +504,13 @@ final class LilaParallelTests: LilaTestCase {
             return s
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn fibStep(n: Int) -> Int {
             if n <= 1 { return n }
             return n * n
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn nestedJoin(x: view Int) -> Int {
             let v := Int(x)
             let (a, b) := join2(invocation fibStep(v), invocation fibStep(v + 1))
@@ -557,7 +557,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testLayer2ScopedTrapLowestIndexWins() async throws {
         let source = header + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn failChunks(c: local Slice<Int>) -> Int {
             let v := c.get(0)
             if v == 3 { panic("chunk-1-trap") }
@@ -577,7 +577,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testRuntimePartsValidationTraps() async throws {
         let chunkZero = header + """
-        @sideEffects(Pure) fn f(c: local Slice<Int>) -> Int = c.count()
+        @effects(Pure) fn f(c: local Slice<Int>) -> Int = c.count()
         fn main() {
             let xs: Array<Int> := [1, 2, 3]
             let _ := mapChunks(xs.asSlice(), f, parts: 0)
@@ -586,7 +586,7 @@ final class LilaParallelTests: LilaTestCase {
         await assertRuntimeTrap(chunkZero, containing: "parts must be >= 1")
 
         let chunkNeg = header + """
-        @sideEffects(Pure) fn f(c: local Slice<Int>) -> Int = c.count()
+        @effects(Pure) fn f(c: local Slice<Int>) -> Int = c.count()
         fn main() {
             let xs: Array<Int> := [1, 2, 3]
             let _ := mapChunks(xs.asSlice(), f, parts: -1)
@@ -595,7 +595,7 @@ final class LilaParallelTests: LilaTestCase {
         await assertRuntimeTrap(chunkNeg, containing: "parts must be >= 1")
 
         let forEachChunkNeg = header + """
-        @sideEffects(Contained) fn f(c: mut MutSlice<Int>) {}
+        @effects(Contained) fn f(c: mut MutSlice<Int>) {}
         fn main() {
             var xs: Array<Int> := [1, 2, 3]
             var ms := xs.asMutSlice()
@@ -605,7 +605,7 @@ final class LilaParallelTests: LilaTestCase {
         await assertRuntimeTrap(forEachChunkNeg, containing: "parts must be >= 1")
 
         let mapNeg = header + """
-        @sideEffects(Pure) fn f(x: view Int) -> Int = Int(x)
+        @effects(Pure) fn f(x: view Int) -> Int = Int(x)
         fn main() {
             let xs: Array<Int> := [1, 2, 3]
             let _ := map(xs.asSlice(), f, parts: -1)
@@ -614,7 +614,7 @@ final class LilaParallelTests: LilaTestCase {
         await assertRuntimeTrap(mapNeg, containing: "parts must be >= 0")
 
         let forEachMutNeg = header + """
-        @sideEffects(Contained) fn f(x: mut Int) {}
+        @effects(Contained) fn f(x: mut Int) {}
         fn main() {
             var xs: Array<Int> := [1, 2, 3]
             var ms := xs.asMutSlice()
@@ -628,15 +628,15 @@ final class LilaParallelTests: LilaTestCase {
 
     func testRejectsVoidOnJoinAndLayer2() async throws {
         await assertCompileError(header + """
-        @sideEffects(Pure) fn doNothing() {}
-        @sideEffects(Pure) fn one() -> Int = 1
+        @effects(Pure) fn doNothing() {}
+        @effects(Pure) fn one() -> Int = 1
         fn main() {
             let _ := join2(invocation doNothing(), invocation one())
         }
         """, matching: { if case .voidVariable = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn f(x: view Int) {}
+        @effects(Pure) fn f(x: view Int) {}
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := map(xs.asSlice(), f)
@@ -646,15 +646,15 @@ final class LilaParallelTests: LilaTestCase {
 
     func testRejectsAmbientEffectsAndPureExternalMutation() async throws {
         await assertCompileError(header + """
-        @sideEffects(IO.Console) fn loud() -> Int { println("hi"); return 1 }
-        @sideEffects(Pure) fn quiet() -> Int = 2
+        @effects(IO.Console) fn loud() -> Int { println("hi"); return 1 }
+        @effects(Pure) fn quiet() -> Int = 2
         fn main() {
             let _ := join2(invocation loud(), invocation quiet())
         }
         """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(IO.Console) fn loudMap(x: view Int) -> Int { println(x); return Int(x) }
+        @effects(IO.Console) fn loudMap(x: view Int) -> Int { println(x); return Int(x) }
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := map(xs.asSlice(), loudMap)
@@ -662,8 +662,8 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .constraintNotSatisfied = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Contained) fn bump(x: mut Int) { x := x + 1 }
-        @sideEffects(Pure) fn badPureMut(xs: mut Array<Int>) {
+        @effects(Contained) fn bump(x: mut Int) { x := x + 1 }
+        @effects(Pure) fn badPureMut(xs: mut Array<Int>) {
             var ms := xs.asMutSlice()
             forEachMut(mut ms, bump)
         }
@@ -673,7 +673,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testRejectsInlineMutSliceTemporaryAndBadLabels() async throws {
         await assertCompileError(header + """
-        @sideEffects(Contained) fn bump(x: mut Int) { x := x + 1 }
+        @effects(Contained) fn bump(x: mut Int) { x := x + 1 }
         fn main() {
             var xs: Array<Int> := [1, 2, 3]
             forEachMut(mut xs.asMutSlice(), bump)
@@ -681,7 +681,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn f(x: view Int) -> Int = Int(x)
+        @effects(Pure) fn f(x: view Int) -> Int = Int(x)
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := map(xs.asSlice(), f, 2)
@@ -689,7 +689,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .defaultedParameterPassedPositionally = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn f(x: view Int) -> Int = Int(x)
+        @effects(Pure) fn f(x: view Int) -> Int = Int(x)
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := map(parts: 2, data: xs.asSlice(), f: f)
@@ -700,7 +700,7 @@ final class LilaParallelTests: LilaTestCase {
     func testRejectsNonFrozenCtxBareIsolatedOutBadAccAndAmbientDeinit() async throws {
         await assertCompileError(header + """
         struct Cfg { x: Int }
-        @sideEffects(Contained) fn f(x: view Int, take c: single mut ptr Cfg) -> Int = x + c.x
+        @effects(Contained) fn f(x: view Int, take c: single mut ptr Cfg) -> Int = x + c.x
         fn main() {
             let xs: Array<Int> := [1, 2]
             var cfg: single mut ptr Cfg := Cfg(x: 1)
@@ -711,10 +711,10 @@ final class LilaParallelTests: LilaTestCase {
         await assertCompileError(header + """
         isolated object Node {
             var v: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(v: Int) { self.v := v }
         }
-        @sideEffects(Contained) fn makeNode(x: view Int) -> Node = Node(Int(x))
+        @effects(Contained) fn makeNode(x: view Int) -> Node = Node(Int(x))
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := map(xs.asSlice(), makeNode)
@@ -726,8 +726,8 @@ final class LilaParallelTests: LilaTestCase {
             v: Int
             deinit {}
         }
-        @sideEffects(Contained) fn m(c: local Slice<Int>) -> BadAcc = BadAcc(v: c.count())
-        @sideEffects(Contained) fn comb(take a: BadAcc, take b: BadAcc) -> BadAcc = BadAcc(v: a.v + b.v)
+        @effects(Contained) fn m(c: local Slice<Int>) -> BadAcc = BadAcc(v: c.count())
+        @effects(Contained) fn comb(take a: BadAcc, take b: BadAcc) -> BadAcc = BadAcc(v: a.v + b.v)
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := foldChunks(xs.asSlice(), initial: BadAcc(v: 0), mapChunk: m, combine: comb, parts: 2)
@@ -736,7 +736,7 @@ final class LilaParallelTests: LilaTestCase {
 
         await assertCompileError(header + """
         open std.channels.mpmc { MpmcSender }
-        @sideEffects(Contained) fn touch(s: mut single mut ptr MpmcSender<Int>) {}
+        @effects(Contained) fn touch(s: mut single mut ptr MpmcSender<Int>) {}
         fn main() {
             let (tx, rx) := std.channels.mpmc.bounded<Int>(4)
             var senders: Array<single mut ptr MpmcSender<Int>> := [take tx]
@@ -752,7 +752,7 @@ final class LilaParallelTests: LilaTestCase {
         isolated object Graph {
             var nodes: Array<link Node>
             public fn init() { self.nodes := [] }
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn run() {
                 let _ := map(self.nodes.asSlice(), fn (n: view (link Node)) -> Int = n.v)
             }
@@ -763,8 +763,8 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .comptimeError = $0.kind { return true }; if case .isolationError = $0.kind { return true }; if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn work(x: Int) -> Int = x + 1
-        @sideEffects(Contained) fn bad(take p: single const ptr Pending<Int>) -> Int = collect(take p)
+        @effects(Pure) fn work(x: Int) -> Int = x + 1
+        @effects(Contained) fn bad(take p: single const ptr Pending<Int>) -> Int = collect(take p)
         fn main() {
             let p := offload(invocation work(1))
             let _ := offload(invocation bad(take p))
@@ -772,7 +772,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .comptimeError = $0.kind { return true }; return false }, containing: "Pending")
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn work() -> Int = 1
+        @effects(Pure) fn work() -> Int = 1
         fn main() {
             let (a, b) := join2(invocation work(), invocation work())
             if join2(invocation work(), invocation work()).0 > 0 {
@@ -782,7 +782,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn work(x: Int) -> Int = x + 1
+        @effects(Pure) fn work(x: Int) -> Int = x + 1
         fn main() {
             let handles: single mut ptr Array<single const ptr Pending<Int>> := [offload(invocation work(1))]
             if collectAll(take handles).count() > 0 {
@@ -793,8 +793,8 @@ final class LilaParallelTests: LilaTestCase {
 
         await assertCompileError(header + """
         struct Acc { v: Int }
-        @sideEffects(Contained) fn m(c: local Slice<Int>) -> single mut ptr Acc = Acc(v: c.count())
-        @sideEffects(Contained) fn comb(take a: single mut ptr Acc, take b: single mut ptr Acc) -> single mut ptr Acc {
+        @effects(Contained) fn m(c: local Slice<Int>) -> single mut ptr Acc = Acc(v: c.count())
+        @effects(Contained) fn comb(take a: single mut ptr Acc, take b: single mut ptr Acc) -> single mut ptr Acc {
             a.v := a.v + b.v
             return take a
         }
@@ -808,7 +808,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pureReadConditionViolation = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Contained) fn mutateAndCheck(ms: mut MutSlice<Int>) -> Bool {
+        @effects(Contained) fn mutateAndCheck(ms: mut MutSlice<Int>) -> Bool {
             ms[0] := 99
             return true
         }
@@ -829,7 +829,7 @@ final class LilaParallelTests: LilaTestCase {
             public fn init() {}
             public fn get() -> Int = self.n
         }
-        @sideEffects(Contained) fn bad(c: sync const ptr Counter) -> Int = 1
+        @effects(Contained) fn bad(c: sync const ptr Counter) -> Int = 1
         fn main() {
             let c := Counter()
             let _ := offload(invocation bad(c))
@@ -837,8 +837,8 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn one() -> Int = 1
-        @sideEffects(Contained) fn badInv(take inv: single const ptr @sideEffects(Pure) Invocation<Int>) -> Int = execute(take inv)
+        @effects(Pure) fn one() -> Int = 1
+        @effects(Contained) fn badInv(take inv: single const ptr @effects(Pure) Invocation<Int>) -> Int = execute(take inv)
         fn main() {
             let inv := invocation one()
             let _ := offload(invocation badInv(take inv))
@@ -846,8 +846,8 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .comptimeError = $0.kind { return true }; return false }, containing: "invocation")
 
         await assertCompileError(header + """
-        @sideEffects(Contained) fn badThread(take h: single const ptr LiThreadHandle<Int>) -> Int = 1
-        @sideEffects(Pure) fn one() -> Int = 1
+        @effects(Contained) fn badThread(take h: single const ptr LiThreadHandle<Int>) -> Int = 1
+        @effects(Pure) fn one() -> Int = 1
         fn main() {
             let h := std.threads.launch(invocation one())
             let _ := offload(invocation badThread(take h))
@@ -858,7 +858,7 @@ final class LilaParallelTests: LilaTestCase {
         fn main() {
             let k := 5
             let xs: Array<Int> := [1, 2, 3]
-            let f: @sideEffects(Pure) (view Int) -> Int := @sideEffects(Pure) fn [k] (x: view Int) -> Int = Int(x) + k
+            let f: @effects(Pure) (view Int) -> Int := @effects(Pure) fn [k] (x: view Int) -> Int = Int(x) + k
             let _ := map(xs.asSlice(), f)
         }
         """, matching: { if case .constraintNotSatisfied(_, _, let param) = $0.kind { return param == "F" }; return false })
@@ -868,7 +868,7 @@ final class LilaParallelTests: LilaTestCase {
             let k := 5
             let localView: view Int := k
             let xs: Array<Int> := [1, 2, 3]
-            let f := @sideEffects(Pure) fn [localView] (x: view Int) -> Int = Int(x) + Int(localView)
+            let f := @effects(Pure) fn [localView] (x: view Int) -> Int = Int(x) + Int(localView)
             let _ := map(xs.asSlice(), f)
         }
         """, matching: { if case .pointerError(let msg) = $0.kind { return msg.contains("escapable-only type parameter 'F'") }; return false })
@@ -878,7 +878,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedRunDisjointBorrowsAndScopedJoinSharedReads() async throws {
         let source = header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillWith(slice: mut MutSlice<Int>, base: Int) {
             var i := 0
             while i < slice.count() {
@@ -887,7 +887,7 @@ final class LilaParallelTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumView(s: view Slice<Int>) -> Int {
             var total := 0
             for x in s {
@@ -896,12 +896,12 @@ final class LilaParallelTests: LilaTestCase {
             return total
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn countView(s: view Slice<Int>) -> Int {
             return s.count()
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn runInPure() -> Int {
             var localA: Array<Int> := [0, 0, 0, 0]
             var localB: Array<Int> := [0, 0, 0, 0]
@@ -931,7 +931,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedDisjointSplitAtMutAndPreBoundInvocations() async throws {
         let source = header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillWith(slice: mut MutSlice<Int>, base: Int) {
             var i := 0
             while i < slice.count() {
@@ -961,7 +961,7 @@ final class LilaParallelTests: LilaTestCase {
             left: Int
             right: Int
         }
-        @sideEffects(Contained) fn bumpCell(x: mut Int) { x := x + 1 }
+        @effects(Contained) fn bumpCell(x: mut Int) { x := x + 1 }
         fn main() {
             var pair := Pair(left: 0, right: 0)
             {
@@ -979,7 +979,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedRejectsOverlappingBorrowsInlineAndPreBound() async throws {
         await assertCompileError(header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillWith(slice: mut MutSlice<Int>, base: Int) {
             var i := 0
             while i < slice.count() {
@@ -998,7 +998,7 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false }, containing: "conflicting")
 
         await assertCompileError(header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillWith(slice: mut MutSlice<Int>, base: Int) {
             var i := 0
             while i < slice.count() {
@@ -1016,8 +1016,8 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Contained) fn fillWith(slice: mut MutSlice<Int>, base: Int) -> Int { return base }
-        @sideEffects(Pure) fn countIt(slice: view MutSlice<Int>) -> Int = slice.count()
+        @effects(Contained) fn fillWith(slice: mut MutSlice<Int>, base: Int) -> Int { return base }
+        @effects(Pure) fn countIt(slice: view MutSlice<Int>) -> Int = slice.count()
         fn main() {
             var nums: Array<Int> := [0, 0]
             var a := nums.asMutSlice()
@@ -1031,7 +1031,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedRunRecursiveSplitAndThreeFourArities() async throws {
         let source = header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillRec(slice: mut MutSlice<Int>, base: Int) {
             if slice.count() <= 1 {
                 if slice.count() == 1 {
@@ -1047,10 +1047,10 @@ final class LilaParallelTests: LilaTestCase {
             )
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bump(x: mut Int) { x := x + 1 }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addOne(x: view Int) -> Int = Int(x) + 1
 
         fn main() {
@@ -1091,8 +1091,8 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedRejectsNestedHandlesSyncAndAmbientDeinitCaptures() async throws {
         await assertCompileError(header + """
-        @sideEffects(Pure) fn one() -> Int = 1
-        @sideEffects(Contained) fn usePending(take p: single const ptr Pending<Int>) -> Int = collect(take p)
+        @effects(Pure) fn one() -> Int = 1
+        @effects(Contained) fn usePending(take p: single const ptr Pending<Int>) -> Int = collect(take p)
         fn main() {
             let p := offload(invocation one())
             let _ := scopedJoin2(invocation usePending(take p), invocation one())
@@ -1105,7 +1105,7 @@ final class LilaParallelTests: LilaTestCase {
             public fn init() {}
             public fn get() -> Int = self.n
         }
-        @sideEffects(Contained) fn touch(c: sync const ptr Gate) -> Int = 1
+        @effects(Contained) fn touch(c: sync const ptr Gate) -> Int = 1
         fn main() {
             let gate := Gate()
             let _ := scopedJoin2(invocation touch(gate), invocation touch(gate))
@@ -1116,7 +1116,7 @@ final class LilaParallelTests: LilaTestCase {
         struct Noisy {
             deinit { println("ambient-drop") }
         }
-        @sideEffects(Contained) fn consume(b: Noisy) {}
+        @effects(Contained) fn consume(b: Noisy) {}
         fn main() {
             scopedRun2(invocation consume(Noisy()), invocation consume(Noisy()))
         }
@@ -1125,25 +1125,25 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedTrapPriorityAndPureMonitorComptime() async throws {
         let source = header + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapFirst() -> Int {
             panic("scoped-first")
             return 1
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapSecond() -> Int {
             panic("scoped-second")
             return 2
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addOne(x: view Int) -> Int = Int(x) + 1
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bumpOne(x: mut Int) { x := x + 1 }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn runAtComptime() -> Int {
             var a := 10
             var b := 20
@@ -1177,7 +1177,7 @@ final class LilaParallelTests: LilaTestCase {
 
     func testScopedRejectsPureParameterMutationForbiddenReturnsAndCaptures() async throws {
         await assertCompileError(header + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fillWith(slice: mut MutSlice<Int>, base: Int) {
             var i := 0
             while i < slice.count() {
@@ -1185,7 +1185,7 @@ final class LilaParallelTests: LilaTestCase {
                 i := i + 1
             }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(nums: mut Array<Int>) {
             var ms := nums.asMutSlice()
             scopedRun2(invocation fillWith(mut ms, 1), invocation fillWith(mut ms, 2))
@@ -1194,24 +1194,24 @@ final class LilaParallelTests: LilaTestCase {
         """, matching: { if case .pureViolation = $0.kind { return true }; if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Pure) fn noValue() {}
-        @sideEffects(Pure) fn one() -> Int = 1
+        @effects(Pure) fn noValue() {}
+        @effects(Pure) fn one() -> Int = 1
         fn main() {
             let _ := scopedJoin2(invocation noValue(), invocation one())
         }
         """, matching: { if case .voidVariable = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(IO.Console) fn loud() -> Int { println("x"); return 1 }
-        @sideEffects(Pure) fn quiet() -> Int = 2
+        @effects(IO.Console) fn loud() -> Int { println("x"); return 1 }
+        @effects(Pure) fn quiet() -> Int = 2
         fn main() {
             let _ := scopedJoin2(invocation loud(), invocation quiet())
         }
         """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
-        @sideEffects(Contained) fn bump(x: mut Int) { x := x + 1 }
-        @sideEffects(Pure) fn one() -> Int = 1
+        @effects(Contained) fn bump(x: mut Int) { x := x + 1 }
+        @effects(Pure) fn one() -> Int = 1
         fn main() {
             var x := 0
             let _ := scopedRun2(invocation bump(mut x), invocation bump(mut x))

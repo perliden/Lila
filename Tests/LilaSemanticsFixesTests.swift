@@ -25,13 +25,13 @@ final class LilaSemanticsFixesTests: LilaTestCase {
     func testFileScopeDestructuringNonCopyableWildcardAndNoHiddenTempGlobal() async throws {
         let source = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makePair() -> (Res, Int) {
             return (Res(id: 1), 2)
         }
         fileprivate let (var counter, kept) := (0, "ok")
         let (_, dropped) := makePair()
-        @sideEffects(Globals, IO.Console, Blocking)
+        @effects(Globals, IO.Console, Blocking)
         fn main() {
             counter := counter + 2
             println(counter)
@@ -106,7 +106,7 @@ final class LilaSemanticsFixesTests: LilaTestCase {
     func testBorrowedTupleViewsReferenceOriginalFieldsAtIRAndRuntime() async throws {
         let source = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var pair := (Res(id: 1), 5)
             let v: view (Res, Int) := pair
@@ -173,9 +173,9 @@ final class LilaSemanticsFixesTests: LilaTestCase {
     func testFreshNonCopyableRvalueOwnsOnceAcrossFunctionArrayAndChannelAlias() async throws {
         let ordinaryAndArray = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn consume(x: Res) {}
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             consume(Res(id: 1))
             println("--")
@@ -196,11 +196,11 @@ final class LilaSemanticsFixesTests: LilaTestCase {
         }
         struct Res { id: Int, deinit { println(self.id) } }
         alias sendRes = std.channels.oneshot.send<Res>
-        @sideEffects(IO.Console, Blocking, Channels.Send)
+        @effects(IO.Console, Blocking, Channels.Send)
         fn sendVia(take tx: single mut ptr OneShotSender<Res>, id: Int) -> SendResult<Res> {
             return oneshot.send(take tx, Res(id: id))
         }
-        @sideEffects(IO.Console, Blocking, Channels)
+        @effects(IO.Console, Blocking, Channels)
         fn main() {
             {
                 let (tx, rx) := oneshot.create<Res>()
@@ -223,15 +223,15 @@ final class LilaSemanticsFixesTests: LilaTestCase {
     func testMutBorrowWholeTargetAssignmentLocalsParamsLoopsAndDropsOldValue() async throws {
         let source = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn setInt(x: mut Int) {
             x := 42
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn replaceRes(r: mut Res) {
             r := Res(id: 2)
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var n := 1
             setInt(mut n)
@@ -267,7 +267,7 @@ final class LilaSemanticsFixesTests: LilaTestCase {
         let slots = """
         struct Res { id: Int, deinit { println(self.id) } }
         struct Plain { v: Int }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var slot: single const ptr Res := Res(id: 1)
             {
@@ -353,8 +353,8 @@ final class LilaSemanticsFixesTests: LilaTestCase {
         let rejectedCases: [(String, String)] = [
             ("local variable", """
             struct Res { id: Int, deinit { println(self.id) } }
-            @sideEffects(Contained) fn makeRes() -> Res = Res(id: 1)
-            @sideEffects(Contained)
+            @effects(Contained) fn makeRes() -> Res = Res(id: 1)
+            @effects(Contained)
             fn bad() {
                 let r := makeRes()
                 let _ := r.id
@@ -363,8 +363,8 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             """),
             ("temporary expression", """
             struct Res { id: Int, deinit { println(self.id) } }
-            @sideEffects(Contained) fn makeRes() -> Res = Res(id: 1)
-            @sideEffects(Contained)
+            @effects(Contained) fn makeRes() -> Res = Res(id: 1)
+            @effects(Contained)
             fn bad() {
                 makeRes()
             }
@@ -372,8 +372,8 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             """),
             ("destructuring 'let'", """
             struct Res { id: Int, deinit { println(self.id) } }
-            @sideEffects(Contained) fn makePair() -> (Res, Int) = (Res(id: 1), 9)
-            @sideEffects(Contained)
+            @effects(Contained) fn makePair() -> (Res, Int) = (Res(id: 1), 9)
+            @effects(Contained)
             fn bad() {
                 let (_, y) := makePair()
                 let _ := y
@@ -382,8 +382,8 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             """),
             ("match subject", """
             struct Res { id: Int, deinit { println(self.id) } }
-            @sideEffects(Contained) fn makeOpt() -> Optional<Res> = Some(Res(id: 1))
-            @sideEffects(Contained)
+            @effects(Contained) fn makeOpt() -> Optional<Res> = Some(Res(id: 1))
+            @effects(Contained)
             fn bad() {
                 match makeOpt() {
                     Some(r) => { let _ := r.id }
@@ -395,9 +395,9 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             ("local variable 'w'", """
             struct Res { id: Int, deinit { println(self.id) } }
             struct Wrap { item: Res }
-            @sideEffects(Contained) fn makeRes() -> Res = Res(id: 1)
-            @sideEffects(Contained) fn makeWrap() -> Wrap = Wrap(item: makeRes())
-            @sideEffects(Contained)
+            @effects(Contained) fn makeRes() -> Res = Res(id: 1)
+            @effects(Contained) fn makeWrap() -> Wrap = Wrap(item: makeRes())
+            @effects(Contained)
             fn bad() {
                 let w := makeWrap()
                 let _ := w.item.id
@@ -406,9 +406,9 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             """),
             ("local variable 'a'", """
             struct Res { id: Int, deinit { println(self.id) } }
-            @sideEffects(Contained) fn makeRes() -> Res = Res(id: 1)
-            @sideEffects(Contained) fn makeArr() -> Array<Res> = [makeRes()]
-            @sideEffects(Contained)
+            @effects(Contained) fn makeRes() -> Res = Res(id: 1)
+            @effects(Contained) fn makeArr() -> Array<Res> = [makeRes()]
+            @effects(Contained)
             fn bad() {
                 let a := makeArr()
                 let _ := a.count()
@@ -418,11 +418,11 @@ final class LilaSemanticsFixesTests: LilaTestCase {
             ("local variable 'n'", """
             object Noisy {
                 public let x: Int
-                @sideEffects(Contained) public fn init(x: Int) { self.x := x }
-                @sideEffects(IO.Console) deinit { println(self.x) }
+                @effects(Contained) public fn init(x: Int) { self.x := x }
+                @effects(IO.Console) deinit { println(self.x) }
             }
-            @sideEffects(Contained) fn makeNoisy() -> Noisy = Noisy(x: 1)
-            @sideEffects(Contained)
+            @effects(Contained) fn makeNoisy() -> Noisy = Noisy(x: 1)
+            @effects(Contained)
             fn bad() {
                 let n := makeNoisy()
                 let _ := n.x
@@ -450,8 +450,8 @@ final class LilaSemanticsFixesTests: LilaTestCase {
 
         let allowed = """
         struct Res { id: Int, deinit { println(self.id) } }
-        @sideEffects(Contained) fn makeRes() -> Res = Res(id: 1)
-        @sideEffects(IO.Console, Blocking)
+        @effects(Contained) fn makeRes() -> Res = Res(id: 1)
+        @effects(IO.Console, Blocking)
         fn main() {
             let r := makeRes()
             println(r.id)
@@ -460,7 +460,7 @@ final class LilaSemanticsFixesTests: LilaTestCase {
         try await assertEqualAsync(try await run(allowed), "1\n1\n")
 
         let inheritedStructDeinitBound = """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad() {
             struct Local { v: Int, deinit { println(self.v) } }
             let l := Local(v: 1)

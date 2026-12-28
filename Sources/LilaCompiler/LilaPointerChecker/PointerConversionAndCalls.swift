@@ -1879,7 +1879,7 @@ extension LilaTypeChecker {
     /// automatic borrows, `mutating self`, and destructive `Optional` `take`
     /// share a single exclusivity implementation:
     ///   1. `for..in` iterated-path exclusivity
-    ///   2. Mutable-global vs `@sideEffects(Globals)` shared-borrow aliasing guard
+    ///   2. Mutable-global vs `@effects(Globals)` shared-borrow aliasing guard
     ///   3. Argument-vs-argument overlapping path exclusivity (including view provenance)
     ///   4. Receiver-vs-argument overlapping path exclusivity (including view provenance)
     static func checkCallSiteBorrowExclusivity(
@@ -1917,13 +1917,13 @@ extension LilaTypeChecker {
                         calleeEffects: calleeEffects,
                         exclusiveMessage: { name in
                             if isExclusiveArg {
-                                "cannot pass mutable global '\(name)' as a 'mut' argument to a function with '@sideEffects(\(calleeEffects.description))'"
+                                "cannot pass mutable global '\(name)' as a 'mut' argument to a function with '@effects(\(calleeEffects.description))'"
                             } else {
-                                "cannot pass mutable global '\(name)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
+                                "cannot pass mutable global '\(name)' as an exclusive borrow to a function with '@effects(\(calleeEffects.description))'"
                             }
                         },
                         sharedMessage: {
-                            "cannot pass mutable global '\($0)' to a read-only borrowed parameter of a function with '@sideEffects(\(calleeEffects.description))'; copy it into a local variable first"
+                            "cannot pass mutable global '\($0)' to a read-only borrowed parameter of a function with '@effects(\(calleeEffects.description))'; copy it into a local variable first"
                         },
                         ctx: ctx
                     )
@@ -1943,10 +1943,10 @@ extension LilaTypeChecker {
                     isExclusive: root.mode == .exclusive || access.isExclusive,
                     calleeEffects: calleeEffects,
                     exclusiveMessage: {
-                        "cannot pass mutable global '\($0)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
+                        "cannot pass mutable global '\($0)' as an exclusive borrow to a function with '@effects(\(calleeEffects.description))'"
                     },
                     sharedMessage: {
-                        "cannot pass borrow of mutable global '\($0)' to a function with '@sideEffects(\(calleeEffects.description))'"
+                        "cannot pass borrow of mutable global '\($0)' to a function with '@effects(\(calleeEffects.description))'"
                     },
                     ctx: ctx
                 )
@@ -1959,10 +1959,10 @@ extension LilaTypeChecker {
                 isExclusive: receiverCapability.isExclusive,
                 calleeEffects: calleeEffects,
                 exclusiveMessage: {
-                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on mutable global '\($0)'"
+                    "cannot call mutating method with '@effects(\(calleeEffects.description))' on mutable global '\($0)'"
                 },
                 sharedMessage: {
-                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on mutable global '\($0)'; copy it into a local variable first"
+                    "cannot call method with '@effects(\(calleeEffects.description))' on mutable global '\($0)'; copy it into a local variable first"
                 },
                 ctx: ctx
             )
@@ -1973,10 +1973,10 @@ extension LilaTypeChecker {
                 isExclusive: root.mode == .exclusive || receiverCapability.isExclusive,
                 calleeEffects: calleeEffects,
                 exclusiveMessage: {
-                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
+                    "cannot call mutating method with '@effects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
                 },
                 sharedMessage: {
-                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
+                    "cannot call method with '@effects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
                 },
                 ctx: ctx
             )

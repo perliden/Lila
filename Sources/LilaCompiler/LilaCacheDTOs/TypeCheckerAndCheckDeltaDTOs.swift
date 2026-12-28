@@ -284,6 +284,41 @@ struct LilaCacheLilaCachedDeclEntryDTO: Codable, Equatable, Hashable, Sendable {
     let delta: LilaCacheLilaCachedCheckDeltaDTO
 }
 
+struct LilaCacheLilaAdaptsSummaryDTO: Codable, Equatable, Hashable, Sendable {
+    let effectiveEffects: LilaCacheLilaEffectSetDTO
+    let mutatedParamIndices: [Int]
+    let mutatesSelf: Bool
+    let bodyMutatedParamIndices: [Int]
+    let bodyMutatesSelf: Bool
+    let originDescriptions: [String]
+}
+
+extension LilaAdaptsSummary {
+    func toCacheDTO() -> LilaCacheLilaAdaptsSummaryDTO {
+        LilaCacheLilaAdaptsSummaryDTO(
+            effectiveEffects: effectiveEffects.toCacheDTO(),
+            mutatedParamIndices: mutatedParamIndices.sorted(),
+            mutatesSelf: mutatesSelf,
+            bodyMutatedParamIndices: bodyMutatedParamIndices.sorted(),
+            bodyMutatesSelf: bodyMutatesSelf,
+            originDescriptions: originDescriptions.sorted()
+        )
+    }
+}
+
+extension LilaCacheLilaAdaptsSummaryDTO {
+    func toModel() -> LilaAdaptsSummary {
+        LilaAdaptsSummary(
+            effectiveEffects: effectiveEffects.toModel(),
+            mutatedParamIndices: Set(mutatedParamIndices),
+            mutatesSelf: mutatesSelf,
+            bodyMutatedParamIndices: Set(bodyMutatedParamIndices),
+            bodyMutatesSelf: bodyMutatesSelf,
+            originDescriptions: originDescriptions
+        )
+    }
+}
+
 struct LilaCacheLilaCachedTemplateStrictnessDeltaDTO: Codable, Equatable, Hashable, Sendable {
     let displayName: String
     let annotations: LilaCacheLilaAnnotationsDTO
@@ -301,6 +336,7 @@ struct LilaCacheLilaCachedTemplateStrictnessDeltaDTO: Codable, Equatable, Hashab
     let usedEffectsAdded: LilaCacheLilaEffectSetDTO
     let violatesPurityAdded: Bool
     let invokedEffectAgnosticRequirementAdded: Bool
+    let sawAdaptingOperationAdded: Bool
 }
 
 /// Persisted check-delta DTO. Compile errors are intentionally omitted from the
@@ -326,6 +362,7 @@ struct LilaCacheLilaCachedCheckDeltaDTO: Codable, Equatable, Hashable, Sendable 
     let closureCounterMinimum: Int
     let capturedNestedFunctionCanonicalsAppended: [String]
     let unannotatedWhereHelperUsageChanges: [String: LilaCacheLilaTypeCheckerUnannotatedWhereHelperUsageDTO]
+    let adaptsSummariesChanges: [String: LilaCacheLilaAdaptsSummaryDTO]
     let loweredFuncDeclsByCanonicalChanges: [String: LilaCacheLilaStmtDTO]
     let loweredTypeDeclsByCanonicalChanges: [String: LilaCacheLilaStmtDTO]
     let topLevelLetComptimeInfoChanges: [String: LilaCacheLilaTypeCheckerTopLevelLetComptimeInfoDTO]
@@ -1161,7 +1198,8 @@ extension LilaCachedTemplateStrictnessDelta {
             didMutateSelfAdded: self.didMutateSelfAdded,
             usedEffectsAdded: (self.usedEffectsAdded).toCacheDTO(),
             violatesPurityAdded: self.violatesPurityAdded,
-            invokedEffectAgnosticRequirementAdded: self.invokedEffectAgnosticRequirementAdded
+            invokedEffectAgnosticRequirementAdded: self.invokedEffectAgnosticRequirementAdded,
+            sawAdaptingOperationAdded: self.sawAdaptingOperationAdded
         )
     }
 }
@@ -1184,7 +1222,8 @@ extension LilaCacheLilaCachedTemplateStrictnessDeltaDTO {
             didMutateSelfAdded: self.didMutateSelfAdded,
             usedEffectsAdded: (self.usedEffectsAdded).toModel(),
             violatesPurityAdded: self.violatesPurityAdded,
-            invokedEffectAgnosticRequirementAdded: self.invokedEffectAgnosticRequirementAdded
+            invokedEffectAgnosticRequirementAdded: self.invokedEffectAgnosticRequirementAdded,
+            sawAdaptingOperationAdded: self.sawAdaptingOperationAdded
         )
     }
 }
@@ -1211,6 +1250,7 @@ extension LilaCachedCheckDelta {
             closureCounterMinimum: self.closureCounterMinimum,
             capturedNestedFunctionCanonicalsAppended: self.capturedNestedFunctionCanonicalsAppended,
             unannotatedWhereHelperUsageChanges: Dictionary(uniqueKeysWithValues: (self.unannotatedWhereHelperUsageChanges).map { (__v657, __v658) in (__v657, (__v658).toCacheDTO()) }),
+            adaptsSummariesChanges: Dictionary(uniqueKeysWithValues: (self.adaptsSummariesChanges).map { (__v6571, __v6572) in (__v6571, (__v6572).toCacheDTO()) }),
             loweredFuncDeclsByCanonicalChanges: Dictionary(uniqueKeysWithValues: (self.loweredFuncDeclsByCanonicalChanges).map { (__v659, __v660) in (__v659, (__v660).toCacheDTO()) }),
             loweredTypeDeclsByCanonicalChanges: Dictionary(uniqueKeysWithValues: (self.loweredTypeDeclsByCanonicalChanges).map { (__v661, __v662) in (__v661, (__v662).toCacheDTO()) }),
             topLevelLetComptimeInfoChanges: Dictionary(uniqueKeysWithValues: (self.topLevelLetComptimeInfoChanges).map { (__v663, __v664) in (__v663, (__v664).toCacheDTO()) }),
@@ -1246,6 +1286,7 @@ extension LilaCacheLilaCachedCheckDeltaDTO {
             closureCounterMinimum: self.closureCounterMinimum,
             capturedNestedFunctionCanonicalsAppended: self.capturedNestedFunctionCanonicalsAppended,
             unannotatedWhereHelperUsageChanges: Dictionary(uniqueKeysWithValues: (self.unannotatedWhereHelperUsageChanges).map { (__v703, __v704) in (__v703, (__v704).toModel()) }),
+            adaptsSummariesChanges: Dictionary(uniqueKeysWithValues: (self.adaptsSummariesChanges).map { (__v7031, __v7032) in (__v7031, (__v7032).toModel()) }),
             loweredFuncDeclsByCanonicalChanges: Dictionary(uniqueKeysWithValues: (self.loweredFuncDeclsByCanonicalChanges).map { (__v705, __v706) in (__v705, (__v706).toModel()) }),
             loweredTypeDeclsByCanonicalChanges: Dictionary(uniqueKeysWithValues: (self.loweredTypeDeclsByCanonicalChanges).map { (__v707, __v708) in (__v707, (__v708).toModel()) }),
             topLevelLetComptimeInfoChanges: Dictionary(uniqueKeysWithValues: (self.topLevelLetComptimeInfoChanges).map { (__v709, __v710) in (__v709, (__v710).toModel()) }),

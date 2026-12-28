@@ -17,7 +17,7 @@ extension LilaTypeChecker {
         case .pipeSpawn:
             return .threads
         case .pipeCallSinkGuarded:
-            return [.outside, .concurrency, .blocking]
+            return LilaEffectSet(effects: [.channels, .threads, .blocking])
         case .pipeArrayTakeAt, .pipeOptionalPush:
             return .contained
         }
@@ -233,6 +233,15 @@ extension LilaTypeChecker {
             let sinkParamType = ta[1]
             let ctrl = try checkControl(0)
             let (sinkExpr, sinkType) = try checkExpr(args[1].expr, expectedType: sinkParamType, ctx: &ctx)
+            if ctx.callable.isAdaptsScope {
+                ctx.callable.sawAdaptingOperation = true
+                let unwrappedSink = sinkType.pointeeType ?? sinkType
+                if let sinkInfo = unboxedCallableInfo(for: unwrappedSink, env: ctx.program.env) {
+                    ctx.callable.adaptsCollector?.recordEffects(sinkInfo.effects)
+                } else if case .function(_, _, let sinkEffects) = unwrappedSink {
+                    ctx.callable.adaptsCollector?.recordEffects(sinkEffects)
+                }
+            }
             let sinkAnn = LilaAnnotations(forbiddenSideEffectTokens: [.globals])
             guard typeSatisfies(
                 sinkType,
@@ -244,7 +253,7 @@ extension LilaTypeChecker {
                 ctx: ctx
             ) else {
                 throw LilaCompileError.typeMismatch(
-                    expected: "@forbidSideEffects(Globals) Callable(take \(elemType.descriptionName)) -> Void",
+                    expected: "@banEffects(Globals) Callable(take \(elemType.descriptionName)) -> Void",
                     actual: sinkType.descriptionName
                 )
             }

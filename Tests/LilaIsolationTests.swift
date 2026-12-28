@@ -114,7 +114,7 @@ final class LilaIsolationTests: LilaTestCase {
 
         // sync mut ptr is still rejected in isolated fields (and all user composites)
         let syncInIsolated = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncC { isolated var v: Int := 0 }
         object Holder {
             isolated var c: sync mut ptr SyncC
@@ -378,7 +378,7 @@ final class LilaIsolationTests: LilaTestCase {
         let assignToGlobal = """
         struct Data { v: Int }
         var globalData: single mut ptr Data := Data(v: 0)
-        @sideEffects(Globals)
+        @effects(Globals)
         object Holder {
             isolated var data: single mut ptr Data
             public fn leak() {
@@ -393,7 +393,7 @@ final class LilaIsolationTests: LilaTestCase {
         let nestedFuncCapture = """
         struct Data { v: Int }
         fn useLocal(d: view Data) -> Int {
-            let inner: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [d] () -> Int {
+            let inner: @effects(Pure) () -> Int := @effects(Pure) fn [d] () -> Int {
                 return d.v
             }
             return inner()
@@ -924,7 +924,7 @@ final class LilaIsolationTests: LilaTestCase {
             id: Int
             deinit { println(id) }
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object Box {
             isolated let first: Tag
             isolated var second: single mut ptr Tag

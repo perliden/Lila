@@ -403,14 +403,16 @@ enum LilaComptimeMemoKeys {
         isolation: LilaVMComptimeEvaluator.LilaComptimeStdlibDeclarationIsolation
     ) -> String? {
         guard isolation.isStdlibIsolated(stmt) else { return nil }
-        let name = syntaxDeclarationName(in: stmt) ?? "<anonymous>"
-        let stmtHash = LilaComptimeHash.hash(stmt)
+        // Stdlib-isolated declarations depend only on the frozen stdlib
+        // snapshot, build configuration, and specialization context. Their
+        // canonical declaration name includes any monomorphization/where
+        // suffix, so hashing the full AST again on every compile is redundant.
+        guard let name = syntaxDeclarationName(in: stmt) else { return nil }
         var parts = [
             "comptimeDecl",
-            "v1",
+            "v2",
             configurationIdentity,
             name,
-            stmtHash,
         ]
         if let invocationParams = typeEnv.specializedInvocationParams[name] {
             parts.append("ip=\(LilaComptimeHash.hash(invocationParams))")
@@ -431,18 +433,18 @@ enum LilaComptimeMemoKeys {
         var preseededParts: [String] = []
         for (name, type, value) in preseededVMValues {
             guard let canonical = LilaComptimeHash.canonicalVMValue(value) else { return nil }
-            preseededParts.append("\(name):\(LilaComptimeHash.hash(type))=\(canonical)")
+            preseededParts.append("\(name):\(type.mangledName)=\(canonical)")
         }
         preseededParts.sort()
         let exprHash = LilaComptimeHash.hash(expr)
-        let exprTypeHash = LilaComptimeHash.hash(exprType)
         let descriptors = LilaComptimeHash.hash(ctx.callable.activeComptimeParamDescriptors)
         let callerEffects = ctx.callable.callerEffectsForReflect.rawValue
         return [
             "selector",
+            "v2",
             identity,
             exprHash,
-            exprTypeHash,
+            exprType.mangledName,
             preseededParts.joined(separator: "&"),
             "\(callerEffects)",
             descriptors,

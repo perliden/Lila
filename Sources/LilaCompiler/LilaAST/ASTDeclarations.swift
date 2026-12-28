@@ -347,7 +347,7 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
         case .callable(let annotations, let params, let returnType):
             let sig = "Callable(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
             if let forb = annotations.forbiddenSideEffectTokens, !forb.isEmpty {
-                return "@forbidSideEffects(\(forb.map(\.displayName).joined(separator: ", "))) \(sig)"
+                return "@banEffects(\(forb.map(\.displayName).joined(separator: ", "))) \(sig)"
             }
             if let eff = annotations.sideEffects {
                 return LilaType.formatEffectPrefix(effects: eff, base: sig)

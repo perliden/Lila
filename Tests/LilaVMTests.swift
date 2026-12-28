@@ -24,19 +24,19 @@ final class LilaVMTests: LilaTestCase {
 
     func testVMArithmeticConversionsAndShortCircuit() async throws {
         let source = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn bumpAndTrue() -> Bool {
             println("bumpTrue")
             return true
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn bumpAndFalse() -> Bool {
             println("bumpFalse")
             return false
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() -> Int32 {
             let a: Int16 := Int16(12)
             let b: Int16 := Int16(5)
@@ -62,7 +62,7 @@ final class LilaVMTests: LilaTestCase {
             y: Int
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object Counter {
             public var value: Int := 10
             public mutating fn add(delta: Int) {
@@ -77,7 +77,7 @@ final class LilaVMTests: LilaTestCase {
             ptrField: single mut ptr Counter
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var v := Vec2(x: 3, y: 4)
             v.x := v.x + 7
@@ -113,24 +113,24 @@ final class LilaVMTests: LilaTestCase {
             v: Int
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn bump(p: mut NumBox) {
             p.v := p.v + 5
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn failStep() -> Result<Int, String> {
             return Err("bad")
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn runWithTry() -> Result<Int, String> {
             let t1 := Outer(a: Tag(id: 1), b: Tag(id: 2))
             let x := try failStep()
             return Ok(x)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var num := NumBox(v: 10)
             bump(mut num)
@@ -150,7 +150,7 @@ final class LilaVMTests: LilaTestCase {
         let source = """
         open std.collections
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn sumEvens(arr: Array<Int>) -> Int {
             return sumFiltered(arr)
         }
@@ -167,7 +167,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4, 5, 6]
             println(sumEvens(nums))
@@ -189,16 +189,16 @@ final class LilaVMTests: LilaTestCase {
             val: Int
         }
 
-        @sideEffects(Contained)
-        fn makeCounter(start: Int) -> single const ptr @sideEffects(Contained) () -> Int {
+        @effects(Contained)
+        fn makeCounter(start: Int) -> single const ptr @effects(Contained) () -> Int {
             let box: single mut ptr CounterBox := CounterBox(val: start)
-            return @sideEffects(Contained) fn [take box] () -> Int {
+            return @effects(Contained) fn [take box] () -> Int {
                 box.val := box.val + 1
                 return box.val
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn testSiblingAndWhere(limit: Int) -> Int {
             return loopRec(0, limit, 0)
         }
@@ -212,7 +212,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let c1 := makeCounter(10)
             let c2 := makeCounter(100)
@@ -230,7 +230,7 @@ final class LilaVMTests: LilaTestCase {
         let source = """
         open std.threads
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SafeSum {
             isolated var sum: Int := 0
 
@@ -247,7 +247,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure) fn square(n: Int) -> Int = n * n
+        @effects(Pure) fn square(n: Int) -> Int = n * n
 
         let lazyConst := square(6)
 
@@ -261,7 +261,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Sync.Write)
+        @effects(Sync.Write)
         fn worker(acc: sync mut ptr SafeSum, count: Int) -> Int {
             var i := 1
             while i <= count {
@@ -271,7 +271,7 @@ final class LilaVMTests: LilaTestCase {
             return count
         }
 
-        @sideEffects(IO.Console, Threads, Sync, Blocking)
+        @effects(IO.Console, Threads, Sync, Blocking)
         fn main() {
             let s := SafeSum()
             let h1 := launch(invocation worker(s, 10))
@@ -293,7 +293,7 @@ final class LilaVMTests: LilaTestCase {
             session: env
         )
         let t2 = try await LilaRunner.runInteractiveAndCaptureOutput(
-            source: "@sideEffects(Globals) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
+            source: "@effects(Globals) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
             session: env
         )
         let t3 = try await LilaRunner.runInteractiveAndCaptureOutput(
@@ -319,7 +319,7 @@ final class LilaVMTests: LilaTestCase {
 
     func testDumpIRAndBytecodeDisassembly() throws {
         let source = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Box {
             isolated var val: Int := 0
             public mutating fn inc() {
@@ -327,14 +327,14 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
-        fn makeAdder(base: Int) -> @sideEffects(Pure) (Int) -> Int {
-            return @sideEffects(Pure) fn [base] (x: Int) -> Int {
+        @effects(Pure)
+        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
+            return @effects(Pure) fn [base] (x: Int) -> Int {
                 return base + x
             }
         }
 
-        @sideEffects(IO.Console, Sync.Write)
+        @effects(IO.Console, Sync.Write)
         fn main() {
             let f := makeAdder(10)
             println(f(5))
@@ -392,7 +392,7 @@ final class LilaVMTests: LilaTestCase {
         }
 
         let circularGlobal = """
-        @sideEffects(Pure) fn readA() -> Int = gA
+        @effects(Pure) fn readA() -> Int = gA
         let gA: Int := comptime readA()
         fn main() {
             println(gA)
@@ -444,7 +444,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let o := Outer(inner: Inner(id: 7))
             println("main")
@@ -459,7 +459,7 @@ final class LilaVMTests: LilaTestCase {
             id: Int
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         isolated object Engine {
             var node: link Node
 
@@ -481,7 +481,7 @@ final class LilaVMTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn main() {
             let e := Engine()
             println("main")

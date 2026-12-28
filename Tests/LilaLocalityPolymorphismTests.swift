@@ -130,7 +130,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
             first: A
             second: B
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
             public mutating fn inc() { self.n := self.n + 1 }
@@ -513,7 +513,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
 
         // tryAt / tryAtMut on container holding sync mut ptr Counter
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var c: Int := 0
             public mutating fn inc() { self.c := self.c + 1 }
@@ -526,7 +526,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var c: Int := 0
             public mutating fn inc() { self.c := self.c + 1 }
@@ -666,7 +666,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
             second: B
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         object Guard<local? T> {
             public let val: T
             public fn init(val: T) { self.val := val }
@@ -787,20 +787,20 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
 
         struct Item { score: Int }
         struct Cell { v: Int }
-        @sideEffects(Contained)
+        @effects(Contained)
         object CustomBox implements MutContiguous<Cell> {
             public var a: Cell
             public var b: Cell
             public fn init(a: Cell, b: Cell) { self.a := a; self.b := b }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn count() -> Int = 2
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn asSlice() -> local Slice<Cell> {
                 panic("unused")
             }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn at(index: Int) -> view Cell {
                 if index == 0 {
                     let v: view Cell := self.a
@@ -810,7 +810,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
                 return v
             }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn splitAt(mid: Int) -> (local Slice<Cell>, local Slice<Cell>) {
                 panic("unused")
             }

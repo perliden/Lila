@@ -1,6 +1,6 @@
 module std.result
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn isOk<local? T, local? E>(res: view Result<T, E>) -> Bool {
     match res {
         Ok(_) => { return true }
@@ -8,12 +8,12 @@ public fn isOk<local? T, local? E>(res: view Result<T, E>) -> Bool {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn isErr<local? T, local? E>(res: view Result<T, E>) -> Bool {
     return not isOk<T, E>(res)
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn unwrapOr<T, E>(take res: Result<T, E>, take fallback: T) -> T {
     match take res {
         Ok(v) => { return take v }
@@ -21,15 +21,15 @@ public fn unwrapOr<T, E>(take res: Result<T, E>, take fallback: T) -> T {
     }
 }
 
-@sideEffects(Contained)
-public fn unwrapOrElse<T, E>(take res: Result<T, E>, f: @sideEffects(Pure) (take E) -> T) -> T {
+@effects(Contained)
+public fn unwrapOrElse<T, E>(take res: Result<T, E>, f: @effects(Pure) (take E) -> T) -> T {
     match take res {
         Ok(v) => { return take v }
         Err(e) => { return f(take e) }
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn expect<T, E>(take res: Result<T, E>, message: String) -> T {
     match take res {
         Ok(v) => { return take v }
@@ -37,7 +37,7 @@ public fn expect<T, E>(take res: Result<T, E>, message: String) -> T {
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn expectErr<T, E>(take res: Result<T, E>, message: String) -> E {
     match take res {
         Ok(_) => { __trap(message) }
@@ -45,39 +45,39 @@ public fn expectErr<T, E>(take res: Result<T, E>, message: String) -> E {
     }
 }
 
-@sideEffects(Contained)
-public fn map<T, U, E>(take res: Result<T, E>, f: @sideEffects(Pure) (take T) -> U) -> Result<U, E> {
+@effects(Contained)
+public fn map<T, U, E>(take res: Result<T, E>, f: @effects(Pure) (take T) -> U) -> Result<U, E> {
     match take res {
         Ok(v) => { return Ok(f(take v)) }
         Err(e) => { return Err(take e) }
     }
 }
 
-@sideEffects(Contained)
-public fn mapErr<T, E, F>(take res: Result<T, E>, f: @sideEffects(Pure) (take E) -> F) -> Result<T, F> {
+@effects(Contained)
+public fn mapErr<T, E, F>(take res: Result<T, E>, f: @effects(Pure) (take E) -> F) -> Result<T, F> {
     match take res {
         Ok(v) => { return Ok(take v) }
         Err(e) => { return Err(f(take e)) }
     }
 }
 
-@sideEffects(Contained)
-public fn andThen<T, U, E>(take res: Result<T, E>, f: @sideEffects(Pure) (take T) -> Result<U, E>) -> Result<U, E> {
+@effects(Contained)
+public fn andThen<T, U, E>(take res: Result<T, E>, f: @effects(Pure) (take T) -> Result<U, E>) -> Result<U, E> {
     match take res {
         Ok(v) => { return f(take v) }
         Err(e) => { return Err(take e) }
     }
 }
 
-@sideEffects(Contained)
-public fn orElse<T, E, F>(take res: Result<T, E>, f: @sideEffects(Pure) (take E) -> Result<T, F>) -> Result<T, F> {
+@effects(Contained)
+public fn orElse<T, E, F>(take res: Result<T, E>, f: @effects(Pure) (take E) -> Result<T, F>) -> Result<T, F> {
     match take res {
         Ok(v) => { return Ok(take v) }
         Err(e) => { return f(take e) }
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn ok<T, E>(take res: Result<T, E>) -> Optional<T> {
     match take res {
         Ok(v) => { return Some(take v) }
@@ -85,7 +85,7 @@ public fn ok<T, E>(take res: Result<T, E>) -> Optional<T> {
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn err<T, E>(take res: Result<T, E>) -> Optional<E> {
     match take res {
         Ok(_) => { return None }

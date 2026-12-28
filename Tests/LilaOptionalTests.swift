@@ -27,7 +27,7 @@ final class LilaOptionalTests: LilaTestCase {
         let source = """
         alias MaybeInt = Optional<Int>
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn show(opt: Optional<Int>) {
             match opt {
                 Some(v) => { println(v) }
@@ -433,7 +433,7 @@ final class LilaOptionalTests: LilaTestCase {
 
     func testComptimeAndPurityWithOptional() async throws {
         let source = """
-        @sideEffects(Pure) fn safeDiv(a: Int, b: Int) -> Optional<Int> {
+        @effects(Pure) fn safeDiv(a: Int, b: Int) -> Optional<Int> {
             if b == 0 {
                 return None
             }
@@ -615,7 +615,7 @@ final class LilaOptionalTests: LilaTestCase {
 
         // Returning Optional<Int> from std.threads.launch / std.threads.join
         let threadSource = """
-        @sideEffects(Pure) fn computeOpt(ok: Bool) -> Optional<Int> {
+        @effects(Pure) fn computeOpt(ok: Bool) -> Optional<Int> {
             if ok {
                 return Some(88)
             }

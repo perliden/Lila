@@ -139,10 +139,10 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             }
         }
 
-        fn runClosure(c: view @sideEffects(Pure) (Int) -> Int) -> Int = c(4)
+        fn runClosure(c: view @effects(Pure) (Int) -> Int) -> Int = c(4)
 
         fn main() {
-            let f := @sideEffects(Pure) fn(x: Int) -> Int {
+            let f := @effects(Pure) fn(x: Int) -> Int {
                 if x > 0 { return x } else { return 0 }
             }
             println(absVal(-7))
@@ -216,7 +216,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
 
         let missingInClosure = """
         fn main() {
-            let f := @sideEffects(Pure) fn(flag: Bool) -> Int {
+            let f := @effects(Pure) fn(flag: Bool) -> Int {
                 if flag { return 1 }
             }
         }
@@ -264,7 +264,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn comptimeScore(x: Int) -> Int {
             match Some(x) {
                 Some(0) => return 42
@@ -278,7 +278,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         }
 
         fn withWhereAndClosure(opt: Optional<Int>) -> Int {
-            let fnMatch := @sideEffects(Pure) fn(o: Optional<Int>) -> Int {
+            let fnMatch := @effects(Pure) fn(o: Optional<Int>) -> Int {
                 match o {
                     Some(x) => return x + 1
                     None => return 0
@@ -417,13 +417,13 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         let source = """
         typespec Describable = object {
             type Tag
-            @sideEffects(Contained)
+            @effects(Contained)
             fn tag() -> Tag
-            @sideEffects(Contained)
+            @effects(Contained)
             fn describe() -> String
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         union Expr<T> implements Describable =
             | Lit(v: T)
             | Pair(a: T, b: T) {
@@ -472,7 +472,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
 
         fn idTag<D: Describable>(d: D) -> D.Tag = d.tag()
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn printDesc<D: Describable>(d: D) {
             println(d.describe())
         }
@@ -505,10 +505,10 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             println(optNone.isNone())
             println(optSome.unwrapOr(0))
             println(optNone.unwrapOr(7))
-            println(optNone.unwrapOrElse(@sideEffects(Pure) fn() -> Int = 99))
+            println(optNone.unwrapOrElse(@effects(Pure) fn() -> Int = 99))
             println(optSome.expect("present"))
-            println(optNone.orElse(@sideEffects(Pure) fn() -> Optional<Int> = Some(12)).unwrapOr(0))
-            println(optSome.filter(@sideEffects(Pure) fn(x: Int) -> Bool = x > 30).isNone())
+            println(optNone.orElse(@effects(Pure) fn() -> Optional<Int> = Some(12)).unwrapOr(0))
+            println(optSome.filter(@effects(Pure) fn(x: Int) -> Bool = x > 30).isNone())
 
             let rOk: Result<Int, String> := Ok(88)
             let rErr: Result<Int, String> := Err("oops")
@@ -516,7 +516,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             println(rErr.isErr())
             println(rOk.unwrapOr(0))
             println(rErr.unwrapOr(5))
-            println(rErr.unwrapOrElse(@sideEffects(Pure) fn(e: String) -> Int = 44))
+            println(rErr.unwrapOrElse(@effects(Pure) fn(e: String) -> Int = 44))
             println(rOk.expect("ok"))
             println(rOk.ok().unwrapOr(0))
             println(rErr.err().unwrapOr("none"))
@@ -572,7 +572,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         }
 
         /// Generic identity.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn id<T>(x: T) -> T = x
 
         /// Makes a pair.
@@ -582,7 +582,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         public fn addNum<T: Number>(a: T, b: T) -> T = a + b
 
         /// Applies compile-time function twice.
-        public fn applyTwice<T, comptime f: @sideEffects(Pure) (T) -> T>(x: T) -> T = f(f(x))
+        public fn applyTwice<T, comptime f: @effects(Pure) (T) -> T>(x: T) -> T = f(f(x))
 
         /// Public generic alias.
         public alias pubId<T> = id<T>
@@ -597,15 +597,15 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         alias chainedIntId = myId<Int>
         alias myNum<T> = util.addNum<T>
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn inc<T: Integer>(x: T) -> T = x + 1
         alias incInt = inc<Int>
         alias applyInc<T> = util.applyTwice<T, incInt>
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn doubleInt(x: Int) -> Int = x * 2
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn runTask(x: Int) -> Int = x + 5
 
         alias taskAlias<T> = util.id<T>
@@ -630,7 +630,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
 
             // First-class function values
             let fnRef1 := intId
-            let fnRef2: @sideEffects(Pure) (Int) -> Int := myId
+            let fnRef2: @effects(Pure) (Int) -> Int := myId
             println(fnRef1(100))
             println(fnRef2(101))
 
@@ -726,8 +726,8 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         let source = """
         alias printStr = std.io.println<String>
 
-        @sideEffects(IO.Console, Blocking)
-        fn callLogger(f: @sideEffects(IO.Console, Blocking) (String) -> Void, msg: String) {
+        @effects(IO.Console, Blocking)
+        fn callLogger(f: @effects(IO.Console, Blocking) (String) -> Void, msg: String) {
             f(msg)
         }
 
@@ -738,7 +738,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             std.io.println(123)
             std.prelude.println("prelude")
             printStr("aliased")
-            let logger: @sideEffects(IO.Console, Blocking) (String) -> Void := println
+            let logger: @effects(IO.Console, Blocking) (String) -> Void := println
             logger("first-class")
             callLogger(println, "higher-order")
             let p := shadowedByParam(41)
@@ -746,7 +746,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
 
             // Shadowed by local variable & inner scope fn
             if true {
-                @sideEffects(IO.Console, Blocking)
+                @effects(IO.Console, Blocking)
                 fn println(x: String) {
                     std.io.println("shadowed-fn:" ++ x)
                 }
@@ -764,7 +764,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
 
     func testPrintAndPrintlnEffectAndPrintableRestrictions() async throws {
         let pureCallsPrintln = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() {
             println("no io")
         }
@@ -791,7 +791,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
         }
 
         let printViewToFunction = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn applyAndFail(f: view (Int) -> Int) {
             println(f)
         }
@@ -897,7 +897,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeDropOpt(id: Int) -> Optional<single mut ptr DropItem> {
             return Some(DropItem(id: id))
         }
@@ -912,7 +912,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn commaSeparatedVoidReturn(opt: Optional<Int>) {
             match opt {
                 Some(_) => return,
@@ -924,7 +924,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             match res {
                 Ok(opt) => match opt {
                     Some(v) => if v > 0 {
-                        return dbl(v) where @sideEffects(Pure) fn dbl(n: Int) -> Int = n * 2
+                        return dbl(v) where @effects(Pure) fn dbl(n: Int) -> Int = n * 2
                     } else {
                         return 0
                     }
@@ -947,7 +947,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             return acc
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn divergeViaPanicOrLoop(mode: Int, opt: Optional<Int>) -> Int {
             match opt {
                 Some(v) => return v
@@ -960,7 +960,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn loopBreakContinueInMatch() -> Int {
             var sum := 0
             var i := 0
@@ -991,7 +991,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             return sum
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn ownershipAndNonCopyableIsSome() {
             var slot: Optional<single mut ptr DropItem> := Some(DropItem(id: 7))
             // Read-only borrow match
@@ -1012,7 +1012,7 @@ final class LilaLanguageImprovementsTests: LilaTestCase {
             println("after-rvalue-checks")
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn panicArmStmt(opt: Optional<Int>) -> Int {
             match opt {
                 Some(v) => return v

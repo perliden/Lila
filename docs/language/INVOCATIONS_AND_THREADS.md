@@ -19,13 +19,20 @@ This document specifies deferred call invocations (`invocation`, `Invocation<R>`
 - **Deterministic drop:** Dropping an unexecuted `Invocation<R>` runs `deinit` on captured owned arguments in reverse order.
 - **`execute(take inv) -> R`:** Consumes the `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted effects to cover the invocation's effects, and returns `R`.
 
+### Adaptive Generic Targets & Stamped Effects
+
+- Constructing `invocation f<T>(...)` for a generic `@effects(<Base>, Adapts)` target stamps the concrete specialization's computed effect set and `isPure` immediately at construction time (not the declaration's base/ceiling). This governs `Invocation<R>` subtyping, pure-deinit checks, unexecuted drop effects, and `std.threads.launch`.
+- Omitted default parameter expressions are evaluated and checked against the enclosing caller at `invocation` construction time; they never widen the stamped target specialization effects.
+- `reflect.sideEffects(inv)`, `reflect.hasSideEffect(inv, eff)`, and `reflect.isPure(inv)` report the stamped effects; `std.threads.launch` validates them against the caller's allowed effects (plus its `@banEffects(Globals)` parameter type).
+- An instantiated Adapts function item (e.g., `min<Int>` via a function item value/alias) similarly carries specialized effects, and its `Frozen` capability is derived from them (`min<Int>` Frozen; `min<LoggingId>` specialized to `IO.Console` is not Frozen).
+
 ### Effect Annotations & Subtyping
 
 - Attach effect annotations directly to `Invocation<R>`:
-  - `single const ptr @sideEffects(Pure) Invocation<Int>`
-  - `single const ptr @sideEffects(IO.Console) Invocation<Void>`
-  - `single const ptr @forbidSideEffects(Globals) Invocation<Int>`
-- Unannotated `Invocation<R>` defaults to `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`).
+  - `single const ptr @effects(Pure) Invocation<Int>`
+  - `single const ptr @effects(IO.Console) Invocation<Void>`
+  - `single const ptr @banEffects(Globals) Invocation<Int>`
+- Unannotated `Invocation<R>` defaults to `@banEffects(Globals)` (`Outside, Concurrency, Blocking`).
 - Subtyping permits passing a narrower-effect invocation where a wider-effect invocation is expected (`actualEffects ⊆ expectedEffects`).
 - `multiple const ptr Invocation<R>`, `==`/`!=`, and `print`/`println` are rejected.
 
@@ -50,18 +57,18 @@ Each call site passing a statically unique invocation specializes the function a
 ### Signatures
 
 ```lila
-@sideEffects(Threads)
+@effects(Threads)
 public fn launch<R>(
-    take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
+    take comptime function: single const ptr @banEffects(Globals) Invocation<R>
 ) -> single const ptr LiThreadHandle<R>
 
-@sideEffects(Threads, Blocking)
+@effects(Threads, Blocking)
 public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R
 ```
 
 ### Static Guarantees on `launch`
 
-1. **`Globals` ban:** The `@forbidSideEffects(Globals)` parameter type rejects any invocation permitting `Globals`, `Globals.Read`, or `Globals.Write` (`Outside`, `Concurrency`, and `Blocking` remain allowed).
+1. **`Globals` ban:** The `@banEffects(Globals)` parameter type rejects any invocation permitting `Globals`, `Globals.Read`, or `Globals.Write` (`Outside`, `Concurrency`, and `Blocking` remain allowed).
 2. **Caller effect coverage:** Using `reflect.callerPermitsSideEffect`, `launch` verifies the caller permits `Threads` **and** every side effect required by the invocation.
 3. **Compile-time transferability (`std.internal.checkTypeTransferable`):** Recursively inspects every argument type and the return type:
    - **Accepted:** `Frozen` values, bare transferable `isolated object`s (and composites/unions holding them), `single (const | mut) ptr` (including to a sealed `isolated object` whose internal `link` graph is confined and whose external fields are transferable), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, functions forbidding `Globals`, and `Array`/`FixedArray`/`struct`/`object`/`union`/`newtype`/tuples whose elements/fields are transferable.

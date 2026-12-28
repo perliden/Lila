@@ -10,9 +10,9 @@
 
 | Property | `std.parallel` (Core, Layer 1 & Layer 2) |
 | :--- | :--- |
-| Effect class | `@sideEffects(Contained)` everywhere (forbids `Outside`, `Concurrency`, `Blocking`, `Globals`) |
-| Usable in `@sideEffects(Pure)` | Yes, when any `mut` or `take` targets are purely function-local (read-only slice APIs work on parameter arrays/slices) |
-| Usable in `synchronized object` | Yes, under `@forbidSideEffects(Globals, Blocking, Threads, Sync)` (holds the monitor until return) |
+| Effect class | `@effects(Contained)` everywhere (forbids `Outside`, `Concurrency`, `Blocking`, `Globals`) |
+| Usable in `@effects(Pure)` | Yes, when any `mut` or `take` targets are purely function-local (read-only slice APIs work on parameter arrays/slices) |
+| Usable in `synchronized object` | Yes, under `@banEffects(Globals, Blocking, Threads, Sync)` (holds the monitor until return) |
 | Usable in `comptime` | Yes, executes synchronously left-to-right inline with identical results and traps |
 | Worker pool & fallback | Fixed core-sized pool with bounded-queue inline fallback and claim-own-task waiting |
 | Nesting | Deadlock-free: final branch/chunk runs inline; saturated queues fall back inline |
@@ -24,16 +24,16 @@
 
 ```lila
 public object Pending<R> {
-    @sideEffects(Contained)
+    @effects(Contained)
     deinit // Cancels Queued tasks, waits for Running tasks, drops produced value, discards trap
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn offload<R>(
-    take comptime task: single const ptr @sideEffects(Contained) Invocation<R>
+    take comptime task: single const ptr @effects(Contained) Invocation<R>
 ) -> single const ptr Pending<R>
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn collect<R>(
     take pending: single const ptr Pending<R>
 ) -> R
@@ -42,35 +42,35 @@ public fn collect<R>(
 - `offload` validates `task` at compile time via recursive `reflect.*` checks, submits it to the worker pool (executing inline if the bounded queue is full), and returns `single const ptr Pending<R>`.
 - `collect` waits for completion (atomically claiming the task inline if it is still `Queued`), re-raises any captured trap on the calling thread, or returns `R`.
 - Dropping an uncollected `Pending<R>` cancels it if `Queued`, waits for completion if `Running`, runs `deinit` on any produced value, and discards any captured trap.
-- `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@sideEffects(Contained)` and all captured argument types satisfy pure-`deinit`.
+- `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@effects(Contained)` and all captured argument types satisfy pure-`deinit`.
 
 ---
 
 ## 3. Layer 1: Multi-Task Fork-Join (`join2`–`join4` & `collectAll`)
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 public fn join2<R1, R2>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>
 ) -> (R1, R2)
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn join3<R1, R2, R3>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>
 ) -> (R1, R2, R3)
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn join4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @sideEffects(Contained) Invocation<R4>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
+    take comptime d: single const ptr @effects(Contained) Invocation<R4>
 ) -> (R1, R2, R3, R4)
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn collectAll<R>(
     take pending: single mut ptr Array<single const ptr Pending<R>>
 ) -> Array<R>
@@ -87,16 +87,16 @@ public fn collectAll<R>(
 `join2`–`join4` reject local captures because a `Pending<R>` handle can outlive the caller's frame. Scoped fork-join permits `!Escapable` captures by guaranteeing that every worker joins before the call returns:
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedJoin2<R1, R2>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>
 ) -> (R1, R2)
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedRun2(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>
+    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @effects(Contained) Invocation<Void>
 ) -> Void
 
 // scopedJoin3/4 and scopedRun3/4 follow the same pattern for 3–4 branches.
@@ -108,10 +108,10 @@ public fn scopedRun2(
 - **Execution:** Branches `0 ..< k - 1` go to the bounded pool and branch `k - 1` runs inline under trap capture, matching `join2`–`join4`. Every running worker is joined before return or trap propagation. Traps resolve left-to-right; successful results are dropped in reverse order on failure.
 - **Trap effects:** All branches before the first trapped branch complete. Branches after it may complete or be cancelled depending on scheduling, so their effects are unspecified; safety, cleanup, and first-trap priority are deterministic.
 - **Allocation boundary:** No public scoped handle or result allocation is introduced. Worker-pool bookkeeping still allocates task records internally.
-- **Contexts:** Usable in `@sideEffects(Pure)` when `mut`/`take` targets are purely local, in `synchronized object` methods, and in `comptime` (synchronous left-to-right fallback). Because the parameters are `take comptime`, calls are rejected in Pure-Read Conditions.
+- **Contexts:** Usable in `@effects(Pure)` when `mut`/`take` targets are purely local, in `synchronized object` methods, and in `comptime` (synchronous left-to-right fallback). Because the parameters are `take comptime`, calls are rejected in Pure-Read Conditions.
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 fn fillRec(slice: mut MutSlice<Int>, base: Int) {
     if slice.count() <= 1 {
         if slice.count() == 1 { slice.set(0, base) }
@@ -139,26 +139,26 @@ Layer 2 partitions a contiguous `local Slice<T>` or `mut MutSlice<T>` into `k :=
 
 ```lila
 // Chunk-level APIs (`parts: Int >= 1` required for strict host-independent determinism)
-@sideEffects(Contained)
-public fn mapChunks<In, Out, F: @sideEffects(Contained) Callable(local Slice<In>) -> Out & Frozen>(
+@effects(Contained)
+public fn mapChunks<In, Out, F: @effects(Contained) Callable(local Slice<In>) -> Out & Frozen>(
     data: local Slice<In>,
     f: F,
     parts: Int
 ) -> Array<Out>
 
-@sideEffects(Contained)
-public fn forEachChunkMut<T, F: @sideEffects(Contained) Callable(mut MutSlice<T>) -> Void & Frozen>(
+@effects(Contained)
+public fn forEachChunkMut<T, F: @effects(Contained) Callable(mut MutSlice<T>) -> Void & Frozen>(
     data: mut MutSlice<T>,
     f: F,
     parts: Int
 )
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn foldChunks<
     T,
     Acc,
-    FMap: @sideEffects(Contained) Callable(local Slice<T>) -> Acc & Frozen,
-    FCombine: @sideEffects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
+    FMap: @effects(Contained) Callable(local Slice<T>) -> Acc & Frozen,
+    FCombine: @effects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
 >(
     data: local Slice<T>,
     initial: Acc,
@@ -168,15 +168,15 @@ public fn foldChunks<
 ) -> Acc
 
 // Element-wise APIs (`parts: Int := 0` auto-sizes to pool width; output invariant to `parts`)
-@sideEffects(Contained)
-public fn map<In, Out, F: @sideEffects(Contained) Callable(view In) -> Out & Frozen>(
+@effects(Contained)
+public fn map<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(
     data: local Slice<In>,
     f: F,
     parts: Int := 0
 ) -> Array<Out>
 
-@sideEffects(Contained)
-public fn forEachMut<T, F: @sideEffects(Contained) Callable(mut T) -> Void & Frozen>(
+@effects(Contained)
+public fn forEachMut<T, F: @effects(Contained) Callable(mut T) -> Void & Frozen>(
     data: mut MutSlice<T>,
     f: F,
     parts: Int := 0
@@ -189,7 +189,7 @@ public fn forEachMut<T, F: @sideEffects(Contained) Callable(mut T) -> Void & Fro
 
 - **Parameter name `initial` on `foldChunks`:** Because `init` is a reserved keyword in LILA, `foldChunks` names the initial accumulator parameter `initial: Acc` (matching `std.collections.fold`).
 - **`foldChunks` accumulator rule:** `Acc` must be `Copyable` or `single (const | mut) ptr U` (handled via `comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single` with `take`). Bare non-pointer `!Copyable` accumulators are rejected at compile time. For `single mut ptr` accumulators, callers bind `let initAcc: single mut ptr Acc := ...` and pass `initial: take initAcc`.
-- **Inline `Frozen` captures:** Layer 2 callbacks are constrained by `@sideEffects(Contained) Callable(...) -> ... & Frozen`. Callers may pass named function items or inline unboxed closures capturing `Frozen` values and `multiple const ptr` handles (e.g., `fn [factor] (x) = x * factor`) with zero heap allocation and full C loop inlining.
+- **Inline `Frozen` captures:** Layer 2 callbacks are constrained by `@effects(Contained) Callable(...) -> ... & Frozen`. Callers may pass named function items or inline unboxed closures capturing `Frozen` values and `multiple const ptr` handles (e.g., `fn [factor] (x) = x * factor`) with zero heap allocation and full C loop inlining.
 - **Mutable slice binding:** `forEachChunkMut` and `forEachMut` take `data: mut MutSlice<T>`, so callers bind `var ms := nums.asMutSlice()` inside a lexical scope and pass `mut ms`.
 - **Primitive borrow auto-deref:** Local borrows (`view`/`mut`) of numeric primitives, `Bool`, and `String` auto-dereference in built-in operators and explicit numeric conversions (`Int(x)`, `Float64(x)`), enabling concise kernels like `for mut x in chunk { x := x * factor }` and `fn sq(x: view Int) -> Int = x * x`. Direct escape into a non-pointer target remains forbidden.
 - **Recursive non-ambient sendability validation:** All `std.parallel` APIs validate element/argument/return/callback types via `validateParallelValueType` / `validateScopedParallelType` using `reflect.*`:
@@ -209,7 +209,7 @@ public fn forEachMut<T, F: @sideEffects(Contained) Callable(mut T) -> Void & Fro
 ```lila
 open std.parallel
 
-@sideEffects(Contained)
+@effects(Contained)
 fn buildReport(
     cfg: multiple const ptr Config,
     take rawA: single mut ptr ByteBuf,
@@ -222,7 +222,7 @@ fn buildReport(
     return Report(stats, checksum)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn sumChunk(chunk: local Slice<Float64>) -> Float64 {
     var total := 0.0
     for view x in chunk {
@@ -231,15 +231,15 @@ fn sumChunk(chunk: local Slice<Float64>) -> Float64 {
     return total
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn add(a: Float64, b: Float64) -> Float64 = a + b
 
-@sideEffects(Pure)
+@effects(Pure)
 fn parallelSum(nums: Array<Float64>) -> Float64 {
     return foldChunks(nums.asSlice(), initial: 0.0, mapChunk: sumChunk, combine: add, parts: 4)
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 fn scaleAll(nums: mut Array<Float64>, factor: Float64) {
     var ms := nums.asMutSlice()
     forEachChunkMut(mut ms, fn [factor] (chunk) {
@@ -249,7 +249,7 @@ fn scaleAll(nums: mut Array<Float64>, factor: Float64) {
     }, parts: 4)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn scaleAndSquare(nums: Array<Int>, factor: Int) -> Array<Int> {
     return map(nums.asSlice(), fn [factor] (x) = (x * factor) * (x * factor))
 }

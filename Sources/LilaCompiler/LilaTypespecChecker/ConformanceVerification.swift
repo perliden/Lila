@@ -409,7 +409,7 @@ extension LilaTypeChecker {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
-                        reason: "method '\(methodReq.name)' must be '@sideEffects(Pure)'"
+                        reason: "method '\(methodReq.name)' must be '@effects(Pure)'"
                     )
                 }
                 if !implEffects.isSubset(of: reqConstraint.effects) {
@@ -711,7 +711,7 @@ extension LilaTypeChecker {
             throw conformanceError(
                 type: type,
                 typespec: typespecDisplay,
-                reason: "operator '\(op.rawValue)' must be '@sideEffects(Pure)'"
+                reason: "operator '\(op.rawValue)' must be '@effects(Pure)'"
             )
         }
         if !implementationEffects.isSubset(of: reqConstraint.effects) {

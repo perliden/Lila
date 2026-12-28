@@ -392,7 +392,7 @@ final class LilaIsolatedObjectsTests: LilaTestCase {
             public fn readCfg() -> multiple const ptr SharedCfg = self.cfg
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncObj {
             var cfg: multiple const ptr SharedCfg
             public fn readScale() -> Int = self.cfg.scale
@@ -717,7 +717,7 @@ final class LilaIsolatedObjectsTests: LilaTestCase {
             var h: single const ptr LiThreadHandle<Int>
             public fn init(take h: single const ptr LiThreadHandle<Int>) { self.h := take h }
         }
-        @sideEffects(Pure) fn unit() -> Int = 1
+        @effects(Pure) fn unit() -> Int = 1
         fn takeBad(take b: single mut ptr BadIso) -> Int = 0
         fn main() {
             let h := std.threads.launch(invocation unit())

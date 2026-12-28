@@ -188,6 +188,7 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
         case strictnessImplicitNewtypeConversion(from: String, to: String)
         case strictnessMissingSideEffects(target: String, detail: String)
         case unknownAllowWarning(id: String, validIDs: [String])
+        case allowRenamedWarning(id: String, to: String)
         case allowErrorOnlyDiagnostic(id: String)
         case allowNotAllowed(String)
 
@@ -363,6 +364,7 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
     public static func strictnessImplicitNewtypeConversion(from: String, to: String) -> LilaCompileError { LilaCompileError(kind: .strictnessImplicitNewtypeConversion(from: from, to: to)) }
     public static func strictnessMissingSideEffects(target: String, detail: String) -> LilaCompileError { LilaCompileError(kind: .strictnessMissingSideEffects(target: target, detail: detail)) }
     public static func unknownAllowWarning(id: String, validIDs: [String]) -> LilaCompileError { LilaCompileError(kind: .unknownAllowWarning(id: id, validIDs: validIDs)) }
+    public static func allowRenamedWarning(id: String, to: String) -> LilaCompileError { LilaCompileError(kind: .allowRenamedWarning(id: id, to: to)) }
     public static func allowErrorOnlyDiagnostic(id: String) -> LilaCompileError { LilaCompileError(kind: .allowErrorOnlyDiagnostic(id: id)) }
     public static func allowNotAllowed(_ value: String) -> LilaCompileError { LilaCompileError(kind: .allowNotAllowed(value)) }
     public static func closureError(_ value: String) -> LilaCompileError { LilaCompileError(kind: .closureError(value)) }
@@ -565,13 +567,13 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
             return "compile error: unknown field '\(field)' for variant '\(union).\(variant)'"
         case .sideEffectNotPermitted(let operation, let required, let allowed):
             return
-                "compile error: side effect '\(required)' in \(operation) is not permitted by '@sideEffects(\(allowed))'"
+                "compile error: side effect '\(required)' in \(operation) is not permitted by '@effects(\(allowed))'"
         case .pureViolation(let reason):
             return "compile error: @pure violation: \(reason)"
         case .methodExceedsObjectEffects(
             let object, let member, let memberEffects, let objectEffects):
             return
-                "compile error: '\(object).\(member)' declares '@sideEffects(\(memberEffects))', exceeding object's '@sideEffects(\(objectEffects))'"
+                "compile error: '\(object).\(member)' declares '@effects(\(memberEffects))', exceeding object's '@effects(\(objectEffects))'"
         case .comptimeError(let msg):
             return "compile error: \(msg)"
         case .comptimeCircularDependency(let cycle):
@@ -686,7 +688,7 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
                 "compile error: conflicting inferred types for \(subject) in 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))': '\(first)' vs '\(second)'"
         case .whereExceedsEnclosingEffects(let funcName, let enclosing, let declared, let allowed):
             return
-                "compile error: 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))' requires '@sideEffects(\(declared))', exceeding enclosing '\(LilaDiagnosticFormatting.callableDisplayName(enclosing))' bound '@sideEffects(\(allowed))'"
+                "compile error: 'where' function '\(LilaDiagnosticFormatting.callableDisplayName(funcName))' requires '@effects(\(declared))', exceeding enclosing '\(LilaDiagnosticFormatting.callableDisplayName(enclosing))' bound '@effects(\(allowed))'"
         case .cannotCaptureLocalVariable(let name, let whereContext):
             return
                 "compile error: 'where' module '\(whereContext)' cannot capture or reference enclosing parameter or local variable '\(name)'"
@@ -716,9 +718,11 @@ public struct LilaCompileError: Error, Equatable, Sendable, CustomStringConverti
             return
                 "compile error: [implicitNewtypeConversion] implicit conversion from '\(from)' to '\(to)' is not permitted in 'laborious' strictness mode; use explicit '\(to)(...)' conversion"
         case .strictnessMissingSideEffects(let target, let detail):
-            return "compile error: [missingSideEffects] '\(target)' \(detail)"
+            return "compile error: [missingEffects] '\(target)' \(detail)"
         case .unknownAllowWarning(let id, let validIDs):
             return "compile error: unknown diagnostic ID '\(id)' in '@allow(...)'; valid warning IDs: \(validIDs.joined(separator: ", "))"
+        case .allowRenamedWarning(let id, let to):
+            return "compile error: '\(id)' was renamed to '\(to)'; use '@allow(\(to))'"
         case .allowErrorOnlyDiagnostic(let id):
             return "compile error: '\(id)' is an error-only diagnostic and cannot be suppressed with '@allow(...)'"
         case .allowNotAllowed(let message):
@@ -977,7 +981,7 @@ public enum DiagnosticBuilder {
     }
 
     public static func pureReadConditionGlobalsWrite(operation: String, required: String, context: String, fixHint: String) -> LilaCompileError {
-        .pureReadConditionViolation("cannot perform \(operation) (requires '@sideEffects(\(required))') inside \(context); \(fixHint)")
+        .pureReadConditionViolation("cannot perform \(operation) (requires '@effects(\(required))') inside \(context); \(fixHint)")
     }
 
     public static func pureReadConditionSyncMethodCall(methodName: String, receiverType: LilaType, context: String) -> LilaCompileError {

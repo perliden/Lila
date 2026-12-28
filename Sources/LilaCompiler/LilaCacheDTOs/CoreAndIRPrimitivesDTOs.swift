@@ -18,7 +18,7 @@ import Foundation
 
 enum LilaCacheDTOFormat {
     /// Bump whenever any DTO record changes its persisted shape.
-    static let version = 5
+    static let version = 6
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.
@@ -159,6 +159,8 @@ struct LilaCacheIRAnnotationsDTO: Codable, Equatable, Hashable, Sendable {
     let rawSideEffectTokens: [LilaCacheIREffectDTO]?
     let forbiddenSideEffectTokens: [LilaCacheIREffectDTO]?
     let duplicateTierTokens: [String]
+    let adaptsEffects: Bool
+    let adaptsCount: Int
     let lifetime: [LilaCacheIRLifetimeSourceDTO]?
     let rawNames: [String]
     let allowedWarnings: UInt32
@@ -603,6 +605,8 @@ extension IRAnnotations {
             rawSideEffectTokens: (self.rawSideEffectTokens).map { __v4 in (__v4).map { __v5 in (__v5).toCacheDTO() } },
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v6 in (__v6).map { __v7 in (__v7).toCacheDTO() } },
             duplicateTierTokens: self.duplicateTierTokens,
+            adaptsEffects: self.adaptsEffects,
+            adaptsCount: self.adaptsCount,
             lifetime: (self.lifetime).map { __v8 in (__v8).map { __v9 in (__v9).toCacheDTO() } },
             rawNames: self.rawNames,
             allowedWarnings: self.allowedWarnings
@@ -617,6 +621,8 @@ extension LilaCacheIRAnnotationsDTO {
             rawSideEffectTokens: (self.rawSideEffectTokens).map { __v11 in (__v11).map { __v12 in (__v12).toModel() } },
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v13 in (__v13).map { __v14 in (__v14).toModel() } },
             duplicateTierTokens: self.duplicateTierTokens,
+            adaptsEffects: self.adaptsEffects,
+            adaptsCount: self.adaptsCount,
             lifetime: (self.lifetime).map { __v15 in (__v15).map { __v16 in (__v16).toModel() } },
             rawNames: self.rawNames,
             allowedWarnings: self.allowedWarnings

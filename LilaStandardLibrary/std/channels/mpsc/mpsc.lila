@@ -4,73 +4,73 @@ open std.collections { Array }
 open std.internal { checkTypeTransferable }
 open std.channels { SendResult, TrySendResult, RecvResult, TryRecvResult }
 
-@sideEffects(Channels.Send, Blocking)
+@effects(Channels.Send, Blocking)
 public object MpscSender<T> {
     private let handle: __ChannelHandle<T>
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn init(handle: __ChannelHandle<T>) {
         self.handle := handle
     }
 
-    @sideEffects(Channels.Send, Blocking)
+    @effects(Channels.Send, Blocking)
     public mutating fn send(take value: T) -> SendResult<T> {
         return __channelSend<T>(self.handle, take value)
     }
 
-    @sideEffects(Channels.Send)
+    @effects(Channels.Send)
     public mutating fn trySend(take value: T) -> TrySendResult<T> {
         return __channelTrySend<T>(self.handle, take value)
     }
 
-    @sideEffects(Channels.Send)
+    @effects(Channels.Send)
     public fn clone() -> single mut ptr MpscSender<T> {
         let clonedHandle := __channelMpscCloneSender<T>(self.handle)
         return MpscSender<T>(handle: clonedHandle)
     }
 
-    @sideEffects(Channels.Send)
+    @effects(Channels.Send)
     public fn isClosed() -> Bool {
         return __channelSenderIsClosed<T>(self.handle)
     }
 
-    @sideEffects(Channels.Send)
+    @effects(Channels.Send)
     deinit {
         __channelCloseSender<T>(self.handle)
     }
 }
 
-@sideEffects(Channels.Recv, Blocking)
+@effects(Channels.Recv, Blocking)
 public object MpscReceiver<T> {
     private let handle: __ChannelHandle<T>
 
-    @sideEffects(Pure)
+    @effects(Pure)
     public fn init(handle: __ChannelHandle<T>) {
         self.handle := handle
     }
 
-    @sideEffects(Channels.Recv, Blocking)
+    @effects(Channels.Recv, Blocking)
     public mutating fn recv() -> RecvResult<T> {
         return __channelRecv<T>(self.handle)
     }
 
-    @sideEffects(Channels.Recv)
+    @effects(Channels.Recv)
     public mutating fn tryRecv() -> TryRecvResult<T> {
         return __channelTryRecv<T>(self.handle)
     }
 
-    @sideEffects(Channels.Recv)
+    @effects(Channels.Recv)
     public fn isClosed() -> Bool {
         return __channelReceiverIsClosed<T>(self.handle)
     }
 
-    @sideEffects(Channels.Recv)
+    @effects(Channels.Recv)
     deinit {
         __channelCloseReceiver<T>(self.handle)
     }
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 public fn bounded<T>(capacity: Int) -> (single mut ptr MpscSender<T>, single mut ptr MpscReceiver<T>) {
     comptime {
         checkTypeTransferable(reflect.typeOf(T), false, Array<String>())
@@ -81,7 +81,7 @@ public fn bounded<T>(capacity: Int) -> (single mut ptr MpscSender<T>, single mut
     return (take tx, take rx)
 }
 
-@sideEffects(Channels)
+@effects(Channels)
 public fn rendezvous<T>() -> (single mut ptr MpscSender<T>, single mut ptr MpscReceiver<T>) {
     comptime {
         checkTypeTransferable(reflect.typeOf(T), false, Array<String>())
@@ -92,7 +92,7 @@ public fn rendezvous<T>() -> (single mut ptr MpscSender<T>, single mut ptr MpscR
     return (take tx, take rx)
 }
 
-@sideEffects(Channels.Send)
+@effects(Channels.Send)
 public fn split<T>(take tx: single mut ptr MpscSender<T>, count: Int) -> Array<single mut ptr MpscSender<T>> {
     if count < 0 {
         __trap("mpsc.split count must be non-negative")
@@ -111,8 +111,8 @@ public fn split<T>(take tx: single mut ptr MpscSender<T>, count: Int) -> Array<s
     return result
 }
 
-@sideEffects(Channels.Send)
+@effects(Channels.Send)
 public fn closeSender<T>(take tx: single mut ptr MpscSender<T>) {}
 
-@sideEffects(Channels.Recv)
+@effects(Channels.Recv)
 public fn closeReceiver<T>(take rx: single mut ptr MpscReceiver<T>) {}

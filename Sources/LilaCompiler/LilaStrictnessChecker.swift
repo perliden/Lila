@@ -137,27 +137,51 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
+    public mutating func checkAdaptsOperationWarning(
+        annotations: LilaAnnotations,
+        sawAdaptingOperation: Bool,
+        level: LilaStrictnessLevel,
+        suppress: Bool,
+        allowedWarnings: LilaAllowedWarnings = .empty
+    ) {
+        guard annotations.adaptsEffects,
+              !sawAdaptingOperation,
+              !suppress,
+              level != .easy,
+              !allowedWarnings.contains(.redundantEffects) else { return }
+        warnings.append(LilaCompileWarning(
+            message: "[redundantEffects] '@effects(..., Adapts)' has no adapting operations in its template"
+        ))
+    }
+
     public mutating func checkRedundantSideEffects(
         annotations: LilaAnnotations,
         level: LilaStrictnessLevel,
         suppress: Bool,
         allowedWarnings: LilaAllowedWarnings = .empty
     ) {
-        guard !suppress, level != .easy, !allowedWarnings.contains(.redundantSideEffects) else { return }
+        guard !suppress, level != .easy, !allowedWarnings.contains(.redundantEffects) else { return }
         for tier in annotations.duplicateTierTokens {
             warnings.append(LilaCompileWarning(
-                message: "[redundantSideEffects] duplicate side effect '\(tier)' in '@sideEffects(...)'"
+                message: "[redundantEffects] duplicate side effect '\(tier)' in '@effects(...)'"
             ))
         }
+        if annotations.adaptsCount > 1 {
+            for _ in 1..<annotations.adaptsCount {
+                warnings.append(LilaCompileWarning(
+                    message: "[redundantEffects] duplicate side effect 'Adapts' in '@effects(...)'"
+                ))
+            }
+        }
         if let tokens = annotations.rawSideEffectTokens {
-            recordDuplicateAndSubsumedSideEffects(tokens: tokens, annotationName: "sideEffects")
+            recordDuplicateAndSubsumedSideEffects(tokens: tokens, annotationName: "effects")
         }
         if let forbiddenTokens = annotations.forbiddenSideEffectTokens {
-            recordDuplicateAndSubsumedSideEffects(tokens: forbiddenTokens, annotationName: "forbidSideEffects")
+            recordDuplicateAndSubsumedSideEffects(tokens: forbiddenTokens, annotationName: "banEffects")
             if annotations.sideEffects == .contained {
                 let rawList = forbiddenTokens.map(\.displayName).joined(separator: ", ")
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] '@forbidSideEffects(\(rawList))' forbids all ambient side effects; write '@sideEffects(Contained)' directly"
+                    message: "[redundantEffects] '@banEffects(\(rawList))' forbids all ambient side effects; write '@effects(Contained)' directly"
                 ))
             }
         }
@@ -172,7 +196,7 @@ public struct LilaStrictnessTracker: Sendable {
         for token in tokens {
             if seen.contains(token) {
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] duplicate side effect '\(token.displayName)' in '@\(annotationName)(...)'"
+                    message: "[redundantEffects] duplicate side effect '\(token.displayName)' in '@\(annotationName)(...)'"
                 ))
             } else {
                 seen.insert(token)
@@ -182,7 +206,7 @@ public struct LilaStrictnessTracker: Sendable {
         for token in uniqueTokens {
             if let parent = Self.coveringSideEffectParent(of: token, present: seen) {
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)' in '@\(annotationName)(...)'"
+                    message: "[redundantEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)' in '@\(annotationName)(...)'"
                 ))
             }
         }
@@ -226,9 +250,10 @@ public struct LilaStrictnessTracker: Sendable {
         suppressBroadWarning: Bool = false,
         allowedWarnings: LilaAllowedWarnings = .empty
     ) {
+        let effectiveSuppressBroad = suppressBroadWarning && !annotations.adaptsEffects
         guard !suppress,
-              !suppressBroadWarning,
-              !allowedWarnings.contains(.broadSideEffects),
+              !effectiveSuppressBroad,
+              !allowedWarnings.contains(.broadEffects),
               !annotations.isForbidSideEffects,
               level == .laborious,
               let declared = annotations.sideEffects else {
@@ -245,12 +270,12 @@ public struct LilaStrictnessTracker: Sendable {
         let message: String
         if !usedEffects.hasAmbientEffects {
             if !violatesPurity {
-                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (satisfies purity requirements); replace with '@sideEffects(Pure)' to make it callable from pure functions, or '@sideEffects(Contained)' for an effect-free signature only"
+                message = "[broadEffects] '\(name)' uses broad '@effects(\(umbrella.name))' (satisfies purity requirements); replace with '@effects(Pure)' to make it callable from pure functions, or '@effects(Contained)' for an effect-free signature only"
             } else {
-                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (body uses no ambient effects); narrow to '@sideEffects(Contained)'"
+                message = "[broadEffects] '\(name)' uses broad '@effects(\(umbrella.name))' (body uses no ambient effects); narrow to '@effects(Contained)'"
             }
         } else {
-            message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (body uses \(usedEffects.canonicalString)); narrow to '@sideEffects(\(usedEffects.canonicalString))'"
+            message = "[broadEffects] '\(name)' uses broad '@effects(\(umbrella.name))' (body uses \(usedEffects.canonicalString)); narrow to '@effects(\(usedEffects.canonicalString))'"
         }
         warnings.append(LilaCompileWarning(message: message))
     }
@@ -281,9 +306,9 @@ public struct LilaStrictnessTracker: Sendable {
             emit(
                 severity: Self.missingSideEffectsSeverity(for: level),
                 suppress: suppress,
-                warningID: .missingSideEffects,
+                warningID: .missingEffects,
                 allowedWarnings: allowedWarnings,
-                warningMessage: { "[missingSideEffects] '\(name)' \(detail)" },
+                warningMessage: { "[missingEffects] '\(name)' \(detail)" },
                 error: { .strictnessMissingSideEffects(target: name, detail: detail) }
             )
         } else {
@@ -306,25 +331,25 @@ public struct LilaStrictnessTracker: Sendable {
     ) -> String {
         if !usedEffects.hasAmbientEffects {
             if !violatesPurity {
-                return "does not declare side effects (satisfies purity requirements); add '@sideEffects(Pure)' to make it callable from pure functions, or '@sideEffects(Contained)' for an effect-free signature only"
+                return "does not declare side effects (satisfies purity requirements); add '@effects(Pure)' to make it callable from pure functions, or '@effects(Contained)' for an effect-free signature only"
             }
-            return "does not declare side effects (body uses no ambient effects); add '@sideEffects(Contained)'"
+            return "does not declare side effects (body uses no ambient effects); add '@effects(Contained)'"
         }
         let ambient = usedEffects.ambientOnly
         if ambient == .outside {
-            return "does not declare side effects (body uses Outside); add '@sideEffects(Outside)'"
+            return "does not declare side effects (body uses Outside); add '@effects(Outside)'"
         }
         if ambient == .concurrency {
-            return "does not declare side effects (body uses Concurrency); add '@sideEffects(Concurrency)'"
+            return "does not declare side effects (body uses Concurrency); add '@effects(Concurrency)'"
         }
         let effects = usedEffects.canonicalString
         if ambient.isSubset(of: .outside) {
-            return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))' or '@sideEffects(Outside)'"
+            return "does not declare side effects (body uses \(effects)); add '@effects(\(effects))' or '@effects(Outside)'"
         }
         if ambient.isSubset(of: .concurrency) {
-            return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))' or '@sideEffects(Concurrency)'"
+            return "does not declare side effects (body uses \(effects)); add '@effects(\(effects))' or '@effects(Concurrency)'"
         }
-        return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))'"
+        return "does not declare side effects (body uses \(effects)); add '@effects(\(effects))'"
     }
 
     public mutating func recordImplicitNewtypeConversionWarning(

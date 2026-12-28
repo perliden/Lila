@@ -97,17 +97,17 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             deinit { println("d:" ++ intToString(self.id)) }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn openRes(id: Int) -> Result<Res, String> {
             return Ok(Res(id: id))
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn openPair() -> Result<(Res, Res), String> {
             return Ok((Res(id: 1), Res(id: 2)))
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn openErrPair() -> Result<(Res, Res), String> {
             return Err("nope")
         }
@@ -230,7 +230,7 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
 
         // `try` under @strictness(laborious)
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(r: Result<Int, String>) -> Result<Int, String> {
             return Ok(try r)
         }
@@ -241,7 +241,7 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
 
         // Returning borrowed item from temporary
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeTemp() -> Array<Int> = [1, 2, 3]
         @lifetime(immortal)
         fn bad() -> Optional<view Int> {
@@ -269,7 +269,7 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             deinit { println("dl:" ++ self.tag) }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         synchronized object Vault {
             var total: Int := 0
 
@@ -337,9 +337,9 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             }
         }
 
-        // @sideEffects(Pure) on synchronized object
+        // @effects(Pure) on synchronized object
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         synchronized object Bad { public fn f() -> Int = 1 }
         fn main() {}
         """) { err in
@@ -554,29 +554,29 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             }
         }
 
-        // deinit with @sideEffects(Pure)
+        // deinit with @effects(Pure)
         SoundnessTestSupport.assertParseError("""
         object Bad {
-            @sideEffects(Pure)
+            @effects(Pure)
             deinit {}
         }
         fn main() {}
         """, messageContaining: "Pure")
 
-        // struct deinit with @sideEffects(...)
+        // struct deinit with @effects(...)
         SoundnessTestSupport.assertParseError("""
         struct Bad {
             x: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             deinit {}
         }
         fn main() {}
         """, messageContaining: "struct")
 
-        // Regression: forward-declared struct deinit effects checked in narrowed @sideEffects(Contained)
+        // Regression: forward-declared struct deinit effects checked in narrowed @effects(Contained)
         SoundnessTestSupport.assertCompileError("""
         open std.convert { intToString }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad() {
             let s := Loud(id: 1)
             let _ := s.id
@@ -592,14 +592,14 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             }
         }
 
-        // Regression: `let _ := Loud(...)` inside narrowed @sideEffects(Contained)
+        // Regression: `let _ := Loud(...)` inside narrowed @effects(Contained)
         SoundnessTestSupport.assertCompileError("""
         open std.convert { intToString }
         struct Loud {
             id: Int
             deinit { println("loud:" ++ intToString(self.id)) }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad() {
             let _ := Loud(id: 1)
         }
@@ -610,14 +610,14 @@ final class EarlyExitAndCleanupTests: LilaTestCase {
             }
         }
 
-        // Regression: unmoved `take` param drop-site effect check in narrowed @sideEffects(Contained)
+        // Regression: unmoved `take` param drop-site effect check in narrowed @effects(Contained)
         SoundnessTestSupport.assertCompileError("""
         open std.convert { intToString }
         struct Loud {
             id: Int
             deinit { println("loud:" ++ intToString(self.id)) }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad(take p: single const ptr Loud) {}
         fn main() {}
         """) { err in

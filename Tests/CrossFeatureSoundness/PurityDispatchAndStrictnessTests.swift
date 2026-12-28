@@ -2,12 +2,12 @@ import XCTest
 @testable import LilaCompiler
 
 final class PurityDispatchAndStrictnessTests: LilaTestCase {
-    // MARK: - 1. `@sideEffects(Pure)` & `@forbidSideEffects(...)`
+    // MARK: - 1. `@effects(Pure)` & `@banEffects(...)`
 
     func testRUN_pureLocalIterAndForbidSideEffectsOnSynchronizedAndMain() async throws {
         let source = """
         struct Box { v: Int }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumLocal(n: Int) -> Int {
             var arr := [Box(v: 1), Box(v: 2), Box(v: n)]
             var acc := 0
@@ -17,7 +17,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             return acc
         }
 
-        @forbidSideEffects(Globals, Blocking, Threads, Sync)
+        @banEffects(Globals, Blocking, Threads, Sync)
         synchronized object SafeCounter {
             var c: Int := 0
             public mutating fn inc() -> Int {
@@ -26,7 +26,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         fn main() {
             let sc := SafeCounter()
             println(sumLocal(4) + sc.inc())
@@ -37,9 +37,9 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
     }
 
     func testNEG_pureCompositeMutLocalParamExternalIterAndForbidPlacements() {
-        // Regression: composite mutable-local parameter `(mut Int, Int)` in `@sideEffects(Pure)`
+        // Regression: composite mutable-local parameter `(mut Int, Int)` in `@effects(Pure)`
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(p: (mut Int, Int)) -> Int {
             let (m, n) := p
             m := 99
@@ -52,9 +52,9 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        // Regression: `Optional<mut Int>` in `@sideEffects(Pure)`
+        // Regression: `Optional<mut Int>` in `@effects(Pure)`
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(o: Optional<mut Int>) -> Int {
             match o {
                 Some(m) => { m := 99 }
@@ -69,9 +69,9 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        // `paramArr.iter()` inside `@sideEffects(Pure)` rejected
+        // `paramArr.iter()` inside `@effects(Pure)` rejected
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(arr: Array<Int>) -> Int {
             var s := 0
             for item in arr.iter() {
@@ -86,10 +86,10 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        // `struct` `deinit` in `@sideEffects(Pure)` conservatively rejected
+        // `struct` `deinit` in `@effects(Pure)` conservatively rejected
         SoundnessTestSupport.assertCompileError("""
         struct CleanStruct { x: Int, deinit {} }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() -> Int {
             let s := CleanStruct(x: 1)
             return s.x
@@ -101,16 +101,16 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        // Invalid `@forbidSideEffects` on concrete `fn`
+        // Invalid `@banEffects` on concrete `fn`
         SoundnessTestSupport.assertParseError("""
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         fn bad() {}
         fn main() {}
-        """, messageContaining: "forbidSideEffects")
+        """, messageContaining: "banEffects")
 
-        // `@forbidSideEffects(none)` parse error
+        // `@banEffects(none)` parse error
         SoundnessTestSupport.assertParseError("""
-        @forbidSideEffects(none)
+        @banEffects(none)
         fn main() {}
         """, messageContaining: "none")
     }
@@ -126,18 +126,18 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
                 self.data := [10, 20]
                 self.idx := 0
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn count() -> Int = self.data.count()
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn asSlice() -> local Slice<Int> = self.data.asSlice()
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn at(index: Int) -> view Int = self.data.at(index)
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) = self.data.splitAt(mid)
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn next() -> Optional<Int> {
                 if self.idx >= self.data.count() { return None }
                 let v := self.data[self.idx]
@@ -177,11 +177,11 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             var data: Array<Int>
             var idx: Int := 0
             public fn init() { self.data := [1]; self.idx := 0 }
-            @sideEffects(Pure) public fn count() -> Int = self.data.count()
-            @lifetime(self) @sideEffects(Pure) public fn asSlice() -> local Slice<Int> = self.data.asSlice()
-            @lifetime(self) @sideEffects(Pure) public fn at(index: Int) -> view Int = self.data.at(index)
-            @lifetime(self) @sideEffects(Pure) public fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) = self.data.splitAt(mid)
-            @sideEffects(Contained) public mutating fn next() -> Optional<Int> = None
+            @effects(Pure) public fn count() -> Int = self.data.count()
+            @lifetime(self) @effects(Pure) public fn asSlice() -> local Slice<Int> = self.data.asSlice()
+            @lifetime(self) @effects(Pure) public fn at(index: Int) -> view Int = self.data.at(index)
+            @lifetime(self) @effects(Pure) public fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) = self.data.splitAt(mid)
+            @effects(Contained) public mutating fn next() -> Optional<Int> = None
         }
         fn main() {
             for x in Dual() { let _ := x }
@@ -208,7 +208,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
         // Regression: Debug.println(p) on single mut ptr and Debug.println(m) on mut Int work read-only
         let debugSource = """
         struct Box { v: Int }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureProbe(p: view (single mut ptr Box), m: view Box) {
             Debug.println(p)
             Debug.println(m)
@@ -232,7 +232,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
 
         // Release mode: warns `[debugPrintInRelease]`, strips side-effecting argument evaluation at runtime
         let releaseSource = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn sideEffect() -> String {
             println("RAN_ARG")
             return "dbg"
@@ -261,7 +261,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
             }
         }
 
-        // @strictness(laborious) missingSideEffects on `= expr`
+        // @strictness(laborious) missingEffects on `= expr`
         SoundnessTestSupport.assertCompileError("""
         fn add(a: Int, b: Int) -> Int = a + b
         fn main() {}
@@ -273,9 +273,9 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
 
         // @strictness(laborious) unexaminedResult
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn make() -> Result<Int, String> = Ok(1)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() -> Int {
             let _ := make()
             return 0
@@ -290,7 +290,7 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
         // @strictness(laborious) implicitNewtypeConversion
         SoundnessTestSupport.assertCompileError("""
         newtype UserID = Int
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f(id: UserID) -> Int = id
         fn main() {}
         """, strictness: .laborious) { err in
@@ -302,14 +302,14 @@ final class PurityDispatchAndStrictnessTests: LilaTestCase {
 
     func testPOS_bareMutOverwriteConsumesResultUnderLaborious() throws {
         let source = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn make() -> Result<Int, String> = Ok(1)
-        @sideEffects(Contained)
+        @effects(Contained)
         fn sink(m: mut Result<Int, String>) {
             let r := make()
             m := r
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn main() {
             var dst: Result<Int, String> := Err("init")
             sink(mut dst)

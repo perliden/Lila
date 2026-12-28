@@ -85,12 +85,12 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
 
     func testPositionalLabeledAndMixedCallsOnTopLevelFunctions() async throws {
         let src = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn add(a: Int, b: Int) -> Int {
             return a + b
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn formatNum(n: Int, base: Int := 10, signed: Bool := false, width: Int := 0) -> Int {
             var out := n * base + width
             if signed { out := -out }
@@ -159,7 +159,7 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
 
     func testGenericFunctionAndTypedWhereHelpersAndComptime() async throws {
         let src = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pick<T>(first: T, second: T, useSecond: Bool := false) -> T {
             if useSecond { return second }
             return first
@@ -194,7 +194,7 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
 
     func testForwardPipeWithMixedLabeledArgsAndOmittedDefaults() async throws {
         let src = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn affine(x: Int, mul: Int, add: Int := 0, negate: Bool := false) -> Int {
             var r := x * mul + add
             if negate { r := -r }
@@ -215,13 +215,13 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
         let src = """
         var counter := 0
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn nextTick() -> Int {
             counter := counter + 1
             return counter
         }
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn record(label: String, id: Int := nextTick(), scale: Int := 1) -> Int {
             return id * scale
         }
@@ -411,7 +411,7 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
         let src = """
         open std.time
 
-        @sideEffects(Time)
+        @effects(Time)
         fn stamp(atMs: Int := unixTimestampMs()) -> Bool {
             return atMs > 0
         }
@@ -425,7 +425,7 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
 
     func testFirstClassFunctionValueHasFullArityAndPositionalCall() async throws {
         let src = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn compute(a: Int, b: Int, scale: Int := 10, offset: Int := 1) -> Int {
             return (a + b) * scale + offset
         }
@@ -446,13 +446,13 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
 
         var trace: Array<Int> := []
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn logVal(tag: Int) -> Int {
             trace.add(tag)
             return tag
         }
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn sink(
             a: Int := logVal(1),
             b: Int,
@@ -527,8 +527,8 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
         let (out, warnings) = try await runWithWarnings(src, strictness: .moderate)
         XCTAssertEqual(out, "true\n")
         XCTAssertTrue(
-            warnings.contains { $0.description.contains("[missingSideEffects]") && $0.description.contains("Time") },
-            "Expected [missingSideEffects] warning mentioning Time, got: \(warnings)"
+            warnings.contains { $0.description.contains("[missingEffects]") && $0.description.contains("Time") },
+            "Expected [missingEffects] warning mentioning Time, got: \(warnings)"
         )
     }
 
@@ -733,7 +733,7 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
         await assertCompileErrorKind("""
         open std.time
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn badPure(ts: Int := unixTimestampMs()) -> Int {
             return ts
         }
@@ -751,13 +751,13 @@ final class LilaLabeledArgsAndDefaultsTests: LilaTestCase {
         await assertCompileErrorKind("""
         var counter := 0
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn bump() -> Int {
             counter := counter + 1
             return counter
         }
 
-        @sideEffects(Globals.Read, Globals.Write)
+        @effects(Globals.Read, Globals.Write)
         fn check(flag: Int := bump()) -> Bool {
             return flag > 0
         }

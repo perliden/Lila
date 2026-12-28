@@ -82,7 +82,7 @@ Same `send`/`trySend`/`recv`/`tryRecv`/`isClosed` methods as `Sender<T>` / `Rece
 
 ---
 
-## 3. Result Unions (`@sideEffects(Pure)`)
+## 3. Result Unions (`@effects(Pure)`)
 
 All four unions live in `std.channels` with pure predicate methods:
 

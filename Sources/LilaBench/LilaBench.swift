@@ -162,7 +162,7 @@ private func hotGenericUnits() -> [BenchUnit] {
         open std.parallel.pipe as pipe
         open std.channels { RecvResult, SendResult }
         open std.collections { Array }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn inc(x: Int) -> Int = x + 1
         fn main() {
             var raw: single mut ptr Array<Int> := Array<Int>()

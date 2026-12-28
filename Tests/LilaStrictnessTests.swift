@@ -76,7 +76,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
     func testUnusedLocalMatrixAndSuppressions() async throws {
         let unusedSrc = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let x := 10
             var y := 20
@@ -110,7 +110,7 @@ final class LilaStrictnessTests: LilaTestCase {
         @strictness(laborious)
         let entryGlobal := 99
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let _ := 123
             let _unusedPrefix := 456
@@ -144,7 +144,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
     func testDiscardedResultMatrix() async throws {
         let src = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn work() -> Result<Int, String> {
             return Ok(1)
         }
@@ -167,11 +167,11 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // `let _ := work()` silences discardedResult in easy and strict; `try` does not warn
         let silencedSrc = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn work() -> Result<Void, String> {
             return Ok
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn caller() -> Result<Void, String> {
             try work()
             let _ := work()
@@ -191,12 +191,12 @@ final class LilaStrictnessTests: LilaTestCase {
 
     func testUnusedParameterMatrixAndExemptions() async throws {
         let src = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn greet(name: String, extra: Int) {
             println(name)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             greet("Lila", 42)
         }
@@ -222,7 +222,7 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         /// Concrete greeter.
-        @sideEffects(Contained)
+        @effects(Contained)
         public object ConsoleGreeter implements Greeter {
             let prefix: String
             /// Init with prefix.
@@ -264,10 +264,10 @@ final class LilaStrictnessTests: LilaTestCase {
         module mathlib
 
         /// Double value.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn dbl(x: Int) -> Int = x * 2
         /// Triple value.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn trp(x: Int) -> Int = x * 3
         """
 
@@ -297,7 +297,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let selectiveSrc = """
         open mathlib as M
         open mathlib { dbl, trp as tripleFn }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             println(dbl(3))
         }
@@ -330,7 +330,7 @@ final class LilaStrictnessTests: LilaTestCase {
         // Local var never mutated + entry global var never mutated
         let unmutatedVarSrc = """
         var globalCounter := 10
-        @sideEffects(IO.Console, Blocking, Globals)
+        @effects(IO.Console, Blocking, Globals)
         fn main() {
             var localX := 5
             println(localX + globalCounter)
@@ -351,7 +351,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let validMutSrc = """
         @strictness(laborious)
         struct Point { x: Int }
-        @sideEffects(Contained)
+        @effects(Contained)
         object Box {
             var v: Int
             public fn init(v: Int) { self.v := v }
@@ -360,11 +360,11 @@ final class LilaStrictnessTests: LilaTestCase {
             }
             public fn value() -> Int = self.v
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn addOne(p: mut Point) {
             p.x := p.x + 1
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             var a := 1
             a := 2
@@ -383,7 +383,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // mutating fn not mutating self -> error in laborious
         let nonMutatingMethodSrc = """
-        @sideEffects(Contained)
+        @effects(Contained)
         object Reader {
             let n: Int
             public fn init(n: Int) { self.n := n }
@@ -403,7 +403,7 @@ final class LilaStrictnessTests: LilaTestCase {
         typespec Resettable = object {
             mutating fn reset()
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         object NoopCounter implements Resettable {
             public let id: Int
             public fn init(id: Int) { self.id := id }
@@ -426,9 +426,9 @@ final class LilaStrictnessTests: LilaTestCase {
         let missingSrc = """
         module docs_test
         public let PI := 3
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn helper() -> Int = 1
-        @sideEffects(Contained)
+        @effects(Contained)
         public object Box {
             public var count: Int
             public fn init(count: Int) { self.count := count }
@@ -470,7 +470,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
         /// Multi-line doc comment
         /// preceding annotation and visibility.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn add(a: Int, b: Int) -> Int = helper(a, b)
         where
             fn helper(x: Int, y: Int) -> Int = x + y
@@ -494,7 +494,7 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         /** Public object documenting public members only. */
-        @sideEffects(Contained)
+        @effects(Contained)
         public object Account {
             /// Current balance.
             public var balance: Int
@@ -522,7 +522,7 @@ final class LilaStrictnessTests: LilaTestCase {
             public let VAL := 10
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         private fn privateHelper() -> Int = 0
         """
         let goodWarnings = try checkFiles([LilaSourceFile(name: "good_docs.lila", source: goodSrc)])
@@ -534,9 +534,9 @@ final class LilaStrictnessTests: LilaTestCase {
     func testTryForbiddenAndUnexaminedResultInLaborious() async throws {
         // `try` allowed in easy/strict, forbidden in laborious
         let trySrc = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn inner() -> Result<Int, String> = Ok(10)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn outer() -> Result<Int, String> {
             let x := try inner()
             return Ok(x + 1)
@@ -553,9 +553,9 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // Catch-all wildcard `_ =>` rejected in laborious (allowed in strict)
         let wildcardMatchSrc = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             match f() {
                 _ => { println("ignored") }
@@ -569,7 +569,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // `let _ := f()` and `let _r := f()` rejected in laborious
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
         fn main() {
             let _ := f()
@@ -579,7 +579,7 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
         fn main() {
             let _r := f()
@@ -590,7 +590,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // Local Result variable unconsumed at scope exit, overwritten, or skipped on one branch / early return
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
         fn main() {
             let r := f()
@@ -600,7 +600,7 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
         fn main() {
             var r := f()
@@ -615,9 +615,9 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn testCond(flag: Bool) {
             let r := f()
             if flag {
@@ -633,9 +633,9 @@ final class LilaStrictnessTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f() -> Result<Int, String> = Ok(1)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn testEarly(flag: Bool) -> Int {
             let r := f()
             if flag {
@@ -654,23 +654,23 @@ final class LilaStrictnessTests: LilaTestCase {
         // Accepted Result patterns in laborious: explicit Ok/Err, Ok(_)/Err(_), direct forwarding, helper transfer, all-branch examination
         let validLaboriousSrc = """
         @strictness(laborious)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn produce(ok: Bool) -> Result<Int, String> {
             if ok {
                 return Ok(21)
             }
             return Err("nope")
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn forward(ok: Bool) -> Result<Int, String> = produce(ok)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn unwrapOr(r: Result<Int, String>, fallback: Int) -> Int {
             match r {
                 Ok(v) => { return v }
                 Err(_) => { return fallback }
             }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn checkBothPaths(flag: Bool) -> Int {
             let r := produce(flag)
             if flag {
@@ -682,7 +682,7 @@ final class LilaStrictnessTests: LilaTestCase {
                 }
             }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn checkAllExitingMatchArms(flag: Bool) -> Int {
             let r := produce(flag)
             match produce(not flag) {
@@ -695,7 +695,7 @@ final class LilaStrictnessTests: LilaTestCase {
                 }
             }
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             match forward(true) {
                 Ok(v) => { println(v) }
@@ -833,7 +833,7 @@ final class LilaStrictnessTests: LilaTestCase {
         module core
 
         /// Adds two numbers.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn add(a: Int, b: Int) -> Int = a + b
 
         /// Legacy helper submodule allowed to opt down.
@@ -864,7 +864,7 @@ final class LilaStrictnessTests: LilaTestCase {
         module split_mod
 
         /// Documented function A.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn fnA() -> Int = 4
         """)
         let partB = LilaSourceFile(name: "part_b.lila", source: """
@@ -893,7 +893,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let stdSource = """
         module std.prelude
         /// Prints a value followed by a newline.
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }
@@ -960,12 +960,12 @@ final class LilaStrictnessTests: LilaTestCase {
         // `strictness` remains valid as an ordinary variable, function, and module name
         let identSrc = """
         module strictness
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn getStrictness(strictness: Int) -> Int = strictness + 1
         """
         let mainSrc = """
         open strictness
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let strictness := getStrictness(41)
             println(strictness)
@@ -1036,7 +1036,7 @@ final class LilaStrictnessTests: LilaTestCase {
 
         let srcFile = tmpDir.appendingPathComponent("sample.lila")
         try """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn checkUnusedParam(p: Int) -> Int = 7
         fn main() {
             println(checkUnusedParam(1))
@@ -1087,7 +1087,7 @@ final class LilaStrictnessTests: LilaTestCase {
         XCTAssertTrue(retiredBackendRes.stderr.contains("unknown option"))
 
         // REPL `:strictness` and `:strictness laborious`
-        let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\n@sideEffects(Pure) fn u(a: Int) -> Int = 1\nexit\n")
+        let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\n@effects(Pure) fn u(a: Int) -> Int = 1\nexit\n")
         XCTAssertTrue(replRes.stdout.contains("Strictness: easy"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stdout.contains("Strictness set to laborious"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stderr.contains("[unusedParameter]"), "stderr: \(replRes.stderr)")
@@ -1099,23 +1099,23 @@ final class LilaStrictnessTests: LilaTestCase {
         let implicitBidirectionalSrc = """
         newtype Customer = Int
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn greetCustomer(c: Customer) -> Int {
             let raw: Int := c
             return raw + 1
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn makeCustomer(id: Int) -> Customer {
             return id
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn singleExprWrap(id: Int) -> Customer = id
-        @sideEffects(Pure)
+        @effects(Pure)
         fn singleExprUnwrap(c: Customer) -> Int = c
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let c1: Customer := 100
             let c2 := makeCustomer(200)
@@ -1161,18 +1161,18 @@ final class LilaStrictnessTests: LilaTestCase {
         let explicitSrc = """
         newtype Customer = Int
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn greetCustomer(c: Customer) -> Int {
             let raw: Int := Int(c)
             return raw + 1
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn makeCustomer(id: Int) -> Customer {
             return Customer(id)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let id: Int := 123
             let customer: Customer := Customer(id)
@@ -1206,7 +1206,7 @@ final class LilaStrictnessTests: LilaTestCase {
         union Wrapper =
             | Val(value: SmallId)
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let f: Flag := true
             var count: Int := 0
@@ -1279,7 +1279,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let explicitRoundTrip = """
         newtype CustomerId = Int
         newtype ProductId = Int
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let customer: CustomerId := CustomerId(123)
             let product: ProductId := ProductId(Int(customer))
@@ -1320,7 +1320,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let singleStepNested = """
         newtype CustomerId = Int
         newtype SpecialCustomerId = CustomerId
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let base := CustomerId(42)
             let special: SpecialCustomerId := base
@@ -1359,7 +1359,7 @@ final class LilaStrictnessTests: LilaTestCase {
             /// Transition ID.
             public newtype TransId = Int
             /// Wraps implicitly with warning in moderate.
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn wrapWarn(x: Int) -> TransId = x
         }
         """
@@ -1413,12 +1413,12 @@ final class LilaStrictnessTests: LilaTestCase {
     }
 
     func testSideEffectDocumentationAndRedundancyMatrix() async throws {
-        // 1. Easy mode emits 0 warnings for unannotated fns/objects, @sideEffects(Outside), duplicates, and subsumed entries
+        // 1. Easy mode emits 0 warnings for unannotated fns/objects, @effects(Outside), duplicates, and subsumed entries
         let easySilentSrc = """
         fn unannotatedPrint() { println("ok") }
-        @sideEffects(Outside) fn explicitOutside() -> Int = 1
-        @sideEffects(Time, Time) fn dupTime() -> Int = 2
-        @sideEffects(Outside, IO) fn subsumedIO() -> Int = 3
+        @effects(Outside) fn explicitOutside() -> Int = 1
+        @effects(Time, Time) fn dupTime() -> Int = 2
+        @effects(Outside, IO) fn subsumedIO() -> Int = 3
         fn main() {
             unannotatedPrint()
             println(explicitOutside() + dupTime() + subsumedIO())
@@ -1430,9 +1430,9 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // 2. Moderate mode: 4 diagnostic templates, canonical formatting, IO.* -> IO collapse, whole-object/whole-union, redundancy
         let modMatrixSrc = """
-        @sideEffects(IO.FileSystem) fn fsStub() {}
-        @sideEffects(IO.Network) fn netStub() {}
-        @sideEffects(Time) fn timeStub() -> Int64 = 1
+        @effects(IO.FileSystem) fn fsStub() {}
+        @effects(IO.Network) fn netStub() {}
+        @effects(Time) fn timeStub() -> Int64 = 1
 
         // Template 1: specific external effects + IO.* collapse + Time canonical order
         fn doAllIOAndTime() -> Int64 {
@@ -1453,13 +1453,13 @@ final class LilaStrictnessTests: LilaTestCase {
             x.add(1)
         }
 
-        // Template 4: satisfies full @sideEffects(Pure) rules
+        // Template 4: satisfies full @effects(Pure) rules
         fn computeSquare(x: Int) -> Int {
             return x * x
         }
 
-        // Explicit @sideEffects(Outside) silences missing-annotation warning in moderate
-        @sideEffects(Outside)
+        // Explicit @effects(Outside) silences missing-annotation warning in moderate
+        @effects(Outside)
         fn silencedOutside() -> Int {
             return 9
         }
@@ -1486,7 +1486,7 @@ final class LilaStrictnessTests: LilaTestCase {
         struct Plain { x: Int }
         object FieldOnly { public let x: Int }
         union VariantOnly = | A | B
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object AnnotatedObj {
             public fn m1() { println("m1") }
             public fn m2() { println("m2") }
@@ -1496,19 +1496,19 @@ final class LilaStrictnessTests: LilaTestCase {
             public fn get() -> Int = self.v
         }
         fn singleExprExempt(x: Int) -> Int = x + 1
-        @sideEffects(Pure) fn withWhere(x: Int) -> Int {
+        @effects(Pure) fn withWhere(x: Int) -> Int {
             return innerAdd(x)
         } where {
             fn innerAdd(n: Int) -> Int = n + 1
         }
 
         // Redundancy warnings vs clean sibling lists
-        @sideEffects(Time, Time) fn dupTimeFn() {}
-        @sideEffects(Outside, IO) fn subOutsideFn() {}
-        @sideEffects(IO, IO.Console) fn subIOFn() {}
-        @sideEffects(Globals, Globals.Read) fn subGlobalsFn() {}
-        @sideEffects(Globals.Read, Globals.Write) fn cleanGlobalsSiblings() {}
-        @sideEffects(IO.Console, IO.FileSystem, IO.Network) fn cleanIOSiblings() {}
+        @effects(Time, Time) fn dupTimeFn() {}
+        @effects(Outside, IO) fn subOutsideFn() {}
+        @effects(IO, IO.Console) fn subIOFn() {}
+        @effects(Globals, Globals.Read) fn subGlobalsFn() {}
+        @effects(Globals.Read, Globals.Write) fn cleanGlobalsSiblings() {}
+        @effects(IO.Console, IO.FileSystem, IO.Network) fn cleanIOSiblings() {}
 
         fn main() {
             var arr := [1]
@@ -1534,26 +1534,26 @@ final class LilaStrictnessTests: LilaTestCase {
         """
         let (_, modWarnings) = try await run(modMatrixSrc, strictness: .moderate)
         let modMsgs = modWarnings.map(\.description)
-        XCTAssertTrue(modMsgs.contains { $0.contains("'doAllIOAndTime'") && $0.contains("@sideEffects(IO, Time)") && $0.contains("@sideEffects(Outside)") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("'callsUnannotated'") && $0.contains("body uses Outside, Concurrency, Blocking") && $0.contains("add '@sideEffects(Outside, Concurrency, Blocking)'") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("'bumpLocal'") && $0.contains("body uses no ambient effects") && $0.contains("add '@sideEffects(Contained)'") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("'computeSquare'") && $0.contains("satisfies purity requirements") && $0.contains("@sideEffects(Pure)") && $0.contains("@sideEffects(Contained)") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("'doAllIOAndTime'") && $0.contains("@effects(IO, Time)") && $0.contains("@effects(Outside)") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("'callsUnannotated'") && $0.contains("body uses Outside, Concurrency, Blocking") && $0.contains("add '@effects(Outside, Concurrency, Blocking)'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("'bumpLocal'") && $0.contains("body uses no ambient effects") && $0.contains("add '@effects(Contained)'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("'computeSquare'") && $0.contains("satisfies purity requirements") && $0.contains("@effects(Pure)") && $0.contains("@effects(Contained)") }, "msgs: \(modMsgs)")
         XCTAssertFalse(modMsgs.contains { $0.contains("'silencedOutside'") }, "unexpected warning for explicit Outside: \(modMsgs)")
         XCTAssertEqual(modMsgs.filter { $0.contains("MultiMethodBox") }.count, 1, "expected 1 whole-object warning: \(modMsgs)")
         XCTAssertEqual(modMsgs.filter { $0.contains("MultiMethodChoice") }.count, 1, "expected 1 whole-union warning: \(modMsgs)")
         XCTAssertFalse(modMsgs.contains { $0.contains("'AnnotatedObj'") || $0.contains("'m1'") || $0.contains("'m2'") || $0.contains("'FieldOnly'") || $0.contains("'VariantOnly'") || $0.contains("'SyncOk'") || $0.contains("'singleExprExempt'") || $0.contains("'innerAdd'") || $0.contains("'main'") }, "exempt items warned: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("duplicate side effect 'Time'") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'IO'") && $0.contains("'Outside'") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'IO.Console'") && $0.contains("'IO'") }, "msgs: \(modMsgs)")
-        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'Globals.Read'") && $0.contains("'Globals'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantEffects]") && $0.contains("duplicate side effect 'Time'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantEffects]") && $0.contains("'IO'") && $0.contains("'Outside'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantEffects]") && $0.contains("'IO.Console'") && $0.contains("'IO'") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("[redundantEffects]") && $0.contains("'Globals.Read'") && $0.contains("'Globals'") }, "msgs: \(modMsgs)")
         XCTAssertFalse(modMsgs.contains { $0.contains("'cleanGlobalsSiblings'") || $0.contains("'cleanIOSiblings'") || $0.contains("Globals.Write") }, "sibling lists warned: \(modMsgs)")
 
-        // 3. Laborious mode: unannotated = expr and unannotated object error; broad @sideEffects(Outside) warns; IO/Globals do not
+        // 3. Laborious mode: unannotated = expr and unannotated object error; broad @effects(Outside) warns; IO/Globals do not
         await assertCompileError("""
         fn sq(x: Int) -> Int = x * x
         fn main() {}
         """, strictness: .laborious) { err in
-            XCTAssertTrue(err.description.contains("[missingSideEffects]") && err.description.contains("@sideEffects(Pure)"), "got: \(err.description)")
+            XCTAssertTrue(err.description.contains("[missingEffects]") && err.description.contains("@effects(Pure)"), "got: \(err.description)")
         }
         await assertCompileError("""
         object UnannotatedObj {
@@ -1562,42 +1562,42 @@ final class LilaStrictnessTests: LilaTestCase {
         }
         fn main() {}
         """, strictness: .laborious) { err in
-            XCTAssertTrue(err.description.contains("[missingSideEffects]") && err.description.contains("UnannotatedObj"), "got: \(err.description)")
+            XCTAssertTrue(err.description.contains("[missingEffects]") && err.description.contains("UnannotatedObj"), "got: \(err.description)")
         }
 
         let labBroadSrc = """
-        @sideEffects(IO.Network) fn netStub() {}
-        @sideEffects(Time) fn timeStub() -> Int64 = 1
+        @effects(IO.Network) fn netStub() {}
+        @effects(Time) fn timeStub() -> Int64 = 1
         var g: Int := 0
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn syncUser() -> Int64 {
             netStub()
             return timeStub()
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn mutateArr(xs: mut Array<Int>) {
             xs.add(1)
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn formatNum(x: Int) -> Int = x + 1
 
-        // Broad @sideEffects(IO) and @sideEffects(Globals) do NOT emit broad-umbrella warnings
-        @sideEffects(IO, Blocking)
+        // Broad @effects(IO) and @effects(Globals) do NOT emit broad-umbrella warnings
+        @effects(IO, Blocking)
         fn ioWrapper() { println("wrap") }
-        @sideEffects(Globals)
+        @effects(Globals)
         fn globalsWrapper() -> Int {
             g := g + 1
             return g
         }
 
         // Redundancy still emits warning (not error) in laborious, and exemptions remain clean
-        @sideEffects(Time, Time)
+        @effects(Time, Time)
         fn dupWarn() {}
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object CleanObj {
             public fn speak() { println("hi") }
         }
@@ -1605,7 +1605,7 @@ final class LilaStrictnessTests: LilaTestCase {
             isolated var v: Int := 0
             public fn get() -> Int = self.v
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn useWhere(x: Int) -> Int {
             return helper(x)
         } where {
@@ -1625,10 +1625,10 @@ final class LilaStrictnessTests: LilaTestCase {
         """
         let (_, labWarnings) = try await run(labBroadSrc, strictness: .laborious)
         let labMsgs = labWarnings.map(\.description)
-        XCTAssertTrue(labMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'syncUser'") && $0.contains("narrow to '@sideEffects(IO.Network, Time)'") }, "msgs: \(labMsgs)")
-        XCTAssertTrue(labMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'mutateArr'") && $0.contains("narrow to '@sideEffects(Contained)'") }, "msgs: \(labMsgs)")
-        XCTAssertTrue(labMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'formatNum'") && $0.contains("replace with '@sideEffects(Pure)'") }, "msgs: \(labMsgs)")
-        XCTAssertTrue(labMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("duplicate side effect 'Time'") }, "msgs: \(labMsgs)")
+        XCTAssertTrue(labMsgs.contains { $0.contains("[broadEffects]") && $0.contains("'syncUser'") && $0.contains("narrow to '@effects(IO.Network, Time)'") }, "msgs: \(labMsgs)")
+        XCTAssertTrue(labMsgs.contains { $0.contains("[broadEffects]") && $0.contains("'mutateArr'") && $0.contains("narrow to '@effects(Contained)'") }, "msgs: \(labMsgs)")
+        XCTAssertTrue(labMsgs.contains { $0.contains("[broadEffects]") && $0.contains("'formatNum'") && $0.contains("replace with '@effects(Pure)'") }, "msgs: \(labMsgs)")
+        XCTAssertTrue(labMsgs.contains { $0.contains("[redundantEffects]") && $0.contains("duplicate side effect 'Time'") }, "msgs: \(labMsgs)")
         XCTAssertFalse(labMsgs.contains { $0.contains("'ioWrapper'") || $0.contains("'globalsWrapper'") }, "IO/Globals should not warn broad: \(labMsgs)")
     }
 
@@ -1639,7 +1639,7 @@ final class LilaStrictnessTests: LilaTestCase {
         let source = """
         newtype Id = Int
         struct Box<T> { value: T }
-        @sideEffects(Pure) fn takeInt(v: Int) -> Int { return v }
+        @effects(Pure) fn takeInt(v: Int) -> Int { return v }
         fn main() {
             let id: Id := Id(7)
             let b := Box<Int>(takeInt(id))
@@ -1655,7 +1655,7 @@ final class LilaStrictnessTests: LilaTestCase {
     func testSpeculativeEqualityRetryRollsBackCheckerState() throws {
         let takeSource = """
         struct Data { v: Int }
-        @sideEffects(Contained) fn consume<T>(take x: single mut ptr Data) -> T {
+        @effects(Contained) fn consume<T>(take x: single mut ptr Data) -> T {
             while true {}
         }
         fn main() {
@@ -1669,8 +1669,8 @@ final class LilaStrictnessTests: LilaTestCase {
 
         let warningSource = """
         newtype Id = Int
-        @sideEffects(Pure) fn takeInt(v: Int) -> Int { return v }
-        @sideEffects(Pure) fn choose<T>(x: Int) -> T {
+        @effects(Pure) fn takeInt(v: Int) -> Int { return v }
+        @effects(Pure) fn choose<T>(x: Int) -> T {
             while true {}
         }
         fn main() {
@@ -1689,10 +1689,10 @@ final class LilaStrictnessTests: LilaTestCase {
         let takeSource = """
         struct Data { v: Int }
         struct Box<T> { value: T }
-        @sideEffects(Contained) fn make<U>(take x: single mut ptr Data) -> Box<U> {
+        @effects(Contained) fn make<U>(take x: single mut ptr Data) -> Box<U> {
             while true {}
         }
-        @sideEffects(Pure) fn combine<T>(a: Box<T>, b: Box<T>) -> T {
+        @effects(Pure) fn combine<T>(a: Box<T>, b: Box<T>) -> T {
             return b.value
         }
         fn main() {
@@ -1706,12 +1706,12 @@ final class LilaStrictnessTests: LilaTestCase {
 
         let warningSource = """
         newtype Id = Int
-        @sideEffects(Pure) fn takeInt(v: Int) -> Int { return v }
-        @sideEffects(Pure) fn make<T>(x: Int) -> T {
+        @effects(Pure) fn takeInt(v: Int) -> Int { return v }
+        @effects(Pure) fn make<T>(x: Int) -> T {
             while true {}
         }
         struct Box<T> { value: T }
-        @sideEffects(Pure) fn combine<T>(a: T, b: Box<T>) -> T { return a }
+        @effects(Pure) fn combine<T>(a: T, b: Box<T>) -> T { return a }
         fn main() {
             let id: Id := Id(7)
             let b: Box<Int> := Box(5)
@@ -1730,12 +1730,12 @@ final class LilaStrictnessTests: LilaTestCase {
             fn measure() -> Int
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn measureTwice<T: Measurable>(x: T) -> Int {
             return x.measure() + x.measure()
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         object Wrapper<T: Measurable> {
             public let item: T
             public fn total() -> Int {
@@ -1743,7 +1743,7 @@ final class LilaStrictnessTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         object Fixed implements Measurable {
             public fn measure() -> Int { return 5 }
         }
@@ -1754,19 +1754,19 @@ final class LilaStrictnessTests: LilaTestCase {
         }
         """
         let warnings = try check(src, strictness: .laborious)
-        let broad = warnings.filter { $0.description.contains("[broadSideEffects]") }
-        XCTAssertTrue(broad.isEmpty, "unexpected [broadSideEffects] warnings: \(broad)")
+        let broad = warnings.filter { $0.description.contains("[broadEffects]") }
+        XCTAssertTrue(broad.isEmpty, "unexpected [broadEffects] warnings: \(broad)")
     }
 
     func testForbidSideEffectsStrictnessHeadersMainAndRedundancy() throws {
-        // 1. Header @forbidSideEffects satisfies [missingSideEffects] and emits no [broadSideEffects]
+        // 1. Header @banEffects satisfies [missingEffects] and emits no [broadEffects]
         //    on either the header or fn main() under laborious.
         let headerAndMain = """
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         object Service {
             public fn value() -> Int { return 42 }
         }
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         fn main() {
             let s := Service()
             println(s.value())
@@ -1777,35 +1777,35 @@ final class LilaStrictnessTests: LilaTestCase {
 
         // 2. Full-universe subtraction is valid in all levels; silent in easy; warns in moderate/laborious.
         let fullUniverse = """
-        @forbidSideEffects(Outside, Concurrency, Blocking, Globals)
+        @banEffects(Outside, Concurrency, Blocking, Globals)
         fn main() {}
         """
         XCTAssertTrue(try check(fullUniverse, strictness: .easy).isEmpty)
         for level in [LilaStrictnessLevel.moderate, .laborious] {
             let warnings = try check(fullUniverse, strictness: level)
             XCTAssertTrue(
-                warnings.contains { $0.description.contains("[redundantSideEffects]") && $0.description.contains("@sideEffects(Contained)") },
-                "expected full-universe [redundantSideEffects] warning in \(level), got: \(warnings)"
+                warnings.contains { $0.description.contains("[redundantEffects]") && $0.description.contains("@effects(Contained)") },
+                "expected full-universe [redundantEffects] warning in \(level), got: \(warnings)"
             )
         }
 
-        // 3. Duplicate and subsumed entries emit [redundantSideEffects] in moderate/laborious (silent in easy).
+        // 3. Duplicate and subsumed entries emit [redundantEffects] in moderate/laborious (silent in easy).
         let redundant = """
         typespec Spec = object {
-            @forbidSideEffects(Time, Time)
+            @banEffects(Time, Time)
             fn a() -> Int
         }
-        @forbidSideEffects(Outside, IO)
+        @banEffects(Outside, IO)
         object SubObj {
             public fn b() -> Int { return 1 }
         }
-        @forbidSideEffects(Globals, Globals.Read)
+        @banEffects(Globals, Globals.Read)
         fn main() {}
         """
         XCTAssertTrue(try check(redundant, strictness: .easy).isEmpty)
         for level in [LilaStrictnessLevel.moderate, .laborious] {
             let warnings = try check(redundant, strictness: level)
-            let red = warnings.filter { $0.description.contains("[redundantSideEffects]") }
+            let red = warnings.filter { $0.description.contains("[redundantEffects]") }
             XCTAssertGreaterThanOrEqual(red.count, 3, "expected >=3 redundant warnings in \(level), got: \(warnings)")
         }
     }

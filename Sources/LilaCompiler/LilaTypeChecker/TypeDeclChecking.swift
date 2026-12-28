@@ -374,6 +374,13 @@ extension LilaTypeChecker {
             suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement,
             allowedWarnings: ctx.callable.allowedWarnings
         )
+        ctx.program.strictness.checkAdaptsOperationWarning(
+            annotations: annotations,
+            sawAdaptingOperation: ctx.callable.sawAdaptingOperation,
+            level: ctx.callable.strictness,
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            allowedWarnings: ctx.callable.allowedWarnings
+        )
     }
 
     private static func checkTypeDeclEffectContract(
@@ -464,17 +471,32 @@ extension LilaTypeChecker {
         ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        configureAdaptsCallableContext(
+            annotations: methodDef.annotations,
+            baseEffects: methodDef.annotations.sideEffects ?? ctx.callable.allowedEffects,
+            collector: nil,
+            ctx: &ctx
+        )
         try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.abstractTypespecMethodCalls = []
+        if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
         try checkCallableParamDefaults(
             params: methodDef.params,
             displayName: displayName,
             ctx: &ctx
         )
+        ctx.callable.isCheckingAdaptsDefaultExpression = false
         if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+            recordAdaptsTemplateSyntaxIfNeeded(
+                templateKey: "unionMethod:\(name).\(methodDef.name)",
+                annotations: methodDef.annotations,
+                body: methodDef.body,
+                whereDecls: methodDef.whereDecls,
+                ctx: ctx
+            )
             return nil
         }
         ctx.callable.methodMutatedSelf = false
@@ -554,8 +576,21 @@ extension LilaTypeChecker {
         ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        configureAdaptsCallableContext(
+            annotations: opDef.annotations,
+            baseEffects: opDef.annotations.sideEffects ?? ctx.callable.allowedEffects,
+            collector: nil,
+            ctx: &ctx
+        )
         try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         if !def.typeParams.isEmpty && (containsComptimeControlFlow(opDef.body) || containsComptimeControlFlow(opDef.whereDecls)) {
+            recordAdaptsTemplateSyntaxIfNeeded(
+                templateKey: "unionOp:\(name).\(opDef.op.mangledName)",
+                annotations: opDef.annotations,
+                body: opDef.body,
+                whereDecls: opDef.whereDecls,
+                ctx: ctx
+            )
             return nil
         }
         ctx.callable.usedEffects = .pure
@@ -676,17 +711,32 @@ extension LilaTypeChecker {
         ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : initDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        configureAdaptsCallableContext(
+            annotations: initDef.annotations,
+            baseEffects: initDef.annotations.sideEffects ?? ctx.callable.allowedEffects,
+            collector: nil,
+            ctx: &ctx
+        )
         try validatePureSignature(params: initDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.abstractTypespecMethodCalls = []
+        if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
         try checkCallableParamDefaults(
             params: initDef.params,
             displayName: displayName,
             ctx: &ctx
         )
+        ctx.callable.isCheckingAdaptsDefaultExpression = false
         if !def.typeParams.isEmpty && (containsComptimeControlFlow(initDef.body) || containsComptimeControlFlow(initDef.whereDecls)) {
+            recordAdaptsTemplateSyntaxIfNeeded(
+                templateKey: "objInit:\(name)",
+                annotations: initDef.annotations,
+                body: initDef.body,
+                whereDecls: initDef.whereDecls,
+                ctx: ctx
+            )
             return nil
         }
         let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
@@ -855,19 +905,34 @@ extension LilaTypeChecker {
         ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        configureAdaptsCallableContext(
+            annotations: methodDef.annotations,
+            baseEffects: methodDef.annotations.sideEffects ?? ctx.callable.allowedEffects,
+            collector: nil,
+            ctx: &ctx
+        )
         try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = methodDef.isMutating || paramsHavePurityViolation(methodDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         ctx.callable.abstractTypespecMethodCalls = []
+        if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
         try checkCallableParamDefaults(
             params: methodDef.params,
             displayName: displayName,
             allowObjectWhereScope: methodDef.visibility == .isolated ? name : nil,
             ctx: &ctx
         )
+        ctx.callable.isCheckingAdaptsDefaultExpression = false
         if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+            recordAdaptsTemplateSyntaxIfNeeded(
+                templateKey: "objMethod:\(name).\(methodDef.name)",
+                annotations: methodDef.annotations,
+                body: methodDef.body,
+                whereDecls: methodDef.whereDecls,
+                ctx: ctx
+            )
             return nil
         }
         let (loweredBody, _) = try checkCallableBody(
@@ -964,8 +1029,21 @@ extension LilaTypeChecker {
         ctx.callable.allowImmediateCompileError = false
         ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+        configureAdaptsCallableContext(
+            annotations: opDef.annotations,
+            baseEffects: opDef.annotations.sideEffects ?? ctx.callable.allowedEffects,
+            collector: nil,
+            ctx: &ctx
+        )
         try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         if !def.typeParams.isEmpty && (containsComptimeControlFlow(opDef.body) || containsComptimeControlFlow(opDef.whereDecls)) {
+            recordAdaptsTemplateSyntaxIfNeeded(
+                templateKey: "objOp:\(name).\(opDef.op.mangledName)",
+                annotations: opDef.annotations,
+                body: opDef.body,
+                whereDecls: opDef.whereDecls,
+                ctx: ctx
+            )
             return nil
         }
         ctx.callable.usedEffects = .pure

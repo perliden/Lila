@@ -904,14 +904,25 @@ extension LilaTypeChecker {
             ctx: ctx
         )
         let reqEffects: LilaEffectSet
+        let adaptsScope = ctx.callable.isAdaptsScope
+        if adaptsScope { ctx.callable.sawAdaptingOperation = true }
         if let constraint = method.annotations.typespecEffectConstraint {
             reqEffects = constraint.effects
-            // Abstract typespec requirement calls remain strict in Pure (future: investigate relaxing).
-            try requireEffects(constraint.effects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
-            try requirePureCall(calleeIsPure: constraint.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+            if adaptsScope {
+                try ctx.withAdaptingOperation { inner in
+                    try requireEffects(constraint.effects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &inner)
+                    try requirePureCall(calleeIsPure: constraint.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &inner)
+                }
+            } else {
+                // Abstract typespec requirement calls remain strict in Pure (future: investigate relaxing).
+                try requireEffects(constraint.effects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+                try requirePureCall(calleeIsPure: constraint.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+            }
         } else {
             reqEffects = .pure
-            ctx.callable.invokedEffectAgnosticRequirement = true
+            if !adaptsScope {
+                ctx.callable.invokedEffectAgnosticRequirement = true
+            }
         }
         let consumingRecv: ConsumingReceiverResolution?
         if method.isConsuming {
@@ -978,6 +989,29 @@ extension LilaTypeChecker {
         if let moveKey = consumingRecv?.moveKey {
             ctx.flow.markMoved(moveKey)
         }
+        if adaptsScope && ctx.callable.adaptsBaseEffects.isPure,
+           !isContainedDirectCallLocalSafe(
+               params: method.params,
+               args: fullArgs,
+               argProvenances: argProvenances,
+               receiverExpr: targetExpr,
+               receiverProvenance: receiverProvenance,
+               receiverIsMutating: method.isMutating || method.isConsuming,
+               ctx: ctx
+           ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+            )
+        }
+        recordAdaptsCallMutationTargets(
+            params: method.params,
+            args: fullArgs,
+            argProvenances: argProvenances,
+            receiverExpr: targetExpr,
+            receiverProvenance: receiverProvenance,
+            receiverIsMutating: method.isMutating || method.isConsuming,
+            ctx: ctx
+        )
         let lifetimeSources = effectiveLifetimeSources(
             explicit: method.annotations.lifetime,
             isMethod: true,
@@ -1081,6 +1115,10 @@ extension LilaTypeChecker {
             && !objDef.annotations.hasExplicitEffectAnnotation
             && !objDef.isSynchronized
         let methodKey = "method:\(objDef.callGraphID).\(methodName)"
+        let adaptsSummary = method.annotations.adaptsEffects
+            ? ctx.program.adaptsSummaries[methodKey]
+            : nil
+        let adaptsScope = ctx.callable.isAdaptsScope
         let isSelfRecursion = (methodKey == ctx.callable.key)
         if objDef.isIsolated {
             if ctx.callable.isInComptimeContext {
@@ -1101,21 +1139,43 @@ extension LilaTypeChecker {
                 context: ctx.readOnlyConditionContext!.description
             )
         }
-        try requireEffects(
-            callEffects,
-            operation: "method '\(targetType.descriptionName).\(methodName)'",
-            recordUsage: !isSelfRecursion,
-            isUnannotatedCalleeDefault: isUnannotatedDefault,
-            allowContainedLocalCallInPure: allowContainedLocal,
-            ctx: &ctx
-        )
-        if !allowContainedLocal {
-            try requirePureCall(
-                calleeIsPure: callEffects.isPure,
+        if method.annotations.adaptsEffects && adaptsScope {
+            ctx.callable.sawAdaptingOperation = true
+            try ctx.withAdaptingOperation { inner in
+                try requireEffects(
+                    callEffects,
+                    operation: "method '\(targetType.descriptionName).\(methodName)'",
+                    recordUsage: !isSelfRecursion,
+                    isUnannotatedCalleeDefault: isUnannotatedDefault,
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &inner
+                )
+                if !allowContainedLocal {
+                    try requirePureCall(
+                        calleeIsPure: callEffects.isPure,
+                        operation: "method '\(targetType.descriptionName).\(methodName)'",
+                        recordUsage: !isSelfRecursion,
+                        ctx: &inner
+                    )
+                }
+            }
+        } else {
+            try requireEffects(
+                callEffects,
                 operation: "method '\(targetType.descriptionName).\(methodName)'",
                 recordUsage: !isSelfRecursion,
+                isUnannotatedCalleeDefault: isUnannotatedDefault,
+                allowContainedLocalCallInPure: allowContainedLocal,
                 ctx: &ctx
             )
+            if !allowContainedLocal {
+                try requirePureCall(
+                    calleeIsPure: callEffects.isPure,
+                    operation: "method '\(targetType.descriptionName).\(methodName)'",
+                    recordUsage: !isSelfRecursion,
+                    ctx: &ctx
+                )
+            }
         }
         if method.visibility == .isolated {
             guard isLiteralSelf && ctx.callable.objectType == objDef.name && ctx.callable.selfMode != nil else {
@@ -1212,17 +1272,71 @@ extension LilaTypeChecker {
         if let moveKey = consumingRecv?.moveKey {
             ctx.flow.markMoved(moveKey)
         }
-        if allowContainedLocal && !isContainedDirectCallLocalSafe(
+        if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
+            && !isContainedDirectCallLocalSafe(
+                params: method.params,
+                args: fullArgs,
+                argProvenances: argProvenances,
+                receiverExpr: targetExpr,
+                receiverProvenance: receiverProvenance,
+                receiverIsMutating: method.isMutating || method.isConsuming,
+                ctx: ctx
+            ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+            )
+        }
+        recordAdaptsCallMutationTargets(
             params: method.params,
             args: fullArgs,
             argProvenances: argProvenances,
             receiverExpr: targetExpr,
             receiverProvenance: receiverProvenance,
-            receiverIsMutating: method.isMutating,
+            receiverIsMutating: method.isMutating || method.isConsuming,
             ctx: ctx
-        ) {
-            throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@sideEffects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+        )
+        if method.annotations.adaptsEffects, let summary = adaptsSummary {
+            let objectDisplay = baseNominalDisplayName(objDef.name)
+            let headerBound = adaptsObjectHeaderBound(objDef)
+            try enforceAdaptsMemberHeaderBound(
+                summary: summary,
+                objectDisplayName: objectDisplay,
+                memberName: methodName,
+                memberEffects: summary.effectiveEffects,
+                objectBound: headerBound
+            )
+            if adaptsScope {
+                propagateAdaptsSummary(
+                    summary,
+                    calleeKey: methodKey,
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    ctx: ctx
+                )
+            } else {
+                try enforceAdaptsSpecializationAtCallSite(
+                    summary: summary,
+                    calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    receiverIsMutating: method.isMutating || method.isConsuming,
+                    ctx: &ctx
+                )
+            }
+        } else if method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+            registerAdaptsDependencyEdge(
+                calleeKey: methodKey,
+                args: fullArgs,
+                argProvenances: argProvenances,
+                receiverExpr: targetExpr,
+                receiverProvenance: receiverProvenance,
+                ctx: ctx
             )
         }
         let lifetimeSources = effectiveLifetimeSources(
@@ -1325,22 +1439,48 @@ extension LilaTypeChecker {
         let allowContainedLocal = ctx.callable.isPure && mEffects == .contained
         let isUnannotatedDefault = !method.annotations.hasExplicitEffectAnnotation && !unionDef.annotations.hasExplicitEffectAnnotation
         let unionMethodKey = "method:\(unionDef.callGraphID).\(methodName)"
+        let adaptsSummary = method.annotations.adaptsEffects
+            ? ctx.program.adaptsSummaries[unionMethodKey]
+            : nil
+        let adaptsScope = ctx.callable.isAdaptsScope
         let isSelfRecursion = (unionMethodKey == ctx.callable.key)
-        try requireEffects(
-            mEffects,
-            operation: "method '\(targetType.descriptionName).\(methodName)'",
-            recordUsage: !isSelfRecursion,
-            isUnannotatedCalleeDefault: isUnannotatedDefault,
-            allowContainedLocalCallInPure: allowContainedLocal,
-            ctx: &ctx
-        )
-        if !allowContainedLocal {
-            try requirePureCall(
-                calleeIsPure: mEffects.isPure,
+        if method.annotations.adaptsEffects && adaptsScope {
+            ctx.callable.sawAdaptingOperation = true
+            try ctx.withAdaptingOperation { inner in
+                try requireEffects(
+                    mEffects,
+                    operation: "method '\(targetType.descriptionName).\(methodName)'",
+                    recordUsage: !isSelfRecursion,
+                    isUnannotatedCalleeDefault: isUnannotatedDefault,
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &inner
+                )
+                if !allowContainedLocal {
+                    try requirePureCall(
+                        calleeIsPure: mEffects.isPure,
+                        operation: "method '\(targetType.descriptionName).\(methodName)'",
+                        recordUsage: !isSelfRecursion,
+                        ctx: &inner
+                    )
+                }
+            }
+        } else {
+            try requireEffects(
+                mEffects,
                 operation: "method '\(targetType.descriptionName).\(methodName)'",
                 recordUsage: !isSelfRecursion,
+                isUnannotatedCalleeDefault: isUnannotatedDefault,
+                allowContainedLocalCallInPure: allowContainedLocal,
                 ctx: &ctx
             )
+            if !allowContainedLocal {
+                try requirePureCall(
+                    calleeIsPure: mEffects.isPure,
+                    operation: "method '\(targetType.descriptionName).\(methodName)'",
+                    recordUsage: !isSelfRecursion,
+                    ctx: &ctx
+                )
+            }
         }
         let consumingRecv: ConsumingReceiverResolution?
         if method.isConsuming {
@@ -1407,17 +1547,71 @@ extension LilaTypeChecker {
         if let moveKey = consumingRecv?.moveKey {
             ctx.flow.markMoved(moveKey)
         }
-        if allowContainedLocal && !isContainedDirectCallLocalSafe(
+        if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
+            && !isContainedDirectCallLocalSafe(
+                params: method.params,
+                args: fullArgs,
+                argProvenances: argProvenances,
+                receiverExpr: targetExpr,
+                receiverProvenance: receiverProvenance,
+                receiverIsMutating: method.isConsuming,
+                ctx: ctx
+            ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+            )
+        }
+        recordAdaptsCallMutationTargets(
             params: method.params,
             args: fullArgs,
             argProvenances: argProvenances,
             receiverExpr: targetExpr,
             receiverProvenance: receiverProvenance,
-            receiverIsMutating: false,
+            receiverIsMutating: method.isConsuming,
             ctx: ctx
-        ) {
-            throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@sideEffects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+        )
+        if method.annotations.adaptsEffects, let summary = adaptsSummary {
+            let objectDisplay = baseNominalDisplayName(unionDef.name)
+            let headerBound = adaptsUnionHeaderBound(unionDef)
+            try enforceAdaptsMemberHeaderBound(
+                summary: summary,
+                objectDisplayName: objectDisplay,
+                memberName: methodName,
+                memberEffects: summary.effectiveEffects,
+                objectBound: headerBound
+            )
+            if adaptsScope {
+                propagateAdaptsSummary(
+                    summary,
+                    calleeKey: unionMethodKey,
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    ctx: ctx
+                )
+            } else {
+                try enforceAdaptsSpecializationAtCallSite(
+                    summary: summary,
+                    calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    receiverIsMutating: method.isConsuming,
+                    ctx: &ctx
+                )
+            }
+        } else if method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+            registerAdaptsDependencyEdge(
+                calleeKey: unionMethodKey,
+                args: fullArgs,
+                argProvenances: argProvenances,
+                receiverExpr: targetExpr,
+                receiverProvenance: receiverProvenance,
+                ctx: ctx
             )
         }
         let lifetimeSources = effectiveLifetimeSources(
@@ -1869,7 +2063,7 @@ extension LilaTypeChecker {
                 guard fn.typeParams.isEmpty else {
                     throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
                 }
-                let fnEff = effectiveEffects(for: fn)
+                let fnEff = effectiveEffectsForFunctionValue(fn, ctx: ctx)
                 let fnType = LilaType.function(
                     params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                     returnType: fn.returnType,

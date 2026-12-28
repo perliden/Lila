@@ -11,7 +11,7 @@
 | Property | `std.parallel.pipe` |
 | :--- | :--- |
 | Execution model | Vertical: long-lived worker threads connected by bounded `std.channels.mpmc` queues |
-| Effect class | Ambient: `@sideEffects(Channels, Threads, Blocking)` (default compute); `@sideEffects(Outside, Concurrency, Blocking)` (`stageIO`, `forEach`) |
+| Effect class | Ambient: `@effects(Channels, Threads, Blocking)` (default compute); `@effects(Outside, Concurrency, Blocking)` (`stageIO`); `@effects(Channels, Threads, Blocking, Adapts)` (`forEach`, propagating the exact sink effects) |
 | Backpressure | Bounded per-stage channel buffers (`buffer: Int := 64`; `0` = rendezvous; `< 0` traps) |
 | Ownership | Every combinator consumes and returns a uniquely owned `single mut ptr Pipe<T>` |
 | Intermediate `take` | Not needed along `|>`; each stage returns a fresh rvalue `single mut ptr Pipe<Out>` |
@@ -20,16 +20,16 @@
 open std.parallel.pipe as pipe
 open std.collections { Array }
 
-@sideEffects(Contained)
+@effects(Contained)
 fn parseChunk(take chunk: single mut ptr RawChunk) -> single mut ptr Array<Record> { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn validateRecord(rec: Record) -> Record { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn keepValid(rec: Record) -> Optional<Record> { ... }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn compressRecord(rec: Record) -> single mut ptr Compressed { ... }
 
 let results := take rawChunks
@@ -47,7 +47,7 @@ let results := take rawChunks
 
 All defaulted parameters (`buffer`, `batchSize`, `workers`, `ordered`) must be passed with their label or omitted, and labels appear in declaration order.
 
-### Sources (`@sideEffects(Channels, Threads, Blocking)`)
+### Sources (`@effects(Channels, Threads, Blocking)`)
 
 ```lila
 public fn from<T>(
@@ -65,10 +65,10 @@ public fn fromReceiver<T>(
 - `batchSize == 0` auto-batches non-`String` `Copyable` primitives (`Int*`, `UInt*`, `Float*`, `Bool`) in chunks of 512 via body-level `comptime if`, and defaults to `Single` (`1`) for `String`, structs, objects, and `single (const | mut) ptr`.
 - `batchSize == 1` forces `Single`; `batchSize > 1` forces `Batch` chunks; `batchSize < 0` traps.
 
-### Default Middle Stages (`@sideEffects(Channels, Threads, Blocking)`)
+### Default Middle Stages (`@effects(Channels, Threads, Blocking)`)
 
 ```lila
-public fn stage<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & Frozen>(
+public fn stage<In, Out, F: @effects(Contained) Callable(take In) -> Out & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -76,7 +76,7 @@ public fn stage<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & F
     buffer: Int := 64
 ) -> single mut ptr Pipe<Out>
 
-public fn filterMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
+public fn filterMap<In, Out, F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -84,7 +84,7 @@ public fn filterMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> Opt
     buffer: Int := 64
 ) -> single mut ptr Pipe<Out>
 
-public fn flatMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
+public fn flatMap<In, Out, F: @effects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -104,10 +104,10 @@ public fn rebatch<T>(
 - `workers <= 0` traps. `workers == 1` preserves input order with zero reorder overhead.
 - `rebatch` adjusts batch granularity mid-pipeline (`batchSize == 0` re-applies the auto heuristic, `batchSize == 1` unbatches to `Single`, `batchSize < 0` traps), flushes any non-empty partial batch on normal EOF, drops partial batches on cancellation, and skips `Empty` tombstones.
 
-### Opt-In I/O Middle Stage (`@sideEffects(Outside, Concurrency, Blocking)`)
+### Opt-In I/O Middle Stage (`@effects(Outside, Concurrency, Blocking)`)
 
 ```lila
-public fn stageIO<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> Out & Copyable>(
+public fn stageIO<In, Out, F: @banEffects(Globals) Callable(take In) -> Out & Copyable>(
     take up: single mut ptr Pipe<In>,
     f: F,
     workers: Int := 1,
@@ -121,25 +121,26 @@ public fn stageIO<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> O
 ### Terminals
 
 ```lila
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn collect<T>(take up: single mut ptr Pipe<T>) -> single mut ptr Array<T>
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn takeN<T>(take up: single mut ptr Pipe<T>, count: Int) -> single mut ptr Array<T>
 
-@sideEffects(Outside, Concurrency, Blocking)
-public fn forEach<T, local? F: @forbidSideEffects(Globals) Callable(take T) -> Void>(
+@effects(Channels, Threads, Blocking, Adapts)
+public fn forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(
     take up: single mut ptr Pipe<T>,
     sink: F
 ) -> Void
 
-@sideEffects(Channels, Threads, Blocking)
+@effects(Channels, Threads, Blocking)
 public fn toReceiver<T>(take up: single mut ptr Pipe<T>, buffer: Int := 64) -> single mut ptr MpmcReceiver<T>
 ```
 
 - `forEach` executes on the calling thread and uses `<local? F>`, permitting both local view captures (`fn [prefixView] (x) = ...`) and owned `[take sinkHandle]` captures.
 - `takeN(count: 0)` cancels immediately, joins workers, discards any trap, and returns `[]`. `count < 0` traps.
-- Narrowed callers invoking `stageIO` or `forEach` must allow `Outside, Concurrency, Blocking` (unannotated functions and `fn main()` satisfy this by default).
+- `forEach` is `Adapts`: its own base is `Channels, Threads, Blocking`, and `__pipeCallSinkGuarded<T,F>` propagates the concrete sink's effects (while still enforcing the callback's `@banEffects(Globals)` hard ceiling). A caller narrowed to e.g. `@effects(IO.Console, Channels, Threads, Blocking)` can pass an `IO.Console` sink without widening to `Outside`/`Concurrency`.
+- Narrowed callers invoking `stageIO` must allow `Outside, Concurrency, Blocking` (unannotated functions and `fn main()` satisfy this by default).
 
 ---
 
@@ -152,7 +153,7 @@ struct Schema {
     minScore: Int
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn fetchLabel(id: Int, prefix: String) -> String = prefix ++ std.convert.intToString(id)
 
 fn main() {

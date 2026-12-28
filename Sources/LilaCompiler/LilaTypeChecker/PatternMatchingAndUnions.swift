@@ -966,7 +966,7 @@ extension LilaTypeChecker {
                         ctx: &ctx
                     )
                     for discardedType in discardedTypes {
-                        try checkLocalValuePureDeinit(discardedType, context: "match subject", ctx: ctx)
+                        try checkLocalValuePureDeinit(discardedType, context: "match subject", ctx: &ctx)
                     }
                 }
                 borrowedBindings = try prepareMatchArmBindings(
@@ -993,7 +993,7 @@ extension LilaTypeChecker {
                     for (bName, bType, _) in bindings where borrowedBindings[bName] == nil {
                         let bKey = VarKey(scopeDepth: armScopeIdx, name: bName)
                         if ctx.flow.moveState(of: bKey) != .moved {
-                            try checkLocalValuePureDeinit(bType, context: "match subject", ctx: ctx)
+                            try checkLocalValuePureDeinit(bType, context: "match subject", ctx: &ctx)
                         }
                     }
                 }

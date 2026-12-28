@@ -236,7 +236,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
     func testRejectSyncMutPtrAndLocalFreeIterAndInvalidForForms() async {
         // iter / iterMut on containers directly or indirectly holding sync mut ptr Counter
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
             public mutating fn inc() { self.n := self.n + 1 }
@@ -248,7 +248,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
         }
@@ -260,7 +260,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
         }
@@ -271,7 +271,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
 
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
         }
@@ -397,21 +397,21 @@ final class LilaExternalIteratorsTests: LilaTestCase {
 
         // Ambiguity guard: Contiguous<T> + Iterator<Item>
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         object DualContig implements Contiguous<Int>, Iterator<Int> {
             private var arr: Array<Int>
             private var cur: Int := 0
             public fn init(arr: Array<Int>) { self.arr := arr }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn count() -> Int { return self.arr.count() }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn asSlice() -> local Slice<Int> { return self.arr.asSlice() }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn at(index: Int) -> view Int { return self.arr.at(index) }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn splitAt(mid: Int) -> (local Slice<Int>, local Slice<Int>) { return self.arr.splitAt(mid) }
             public mutating fn next() -> Optional<Int> {
                 if self.cur >= self.arr.count() { return None }
@@ -486,14 +486,14 @@ final class LilaExternalIteratorsTests: LilaTestCase {
 
         // Escaping or mutating backing container during for item in guardIter (Iterator<Guard<view Int>>)
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         local object Guard<local? T> {
             private let target: view Int
             public fn init(target: view Int) { self.target := target }
             deinit {}
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -501,7 +501,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             public fn init(arr: local Slice<Int>) { self.arr := arr }
 
             @lifetime(copy self)
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn next() -> Optional<Guard<view Int>> {
                 if self.idx >= self.arr.count() { return None }
                 let i := self.idx
@@ -522,14 +522,14 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "@lifetime")
 
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         local object Guard<local? T> {
             private let target: view Int
             public fn init(target: view Int) { self.target := target }
             deinit {}
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -537,7 +537,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             public fn init(arr: local Slice<Int>) { self.arr := arr }
 
             @lifetime(copy self)
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn next() -> Optional<Guard<view Int>> {
                 if self.idx >= self.arr.count() { return None }
                 let i := self.idx
@@ -555,9 +555,9 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         }
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "read-only borrow 'git'")
 
-        // Iterator.next() and for item in nums.iter() inside @sideEffects(Pure)
+        // Iterator.next() and for item in nums.iter() inside @effects(Pure)
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn badPureNext(nums: Array<Int>) -> Int {
             var it := nums.iter()
             match it.next() {
@@ -566,10 +566,10 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
+        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@effects(Contained)' method")
 
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn badPureFor(nums: Array<Int>) -> Int {
             var sum := 0
             for x in nums.iter() {
@@ -578,7 +578,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             return sum
         }
         fn main() {}
-        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@sideEffects(Contained)' method")
+        """, matching: { if case .pureViolation = $0.kind { return true }; return false }, containing: "cannot call '@effects(Contained)' method")
 
         // std.threads.launch with SliceIter / MutSliceIter
         await assertCompileError("""
@@ -602,12 +602,12 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         var globalArr: Array<Int> := [1, 2, 3]
         var writeLog: Int := 0
 
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         fn touchWrite() {
             writeLog := 1
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bad() {
             for x in globalArr.iter() {
                 touchWrite()
@@ -619,12 +619,12 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         await assertCompileError("""
         var globalArr: Array<Int> := [1, 2, 3]
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn touchAll() {
             var tmp := 1
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bad() {
             for x in globalArr.iter() {
                 touchAll()
@@ -637,12 +637,12 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         await assertCompileError("""
         var globalArr: Array<Int> := [1, 2, 3]
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn readGlobal() -> Int {
             return globalArr.count()
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bad() {
             for x in globalArr.iterMut() {
                 let c := readGlobal()
@@ -1054,12 +1054,12 @@ final class LilaExternalIteratorsTests: LilaTestCase {
         let out = try await run("""
         var globalArr: Array<Box> := [Box(4), Box(5), Box(6)]
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn readGlobalCount() -> Int {
             return globalArr.count()
         }
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn sumGlobalWithReadHelper() -> Int {
             var total := 0
             for item in globalArr.iter() {
@@ -1068,11 +1068,11 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             return total
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object Guard<local? T> {
             private let target: T
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(target: T) {
                 self.target := target
             }
@@ -1083,7 +1083,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let slice: local Slice<Int>
             private var idx: Int := 0
@@ -1091,7 +1091,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             public fn init(slice: local Slice<Int>) { self.slice := slice }
 
             @lifetime(copy self)
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn next() -> Optional<Guard<view Int>> {
                 if self.idx >= self.slice.count() { return None }
                 let i := self.idx
@@ -1100,7 +1100,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn testGuardEarlyReturn(nums: view Array<Int>) -> Int {
             var git := GuardIter(nums.asSlice())
             for g in git {
@@ -1113,20 +1113,20 @@ final class LilaExternalIteratorsTests: LilaTestCase {
 
         struct Box { val: Int }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object CustomBox implements MutContiguous<Box> {
             private var data: Array<Box>
             public fn init(data: Array<Box>) { self.data := data }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn count() -> Int { return self.data.count() }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn asSlice() -> local Slice<Box> { return self.data.asSlice() }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn at(index: Int) -> view Box { return self.data.at(index) }
             @lifetime(self)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn splitAt(mid: Int) -> (local Slice<Box>, local Slice<Box>) { return self.data.splitAt(mid) }
             @lifetime(mut self)
             public mutating fn asMutSlice() -> local MutSlice<Box> { return self.data.asMutSlice() }
@@ -1167,7 +1167,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Globals, IO.Console, Blocking)
+        @effects(Globals, IO.Console, Blocking)
         fn main() {
             println(sumGlobalWithReadHelper())
 

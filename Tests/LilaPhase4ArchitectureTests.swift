@@ -217,19 +217,19 @@ final class LilaPhase4ArchitectureTests: LilaTestCase {
 
     func testCheckedExprTypeTableCoversProgramAndSupportsIndirectCallValue() async throws {
         let source = """
-        @sideEffects(Pure) fn add(a: Int, b: Int) -> Int {
+        @effects(Pure) fn add(a: Int, b: Int) -> Int {
             return a + b
         }
 
-        @sideEffects(Pure) fn getOp() -> @sideEffects(Pure) (Int, Int) -> Int {
+        @effects(Pure) fn getOp() -> @effects(Pure) (Int, Int) -> Int {
             return add
         }
 
         object Handler {
-            public let callback: @sideEffects(Pure) (Int) -> Int
+            public let callback: @effects(Pure) (Int) -> Int
         }
 
-        @sideEffects(Pure) fn inc(x: Int) -> Int {
+        @effects(Pure) fn inc(x: Int) -> Int {
             return x + 1
         }
 
@@ -372,7 +372,7 @@ final class LilaPhase4ArchitectureTests: LilaTestCase {
                 sum := sum + i
             }
             let offset := 5
-            let adder := @sideEffects(Pure) fn [offset] (x: Int) -> Int = x + offset
+            let adder := @effects(Pure) fn [offset] (x: Int) -> Int = x + offset
             println(adder(sum))
         }
         """

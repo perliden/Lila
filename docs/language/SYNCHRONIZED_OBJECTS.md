@@ -34,11 +34,11 @@ synchronized object Counter {
 
 ## 2. Effect Discipline & Deadlock Prevention
 
-- **Default:** `@sideEffects(Contained)`.
-- **Hard ceiling:** `@forbidSideEffects(Globals, Blocking, Threads, Sync)`.
+- **Default:** `@effects(Contained)`.
+- **Hard ceiling:** `@banEffects(Globals, Blocking, Threads, Sync)`.
   - Calling methods on another synchronized object (`Sync.Read` / `Sync.Write`), blocking operations (`Blocking`), launching/joining threads (`Threads`), and reading/writing mutable globals (`Globals`) are all rejected uniformly—preventing lock-ordering deadlocks.
-  - Explicit opt-in to non-blocking `Outside` effects (e.g., `@sideEffects(IO.Console)`, `@sideEffects(Time)`) or non-blocking `Channels.Send` / `Channels.Recv` is permitted.
-  - `@sideEffects(Pure)` is rejected on `synchronized object`.
+  - Explicit opt-in to non-blocking `Outside` effects (e.g., `@effects(IO.Console)`, `@effects(Time)`) or non-blocking `Channels.Send` / `Channels.Recv` is permitted.
+  - `@effects(Pure)` is rejected on `synchronized object`.
 - **Reentrant `self` calls:** Inside a `synchronized object`'s own method, `self.method()` and `self.isolatedHelper()` execute without re-locking and emit **no** `Sync` effect.
 - **Monitor acquisition & release:** Receivers and arguments evaluate before locking; contending threads wait asynchronously in FIFO order; monitors release on every exit path (normal return, early `return`, `try`, `break`, `match` arm, and runtime trap/`panic`), strictly after any method-local `deinit`s finish running.
 - **Caller effects:** Non-mutating calls on external `sync (const | mut) ptr T` require `Sync.Read`; mutating calls require `Sync.Write`. Lock-free `public let` (`Frozen`) reads emit no `Sync` effect.

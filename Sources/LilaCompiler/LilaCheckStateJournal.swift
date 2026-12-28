@@ -49,6 +49,7 @@ enum LilaJournalField: String, CaseIterable, Sendable {
     case topLevelLetComptimeInfo
     case whereLetComptimeDecls
     case unannotatedWhereHelperUsage
+    case adaptsSummaries
     case templateStrictnessAggregates
     case capabilities
 }
@@ -386,6 +387,7 @@ final class LilaCheckStateJournal {
         restoreDictionary(.topLevelLetComptimeInfo, &program.topLevelLetComptimeInfo)
         restoreDictionary(.whereLetComptimeDecls, &program.whereLetComptimeDecls)
         restoreDictionary(.unannotatedWhereHelperUsage, &program.unannotatedWhereHelperUsage)
+        restoreDictionary(.adaptsSummaries, &program.adaptsSummaries)
         restoreDictionary(.templateStrictnessAggregates, &program.templateStrictnessAggregates)
         if ok, let records = frame.records[.capabilities] {
             for (anyKey, old) in records {
@@ -551,8 +553,10 @@ final class LilaCheckStateJournal {
         let purityAdded = aggregate.violatesPurity && !(previous?.violatesPurity ?? false)
         let invokedAdded = aggregate.invokedEffectAgnosticRequirement
             && !(previous?.invokedEffectAgnosticRequirement ?? false)
+        let sawAdaptingAdded = aggregate.sawAdaptingOperation
+            && !(previous?.sawAdaptingOperation ?? false)
         if previous != nil, countDelta == 0, readAdded.isEmpty, mutatedAdded.isEmpty,
-           effectsAdded.isEmpty, !didMutateAdded, !purityAdded, !invokedAdded {
+           effectsAdded.isEmpty, !didMutateAdded, !purityAdded, !invokedAdded, !sawAdaptingAdded {
             return nil
         }
         return LilaCachedTemplateStrictnessDelta(
@@ -571,7 +575,8 @@ final class LilaCheckStateJournal {
             didMutateSelfAdded: didMutateAdded,
             usedEffectsAdded: effectsAdded,
             violatesPurityAdded: purityAdded,
-            invokedEffectAgnosticRequirementAdded: invokedAdded
+            invokedEffectAgnosticRequirementAdded: invokedAdded,
+            sawAdaptingOperationAdded: sawAdaptingAdded
         )
     }
 
@@ -616,6 +621,7 @@ final class LilaCheckStateJournal {
               let typeSpanChanges = dictionaryChanges(field: .monomorphizedTypeSpans, frame: frame, current: env.monomorphizedTypeSpans),
               let whereScopeChanges = dictionaryChanges(field: .objectWhereScopes, frame: frame, current: env.objectWhereScopes),
               let whereHelperChanges = dictionaryChanges(field: .unannotatedWhereHelperUsage, frame: frame, current: program.unannotatedWhereHelperUsage),
+              let adaptsSummaryChanges = dictionaryChanges(field: .adaptsSummaries, frame: frame, current: program.adaptsSummaries),
               let loweredFuncChanges = dictionaryChanges(field: .loweredFuncDeclsByCanonical, frame: frame, current: program.loweredFuncDeclsByCanonical),
               let loweredTypeChanges = dictionaryChanges(field: .loweredTypeDeclsByCanonical, frame: frame, current: program.loweredTypeDeclsByCanonical),
               let topLetChanges = dictionaryChanges(field: .topLevelLetComptimeInfo, frame: frame, current: program.topLevelLetComptimeInfo),
@@ -667,6 +673,7 @@ final class LilaCheckStateJournal {
             closureCounterMinimum: program.closureCounter,
             capturedNestedFunctionCanonicalsAppended: capturedAppended,
             unannotatedWhereHelperUsageChanges: whereHelperChanges,
+            adaptsSummariesChanges: adaptsSummaryChanges,
             loweredFuncDeclsByCanonicalChanges: loweredFuncChanges,
             loweredTypeDeclsByCanonicalChanges: loweredTypeChanges,
             topLevelLetComptimeInfoChanges: topLetChanges,

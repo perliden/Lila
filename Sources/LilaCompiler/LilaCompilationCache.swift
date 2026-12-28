@@ -13,7 +13,7 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 8
+    static let schemaVersion = 10
     /// Bump whenever the on-disk envelope/encoding layout changes.
     static let diskFormatVersion = 6
 
@@ -174,10 +174,56 @@ private struct LilaCacheLRUStore<Value> {
     }
 }
 
+/// Safe as `@unchecked Sendable`: `lock` guards `override` and `current()`
+/// returns immutable cache references.
+private final class LilaSharedCacheBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let base: LilaCompilationCache
+    private var override: LilaCompilationCache?
+
+    init(base: LilaCompilationCache) {
+        self.base = base
+    }
+
+    func current() -> LilaCompilationCache {
+        lock.lock()
+        let cache = override ?? base
+        lock.unlock()
+        return cache
+    }
+
+    func install(_ cache: LilaCompilationCache) -> LilaCompilationCache? {
+        lock.lock()
+        let previous = override
+        override = cache
+        lock.unlock()
+        return previous
+    }
+
+    func restore(_ previous: LilaCompilationCache?) {
+        lock.lock()
+        override = previous
+        lock.unlock()
+    }
+}
+
 private func lilaCacheDumpStatsAtExit() {
     let cache = LilaCompilationCache.shared
-    guard cache.statsDumpOnExit else { return }
-    FileHandle.standardError.write(Data((cache.formatStats() + "\n").utf8))
+    if cache.statsDumpOnExit {
+        FileHandle.standardError.write(Data((cache.formatStats() + "\n").utf8))
+    }
+    if cache.keyStatsEnabled {
+        let output = cache.formatKeyStats()
+        if let path = cache.keyStatsOutputPath {
+            do {
+                try output.write(toFile: path, atomically: true, encoding: .utf8)
+            } catch {
+                FileHandle.standardError.write(Data("failed to write key stats: \(error)\n".utf8))
+            }
+        } else {
+            FileHandle.standardError.write(Data(output.utf8))
+        }
+    }
 }
 
 /// Process-wide in-process compilation cache.
@@ -244,13 +290,33 @@ public final class LilaCompilationCache: @unchecked Sendable {
         public init() {}
     }
 
-    public static let shared: LilaCompilationCache = {
+    public static var shared: LilaCompilationCache { sharedBox.current() }
+
+    private static let sharedBox: LilaSharedCacheBox = {
         let cache = LilaCompilationCache()
-        if cache.statsDumpOnExit {
+        if cache.statsDumpOnExit || cache.keyStatsEnabled {
             atexit(lilaCacheDumpStatsAtExit)
         }
-        return cache
+        return LilaSharedCacheBox(base: cache)
     }()
+
+    /// Runs `body` with `cache` installed as `LilaCompilationCache.shared`.
+    /// Used by tests that mutate global cache capacity so they do not evict
+    /// the process-wide stdlib specialization entries of other tests.
+    internal static func withSharedCacheForTesting<T>(
+        _ cache: LilaCompilationCache,
+        _ body: (LilaCompilationCache) async throws -> T
+    ) async rethrows -> T {
+        let previous = sharedBox.install(cache)
+        defer { sharedBox.restore(previous) }
+        return try await body(cache)
+    }
+
+    internal struct KeyStat {
+        var hits = 0
+        var misses = 0
+        var stores = 0
+    }
 
     private static func configuredCapacity() -> Int {
         if let raw = ProcessInfo.processInfo.environment["LILA_CACHE_MAX_ENTRIES"],
@@ -282,7 +348,10 @@ public final class LilaCompilationCache: @unchecked Sendable {
     private var checkedProgramEntries: LilaCacheLRUStore<LilaTypeChecker.CheckedProgram>
     private var parsedFileEntries: LilaCacheLRUStore<LilaCachedParseEntry>
     private var diskStore: LilaDiskCacheStore?
+    private var keyStats: [String: KeyStat] = [:]
     fileprivate let statsDumpOnExit: Bool
+    fileprivate let keyStatsEnabled: Bool
+    fileprivate let keyStatsOutputPath: String?
 
     public init() {
         let env = ProcessInfo.processInfo.environment
@@ -306,6 +375,9 @@ public final class LilaCompilationCache: @unchecked Sendable {
         self.parsedFileEntries = LilaCacheLRUStore(capacity: min(capacity, 64))
         let statsDump = env["LILA_CACHE_STATS"]
         self.statsDumpOnExit = statsDump == "1" || statsDump == "true"
+        let keyStatsDump = env["LILA_CACHE_KEY_STATS"]
+        self.keyStatsEnabled = keyStatsDump == "1" || keyStatsDump == "true"
+        self.keyStatsOutputPath = env["LILA_CACHE_KEY_STATS_PATH"]
         let memoryDisabled = env["LILA_DISABLE_CACHE"] == "1" || env["LILA_DISABLE_CACHE"] == "true"
         let diskDisabled = env["LILA_DISABLE_DISK_CACHE"] == "1" || env["LILA_DISABLE_DISK_CACHE"] == "true"
         if !memoryDisabled && !diskDisabled, let root = LilaDiskCacheStore.defaultRootDirectory() {
@@ -794,6 +866,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         if let entry = stdlibDeclEntries.get(key) {
             stats.stdlibDeclHits += 1
+            if keyStatsEnabled { recordKeyHit(key) }
             lock.unlock()
             return entry
         }
@@ -806,6 +879,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
                 stats.stdlibDeclHits += 1
                 stats.diskHits += 1
                 stats.evictions += stdlibDeclEntries.set(key, entry)
+                if keyStatsEnabled { recordKeyHit(key) }
                 lock.unlock()
                 return entry
             case .corrupt:
@@ -819,14 +893,43 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.lock()
         stats.stdlibDeclMisses += 1
+        if keyStatsEnabled { recordKeyMiss(key) }
         lock.unlock()
         return nil
+    }
+
+    private func recordKeyHit(_ key: String) {
+        guard keyStatsEnabled else { return }
+        keyStats[key, default: KeyStat()].hits += 1
+    }
+
+    private func recordKeyMiss(_ key: String) {
+        guard keyStatsEnabled else { return }
+        keyStats[key, default: KeyStat()].misses += 1
+    }
+
+    private func recordKeyStore(_ key: String) {
+        guard keyStatsEnabled else { return }
+        keyStats[key, default: KeyStat()].stores += 1
+    }
+
+    public func formatKeyStats() -> String {
+        lock.lock()
+        let snapshot = keyStats
+        lock.unlock()
+        var lines = ["key\tlookups\tmisses\tstores\thits"]
+        for key in snapshot.keys.sorted() {
+            guard let stat = snapshot[key] else { continue }
+            lines.append("\(key)\t\(stat.hits + stat.misses)\t\(stat.misses)\t\(stat.stores)\t\(stat.hits)")
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 
     internal func storeStdlibDecl(key: String, entry: LilaCachedDeclEntry) {
         guard isEnabled else { return }
         lock.lock()
         stats.evictions += stdlibDeclEntries.set(key, entry)
+        if keyStatsEnabled { recordKeyStore(key) }
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         guard let dto = entry.makePersistableCacheDTO() else {
@@ -898,6 +1001,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         if let entry = typeSpecializationEntries.get(key) {
             stats.typeSpecializationHits += 1
+            if keyStatsEnabled { recordKeyHit(key) }
             lock.unlock()
             return entry
         }
@@ -910,6 +1014,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
                 stats.typeSpecializationHits += 1
                 stats.diskHits += 1
                 stats.evictions += typeSpecializationEntries.set(key, entry)
+                if keyStatsEnabled { recordKeyHit(key) }
                 lock.unlock()
                 return entry
             case .corrupt:
@@ -923,6 +1028,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.lock()
         stats.typeSpecializationMisses += 1
+        if keyStatsEnabled { recordKeyMiss(key) }
         lock.unlock()
         return nil
     }
@@ -931,6 +1037,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         guard isEnabled else { return }
         lock.lock()
         stats.evictions += typeSpecializationEntries.set(key, delta)
+        if keyStatsEnabled { recordKeyStore(key) }
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         guard let dto = delta.makePersistableCacheDTO() else {
@@ -947,6 +1054,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         lock.lock()
         if let entry = functionSpecializationEntries.get(key) {
             stats.functionSpecializationHits += 1
+            if keyStatsEnabled { recordKeyHit(key) }
             lock.unlock()
             return entry
         }
@@ -959,6 +1067,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
                 stats.functionSpecializationHits += 1
                 stats.diskHits += 1
                 stats.evictions += functionSpecializationEntries.set(key, entry)
+                if keyStatsEnabled { recordKeyHit(key) }
                 lock.unlock()
                 return entry
             case .corrupt:
@@ -972,6 +1081,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         }
         lock.lock()
         stats.functionSpecializationMisses += 1
+        if keyStatsEnabled { recordKeyMiss(key) }
         lock.unlock()
         return nil
     }
@@ -980,6 +1090,7 @@ public final class LilaCompilationCache: @unchecked Sendable {
         guard isEnabled else { return }
         lock.lock()
         stats.evictions += functionSpecializationEntries.set(key, delta)
+        if keyStatsEnabled { recordKeyStore(key) }
         lock.unlock()
         guard isEnabled, let disk = currentDiskStore() else { return }
         guard let dto = delta.makePersistableCacheDTO() else {
@@ -1223,6 +1334,7 @@ struct LilaCachedTemplateStrictnessDelta: Equatable, Sendable {
     let usedEffectsAdded: LilaEffectSet
     let violatesPurityAdded: Bool
     let invokedEffectAgnosticRequirementAdded: Bool
+    let sawAdaptingOperationAdded: Bool
 }
 
 /// Immutable, replayable delta between two state snapshots, built by
@@ -1248,6 +1360,7 @@ struct LilaCachedCheckDelta: Sendable {
     var closureCounterMinimum: Int
     var capturedNestedFunctionCanonicalsAppended: [String] = []
     var unannotatedWhereHelperUsageChanges: [String: LilaTypeChecker.UnannotatedWhereHelperUsage] = [:]
+    var adaptsSummariesChanges: [String: LilaAdaptsSummary] = [:]
     var loweredFuncDeclsByCanonicalChanges: [String: LilaStmt] = [:]
     var loweredTypeDeclsByCanonicalChanges: [String: LilaStmt] = [:]
     var topLevelLetComptimeInfoChanges: [String: LilaTypeChecker.TopLevelLetComptimeInfo] = [:]
@@ -1340,6 +1453,9 @@ struct LilaCachedCheckDelta: Sendable {
         if !unannotatedWhereHelperUsageChanges.isEmpty {
             ctx.program.unannotatedWhereHelperUsage.merge(unannotatedWhereHelperUsageChanges) { _, new in new }
         }
+        if !adaptsSummariesChanges.isEmpty {
+            ctx.program.adaptsSummaries.merge(adaptsSummariesChanges) { _, new in new }
+        }
         if !loweredFuncDeclsByCanonicalChanges.isEmpty {
             ctx.program.loweredFuncDeclsByCanonical.merge(loweredFuncDeclsByCanonicalChanges) { _, new in new }
         }
@@ -1381,6 +1497,8 @@ struct LilaCachedCheckDelta: Sendable {
             aggregate.violatesPurity = aggregate.violatesPurity || delta.violatesPurityAdded
             aggregate.invokedEffectAgnosticRequirement = aggregate.invokedEffectAgnosticRequirement
                 || delta.invokedEffectAgnosticRequirementAdded
+            aggregate.sawAdaptingOperation = aggregate.sawAdaptingOperation
+                || delta.sawAdaptingOperationAdded
             ctx.program.templateStrictnessAggregates[key] = aggregate
         }
         if !templateStrictnessOrderAppended.isEmpty {

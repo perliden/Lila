@@ -1,6 +1,6 @@
 module std.random
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
     if min > max {
         __trap("nextInt: min cannot be greater than max")
@@ -32,7 +32,7 @@ fileprivate fn sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
     return Int(offset - negMag)
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public object Rng {
     private var state: UInt64
 
@@ -60,22 +60,22 @@ public object Rng {
     }
 }
 
-@sideEffects(Random)
+@effects(Random)
 public fn seed() -> UInt64 {
     return __randUInt64()
 }
 
-@sideEffects(Random)
+@effects(Random)
 public fn nextInt(min: Int, max: Int) -> Int {
     return sampleRangeWithBits(__randUInt64(), min, max)
 }
 
-@sideEffects(Random)
+@effects(Random)
 public fn nextFloat() -> Float {
     return __rngToUnitFloat(__randUInt64())
 }
 
-@sideEffects(Random)
+@effects(Random)
 public fn nextBool() -> Bool {
     let half := UInt64(9223372036854775808)
     return (__randUInt64() div half) != UInt64(0)

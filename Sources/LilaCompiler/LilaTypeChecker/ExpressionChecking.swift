@@ -443,7 +443,7 @@ extension LilaTypeChecker {
                     ctx.flow.markMoved(VarKey(scopeDepth: depth, name: mv.varName))
                 }
             }
-            let fnEff = effectiveEffects(for: fn)
+            let fnEff = effectiveEffectsForFunctionValue(fn, ctx: ctx)
             let invType = LilaType.pointer(
                 .single(isMutable: false),
                 .invocation(returnType: fn.returnType, effects: fnEff)
@@ -787,7 +787,8 @@ extension LilaTypeChecker {
                 let fnType = try functionValueType(
                     for: fn,
                     displayName: name,
-                    isInComptimeContext: ctx.callable.isInComptimeContext
+                    isInComptimeContext: ctx.callable.isInComptimeContext,
+                    ctx: ctx
                 )
                 return (.functionRef(fn.canonicalName), fnType, nil)
             }
@@ -812,14 +813,15 @@ extension LilaTypeChecker {
     private static func functionValueType(
         for fn: CheckedFunctionSig,
         displayName: String,
-        isInComptimeContext: Bool
+        isInComptimeContext: Bool,
+        ctx: CheckContext
     ) throws -> LilaType {
         if fn.isComptime && !isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "compile-time function '\(displayName)' cannot be used as a runtime value"
             )
         }
-        let fnEff = effectiveEffects(for: fn)
+        let fnEff = effectiveEffectsForFunctionValue(fn, ctx: ctx)
         return LilaType.function(
             params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
             returnType: fn.returnType,
@@ -837,7 +839,8 @@ extension LilaTypeChecker {
         let fnType = try functionValueType(
             for: fn,
             displayName: LilaDiagnosticFormatting.callableDisplayName(canonical),
-            isInComptimeContext: ctx.callable.isInComptimeContext
+            isInComptimeContext: ctx.callable.isInComptimeContext,
+            ctx: ctx
         )
         return (.functionRef(canonical), fnType, nil)
     }
@@ -1329,6 +1332,10 @@ extension LilaTypeChecker {
                 if isNonCopyable(selfType, ctx: ctx) || isAbstractType(selfType, ctx: ctx) {
                     ctx.flow.markMoved(selfMoveKey)
                 }
+                if let collector = ctx.callable.adaptsCollector,
+                   !ctx.callable.isCheckingAdaptsDefaultExpression {
+                    collector.recordMutatedSelf()
+                }
                 ctx.lastExprProvenance = .empty
                 return (.take(.selfRef), selfType, nil)
             }
@@ -1344,6 +1351,12 @@ extension LilaTypeChecker {
         }
         guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
             throw LilaCompileError.undefinedVariable(varName)
+        }
+        if let collector = ctx.callable.adaptsCollector,
+           !ctx.callable.isCheckingAdaptsDefaultExpression,
+           depth == ctx.callable.paramScopeDepth,
+           let idx = ctx.callable.params.firstIndex(where: { $0.name == varName }) {
+            collector.recordMutatedParam(idx)
         }
         // §2.3 Optional<T> precedence:
         // - Mutable Optional<T> place (var opt, mut Optional<T>, global var) -> destructive extraction (stays Live)

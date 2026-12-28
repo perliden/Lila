@@ -82,11 +82,11 @@ final class LilaStep6Tests: LilaTestCase {
     func testNoArgAndVoidFunctionTypes() async throws {
         try await assertEqualAsync(try await run("""
         fn answer() -> Int { return 42 }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn hello(n: Int) { println(n) }
         fn main() {
             let a: () -> Int := answer
-            let h: @sideEffects(IO.Console, Blocking) (Int) -> Void := hello
+            let h: @effects(IO.Console, Blocking) (Int) -> Void := hello
             h(a())
         }
         """), "42\n")

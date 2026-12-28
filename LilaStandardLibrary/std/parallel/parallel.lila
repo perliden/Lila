@@ -346,21 +346,21 @@ fileprivate comptime fn validateFoldAccType(acc: ReflectType, context: String) -
 ///
 /// Dropping an uncollected `Pending<R>` cancels queued work, waits for running work
 /// to finish, drops any produced value, and discards any captured trap.
-@sideEffects(Contained)
+@effects(Contained)
 public object Pending<R> {
     private let handle: __PendingHandle
 
-    @sideEffects(Pure)
+    @effects(Pure)
     private fn init(handle: __PendingHandle) {
         self.handle := handle
     }
 
-    @sideEffects(Pure)
+    @effects(Pure)
     private fn rawHandle() -> __PendingHandle {
         return self.handle
     }
 
-    @sideEffects(Contained)
+    @effects(Contained)
     deinit {
         __parallelPendingDrop<R>(self.handle)
     }
@@ -368,9 +368,9 @@ public object Pending<R> {
 
 /// Submits a non-ambient deferred invocation to the fixed core-sized worker pool.
 /// Falls back to inline execution if the bounded pool queue is saturated.
-@sideEffects(Contained)
+@effects(Contained)
 public fn offload<R>(
-    take comptime task: single const ptr @sideEffects(Contained) Invocation<R>
+    take comptime task: single const ptr @effects(Contained) Invocation<R>
 ) -> single const ptr Pending<R> {
     comptime {
         validateInvocationEffects(reflect.sideEffects(task), "offload")
@@ -388,7 +388,7 @@ public fn offload<R>(
 
 /// Waits for a submitted `Pending<R>` task (claiming queued work inline) and returns its result.
 /// Re-raises any captured trap deterministically on the calling thread.
-@sideEffects(Contained)
+@effects(Contained)
 public fn collect<R>(take pending: single const ptr Pending<R>) -> R {
     comptime {
         validateParallelValueType(reflect.typeOf(R), false, false, Array<String>(), "collect")
@@ -409,10 +409,10 @@ public fn collect<R>(take pending: single const ptr Pending<R>) -> R {
 /// Heterogeneous 2-way fork-join returning a tuple `(R1, R2)`.
 /// Submits `a` to the worker pool and executes `b` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a` before `b`).
-@sideEffects(Contained)
+@effects(Contained)
 public fn join2<R1, R2>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>
 ) -> (R1, R2) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "join2")
@@ -452,11 +452,11 @@ public fn join2<R1, R2>(
 /// Heterogeneous 3-way fork-join returning a tuple `(R1, R2, R3)`.
 /// Submits `a` and `b` to the worker pool and executes `c` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a`, `b`, `c`).
-@sideEffects(Contained)
+@effects(Contained)
 public fn join3<R1, R2, R3>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>
 ) -> (R1, R2, R3) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "join3")
@@ -518,12 +518,12 @@ public fn join3<R1, R2, R3>(
 /// Heterogeneous 4-way fork-join returning a tuple `(R1, R2, R3, R4)`.
 /// Submits `a`, `b`, and `c` to the worker pool and executes `d` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a`, `b`, `c`, `d`).
-@sideEffects(Contained)
+@effects(Contained)
 public fn join4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @sideEffects(Contained) Invocation<R4>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
+    take comptime d: single const ptr @effects(Contained) Invocation<R4>
 ) -> (R1, R2, R3, R4) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "join4")
@@ -609,10 +609,10 @@ public fn join4<R1, R2, R3, R4>(
 
 /// Scoped 2-way fork-join returning `(R1, R2)`. Unlike `join2`, captured local
 /// borrows are permitted because every worker joins before the call returns.
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedJoin2<R1, R2>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>
 ) -> (R1, R2) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedJoin2")
@@ -648,11 +648,11 @@ public fn scopedJoin2<R1, R2>(
 }
 
 /// Scoped 3-way fork-join returning `(R1, R2, R3)`.
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedJoin3<R1, R2, R3>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>
 ) -> (R1, R2, R3) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedJoin3")
@@ -709,12 +709,12 @@ public fn scopedJoin3<R1, R2, R3>(
 }
 
 /// Scoped 4-way fork-join returning `(R1, R2, R3, R4)`.
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedJoin4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @sideEffects(Contained) Invocation<R4>
+    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
+    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
+    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
+    take comptime d: single const ptr @effects(Contained) Invocation<R4>
 ) -> (R1, R2, R3, R4) {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedJoin4")
@@ -790,10 +790,10 @@ public fn scopedJoin4<R1, R2, R3, R4>(
     )
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedRun2(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>
+    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @effects(Contained) Invocation<Void>
 ) -> Void {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedRun2")
@@ -825,11 +825,11 @@ public fn scopedRun2(
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedRun3(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<Void>
+    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime c: single const ptr @effects(Contained) Invocation<Void>
 ) -> Void {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedRun3")
@@ -877,12 +877,12 @@ public fn scopedRun3(
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn scopedRun4(
-    take comptime a: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime c: single const ptr @sideEffects(Contained) Invocation<Void>,
-    take comptime d: single const ptr @sideEffects(Contained) Invocation<Void>
+    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime b: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime c: single const ptr @effects(Contained) Invocation<Void>,
+    take comptime d: single const ptr @effects(Contained) Invocation<Void>
 ) -> Void {
     comptime {
         validateInvocationEffects(reflect.sideEffects(a), "scopedRun4")
@@ -951,7 +951,7 @@ public fn scopedRun4(
 /// Drains a homogeneous array of `Pending<R>` handles in strict FIFO order.
 /// On trap, cancels/drops remaining handles, drops already-collected values in reverse order,
 /// and re-raises the lowest-index failing task's trap.
-@sideEffects(Contained)
+@effects(Contained)
 public fn collectAll<R>(
     take pending: single mut ptr Array<single const ptr Pending<R>>
 ) -> Array<R> {
@@ -996,8 +996,8 @@ public fn collectAll<R>(
 
 /// Maps each non-empty balanced chunk of `data` in parallel using explicit `parts >= 1`.
 /// Returns one `Out` value per non-empty chunk in exact chunk order.
-@sideEffects(Contained)
-public fn mapChunks<In, Out, F: @sideEffects(Contained) Callable(local Slice<In>) -> Out & Frozen>(
+@effects(Contained)
+public fn mapChunks<In, Out, F: @effects(Contained) Callable(local Slice<In>) -> Out & Frozen>(
     data: local Slice<In>,
     f: F,
     parts: Int
@@ -1011,8 +1011,8 @@ public fn mapChunks<In, Out, F: @sideEffects(Contained) Callable(local Slice<In>
 }
 
 /// Mutates disjoint balanced chunks of `data` in place in parallel using explicit `parts >= 1`.
-@sideEffects(Contained)
-public fn forEachChunkMut<T, F: @sideEffects(Contained) Callable(mut MutSlice<T>) -> Void & Frozen>(
+@effects(Contained)
+public fn forEachChunkMut<T, F: @effects(Contained) Callable(mut MutSlice<T>) -> Void & Frozen>(
     data: mut MutSlice<T>,
     f: F,
     parts: Int
@@ -1027,12 +1027,12 @@ public fn forEachChunkMut<T, F: @sideEffects(Contained) Callable(mut MutSlice<T>
 /// Maps each non-empty balanced chunk of `data` via `mapChunk` in parallel, then folds
 /// `initial` with each chunk result strictly left-to-right using `combine`.
 /// `Acc` must be `Copyable` or `single (const | mut) ptr U`.
-@sideEffects(Contained)
+@effects(Contained)
 public fn foldChunks<
     T,
     Acc,
-    FMap: @sideEffects(Contained) Callable(local Slice<T>) -> Acc & Frozen,
-    FCombine: @sideEffects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
+    FMap: @effects(Contained) Callable(local Slice<T>) -> Acc & Frozen,
+    FCombine: @effects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
 >(
     data: local Slice<T>,
     initial: Acc,
@@ -1073,8 +1073,8 @@ public fn foldChunks<
 
 /// Maps each element of `data` in parallel preserving exact input order.
 /// `parts := 0` auto-sizes to the worker pool width.
-@sideEffects(Contained)
-public fn map<In, Out, F: @sideEffects(Contained) Callable(view In) -> Out & Frozen>(
+@effects(Contained)
+public fn map<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(
     data: local Slice<In>,
     f: F,
     parts: Int := 0
@@ -1089,8 +1089,8 @@ public fn map<In, Out, F: @sideEffects(Contained) Callable(view In) -> Out & Fro
 
 /// Mutates each element of `data` in place in parallel.
 /// `parts := 0` auto-sizes to the worker pool width.
-@sideEffects(Contained)
-public fn forEachMut<T, F: @sideEffects(Contained) Callable(mut T) -> Void & Frozen>(
+@effects(Contained)
+public fn forEachMut<T, F: @effects(Contained) Callable(mut T) -> Void & Frozen>(
     data: mut MutSlice<T>,
     f: F,
     parts: Int := 0

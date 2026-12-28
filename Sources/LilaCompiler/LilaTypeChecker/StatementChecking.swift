@@ -735,7 +735,7 @@ extension LilaTypeChecker {
                 ctx.program.strictness.consumeResultValueIfVariable(expr, env: ctx.program.env)
             }
             if !isAddressablePath(expr, ctx: ctx) {
-                try checkLocalValuePureDeinit(exprType, context: "temporary expression", ctx: ctx)
+                try checkLocalValuePureDeinit(exprType, context: "temporary expression", ctx: &ctx)
             }
             return .expr(loweredExpr)
 
@@ -767,6 +767,12 @@ extension LilaTypeChecker {
     ) throws -> LilaStmt? {
         guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
             throw LilaCompileError.undefinedVariable(name)
+        }
+        if let collector = ctx.callable.adaptsCollector,
+           !ctx.callable.isCheckingAdaptsDefaultExpression,
+           depth == ctx.callable.paramScopeDepth,
+           let idx = ctx.callable.params.firstIndex(where: { $0.name == name }) {
+            collector.recordMutatedParam(idx)
         }
         try checkWhereCaptureAllowed(name: name, depth: depth, ctx: ctx)
         if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(name) {
@@ -896,7 +902,7 @@ extension LilaTypeChecker {
             try checkLocalValuePureDeinit(
                 assignmentTargetType,
                 context: "overwritten target of '\(name)'",
-                ctx: ctx
+                ctx: &ctx
             )
             ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
             // Writing through a bare `mut T` borrow consumes any `Result` RHS variable
@@ -991,7 +997,7 @@ extension LilaTypeChecker {
             env: ctx.program.env
         )
         if depth > 0, !ctx.flow.definitelyMovedVariables.contains(targetKey) {
-            try checkLocalValuePureDeinit(binding.type, context: "reassignment of variable '\(name)'", ctx: ctx)
+            try checkLocalValuePureDeinit(binding.type, context: "reassignment of variable '\(name)'", ctx: &ctx)
         }
         ctx.flow.markLive(targetKey)
         return .assignment(name: name, value: finalVal)
@@ -1634,8 +1640,37 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
         let scopeIdx = ctx.program.env.scopes.count - 1
-        guard let sig = ctx.program.env.scopes[scopeIdx].functions[name] else {
+        guard var sig = ctx.program.env.scopes[scopeIdx].functions[name] else {
             throw LilaCompileError.undefinedFunction(name)
+        }
+        let enclosingAdaptsBase = ctx.callable.isAdaptsScope ? ctx.callable.adaptsBaseEffects : nil
+        if let base = enclosingAdaptsBase,
+           scopeIdx > 0,
+           sig.typeParams.isEmpty,
+           !isComptime,
+           !sig.annotations.hasExplicitEffectAnnotation {
+            let inheritedAnnotations = LilaAnnotations(
+                sideEffects: base,
+                lifetime: sig.annotations.lifetime,
+                rawNames: sig.annotations.rawNames,
+                allowedWarnings: sig.annotations.allowedWarnings
+            )
+            sig = CheckedFunctionSig(
+                annotations: inheritedAnnotations,
+                isComptime: sig.isComptime,
+                canonicalName: sig.canonicalName,
+                callGraphID: sig.callGraphID,
+                typeParams: sig.typeParams,
+                params: sig.params,
+                returnType: sig.returnType,
+                isSingleExprBody: sig.isSingleExprBody,
+                isUnannotatedWhereHelper: sig.isUnannotatedWhereHelper,
+                rawBody: sig.rawBody,
+                rawWhereDecls: sig.rawWhereDecls,
+                comptimeBody: sig.comptimeBody,
+                definingScopeDepth: sig.definingScopeDepth
+            )
+            ctx.program.env.scopes[scopeIdx].functions[name] = sig
         }
         if scopeIdx > 0 && ctx.whereCaptureGuard == nil && !isComptime {
             ctx.program.strictness.recordNestedNonCapturingFunction(
@@ -1676,6 +1711,12 @@ extension LilaTypeChecker {
                 ? sig.annotations.effectiveEffects(default: .contained)
                 : sig.annotations.effectiveEffects(default: defaultEffects)
             ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
+            configureAdaptsCallableContext(
+                annotations: sig.annotations,
+                baseEffects: ctx.callable.allowedEffects,
+                collector: nil,
+                ctx: &ctx
+            )
             try validatePureSignature(params: sig.params, context: sig.canonicalName, isPure: ctx.callable.isPure, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
@@ -1708,13 +1749,22 @@ extension LilaTypeChecker {
                 activeTypeParams: ctx.callable.activeTypeParams,
                 localTypeParams: ctx.callable.localTypeParams
             )
+            if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
             try checkCallableParamDefaults(
                 params: sig.params,
                 displayName: name,
                 ctx: &ctx
             )
+            ctx.callable.isCheckingAdaptsDefaultExpression = false
             if isAbstractComptimeCallable {
                 if containsComptimeControlFlow(body) || containsComptimeControlFlow(whereDecls) {
+                    recordAdaptsTemplateSyntaxIfNeeded(
+                        templateKey: "func:\(sig.canonicalName)",
+                        annotations: sig.annotations,
+                        body: body,
+                        whereDecls: whereDecls,
+                        ctx: ctx
+                    )
                     return nil
                 }
                 ctx.callable.isCheckingAbstractComptimeFunction = sig.params.contains(where: \.isComptime)
@@ -1829,6 +1879,13 @@ extension LilaTypeChecker {
             level: ctx.callable.strictness,
             suppress: ctx.callable.isCheckingMonomorphizedCopy,
             suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement,
+            allowedWarnings: ctx.callable.allowedWarnings
+        )
+        ctx.program.strictness.checkAdaptsOperationWarning(
+            annotations: sig.annotations,
+            sawAdaptingOperation: ctx.callable.sawAdaptingOperation,
+            level: ctx.callable.strictness,
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
             allowedWarnings: ctx.callable.allowedWarnings
         )
     }
@@ -2647,6 +2704,11 @@ extension LilaTypeChecker {
         if selfMode == .consuming && ctx.flow.movedVariables.contains(selfMoveKey) {
             throw LilaCompileError.pointerError("use of moved 'self' after 'take'")
         }
+        if let collector = ctx.callable.adaptsCollector,
+           !ctx.callable.isCheckingAdaptsDefaultExpression,
+           selfMode != .initializing && selfMode != .deinitializing {
+            collector.recordMutatedSelf()
+        }
         switch operation {
         case .fieldAssignment(let member):
             guard selfMode != .readOnly else {
@@ -2689,6 +2751,12 @@ extension LilaTypeChecker {
     ) throws -> LValueInfo {
         guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
             throw LilaCompileError.undefinedVariable(name)
+        }
+        if let collector = ctx.callable.adaptsCollector,
+           !ctx.callable.isCheckingAdaptsDefaultExpression,
+           depth == ctx.callable.paramScopeDepth,
+           let idx = ctx.callable.params.firstIndex(where: { $0.name == name }) {
+            collector.recordMutatedParam(idx)
         }
         try checkWhereCaptureAllowed(name: name, depth: depth, ctx: ctx)
         if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(name) {

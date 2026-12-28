@@ -56,7 +56,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testEndToEndForwardPipeChainWithMixedArgs() async throws {
         let source = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn expand(x: Int) -> single mut ptr Array<Int> {
             var out: single mut ptr Array<Int> := Array<Int>()
             out.add(x)
@@ -64,10 +64,10 @@ final class LilaParallelPipeTests: LilaTestCase {
             return take out
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bump(x: Int) -> Int = x + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn keepEven(x: Int) -> Optional<Int> {
             if x mod 2 == 0 {
                 return Some(x)
@@ -75,7 +75,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             return None
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn negate(x: Int) -> Int = -x
 
         fn main() {
@@ -122,19 +122,19 @@ final class LilaParallelPipeTests: LilaTestCase {
 
         isolated object BoxedGraph {
             var value: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(value: Int) {
                 self.value := value
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.value
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn scale(k: Int) {
                 self.value := self.value * k
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn doubleRes(take item: single mut ptr PlainRes) -> single mut ptr Array<single mut ptr PlainRes> {
             var out: single mut ptr Array<single mut ptr PlainRes> := Array<single mut ptr PlainRes>()
             let id := item.id
@@ -146,7 +146,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             return take out
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn keepSmallRes(take item: single mut ptr PlainRes) -> Optional<single mut ptr PlainRes> {
             if item.id < 100 {
                 return Some(take item)
@@ -154,18 +154,18 @@ final class LilaParallelPipeTests: LilaTestCase {
             return None
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn duplicateItemIO(take item: single mut ptr Item) -> single mut ptr Item {
             return take item
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn transformGraph(take g: single mut ptr BoxedGraph) -> single mut ptr BoxedGraph {
             g.scale(3)
             return take g
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn readGraph(take g: single mut ptr BoxedGraph) -> Int = g.get()
 
         fn main() {
@@ -230,19 +230,19 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         struct PlainZst {}
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addOne(x: Int) -> Int = x + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn scaleF(x: Float64) -> Float64 = x * 2.0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn tagStr(s: String) -> String = s ++ "!"
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn mapZst(z: PlainZst) -> Int = 1
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn mapDropZst(take z: DropZst) -> Int = 1
 
         fn main() {
@@ -324,10 +324,10 @@ final class LilaParallelPipeTests: LilaTestCase {
             offset: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyPtr(x: Int, schema: multiple const ptr Schema) -> Int = x * schema.factor + schema.offset
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyVal(x: Int, schema: Schema) -> Int = x * schema.factor + schema.offset
 
         fn main() {
@@ -364,7 +364,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testBoundedWindowOrderingWithDropsAndVariableLatency() async throws {
         let source = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn variableStage(x: Int) -> Int {
             // Burn more work on item 0 to force out-of-order completion.
             var spin := 0
@@ -376,7 +376,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             return x
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn keepMultiplesOfThree(x: Int) -> Optional<Int> {
             if x mod 3 == 0 {
                 return Some(x)
@@ -384,7 +384,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             return None
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn expandEvensOnly(x: Int) -> single mut ptr Array<Int> {
             var out: single mut ptr Array<Int> := Array<Int>()
             if x mod 2 == 0 {
@@ -428,10 +428,10 @@ final class LilaParallelPipeTests: LilaTestCase {
             deinit {}
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn idInt(x: Int) -> Int = x
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn getId(take t: single mut ptr Tracked) -> Int = t.id
 
         fn main() {
@@ -475,7 +475,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testUnusedPipeDeinitDiscardsTrapAndJoinsCleanly() async throws {
         let source = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn boom(x: Int) -> Int {
             if x == 1 {
                 panic("abandoned-boom")
@@ -505,7 +505,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRuntimeTrapPropagationFromStageFlatMapAndStageIO() async throws {
         let stageTrap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn explode(x: Int) -> Int {
             if x == 2 {
                 panic("stage-boom")
@@ -526,7 +526,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         await assertRuntimeTrap(stageTrap, containing: "stage-boom")
 
         let flatMapTrap = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn badExpand(x: Int) -> single mut ptr Array<Int> {
             var a: single mut ptr Array<Int> := Array<Int>()
             a.add(x)
@@ -545,11 +545,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         await assertRuntimeTrap(flatMapTrap, containing: "bounds")
 
         let stageIOTrap = pipeImports + """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn badIO(x: Int) -> Int {
             panic("io-boom")
         }
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn noop(x: Int) {}
         fn main() {
             var items: single mut ptr Array<Int> := Array<Int>()
@@ -563,9 +563,9 @@ final class LilaParallelPipeTests: LilaTestCase {
         await assertRuntimeTrap(stageIOTrap, containing: "io-boom")
 
         let sinkTrap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn id(x: Int) -> Int = x
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn badSink(x: Int) {
             if x == 2 {
                 panic("sink-boom")
@@ -588,12 +588,12 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testStageIOAndForEach() async throws {
         let source = pipeImports + """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn enrich(x: Int) -> String {
             return "v=" ++ std.convert.intToString(x * 2)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn emit(line: String) {
             println(line)
         }
@@ -615,7 +615,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testFromReceiverStageToReceiverRoundTripAndCancelOnDrop() async throws {
         let source = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn mul10(x: Int) -> Int = x * 10
 
         fn main() {
@@ -671,7 +671,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRejectsAmbientCallbackInDefaultStage() async {
         let source = pipeImports + """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn bad(x: Int) -> Int {
             println(x)
             return x
@@ -690,7 +690,7 @@ final class LilaParallelPipeTests: LilaTestCase {
     func testRejectsGlobalsCallbackInStageIOAndForEach() async {
         let source = pipeImports + """
         var counter: Int := 0
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         fn bad(x: Int) {
             counter := x
         }
@@ -705,19 +705,34 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
     }
 
-    func testRejectsNarrowedCallerForStageIOAndForEach() async {
-        let source = pipeImports + """
-        @sideEffects(IO.Console)
+    func testNarrowedCallerAllowsAdaptingForEachButRejectsStageIO() async throws {
+        let forEachSource = pipeImports + """
+        @effects(IO.Console)
         fn sink(x: Int) { println(x) }
 
-        @sideEffects(IO.Console, Channels, Threads, Blocking)
+        @effects(IO.Console, Channels, Threads, Blocking)
         fn narrow() {
             var a: single mut ptr Array<Int> := Array<Int>()
+            a.add(1)
             take a |> pipe.from() |> pipe.forEach(sink)
         }
         fn main() { narrow() }
         """
-        await assertCompileError(source) { error in
+        let out = try await run(forEachSource)
+        XCTAssertEqual(out, "1\n")
+
+        let stageIOSource = pipeImports + """
+        @effects(IO.Console)
+        fn sink(x: Int) -> Int { return x }
+
+        @effects(IO.Console, Channels, Threads, Blocking)
+        fn narrow() {
+            var a: single mut ptr Array<Int> := Array<Int>()
+            take a |> pipe.from() |> pipe.stageIO(sink) |> pipe.collect()
+        }
+        fn main() { narrow() }
+        """
+        await assertCompileError(stageIOSource) { error in
             if case .sideEffectNotPermitted = error.kind { return true }
             return false
         }
@@ -780,7 +795,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRejectsPipeInsidePureAndComptime() async {
         let inPure = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() {
             var a: single mut ptr Array<Int> := Array<Int>()
             let _ := take a |> pipe.from() |> pipe.collect()
@@ -802,7 +817,7 @@ final class LilaParallelPipeTests: LilaTestCase {
                 println(self.x)
             }
         }
-        @sideEffects(Channels, Threads, Blocking)
+        @effects(Channels, Threads, Blocking)
         fn bad() {
             var a: single mut ptr Array<DropConsole> := Array<DropConsole>()
             let _ := take a |> pipe.from() |> pipe.collect()
@@ -851,7 +866,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         await assertRuntimeTrap(negBatch, containing: "batchSize")
 
         let zeroWorkers = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn id(x: Int) -> Int = x
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -872,7 +887,7 @@ final class LilaParallelPipeTests: LilaTestCase {
     func testRejectsAmbientCallbacksAcrossDefaultMiddleStages() async {
         // Blocking in stage with inline capture
         let blockingStageCapture = pipeImports + """
-        @sideEffects(Time, Blocking)
+        @effects(Time, Blocking)
         fn slow(x: Int, k: Int) -> Int {
             std.time.sleep(std.time.durationFromMilliseconds(0))
             return x + k
@@ -890,7 +905,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
         // Channels in filterMap
         let channelsFilterMap = pipeImports + """
-        @sideEffects(Channels)
+        @effects(Channels)
         fn f(x: Int) -> Optional<Int> {
             let (tx, rx) := mpmc.bounded<Int>(1)
             mpmc.closeSender(take tx)
@@ -909,9 +924,9 @@ final class LilaParallelPipeTests: LilaTestCase {
 
         // Threads in flatMap
         let threadsFlatMap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn worker() -> Int = 1
-        @sideEffects(Threads, Blocking)
+        @effects(Threads, Blocking)
         fn f(x: Int) -> single mut ptr Array<Int> {
             let h := std.threads.launch(invocation worker())
             let v := std.threads.join(take h)
@@ -931,7 +946,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
         // Sync in stage
         let syncStage = pipeImports + """
-        @sideEffects(Sync.Read)
+        @effects(Sync.Read)
         fn f(x: Int) -> Int = x
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -946,7 +961,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         // Globals in stage
         let globalsStage = pipeImports + """
         var g: Int := 0
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn f(x: Int) -> Int = x + g
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -962,7 +977,7 @@ final class LilaParallelPipeTests: LilaTestCase {
     func testRejectsGlobalsAndNarrowedCallerInStageIO() async {
         let globalsStageIO = pipeImports + """
         var g: Int := 0
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         fn bad(x: Int) -> Int {
             g := x
             return x
@@ -978,12 +993,12 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
 
         let narrowStageIO = pipeImports + """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn ioFn(x: Int) -> Int {
             println(x)
             return x
         }
-        @sideEffects(IO.Console, Channels, Threads, Blocking)
+        @effects(IO.Console, Channels, Threads, Blocking)
         fn narrow() {
             var a: single mut ptr Array<Int> := Array<Int>()
             let _ := take a |> pipe.from() |> pipe.stageIO(ioFn) |> pipe.collect()
@@ -998,7 +1013,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRejectsMoreExcludedAndNonTransferableTypes() async {
         let voidElem = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn dropToVoid(x: Int) -> Void {}
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -1089,7 +1104,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         let capturingClosureStage = pipeImports + """
         fn main() {
             var k := 10
-            let f: single const ptr @sideEffects(Contained) (Int) -> Int := @sideEffects(Contained) fn [k](x: Int) -> Int = x + k
+            let f: single const ptr @effects(Contained) (Int) -> Int := @effects(Contained) fn [k](x: Int) -> Int = x + k
             var a: single mut ptr Array<Int> := Array<Int>()
             let _ := take a |> pipe.from() |> pipe.stage(f) |> pipe.collect()
         }
@@ -1123,7 +1138,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRejectsPipeInContainedSyncObjectAndComptime() async {
         let inContained = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad() {
             var a: single mut ptr Array<Int> := Array<Int>()
             let _ := take a |> pipe.from() |> pipe.collect()
@@ -1152,7 +1167,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
 
         let inComptime = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn compute() -> Int {
             var a: single mut ptr Array<Int> := Array<Int>()
             let r := take a |> pipe.from() |> pipe.collect()
@@ -1173,7 +1188,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRejectsTransitiveDeinitEffectLeakMpmcSender() async {
         let dropSenderPipe = pipeImports + """
-        @sideEffects(Channels.Recv, Threads, Blocking)
+        @effects(Channels.Recv, Threads, Blocking)
         fn bad() {
             var a: single mut ptr Array<single mut ptr MpmcSender<Int>> := Array<single mut ptr MpmcSender<Int>>()
             let _ := take a |> pipe.from()
@@ -1186,9 +1201,9 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
 
         let stageOverSender = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn senderTag(take tx: single mut ptr MpmcSender<Int>) -> Int = 1
-        @sideEffects(Channels.Recv, Threads, Blocking)
+        @effects(Channels.Recv, Threads, Blocking)
         fn bad(take p: single mut ptr pipe.Pipe<single mut ptr MpmcSender<Int>>) -> Int {
             let out := take p |> pipe.stage(senderTag) |> pipe.collect()
             return out.count()
@@ -1216,7 +1231,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
 
         let outOfOrder = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn id(x: Int) -> Int = x
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -1304,10 +1319,10 @@ final class LilaParallelPipeTests: LilaTestCase {
         ]
         for (expected, body) in cases {
             let src = pipeImports + """
-            @sideEffects(Pure) fn id(x: Int) -> Int = x
-            @sideEffects(Pure) fn idWith(x: Int, k: Int) -> Int = x + k
-            @sideEffects(Pure) fn keep(x: Int) -> Optional<Int> = Some(x)
-            @sideEffects(Contained) fn expand(x: Int) -> single mut ptr Array<Int> {
+            @effects(Pure) fn id(x: Int) -> Int = x
+            @effects(Pure) fn idWith(x: Int, k: Int) -> Int = x + k
+            @effects(Pure) fn keep(x: Int) -> Optional<Int> = Some(x)
+            @effects(Contained) fn expand(x: Int) -> single mut ptr Array<Int> {
                 var o: single mut ptr Array<Int> := Array<Int>()
                 o.add(x)
                 return take o
@@ -1322,7 +1337,7 @@ final class LilaParallelPipeTests: LilaTestCase {
 
     func testRuntimeTrapPropagationIntegerOverflow() async {
         let overflowTrap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn boomOverflow(x: Int) -> Int = x + 1
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()

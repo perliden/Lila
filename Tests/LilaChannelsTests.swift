@@ -251,10 +251,10 @@ final class LilaChannelsTests: LilaTestCase {
         let permitted = channelsImports + """
         struct Job { id: Int }
         struct Config { n: Int }
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter { isolated var v: Int := 0 }
         isolated object Iso { var v: Int := 0 }
-        @sideEffects(Pure) fn addOne(x: Int) -> Int = x + 1
+        @effects(Pure) fn addOne(x: Int) -> Int = x + 1
         fn main() {
             let (a, b) := channel.bounded<Int>(4)
             let (c, d) := channel.bounded<single mut ptr Job>(4)
@@ -272,10 +272,10 @@ final class LilaChannelsTests: LilaTestCase {
             channelsImports + "fn main() { let _ := channel.bounded<local Slice<Int>>(4) }",
             channelsImports + "fn main() { let _ := channel.bounded<single const ptr Invocation<Int>>(4) }",
             channelsImports + "fn main() { let _ := channel.bounded<single const ptr LiThreadHandle<Int>>(4) }",
-            channelsImports + "fn main() { let _ := channel.bounded<@sideEffects(Pure) (Int) -> Int>(4) }",
-            channelsImports + "fn main() { let _ := channel.bounded<single const ptr @sideEffects(Pure) (Int) -> Int>(4) }",
+            channelsImports + "fn main() { let _ := channel.bounded<@effects(Pure) (Int) -> Int>(4) }",
+            channelsImports + "fn main() { let _ := channel.bounded<single const ptr @effects(Pure) (Int) -> Int>(4) }",
             channelsImports + """
-            fn main() { let _ := channel.bounded<@sideEffects(Globals) () -> Int>(4) }
+            fn main() { let _ := channel.bounded<@effects(Globals) () -> Int>(4) }
             """,
             channelsImports + """
             var g: Int := 0
@@ -365,7 +365,7 @@ final class LilaChannelsTests: LilaTestCase {
             return msg.contains("marker mismatch")
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad(take tx: single mut ptr Sender<Int>) { let _ := tx.send(1) }
         fn main() {}
         """) { err in
@@ -373,7 +373,7 @@ final class LilaChannelsTests: LilaTestCase {
             return req.contains("Channels.Send") && allowed == "Contained"
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Outside)
+        @effects(Outside)
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
         """) { err in
@@ -381,7 +381,7 @@ final class LilaChannelsTests: LilaTestCase {
             return req == "Channels" && allowed == "Outside"
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() { let _ := channel.bounded<Int>(1) }
         fn main() {}
         """) { err in
@@ -389,7 +389,7 @@ final class LilaChannelsTests: LilaTestCase {
             return true
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Monitor {
             isolated var v: Int := 0
             public fn poll(take tx: single mut ptr Sender<Int>) {
@@ -412,7 +412,7 @@ final class LilaChannelsTests: LilaTestCase {
         }
 
         await assertCompileError(channelsImports + """
-        @sideEffects(Channels.Send)
+        @effects(Channels.Send)
         fn bad(take tx: single mut ptr Sender<Int>) {
             let _ := tx.send(1)
         }
@@ -422,7 +422,7 @@ final class LilaChannelsTests: LilaTestCase {
             return req.contains("Channels.Send") && allowed == "Channels.Send"
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Channels)
+        @effects(Channels)
         synchronized object Monitor {
             isolated var v: Int := 0
             public fn wait(take rx: single mut ptr Receiver<Int>) {
@@ -435,7 +435,7 @@ final class LilaChannelsTests: LilaTestCase {
             return req.contains("Channels.Recv") && allowed == "Channels"
         }
         await assertCompileError(channelsImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(take tx: single mut ptr Sender<Int>) {}
         fn main() {}
         """) { err in
@@ -454,13 +454,13 @@ final class LilaChannelsTests: LilaTestCase {
         }
 
         let validEffects = channelsImports + """
-        @sideEffects(Channels.Send)
+        @effects(Channels.Send)
         fn poll(take tx: single mut ptr Sender<Int>) -> Bool {
             let s := tx.trySend(1)
             if not s.isSent() and not tx.isClosed() { return false }
             return true
         }
-        @sideEffects(Channels.Send)
+        @effects(Channels.Send)
         synchronized object Monitor {
             isolated var v: Int := 0
             public fn poll(take tx: single mut ptr Sender<Int>) -> Bool {
@@ -1273,20 +1273,20 @@ final class LilaChannelsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Channels)
+        @effects(Channels)
         fn dropWrapped(take rx: single mut ptr MpmcReceiver<Wrap>) {}
 
-        @sideEffects(Channels)
+        @effects(Channels)
         fn closeWrapped(take rx: single mut ptr MpmcReceiver<Wrap>) {
             mpmc.closeReceiver(take rx)
         }
 
-        @sideEffects(Channels)
+        @effects(Channels)
         fn splitWrapped(take rx: single mut ptr MpmcReceiver<Wrap>) -> Array<single mut ptr MpmcReceiver<Wrap>> {
             return mpmc.splitReceiver(take rx, 2)
         }
 
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         fn dropPlainInt(take rx: single mut ptr MpmcReceiver<Int>) {}
 
         fn main() {
@@ -1318,7 +1318,7 @@ final class LilaChannelsTests: LilaTestCase {
         try await assertEqualAsync(try await run(okSource), "ok\n")
 
         let badDrop = channelsImports + """
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         fn bad(take rx: single mut ptr MpmcReceiver<single mut ptr MpmcSender<Int>>) {}
         fn main() {}
         """
@@ -1329,7 +1329,7 @@ final class LilaChannelsTests: LilaTestCase {
 
         let badWrapClose = channelsImports + """
         struct Wrap { tx: single mut ptr MpmcSender<Int> }
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         fn bad(take rx: single mut ptr MpmcReceiver<Wrap>) {
             mpmc.closeReceiver(take rx)
         }
@@ -1342,7 +1342,7 @@ final class LilaChannelsTests: LilaTestCase {
 
         let badWrapSplit = channelsImports + """
         struct Wrap { tx: single mut ptr MpmcSender<Int> }
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         fn bad(take rx: single mut ptr MpmcReceiver<Wrap>) -> Array<single mut ptr MpmcReceiver<Wrap>> {
             return mpmc.splitReceiver(take rx, 2)
         }
@@ -1361,7 +1361,7 @@ final class LilaChannelsTests: LilaTestCase {
                 self.rx := take rx
             }
         }
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         fn touch(take s: single mut ptr SelfRx) {}
         fn main() {
             let s: single mut ptr SelfRx := SelfRx(rx: None)
@@ -1374,9 +1374,9 @@ final class LilaChannelsTests: LilaTestCase {
 
     func testMpmcMonitorOptInAndTransferability() async throws {
         let okMonitor = channelsImports + """
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         synchronized object Poller {
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             public mutating fn poll(rx: mut MpmcReceiver<Int>) -> Int {
                 match rx.tryRecv() {
                     TryRecvResult.Value(v) => { return v }
@@ -1397,9 +1397,9 @@ final class LilaChannelsTests: LilaTestCase {
         try await assertEqualAsync(try await run(okMonitor), "14\n")
 
         let badMonitorBlocking = channelsImports + """
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         synchronized object Poller {
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             public mutating fn wait(rx: mut MpmcReceiver<Int>) -> Int {
                 match rx.recv() {
                     RecvResult.Value(v) => { return v }
@@ -1421,9 +1421,9 @@ final class LilaChannelsTests: LilaTestCase {
                 std.time.sleep(std.time.durationFromMilliseconds(1))
             }
         }
-        @sideEffects(Channels.Recv)
+        @effects(Channels.Recv)
         synchronized object Poller {
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             public mutating fn dropIt(take rx: single mut ptr MpmcReceiver<BlockingDrop>) {}
         }
         fn main() {}
@@ -1513,14 +1513,14 @@ final class LilaChannelsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Channels)
+        @effects(Channels)
         fn dropAll(
             take osRx: single mut ptr OneShotReceiver<Wrap>,
             take chRx: single mut ptr Receiver<Wrap>,
             take mpRx: single mut ptr MpscReceiver<Wrap>
         ) {}
 
-        @sideEffects(Channels)
+        @effects(Channels)
         fn closeAll(
             take chRx: single mut ptr Receiver<Wrap>,
             take mpRx: single mut ptr MpscReceiver<Wrap>
@@ -1531,7 +1531,7 @@ final class LilaChannelsTests: LilaTestCase {
 
         // `oneshot.recv` moves the single payload out before `rx` exits scope, so callers
         // that forward the result need only `Channels.Recv, Blocking`.
-        @sideEffects(Channels.Recv, Blocking)
+        @effects(Channels.Recv, Blocking)
         fn forwardOneShot(take rx: single mut ptr OneShotReceiver<Wrap>) -> RecvResult<Wrap> {
             return oneshot.recv(take rx)
         }
@@ -1566,13 +1566,13 @@ final class LilaChannelsTests: LilaTestCase {
         let negativeCases = [
             """
             struct Wrap { tx: single mut ptr Sender<Int> }
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             fn bad(take rx: single mut ptr Receiver<Wrap>) {}
             fn main() {}
             """,
             """
             struct Wrap { tx: single mut ptr Sender<Int> }
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             fn bad(take rx: single mut ptr Receiver<Wrap>) {
                 channel.closeReceiver(take rx)
             }
@@ -1580,13 +1580,13 @@ final class LilaChannelsTests: LilaTestCase {
             """,
             """
             struct Wrap { tx: single mut ptr Sender<Int> }
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             fn bad(take rx: single mut ptr MpscReceiver<Wrap>) {}
             fn main() {}
             """,
             """
             struct Wrap { tx: single mut ptr Sender<Int> }
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             fn bad(take rx: single mut ptr MpscReceiver<Wrap>) {
                 mpsc.closeReceiver(take rx)
             }
@@ -1594,7 +1594,7 @@ final class LilaChannelsTests: LilaTestCase {
             """,
             """
             struct Wrap { tx: single mut ptr Sender<Int> }
-            @sideEffects(Channels.Recv)
+            @effects(Channels.Recv)
             fn bad(take rx: single mut ptr OneShotReceiver<Wrap>) {}
             fn main() {}
             """,

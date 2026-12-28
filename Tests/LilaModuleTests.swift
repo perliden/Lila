@@ -467,10 +467,10 @@ final class LilaModuleTests: LilaTestCase {
         public object SecretHolder {
             isolated var val: Int := 21
             private var bonus: Int := 21
-            @sideEffects(Pure) public fn total() -> Int = self.val + self.bonus
+            @effects(Pure) public fn total() -> Int = self.val + self.bonus
         }
 
-        @sideEffects(Pure) public fn doubleIt(h: SecretHolder) -> Int {
+        @effects(Pure) public fn doubleIt(h: SecretHolder) -> Int {
             return h.total()
         }
         """)
@@ -724,7 +724,7 @@ final class LilaModuleTests: LilaTestCase {
         let a = ("a.lila", """
         module ConstA
         public let first := ConstB.second + helper(3)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn helper(n: Int) -> Int = n * 2
         """)
         let b = ("b.lila", """
@@ -734,7 +734,7 @@ final class LilaModuleTests: LilaTestCase {
         let main = ("main.lila", """
         var entryMutable := 100
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bump() -> Int {
             entryMutable := entryMutable + ConstA.first
             return entryMutable
@@ -786,7 +786,7 @@ final class LilaModuleTests: LilaTestCase {
         await assertCompileError([
             ("a.lila", """
             module A
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             fn sideEffect() -> Int {
                 println("hi")
                 return 1
@@ -1173,7 +1173,7 @@ final class LilaModuleTests: LilaTestCase {
         let stdDir = tempRoot.appendingPathComponent("custom_stdlib")
         try writeTempFile("custom_stdlib/std/prelude/prelude.lila", """
         module std.prelude
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }
@@ -1522,7 +1522,7 @@ final class LilaModuleTests: LilaTestCase {
         try fm.createDirectory(at: preludeFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
         module std.prelude
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }
@@ -1592,7 +1592,7 @@ final class LilaModuleTests: LilaTestCase {
 
         let ambiguous = ("main.lila", """
         union Shape = | Dot | Circle(r: Int)
-        @sideEffects(Pure) fn Dot() -> Int = 42
+        @effects(Pure) fn Dot() -> Int = 42
         fn main() {
             let s: Shape := Shape.Dot
             match s {

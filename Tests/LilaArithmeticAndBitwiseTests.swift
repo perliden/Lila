@@ -476,19 +476,19 @@ final class LilaArithmeticAndBitwiseTests: LilaTestCase {
         let source = """
         var evalCount: Int := 0
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn hitTrue() -> Bool {
             println("hitTrue")
             return true
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn hitFalse() -> Bool {
             println("hitFalse")
             return false
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn xorHitFalse() -> Bool {
             evalCount := evalCount + 10
             return false

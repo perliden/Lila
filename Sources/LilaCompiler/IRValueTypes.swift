@@ -333,6 +333,8 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
     public let rawSideEffectTokens: [IREffect]?
     public let forbiddenSideEffectTokens: [IREffect]?
     public let duplicateTierTokens: [String]
+    public let adaptsEffects: Bool
+    public let adaptsCount: Int
     public let lifetime: [IRLifetimeSource]?
     public let rawNames: [String]
     public let allowedWarnings: UInt32
@@ -344,6 +346,8 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
         rawSideEffectTokens: [IREffect]? = nil,
         forbiddenSideEffectTokens: [IREffect]? = nil,
         duplicateTierTokens: [String] = [],
+        adaptsEffects: Bool = false,
+        adaptsCount: Int = 0,
         lifetime: [IRLifetimeSource]? = nil,
         rawNames: [String] = [],
         allowedWarnings: UInt32 = 0
@@ -362,6 +366,8 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
             self.forbiddenSideEffectTokens = nil
         }
         self.duplicateTierTokens = duplicateTierTokens
+        self.adaptsEffects = adaptsEffects || adaptsCount > 0
+        self.adaptsCount = max(adaptsCount, adaptsEffects ? 1 : 0)
         self.lifetime = lifetime
         self.rawNames = rawNames
         self.allowedWarnings = allowedWarnings
@@ -370,8 +376,8 @@ public struct IRAnnotations: Equatable, Hashable, Sendable {
     public var isPure: Bool { sideEffects == .pure }
     public var isEmpty: Bool {
         sideEffects == nil && rawSideEffectTokens == nil && forbiddenSideEffectTokens == nil
-            && duplicateTierTokens.isEmpty && lifetime == nil && rawNames.isEmpty
-            && allowedWarnings == 0
+            && duplicateTierTokens.isEmpty && !adaptsEffects && adaptsCount == 0
+            && lifetime == nil && rawNames.isEmpty && allowedWarnings == 0
     }
     public var isForbidSideEffects: Bool { forbiddenSideEffectTokens != nil }
     public var hasExplicitEffectAnnotation: Bool {

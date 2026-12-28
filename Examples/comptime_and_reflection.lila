@@ -37,15 +37,15 @@ struct Tuple2<A, B> {
 
 alias TuplePair<T> = Tuple2<T, T>
 
-@sideEffects(Pure)
+@effects(Pure)
 fn square(n: Int) -> Int = n * n
 
-@sideEffects(IO.Console, Globals)
+@effects(IO.Console, Globals)
 fn logAudit(msg: String, count: Int) {
     println(msg)
 }
 
-@sideEffects(IO)
+@effects(IO)
 object Service {
     public let name: String
 }
@@ -76,7 +76,7 @@ fn transformAndOffset<comptime Offset: Int, comptime f: (Int) -> Int>(x: Int) ->
     return f(x) + Offset
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn checkCallerEffects() -> Bool {
     let ok := comptime reflect.callerPermitsSideEffect(ReflectSideEffect.IOConsole)
     let hasTime := comptime reflect.callerPermitsSideEffect(ReflectSideEffect.Time)
@@ -161,13 +161,13 @@ comptime {
         compileError("Point Frozen/NoDeinit reflection failed")
     }
 
-    if not reflect.isPure(square) or not reflect.hasAnnotation(square, "sideEffects") {
+    if not reflect.isPure(square) or not reflect.hasAnnotation(square, "effects") {
         compileError("square purity reflection failed")
     }
     if reflect.returnType(square).name() != "Int64" {
         compileError("square returnType failed")
     }
-    if reflect.annotations(logAudit)[0] != "sideEffects" {
+    if reflect.annotations(logAudit)[0] != "effects" {
         compileError("logAudit annotation failed")
     }
     if reflect.sideEffects(logAudit).count() != 2 or not reflect.hasSideEffect(logAudit, ReflectSideEffect.IOConsole) {

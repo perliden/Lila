@@ -604,15 +604,15 @@ final class LilaForwardPipeTests: LilaTestCase {
         let comptimeOut = try await Self.run(comptimeSource)
         XCTAssertEqual(comptimeOut, "7\n11\n")
 
-        // @sideEffects(Pure) rejects impure piped call
+        // @effects(Pure) rejects impure piped call
         let purityErr = await Self.captureCompileError("""
         var counter: Int := 0
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         fn bump(x: Int) -> Int {
             counter := counter + x
             return counter
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureCaller(x: Int) -> Int = x |> bump()
         fn main() {
             println(pureCaller(1))

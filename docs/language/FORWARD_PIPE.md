@@ -135,7 +135,7 @@ Because desugaring completes during parsing, all downstream checks apply identic
 * **Fresh rvalues & `view` borrows:** Intermediate values pass seamlessly into owned or `view T` parameters.
 * **`@lifetime(...)` provenance & borrow locks:** `nums |> pick(1) |> readVal()` preserves borrow provenance and lexical Read/Exclusive locks.
 * **Pure-read conditions:** `if take p |> check() { ... }` and `ok and take p |> check()` are rejected as pure-read condition violations.
-* **Effects & `comptime`:** `@pure` / `@sideEffects(...)` / `@forbidSideEffects(...)` and `comptime (3 |> double() |> add(1))` check and fold directly on the desugared calls.
+* **Effects & `comptime`:** `@effects(...)` / `@banEffects(...)` and `comptime (3 |> double() |> add(1))` check and fold directly on the desugared calls.
 * **Source spans:** The desugared call node spans `lhs.start..rhs.end` (or `take.start..rhs.end`) while keeping `lhs` and `rhs` child spans intact for diagnostics.
 
 ### Parse-Time Diagnostics

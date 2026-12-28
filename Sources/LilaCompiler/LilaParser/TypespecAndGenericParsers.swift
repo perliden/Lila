@@ -554,9 +554,14 @@ struct TypespecExprParser: Parser {
                     at: input
                 )
             }
-            if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" && $0 != "forbidSideEffects" }) {
+            if annotations.adaptsEffects {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Adapts' is not allowed on 'Callable' bounds"
+                )
+            }
+            if let badAnnotation = annotations.rawNames.first(where: { $0 != "effects" && $0 != "banEffects" }) {
                 throw LilaSyntaxError(
-                    "unsupported annotation '@\(badAnnotation)' on 'Callable'; only '@sideEffects(...)' and '@forbidSideEffects(...)' are allowed",
+                    "unsupported annotation '@\(badAnnotation)' on 'Callable'; only '@effects(...)' and '@banEffects(...)' are allowed",
                     at: input
                 )
             }

@@ -318,7 +318,7 @@ extension LilaTypeChecker {
         let pending = Array(ctx.program.pendingLocalDeinitChecks[start...])
         ctx.program.pendingLocalDeinitChecks.removeSubrange(start...)
         for item in pending where !ctx.flow.definitelyMovedVariables.contains(item.key) {
-            try checkLocalValuePureDeinit(item.type, context: item.context, ctx: ctx)
+            try checkLocalValuePureDeinit(item.type, context: item.context, ctx: &ctx)
             if let binding = ctx.program.env.lookupVariable(item.key.name),
                case .unique(let desc) = binding.invocationOrigin,
                !desc.capturedDeinitEffects.isPure {
@@ -419,12 +419,27 @@ extension LilaTypeChecker {
             for param in params where param.isTake {
                 let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
                 if !ctx.flow.definitelyMovedVariables.contains(paramKey) {
-                    try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: ctx)
+                    try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: &ctx)
+                }
+            }
+            if ctx.callable.isAdaptsScope && ctx.callable.adaptsCollector == nil {
+                for param in params where !param.isTake {
+                    let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
+                    guard !ctx.flow.definitelyMovedVariables.contains(paramKey),
+                          !ctx.program.strictness.wasVariableRead(key: paramKey),
+                          containsAbstractTypeParam(param.type, ctx: ctx),
+                          !satisfiesNoDeinit(
+                              param.type,
+                              env: ctx.program.env,
+                              activeTypeParams: ctx.callable.activeTypeParams,
+                              localTypeParams: ctx.callable.localTypeParams
+                          ) else { continue }
+                    ctx.callable.sawAdaptingOperation = true
                 }
             }
             if selfMode == .consuming, let selfType = ctx.callable.selfType,
                !ctx.flow.definitelyMovedVariables.contains(selfMoveKey) {
-                try checkLocalValuePureDeinit(selfType, context: "consuming receiver 'self'", ctx: ctx)
+                try checkLocalValuePureDeinit(selfType, context: "consuming receiver 'self'", ctx: &ctx)
             }
             if ctx.callable.isDeferredComptimeTemplateSpecialization {
                 var usage: [String: (read: Bool, mutated: Bool)] = [:]

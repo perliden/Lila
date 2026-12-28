@@ -465,7 +465,7 @@ final class LilaLinkPointerTests: LilaTestCase {
 
         // Negative: sync mut ptr reachable behind link
         let syncBehindLinkBad = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncBox {
             isolated var x: Int := 0
             public fn get() -> Int = self.x
@@ -566,7 +566,7 @@ final class LilaLinkPointerTests: LilaTestCase {
 
         // print on link rejected
         let printBad = """
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         isolated object Pool {
             var p: link Node
             public fn init() { self.p := Node(v: 1) }
@@ -917,9 +917,9 @@ final class LilaLinkPointerTests: LilaTestCase {
         isolated object Store {
             var n: link Node
             public fn init() { self.n := Node(v: 5) }
-            public fn makeClos() -> @sideEffects(Pure) () -> Int {
+            public fn makeClos() -> @effects(Pure) () -> Int {
                 let h := self.n
-                return @sideEffects(Pure) fn [h] () -> Int { return h.v }
+                return @effects(Pure) fn [h] () -> Int { return h.v }
             }
         } where {
             struct Node { v: Int }
@@ -940,7 +940,7 @@ final class LilaLinkPointerTests: LilaTestCase {
             tag: String
         }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         isolated object GraphEngine {
             var sentinel: link ItemNode := ItemNode(val: -1, note: None, next: None)
             var absorbedNote: Optional<link OwnedNote>
@@ -1051,7 +1051,7 @@ final class LilaLinkPointerTests: LilaTestCase {
         let validSource = """
         open std.threads
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         isolated object WorkerGraph {
             var head: Optional<link Node>
 
@@ -1075,7 +1075,7 @@ final class LilaLinkPointerTests: LilaTestCase {
                 println(isFrz)
             }
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn sumCycle() -> Int {
                 match self.head {
                     Some(a) => {
@@ -1096,7 +1096,7 @@ final class LilaLinkPointerTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn runOnThread(take g: single mut ptr WorkerGraph) -> Int {
             return g.sumCycle()
         }

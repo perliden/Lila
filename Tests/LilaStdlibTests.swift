@@ -573,7 +573,7 @@ final class LilaStdlibTests: LilaTestCase {
             return copy
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object Bag {
             public var items: Array<Int>
             public fn init(items: Array<Int>) {
@@ -601,7 +601,7 @@ final class LilaStdlibTests: LilaTestCase {
         struct Info { a: Int, b: String }
         union Opt = | None | Some(v: Int)
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn log(msg: String) { println(msg) }
 
         comptime {
@@ -618,7 +618,7 @@ final class LilaStdlibTests: LilaTestCase {
             if reflect.params(log)[0].name() != "msg" {
                 compileError("implicit reflect.params failed")
             }
-            if reflect.annotations(log)[0] != "sideEffects" or not reflect.hasSideEffect(log, ReflectSideEffect.IOConsole) {
+            if reflect.annotations(log)[0] != "effects" or not reflect.hasSideEffect(log, ReflectSideEffect.IOConsole) {
                 compileError("implicit reflect annotations/effects failed")
             }
         }

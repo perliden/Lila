@@ -86,7 +86,7 @@ final class LilaComptimeTests: LilaTestCase {
             public let v: Int
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn pureHelper(x: Int) -> Int {
             return x * x
         }
@@ -246,17 +246,17 @@ final class LilaComptimeTests: LilaTestCase {
 
     func testFunctionAnnotationAndEffectReflection() async throws {
         let source = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn calc(a: Int, label: String) -> Bool {
             return a > 0
         }
 
-        @sideEffects(IO.Console, Blocking, Globals)
+        @effects(IO.Console, Blocking, Globals)
         fn writeLog(msg: String) {
             println(msg)
         }
 
-        @sideEffects(IO)
+        @effects(IO)
         object Worker {
             public let id: Int
         }
@@ -272,16 +272,16 @@ final class LilaComptimeTests: LilaTestCase {
             if reflect.returnType(calc).name() != "Bool" {
                 compileError("returnType mismatch")
             }
-            if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "sideEffects") {
+            if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "effects") {
                 compileError("calc purity annotation failed")
             }
             let calcEff := reflect.sideEffects(calc)
             if calcEff.count() != 1 or calcEff[0] != ReflectSideEffect.Pure {
-                compileError("calc sideEffects should be [Pure]")
+                compileError("calc effects should be [Pure]")
             }
 
             let logAnns := reflect.annotations(writeLog)
-            if logAnns.count() != 1 or logAnns[0] != "sideEffects" {
+            if logAnns.count() != 1 or logAnns[0] != "effects" {
                 compileError("writeLog annotations failed")
             }
             let logEff := reflect.sideEffects(writeLog)

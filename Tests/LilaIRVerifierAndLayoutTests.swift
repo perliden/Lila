@@ -155,7 +155,7 @@ final class LilaIRVerifierAndLayoutTests: LilaTestCase {
             public fn get() -> Int = self.count
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncBox {
             isolated var total: Int := 10
             public mutating fn add(x: Int) -> Int {

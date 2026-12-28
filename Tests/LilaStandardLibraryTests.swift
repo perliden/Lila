@@ -66,16 +66,16 @@ final class LilaStandardLibraryTests: LilaTestCase {
         open std.result as res
         open std.cmp as cmp
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn inc(x: Int) -> Int = x + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn isPositive(x: Int) -> Bool = x > 0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn fallbackTen() -> Int = 10
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn halfIfEven(x: Int) -> Optional<Int> {
             if x mod 2 == 0 {
                 return Some(x div 2)
@@ -83,13 +83,13 @@ final class LilaStandardLibraryTests: LilaTestCase {
             return None
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn errLen(e: String) -> Int = std.string.length(e)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn okDouble(x: Int) -> Result<Int, String> = Ok(x * 2)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn recoverFromErr(e: String) -> Result<Int, Int> = Err(std.string.length(e))
 
         comptime {
@@ -107,7 +107,7 @@ final class LilaStandardLibraryTests: LilaTestCase {
             assertEq(opt.expect(s, "must exist"), 4)
             assert(opt.andThen(s, halfIfEven) == Some(2), "andThen")
             assert(opt.filter(Some(-3), isPositive) == None, "filter")
-            assert(opt.orElse(n, @sideEffects(Pure) fn() -> Optional<Int> = Some(7)) == Some(7), "orElse")
+            assert(opt.orElse(n, @effects(Pure) fn() -> Optional<Int> = Some(7)) == Some(7), "orElse")
             assert(opt.okOr(n, "missing") == Err("missing"), "okOr")
 
             // Result combinators
@@ -157,7 +157,7 @@ final class LilaStandardLibraryTests: LilaTestCase {
         let source = """
         open std.collections
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object CollidingKey implements Hashable, Equatable {
             public let id: Int
             public fn init(id: Int) { self.id := id }
@@ -168,16 +168,16 @@ final class LilaStandardLibraryTests: LilaTestCase {
 
         fn genericCount<C: IndexedCollection>(c: C) -> Int = c.count()
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn isOdd(x: Int) -> Bool = x mod 2 != 0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn timesThree(x: Int) -> Int = x * 3
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumAcc(acc: Int, x: Int) -> Int = acc + x
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn descInt(a: Int, b: Int) -> Int = b - a
 
         fn main() {
@@ -595,21 +595,21 @@ final class LilaStandardLibraryTests: LilaTestCase {
         """
         try await runAndAssert(comptimeProgram, expectedOutput: "/A/C:28\n")
 
-        // Effectful stdlib functions forbidden inside @sideEffects(Pure)
+        // Effectful stdlib functions forbidden inside @effects(Pure)
         await assertCompileError(
-            "@sideEffects(Pure) fn bad() { std.io.writeLine(\"hi\") }\nfn main() {}"
+            "@effects(Pure) fn bad() { std.io.writeLine(\"hi\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@sideEffects(Pure) fn bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfn main() {}"
+            "@effects(Pure) fn bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@sideEffects(Pure) fn bad() -> Array<String> { return std.env.args() }\nfn main() {}"
+            "@effects(Pure) fn bad() -> Array<String> { return std.env.args() }\nfn main() {}"
         )
         await assertCompileError(
-            "@sideEffects(Pure) fn bad() -> Int64 { return std.time.unixTimestampMs() }\nfn main() {}"
+            "@effects(Pure) fn bad() -> Int64 { return std.time.unixTimestampMs() }\nfn main() {}"
         )
         await assertCompileError(
-            "@sideEffects(Pure) fn bad() -> UInt64 { return std.random.seed() }\nfn main() {}"
+            "@effects(Pure) fn bad() -> UInt64 { return std.random.seed() }\nfn main() {}"
         )
 
         // Effectful stdlib functions forbidden in comptime

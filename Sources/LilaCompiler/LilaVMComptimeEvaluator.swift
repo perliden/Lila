@@ -105,34 +105,6 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         return nil
     }
 
-    private func isConcreteReflectType(_ type: LilaType) -> Bool {
-        switch type {
-        case .selfType, .associated:
-            return false
-        case .custom(let n):
-            return reflectMetadata.lookupStruct(n) != nil || reflectMetadata.lookupObject(n) != nil ||
-                reflectMetadata.lookupUnion(n) != nil || reflectMetadata.lookupNewtype(n) != nil
-        case .generic(_, let args):
-            return args.allSatisfy { arg in
-                if case .constant = arg { return true }
-                return isConcreteReflectType(arg)
-            }
-        case .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void,
-             .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
-            return true
-        case .tuple(let elements):
-            return elements.allSatisfy { isConcreteReflectType($0) }
-        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
-            return isConcreteReflectType(elem)
-        case .function(let params, let returnType, _):
-            return params.allSatisfy { isConcreteReflectType($0.type) } && isConcreteReflectType(returnType)
-        case .invocation(let returnType, _), .threadHandle(let returnType):
-            return isConcreteReflectType(returnType)
-        }
-    }
-
     private func makeParamInfo(name: String, type: LilaType, isMutable: Bool, isTake: Bool) -> VMReflectParamInfo {
         let accessStr: String
         switch type.pointerKind {
@@ -400,7 +372,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
 
     private func makeEffectAnnotations(effects: LilaEffectSet) -> LilaAnnotations {
         var names: [String] = []
-        if effects != .unannotatedDefault { names.append("sideEffects") }
+        if effects != .unannotatedDefault { names.append("effects") }
         return LilaAnnotations(sideEffects: effects, rawNames: names)
     }
 
@@ -563,58 +535,15 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             return t
         }
 
+        if LilaReflectTypeQuery.handlesTargeted(method) {
+            return try LilaReflectTypeQuery.evaluateTargetedThrowing(
+                method: method,
+                type: try resolveReflectTypeValue(),
+                source: .metadata(reflectMetadata)
+            )
+        }
+
         switch method {
-        case "typeOf":
-            return .reflectType(try resolveReflectTypeValue())
-
-        case "name":
-            return .string(try resolveReflectTypeValue().descriptionName)
-
-        case "kind":
-            var t = try resolveReflectTypeValue()
-            if case .localComposite(let inner) = t { t = inner }
-            if case .custom(let n) = t {
-                if reflectMetadata.lookupNewtype(n) != nil { return .string("newtype") }
-                if let st = reflectMetadata.lookupStruct(n) {
-                    if let cInfo = st.callableInfo {
-                        switch cInfo.kind {
-                        case .closure: return .string("closure")
-                        case .functionItem: return .string("functionItem")
-                        }
-                    }
-                    return .string("struct")
-                }
-                if reflectMetadata.lookupObject(n) != nil { return .string("object") }
-                if reflectMetadata.lookupUnion(n) != nil { return .string("union") }
-            }
-            if case .generic(let base, _) = t {
-                if reflectMetadata.lookupStruct(base) != nil { return .string("struct") }
-                if reflectMetadata.lookupObject(base) != nil { return .string("object") }
-                if reflectMetadata.lookupUnion(base) != nil { return .string("union") }
-            }
-            if case .function = t { return .string("function") }
-            if case .pointer = t { return .string("pointer") }
-            if case .invocation = t { return .string("invocation") }
-            if case .threadHandle = t { return .string("threadHandle") }
-            if case .pendingHandle = t { return .string("pendingHandle") }
-            if case .void = t { return .string("void") }
-            if case .tuple = t { return .string("tuple") }
-            return .string("primitive")
-
-        case "isTuple":
-            var t = try resolveReflectTypeValue()
-            if case .localComposite(let inner) = t { t = inner }
-            if case .tuple = t { return .bool(true) }
-            return .bool(false)
-
-        case "tupleArity":
-            var t = try resolveReflectTypeValue()
-            if case .localComposite(let inner) = t { t = inner }
-            guard case .tuple(let elements) = t else {
-                throw LilaCompileError.comptimeError("reflect.tupleArity requires a tuple type, found '\(t.descriptionName)'")
-            }
-            return .int64(Int64(elements.count))
-
         case "tupleElement":
             var t = try resolveReflectTypeValue()
             if case .localComposite(let inner) = t { t = inner }
@@ -643,89 +572,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             }
             return .reflectType(elements[Int(rawIndex)])
 
-        case "isStruct":
-            guard let st = lookupStructMeta(try resolveReflectTypeValue()) else {
-                return .bool(false)
-            }
-            return .bool(st.callableInfo == nil)
-        case "isUnboxedCallable":
-            return .bool(lookupStructMeta(try resolveReflectTypeValue())?.callableInfo != nil)
-        case "isObject":
-            return .bool(lookupObjectMeta(try resolveReflectTypeValue()) != nil)
-        case "isSynchronized":
-            return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isSynchronized == true)
-        case "isIsolated":
-            return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
-        case "isEscapable":
-            return .bool(reflectMetadata.satisfiesEscapable(try resolveReflectTypeValue()))
-        case "isLocal":
-            return .bool(reflectMetadata.containsLocalType(try resolveReflectTypeValue()))
-        case "isCopyable":
-            return .bool(reflectMetadata.satisfiesCopyable(try resolveReflectTypeValue()))
-        case "hasDeinit":
-            return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "deinitSideEffects":
             let effects = deinitEffects(for: try resolveReflectTypeValue(), visited: [])
             return try makeReflectSideEffectArray(effects, module: module, metadata: metadata)
-        case "isNoDeinit":
-            return .bool(reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
-        case "isFrozen":
-            return .bool(reflectMetadata.isFrozenType(try resolveReflectTypeValue()))
-        case "isUnion":
-            return .bool(lookupUnionMeta(try resolveReflectTypeValue()) != nil)
-        case "isNewtype":
-            let t = try resolveReflectTypeValue()
-            guard case .custom(let n) = t else { return .bool(false) }
-            return .bool(reflectMetadata.lookupNewtype(n) != nil)
-        case "isFunction":
-            if case .function = try resolveReflectTypeValue() { return .bool(true) }
-            return .bool(false)
-        case "isPointer":
-            if case .pointer = try resolveReflectTypeValue() { return .bool(true) }
-            return .bool(false)
         case "isArray":
             return .bool(isArrayLikeType(try resolveReflectTypeValue(), metadata: metadata))
-        case "isInvocation":
-            if case .invocation = try resolveReflectTypeValue() { return .bool(true) }
-            return .bool(false)
-        case "isThreadHandle":
-            if case .threadHandle = try resolveReflectTypeValue() { return .bool(true) }
-            return .bool(false)
-        case "isPending":
-            var t = try resolveReflectTypeValue()
-            var visited = Set<LilaType>()
-            while visited.insert(t).inserted {
-                if case .custom(let n) = t, let aliased = reflectMetadata.lookupTypeAlias(n) {
-                    t = aliased
-                    continue
-                }
-                if case .localComposite(let inner) = t {
-                    t = inner
-                    continue
-                }
-                break
-            }
-            switch t {
-            case .pendingHandle:
-                return .bool(true)
-            case .generic(let name, _):
-                return .bool(name == LilaStdlibNames.pendingType)
-            case .custom(let name):
-                return .bool(name == LilaStdlibNames.pendingType || name.hasPrefix("\(LilaStdlibNames.pendingType)__mono<"))
-            default:
-                return .bool(false)
-            }
-        case "isVoid":
-            return .bool(try resolveReflectTypeValue() == .void)
-        case "isConcrete":
-            return .bool(isConcreteReflectType(try resolveReflectTypeValue()))
-
-        case "pointee":
-            let t = try resolveReflectTypeValue()
-            guard case .pointer(_, let pointee) = t else {
-                throw LilaCompileError.comptimeError("reflect.pointee requires a pointer type, found '\(t.descriptionName)'")
-            }
-            return .reflectType(pointee)
 
         case "pointerAccess":
             let t = try resolveReflectTypeValue()
@@ -734,28 +585,18 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
                 throw LilaCompileError.comptimeError("internal error: missing \(unionName) union in IR module")
             }
             let variantIdx: Int?
-            if case .pointer(let kind, _) = t {
-                switch kind {
-                case .single: variantIdx = pointerAccess.singleVariant
-                case .multiple(isMutable: false): variantIdx = pointerAccess.multipleVariant
-                case .multiple(isMutable: true): variantIdx = pointerAccess.isolatedVariant
-                case .sync: variantIdx = pointerAccess.syncVariant
-                case .local: variantIdx = pointerAccess.localVariant
-                }
-            } else {
-                variantIdx = pointerAccess.notAPointerVariant
+            switch LilaReflectPointerAccessVariant.classify(t) {
+            case .single: variantIdx = pointerAccess.singleVariant
+            case .multiple: variantIdx = pointerAccess.multipleVariant
+            case .isolated: variantIdx = pointerAccess.isolatedVariant
+            case .sync: variantIdx = pointerAccess.syncVariant
+            case .local: variantIdx = pointerAccess.localVariant
+            case .notAPointer: variantIdx = pointerAccess.notAPointerVariant
             }
             guard let variantIdx else {
                 throw LilaCompileError.comptimeError("internal error: missing \(unionName) union variant in IR module")
             }
             return .unionVal(typeID: pointerAccess.unionID, variantIndex: variantIdx, fields: [])
-
-        case "isPointerMutable":
-            let t = try resolveReflectTypeValue()
-            guard case .pointer(let kind, _) = t else {
-                throw LilaCompileError.comptimeError("reflect.isPointerMutable requires a pointer type, found '\(t.descriptionName)'")
-            }
-            return .bool(kind.isMutable)
 
         case "elementType":
             let t = try resolveReflectTypeValue()

@@ -127,7 +127,7 @@ final class TakeAndControlFlowTests: LilaTestCase {
 
         fn main() {
             let p: single mut ptr Data := Data(v: 5)
-            let owned: single const ptr @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [take p] () -> Int {
+            let owned: single const ptr @effects(Pure) () -> Int := @effects(Pure) fn [take p] () -> Int {
                 return p.v * 2
             }
             println(owned())
@@ -383,9 +383,9 @@ final class TakeAndControlFlowTests: LilaTestCase {
             }
         }
 
-        // Destructive `take` inside `@sideEffects(Pure)`
+        // Destructive `take` inside `@effects(Pure)`
         SoundnessTestSupport.assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(opt: mut Optional<single mut ptr Int>) -> Optional<single mut ptr Int> {
             return take opt
         }

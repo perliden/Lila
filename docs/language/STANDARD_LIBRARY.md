@@ -1,6 +1,6 @@
 # Standard Library Reference (`std`)
 
-LILA ships its standard library under `LilaStandardLibrary/std/`. All modules follow the 4-domain side-effect lattice (`@sideEffects(Pure)`, `@sideEffects(Contained)`, `Outside`, `Concurrency`, `Blocking`, `Globals`).
+LILA ships its standard library under `LilaStandardLibrary/std/`. All modules follow the 4-domain side-effect lattice (`@effects(Pure)`, `@effects(Contained)`, `Outside`, `Concurrency`, `Blocking`, `Globals`).
 
 ---
 
@@ -19,25 +19,25 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 ## 2. Core & Utility Modules
 
 ### `std.assert`
-- `@sideEffects(Pure)`: `panic(message: String)`, `assert(condition: Bool, message: String)`
-- `@sideEffects(Contained)`: `assertEq<T: Equatable>(actual: T, expected: T)`
+- `@effects(Pure)`: `panic(message: String)`, `assert(condition: Bool, message: String)`
+- `@effects(Pure, Adapts)`: `assertEq<T: Equatable>(actual: T, expected: T)`
 - `comptime fn`: `staticAssert(condition: Bool, message: String)`
 
 ### `std.optional` & `std.result`
-- Locality-polymorphic checks (`@sideEffects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`. `Optional.filter` also remains `@sideEffects(Pure)` and requires `T: Escapable & Copyable`.
-- Built-in consuming `take fn` methods on `Optional<local? T>` and `Result<local? T, local? E>` are gated on `Escapable`: `expect`, `expectErr` (on `Result` and `Result<Void, local? E>`), `unwrapOr`, `unwrapOrElse` (`(take E) -> T` on `Result`), lazy `orElse(f: view @sideEffects(Pure) () -> Optional<T>)`, `ok`, and `err`.
-- Consuming free helpers (`@sideEffects(Contained)`, taking `take opt` / `take res` and directly callable on local values from `@sideEffects(Pure)` callers): `unwrapOr`, `unwrapOrElse`, `expect`, `expectErr`, `map`, `andThen`, lazy `orElse`, `okOr` (and `ok`, `err`, `mapErr`, `orElse` on `Result`).
+- Locality-polymorphic checks (`@effects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`. `Optional.filter` also remains `@effects(Pure)` and requires `T: Escapable & Copyable`.
+- Built-in consuming `take fn` methods on `Optional<local? T>` and `Result<local? T, local? E>` are gated on `Escapable`: `expect`, `expectErr` (on `Result` and `Result<Void, local? E>`), `unwrapOr`, `unwrapOrElse` (`(take E) -> T` on `Result`), lazy `orElse(f: view @effects(Pure) () -> Optional<T>)`, `ok`, and `err`.
+- Consuming free helpers (`@effects(Contained)`, taking `take opt` / `take res` and directly callable on local values from `@effects(Pure)` callers): `unwrapOr`, `unwrapOrElse`, `expect`, `expectErr`, `map`, `andThen`, lazy `orElse`, `okOr` (and `ok`, `err`, `mapErr`, `orElse` on `Result`).
 
 ### `std.cmp`
 - `union Ordering` (`Less | Equal | Greater`)
-- `@sideEffects(Contained)`: `compare<T: Comparable>(a, b) -> Ordering`, `min<T: Comparable>(a, b) -> T`, `max<T: Comparable>(a, b) -> T`, `clamp<T: Comparable>(value, low, high) -> T`.
+- `@effects(Pure, Adapts)`: `compare<T: Comparable>(a, b) -> Ordering`, `min<T: Comparable>(a, b) -> T`, `max<T: Comparable>(a, b) -> T`, `clamp<T: Comparable>(value, low, high) -> T` (Pure for built-in scalars; propagates custom `Comparable` implementation effects).
 
 ### `std.convert`
 - `union ParseError` (`EmptyInput | InvalidFormat(input: String) | Overflow(input: String)`)
-- `@sideEffects(Pure)`: `toString<local? T>(value: T)`, `boolToString`, `floatToString`, `intToString`, `uintToString`, `parseBool`, `parseInt`, `parseInt32`, `parseUInt64`, `parseFloat` (returning `Result<..., ParseError>`).
+- `@effects(Pure)`: `toString<local? T>(value: T)`, `boolToString`, `floatToString`, `intToString`, `uintToString`, `parseBool`, `parseInt`, `parseInt32`, `parseUInt64`, `parseFloat` (returning `Result<..., ParseError>`).
 - `public union NumericConversionError implements Equatable = | OutOfRange | NotANumber | Infinite`
   - Explicitly implements `Equatable` so it works with generic `T: Equatable` helpers (such as `std.assert.assertEq`) as well as `==`/`!=`.
-- **Checked numeric conversions (`Number -> Number`, `@sideEffects(Pure)`):**
+- **Checked numeric conversions (`Number -> Number`, `@effects(Pure)`):**
   - `tryConvert<From: Number, To: Number>(value: From) -> Result<To, NumericConversionError>`
   - Typed helpers: `tryInt8`, `tryInt16`, `tryInt32`, `tryInt64`, `tryUInt8`, `tryUInt16`, `tryUInt32`, `tryUInt64`, `tryFloat32`, `tryFloat64`
   - Aliases: `public alias tryInt = tryInt64`, `public alias tryFloat = tryFloat64`
@@ -45,7 +45,7 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
   - Lossless/identity pairs (including `Float32 -> Float64` and any `Integer -> Float`) always return `Ok(To(value))`.
   - Float → integer widens `Float32` to `Float64` first, checks `d != d` (`Err(NotANumber)`) strictly before `(d - d) != 0.0` (`Err(Infinite)`), rejects `d < 0.0` for unsigned targets (`-0.0` yields `Ok(0)`), and checks exact pre-truncation bounds (`Int8`: `(-129.0, 128.0)`, `Int16`: `(-32769.0, 32768.0)`, `Int32`: `(-2147483649.0, 2147483648.0)`, `Int64`: `[-9223372036854775808.0, 9223372036854775808.0)`, `UInt8`: `[0.0, 256.0)`, `UInt16`: `[0.0, 65536.0)`, `UInt32`: `[0.0, 4294967296.0)`, `UInt64`: `[0.0, 18446744073709551616.0)`).
   - `Float64 -> Float32` preserves `NaN`, `+inf`, and `-inf` as `Ok(Float32(value))`. Finite values strictly within the IEEE 754 overflow midpoint `±(2 - 2^-24) * 2^127` (`±340282356779733661637539395458142568448.0`) round to nearest, ties-to-even (returning `Ok(Float32(value))`); values at or beyond the midpoint return `Err(OutOfRange)`.
-- **Saturating integer conversions (`Integer -> Integer`, `@sideEffects(Pure)`):**
+- **Saturating integer conversions (`Integer -> Integer`, `@effects(Pure)`):**
   - `saturatingConvert<From: Integer, To: Integer>(value: From) -> To`
   - Typed helpers: `saturatingInt8`, `saturatingInt16`, `saturatingInt32`, `saturatingInt64`, `saturatingUInt8`, `saturatingUInt16`, `saturatingUInt32`, `saturatingUInt64`
   - Alias: `public alias saturatingInt = saturatingInt64`
@@ -54,12 +54,12 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 ```lila
 open std.convert { NumericConversionError, tryInt8, tryUInt8, saturatingUInt8 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn parseByte(x: Int) -> Result<UInt8, NumericConversionError> {
     return tryUInt8(x)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn clampByte(x: Int) -> UInt8 {
     return saturatingUInt8(x) // -5 -> 0, 300 -> 255
 }
@@ -67,8 +67,8 @@ fn clampByte(x: Int) -> UInt8 {
 
 ### `std.math`
 - Constants: `PI`, `TAU`, `E`, `SQRT2`, `LN2` (`Float`).
-- Integer/generic (`@sideEffects(Pure)`): `abs<T: SignedInt>`, `absFloat<T: FloatingPoint>`, `sign<T: SignedInt>`, `rem<T: Integer>`, `powInt`, `gcd`, `lcm`.
-- Float (`@sideEffects(Pure)`): `sqrt`, `cbrt`, `pow`, `exp`, `log`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, etc.
+- Integer/generic (`@effects(Pure)`): `abs<T: SignedInt>`, `absFloat<T: FloatingPoint>`, `sign<T: SignedInt>`, `rem<T: Integer>`, `powInt`, `gcd`, `lcm`.
+- Float (`@effects(Pure)`): `sqrt`, `cbrt`, `pow`, `exp`, `log`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, etc.
 
 ### `std.ranges`
 - `struct Range<T: Integer>` (`start..<end`), `struct ClosedRange<T: Integer>` (`start..end`).
@@ -80,28 +80,28 @@ fn clampByte(x: Int) -> UInt8 {
 ### Value Containers
 - **`Array<T>`** (`implements IndexedCollection, MutContiguous<T>`): Dynamic contiguous array (`init`, `count`, `capacity`, `isEmpty`, `get`, `set`, `add`, `remove(at:)`, `clear`, `at`, `atMut`, `tryAt`, `tryAtMut`, `swap`, `slice*`, `asSlice`, `mutSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `toArray`) + `arrayWithCapacity<T>(capacity)`.
 - **`FixedArray<T, comptime N: Int>`** (`implements IndexedCollection, MutContiguous<T>`): Fixed-size contiguous array (same borrow/slice/iter API; `tryGet`, `first`, `last`) + `filledFixedArray<T, comptime N: Int>(value)`.
-- **`Deque<T>`** (`implements IndexedCollection`, `@sideEffects(Contained)`): Double-ended queue (`init`, `count`, `isEmpty`, `get`, `peekFront`, `peekBack`, `pushFront`, `pushBack`, `popFront`, `popBack`, `clear`).
-- **`Map<K: Hashable & Equatable, V>`** (`@sideEffects(Contained)`): Hash map with `struct Entry<K, V>` (`init`, `count`, `isEmpty`, `containsKey`, `get`, `set`, `remove`, `clear`, `keys`, `values`, `entries`).
-- **`Set<T: Hashable & Equatable>`** (`@sideEffects(Contained)`): Hash set (`init`, `count`, `isEmpty`, `contains`, `insert`, `remove`, `clear`, `toArray`, `unionWith`, `intersectionWith`, `differenceWith`, `isSubsetOf`).
+- **`Deque<T>`** (`implements IndexedCollection`, `@effects(Contained)`): Double-ended queue (`init`, `count`, `isEmpty`, `get`, `peekFront`, `peekBack`, `pushFront`, `pushBack`, `popFront`, `popBack`, `clear`).
+- **`Map<K: Hashable & Equatable, V>`** (`@effects(Contained)`): Hash map with `struct Entry<K, V>` (`init`, `count`, `isEmpty`, `containsKey`, `get`, `set`, `remove`, `clear`, `keys`, `values`, `entries`).
+- **`Set<T: Hashable & Equatable>`** (`@effects(Contained)`): Hash set (`init`, `count`, `isEmpty`, `contains`, `insert`, `remove`, `clear`, `toArray`, `unionWith`, `intersectionWith`, `differenceWith`, `isSubsetOf`).
 
 ### Contiguous Typespecs, Slices & Iterators
 
-- **`Contiguous<T>`** (`@sideEffects(Pure)` on all requirements):
+- **`Contiguous<T>`** (`@effects(Pure)` on all requirements):
   - `count() -> Int`
   - `@lifetime(self) fn asSlice() -> local Slice<T>`
   - `@lifetime(self) fn at(index: Int) -> view T`
   - `@lifetime(self) fn splitAt(mid: Int) -> (local Slice<T>, local Slice<T>)`
-- **`MutContiguous<T>`** (`Contiguous<T> & ...`, `@sideEffects(Contained)` on added requirements):
+- **`MutContiguous<T>`** (`Contiguous<T> & ...`, `@effects(Contained)` on added requirements):
   - `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`
   - `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`
   - `mutating fn swap(i: Int, j: Int)`
   - `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> (local MutSlice<T>, local MutSlice<T>)`
-- **`local object Slice<T>`** (`Copyable`, `implements Contiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods; `emptySlice<T>()` (`@lifetime(immortal) @sideEffects(Pure)`). VM formatting renders `[elem0, ...]` over active `[offset, offset + len)` elements; equality compares active elements.
+- **`local object Slice<T>`** (`Copyable`, `implements Contiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods; `emptySlice<T>()` (`@lifetime(immortal) @effects(Pure)`). VM formatting renders `[elem0, ...]` over active `[offset, offset + len)` elements; equality compares active elements.
 - **`local object MutSlice<T>`** (`!Copyable`, `implements MutContiguous<T>`): `@lifetime(copy self)` on all borrow-returning methods. VM formatting renders the active window as `[elem0, ...]`.
 - **`typespec Iterator<local? Item>`**: `@lifetime(mut self) mutating fn next() -> Optional<Item>` (**effect-agnostic**).
-- **`local object SliceIter<T>`** (`implements Iterator<view T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<view T>`.
-- **`local object MutSliceIter<T>`** (`implements Iterator<mut T>`): `@lifetime(copy self) @sideEffects(Contained) mutating fn next() -> Optional<mut T>`.
-- **Free generic helpers (`@sideEffects(Contained)`):**
+- **`local object SliceIter<T>`** (`implements Iterator<view T>`): `@lifetime(copy self) @effects(Contained) mutating fn next() -> Optional<view T>`.
+- **`local object MutSliceIter<T>`** (`implements Iterator<mut T>`): `@lifetime(copy self) @effects(Contained) mutating fn next() -> Optional<mut T>`.
+- **Free generic helpers (`@effects(Contained)`):**
   - `@lifetime(c) tryAt<T, C: Contiguous<T>>(c: view C, index: Int) -> Optional<view T>`
   - `@lifetime(mut c) tryAtMut<T, C: MutContiguous<T>>(c: mut C, index: Int) -> Optional<mut T>`
   - `@lifetime(c) iter<T, C: Contiguous<T>>(c: view C) -> local SliceIter<T>`
@@ -109,37 +109,38 @@ fn clampByte(x: Int) -> UInt8 {
 
 ### Algorithms (`std.collections`)
 - `struct Pair<A, B>`
-- `@sideEffects(Contained)`: `contains<T: Equatable>`, `indexOf<T: Equatable>`, `map<T, U>`, `filter<T>`
-- `@sideEffects(Pure)`: `fold<T, Acc>`, `any<T>`, etc.
+- `@effects(Pure, Adapts)`: `contains<T: Equatable>`, `indexOf<T: Equatable>`, `binarySearch<T: Comparable>`, `sort<T: Comparable>`.
+- `@effects(Contained)`: `map<T, U>`, `filter<T>` (and other `Callable`-based algorithms whose generic effect adaptation remains deferred; see the adaptive generic side effects spec).
+- `@effects(Pure)`: `fold<T, Acc>`, `any<T>`, etc.
 
 ---
 
 ## 4. Strings & Paths (`std.string`, `std.path`)
 
 ### `std.string`
-- **`@sideEffects(Pure)`:** `length`, `byteLength`, `isEmpty`, `charAt`, `slice`, `indexOf`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `trimStart`, `trimEnd`, `toLower`, `toUpper`.
-- **`@sideEffects(Contained)`:** `replace`, `repeat`, `chars`, `split`, `lines`, `join`.
-- **`local object StringSlice`** (`@sideEffects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`. VM formatting prints the logical substring text, and `==`/`!=` compare the sliced UTF-8 bytes across different backing strings and offsets.
-- **`object StringBuilder`** (`@sideEffects(Contained)`): `init`, `count`, `isEmpty`, `append`, `appendLine`, `toString`, `clear`.
+- **`@effects(Pure)`:** `length`, `byteLength`, `isEmpty`, `charAt`, `slice`, `indexOf`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `trimStart`, `trimEnd`, `toLower`, `toUpper`.
+- **`@effects(Contained)`:** `replace`, `repeat`, `chars`, `split`, `lines`, `join`.
+- **`local object StringSlice`** (`@effects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`. VM formatting prints the logical substring text, and `==`/`!=` compare the sliced UTF-8 bytes across different backing strings and offsets.
+- **`object StringBuilder`** (`@effects(Contained)`): `init`, `count`, `isEmpty`, `append`, `appendLine`, `toString`, `clear`.
 
 ### `std.path`
-- `@sideEffects(Pure)`: `isAbsolute`, `join`, `dirname`, `basename`, `extension`, `stem`.
-- `@sideEffects(Contained)`: `normalize`.
+- `@effects(Pure)`: `isAbsolute`, `join`, `dirname`, `basename`, `extension`, `stem`.
+- `@effects(Contained)`: `normalize`.
 
 ---
 
 ## 5. System & Concurrency Modules
 
 ### `std.io`
-- **`@sideEffects(IO.Console)`** (non-blocking): `print<local? T>`, `println<local? T>`, `write<local? T>`, `writeLine<local? T>`, `eprint<local? T>`, `eprintln<local? T>`, `flush()`.
-- **`@sideEffects(IO.Console, Blocking)`**: `readLine() -> Optional<String>`.
+- **`@effects(IO.Console)`** (non-blocking): `print<local? T>`, `println<local? T>`, `write<local? T>`, `writeLine<local? T>`, `eprint<local? T>`, `eprintln<local? T>`, `flush()`.
+- **`@effects(IO.Console, Blocking)`**: `readLine() -> Optional<String>`.
 
 ### `std.fs`
 - `union FsError`
-- **`@sideEffects(IO.FileSystem, Blocking)`**: `readText`, `writeText`, `appendText`, `exists`, `isFile`, `isDir`, `createDir`, `removeFile`, `removeDir`, `listDir`.
+- **`@effects(IO.FileSystem, Blocking)`**: `readText`, `writeText`, `appendText`, `exists`, `isFile`, `isDir`, `createDir`, `removeFile`, `removeDir`, `listDir`.
 
 ### `std.env`
-- **`@sideEffects(Environment)`**: `args() -> Array<String>`, `get(key: String) -> Optional<String>`, `currentDir() -> Result<String, FsError>`.
+- **`@effects(Environment)`**: `args() -> Array<String>`, `get(key: String) -> Optional<String>`, `currentDir() -> Result<String, FsError>`.
 
 ### Intrinsic result boundaries (`std.io`, `std.fs`, `std.env`)
 
@@ -155,19 +156,19 @@ The runtime intrinsics beneath these modules materialize structured Lila values 
 Swift-side `LilaFsErrorCode` uses those exact numeric tags and exposes the same variant names, verified by a cross-layer parity test. Filesystem path variants carry the requested path; `IoFailure` carries the diagnostic message.
 
 ### `std.time`
-- `@sideEffects(Pure)`: `object Duration` (`asNanoseconds`, `asMilliseconds`, `asSeconds`, `compare`, `+`, `-`, `==`, `!=`), `durationFromNanoseconds`, `durationFromMilliseconds`, `durationFromSeconds`, `object Instant` (`elapsedSince`, `compare`, `==`, `!=`).
-- **`@sideEffects(Time)`**: `monotonicNow() -> Instant`, `unixTimestampMs() -> Int64`.
-- **`@sideEffects(Time, Blocking)`**: `sleep(duration: Duration) -> Void`.
+- `@effects(Pure)`: `object Duration` (`asNanoseconds`, `asMilliseconds`, `asSeconds`, `compare`, `+`, `-`, `==`, `!=`), `durationFromNanoseconds`, `durationFromMilliseconds`, `durationFromSeconds`, `object Instant` (`elapsedSince`, `compare`, `==`, `!=`).
+- **`@effects(Time)`**: `monotonicNow() -> Instant`, `unixTimestampMs() -> Int64`.
+- **`@effects(Time, Blocking)`**: `sleep(duration: Duration) -> Void`.
 
 ### `std.random`
-- **`@sideEffects(Contained)`**: `object Rng` (`init(seed: UInt64)`, `nextUInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`).
-- **`@sideEffects(Random)`**: `seed() -> UInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`.
+- **`@effects(Contained)`**: `object Rng` (`init(seed: UInt64)`, `nextUInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`).
+- **`@effects(Random)`**: `seed() -> UInt64`, `nextInt(min, max)`, `nextFloat`, `nextBool`.
 
 ### `std.threads` & `std.channels`
 - See [INVOCATIONS_AND_THREADS.md](INVOCATIONS_AND_THREADS.md) and [CHANNELS.md](CHANNELS.md).
 
 ### `std.parallel`
-- Strictly non-ambient (`@sideEffects(Contained)`) structured parallelism: Core (`Pending<R>`, `offload`, `collect`), Layer 1 (`join2`–`join4`, `collectAll`), scoped fork-join (`scopedJoin2`–`scopedJoin4` for `Escapable` tuple results and `scopedRun2`–`scopedRun4` for in-place `Void` work with scoped local borrows), and Layer 2 (`mapChunks`, `forEachChunkMut`, `foldChunks`, `map`, `forEachMut` constrained by `@sideEffects(Contained) Callable(...) -> ... & Frozen`; `*With` variants removed in favor of inline captures). Works inside `@sideEffects(Pure)` (on local/read-only data), `synchronized object`, and `comptime`. See [PARALLEL.md](PARALLEL.md).
+- Strictly non-ambient (`@effects(Contained)`) structured parallelism: Core (`Pending<R>`, `offload`, `collect`), Layer 1 (`join2`–`join4`, `collectAll`), scoped fork-join (`scopedJoin2`–`scopedJoin4` for `Escapable` tuple results and `scopedRun2`–`scopedRun4` for in-place `Void` work with scoped local borrows), and Layer 2 (`mapChunks`, `forEachChunkMut`, `foldChunks`, `map`, `forEachMut` constrained by `@effects(Contained) Callable(...) -> ... & Frozen`; `*With` variants removed in favor of inline captures). Works inside `@effects(Pure)` (on local/read-only data), `synchronized object`, and `comptime`. See [PARALLEL.md](PARALLEL.md).
 
 ### `std.parallel.pipe`
 - Vertical, channel-backed streaming parallel pipelines (`Pipe<T>`, `from`, `fromReceiver`, `stage`, `filterMap`, `flatMap`, `rebatch`, `stageIO`, `collect`, `takeN`, `forEach` with `<local? F>`, `toReceiver`; `stageWith` removed in favor of inline captures). `std.internal.transfer.lila` and `std.parallel` unconditionally reject erased function types (`reflect.isFunction`) and structurally validate unboxed callables (`reflect.isUnboxedCallable`). See [PARALLEL_PIPE.md](PARALLEL_PIPE.md).

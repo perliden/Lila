@@ -619,7 +619,7 @@ final class LilaStep4Tests: LilaTestCase {
         struct Point { x: Int, y: Int }
         alias Coord = Point
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object Counter {
             private var value: Int := 0
             public fn init(start: Int) { self.value := start }
@@ -630,14 +630,14 @@ final class LilaStep4Tests: LilaTestCase {
         newtype OrderID = Int
         alias OrderIdentifier = OrderID
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn calculateSomething(value: Int) -> Int {
             return value * 2
         }
         alias calculate = calculateSomething
         alias dbl = calculate
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn start() -> Int {
             let id: CustomerID := 42
             let value: Int := id
@@ -829,9 +829,9 @@ final class LilaStep4Tests: LilaTestCase {
             return globalValue
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         object Reader {
-            @sideEffects(Globals)
+            @effects(Globals)
             public fn readBoth() -> Int {
                 return globalValue + inferredGlobal
             }

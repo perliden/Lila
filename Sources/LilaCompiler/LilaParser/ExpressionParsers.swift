@@ -210,8 +210,13 @@ private struct AtomicParser: Parser {
             let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
             if annotations.isForbidSideEffects {
                 throw LilaSyntaxError(
-                    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'",
+                    "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'",
                     at: annPos
+                )
+            }
+            if annotations.adaptsEffects {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Adapts' is not allowed on closure literals"
                 )
             }
             try Spaces(includesLineBreaks: multiline).parse(&input)

@@ -1077,10 +1077,10 @@ extension LilaTypeChecker {
                     isExclusive: root.mode == .exclusive,
                     calleeEffects: calleeEffects,
                     exclusiveMessage: {
-                        "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\($0)' is exclusively borrowed by '\(lock.ownerVarName)'"
+                        "cannot call '@effects(\(calleeEffects.description))' function while mutable global '\($0)' is exclusively borrowed by '\(lock.ownerVarName)'"
                     },
                     sharedMessage: {
-                        "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\($0)' is borrowed by '\(lock.ownerVarName)'"
+                        "cannot call '@effects(\(calleeEffects.description))' function while mutable global '\($0)' is borrowed by '\(lock.ownerVarName)'"
                     },
                     ctx: ctx
                 )

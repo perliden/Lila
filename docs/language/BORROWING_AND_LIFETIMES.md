@@ -19,10 +19,10 @@ This document specifies LILA's scoped borrowing model: automatic read-only param
 - **Whole-target assignment/rebinding:** A bare `mut T` binding (`mut` parameter, `let m: mut T := ...`, `for mut x in c`, or 2-level `mut (single (const | mut) ptr U)` / `mut (multiple const ptr U)` / `mut (link U)` slot) supports `x := rhs` as a write through the borrow. For scalars/structs this stores the new value into the borrowed place; for 2-level pointer/link slots it rebinds the slot's pointer handle (including `mut (single mut ptr U)`). Overwriting an owned pointee or slot drops the old value before storing the new one and checks drop-site `deinit` effects against `allowedEffects`. Whole-target assignment also enforces the universal escape guard so `rhs` cannot introduce provenance shorter-lived than the borrowed slot. Deep-immutability rules still apply to member access: `x.field := ...` through `mut (single const ptr U)` / `mut (multiple const ptr U)` remains rejected, and field mutation through `mut (link U)` downgrades to `view`.
 
 ```lila
-@sideEffects(Contained)
+@effects(Contained)
 fn reset(x: mut Int) { x := 0 }
 
-@sideEffects(Contained)
+@effects(Contained)
 fn replace(r: mut Res) { r := Res(id: 2) }   // drops old owned Res after RHS evaluation
 
 fn main() {

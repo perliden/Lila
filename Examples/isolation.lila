@@ -18,21 +18,21 @@ struct HolderPair {
     buf: single mut ptr Buffer
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn readBufferSize(b: view Buffer) -> Int = b.size
 
-@sideEffects(Contained)
+@effects(Contained)
 fn growBuffer(b: mut Buffer, delta: Int) {
     b.size := b.size + delta
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn logAliasSize(a: view Buffer, b: view Buffer) {
     let c := a
     println(c.size + b.size)
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 object IsolatedWorker {
     // Omitted visibility on object fields defaults to `isolated`
     var labelCount: Int := 0
@@ -75,7 +75,7 @@ object IsolatedWorker {
         self.history.add(self.primary.size)
     }
 
-    @sideEffects(IO.Console)
+    @effects(IO.Console)
     public fn inspectAliased() {
         logAliasSize(self.primary, self.primary)
     }

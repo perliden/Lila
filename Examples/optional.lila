@@ -3,7 +3,7 @@
 // - All construction forms: Some(...), Some(value: ...), None, Optional<T>.Some/None, Optional.Some/None, and aliases
 // - Exhaustive match and nested Optional<Optional<T>> pattern matching
 // - Generic unwrap helper, structural == / !=, and printing
-// - @sideEffects(Pure) and comptime evaluation with Optional<T>
+// - @effects(Pure) and comptime evaluation with Optional<T>
 // - Ownership & deterministic deinit with Optional<single const ptr Resource>
 
 alias MaybeInt = Optional<Int>
@@ -15,7 +15,7 @@ struct Resource {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn idText(n: Int) -> String {
     if n == 10 { return "10" }
     if n == 20 { return "20" }
@@ -29,7 +29,7 @@ fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn safeDivide(a: Int, b: Int) -> Optional<Int> {
     if b == 0 {
         return None
@@ -51,7 +51,7 @@ fn makeResource(create: Bool, id: Int) -> Optional<single const ptr Resource> {
     return Some(Resource(id: id))
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn showOptional(opt: Optional<Int>) {
     match opt {
         Some(v) => { println(v) }

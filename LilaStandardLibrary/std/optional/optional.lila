@@ -1,6 +1,6 @@
 module std.optional
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn isSome<local? T>(opt: view Optional<T>) -> Bool {
     match opt {
         Some(_) => { return true }
@@ -8,12 +8,12 @@ public fn isSome<local? T>(opt: view Optional<T>) -> Bool {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn isNone<local? T>(opt: view Optional<T>) -> Bool {
     return not isSome<T>(opt)
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn unwrapOr<T>(take opt: Optional<T>, take fallback: T) -> T {
     match take opt {
         Some(v) => { return take v }
@@ -21,15 +21,15 @@ public fn unwrapOr<T>(take opt: Optional<T>, take fallback: T) -> T {
     }
 }
 
-@sideEffects(Contained)
-public fn unwrapOrElse<T>(take opt: Optional<T>, fallbackFn: @sideEffects(Pure) () -> T) -> T {
+@effects(Contained)
+public fn unwrapOrElse<T>(take opt: Optional<T>, fallbackFn: @effects(Pure) () -> T) -> T {
     match take opt {
         Some(v) => { return take v }
         None => { return fallbackFn() }
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn expect<T>(take opt: Optional<T>, message: String) -> T {
     match take opt {
         Some(v) => { return take v }
@@ -37,24 +37,24 @@ public fn expect<T>(take opt: Optional<T>, message: String) -> T {
     }
 }
 
-@sideEffects(Contained)
-public fn map<T, U>(take opt: Optional<T>, f: @sideEffects(Pure) (take T) -> U) -> Optional<U> {
+@effects(Contained)
+public fn map<T, U>(take opt: Optional<T>, f: @effects(Pure) (take T) -> U) -> Optional<U> {
     match take opt {
         Some(v) => { return Some(f(take v)) }
         None => { return None }
     }
 }
 
-@sideEffects(Contained)
-public fn andThen<T, U>(take opt: Optional<T>, f: @sideEffects(Pure) (take T) -> Optional<U>) -> Optional<U> {
+@effects(Contained)
+public fn andThen<T, U>(take opt: Optional<T>, f: @effects(Pure) (take T) -> Optional<U>) -> Optional<U> {
     match take opt {
         Some(v) => { return f(take v) }
         None => { return None }
     }
 }
 
-@sideEffects(Pure)
-public fn filter<T>(opt: Optional<T>, pred: @sideEffects(Pure) (T) -> Bool) -> Optional<T> {
+@effects(Pure)
+public fn filter<T>(opt: Optional<T>, pred: @effects(Pure) (T) -> Bool) -> Optional<T> {
     match opt {
         Some(v) => {
             let matched := pred(v)
@@ -67,15 +67,15 @@ public fn filter<T>(opt: Optional<T>, pred: @sideEffects(Pure) (T) -> Bool) -> O
     }
 }
 
-@sideEffects(Contained)
-public fn orElse<T>(take opt: Optional<T>, f: @sideEffects(Pure) () -> Optional<T>) -> Optional<T> {
+@effects(Contained)
+public fn orElse<T>(take opt: Optional<T>, f: @effects(Pure) () -> Optional<T>) -> Optional<T> {
     match take opt {
         Some(v) => { return Some(take v) }
         None => { return f() }
     }
 }
 
-@sideEffects(Contained)
+@effects(Contained)
 public fn okOr<T, E>(take opt: Optional<T>, take err: E) -> Result<T, E> {
     match take opt {
         Some(v) => { return Ok(take v) }

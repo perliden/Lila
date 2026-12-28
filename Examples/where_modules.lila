@@ -104,8 +104,8 @@ where
     fn consumeToken(take tok) = tok.value + 1
 
 // `where` with purity/effect inheritance and first-class function return
-@sideEffects(Pure)
-fn makeMultiplier() -> @sideEffects(Pure) (Int) -> Int {
+@effects(Pure)
+fn makeMultiplier() -> @effects(Pure) (Int) -> Int {
     return triple
 }
 where
@@ -140,7 +140,7 @@ object Meter {
 }
 
 // `where` attached to object deinit
-@sideEffects(IO.Console)
+@effects(IO.Console)
 object ScopedResource {
     private var id: Int
     public fn init(id: Int) { self.id := id }
@@ -149,7 +149,7 @@ object ScopedResource {
         logCleanup(self.id)
     }
     where
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn logCleanup(val: Int) {
             print("resource-deinit:")
             println(val)

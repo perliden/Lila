@@ -31,9 +31,9 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
     }
 }
 
-@sideEffects(Threads)
+@effects(Threads)
 public fn launch<R>(
-    take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
+    take comptime function: single const ptr @banEffects(Globals) Invocation<R>
 ) -> single const ptr LiThreadHandle<R> {
     comptime {
         let effs := reflect.sideEffects(function)
@@ -56,7 +56,7 @@ public fn launch<R>(
     return __spawnUnchecked(take function)
 }
 
-@sideEffects(Threads, Blocking)
+@effects(Threads, Blocking)
 public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R {
     return __joinThread(take handle)
 }

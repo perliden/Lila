@@ -150,7 +150,7 @@ extension LilaTypeChecker {
         let (checkedInv, invType, invIso) = try checkExprFull(raw.expr, expectedType: expectedInv, ctx: &ctx)
         guard case .pointer(_, .invocation(let invRet, let invEff)) = invType else {
             throw LilaCompileError.typeMismatch(
-                expected: "single const ptr @sideEffects(Contained) Invocation<\(resultType.descriptionName)>",
+                expected: "single const ptr @effects(Contained) Invocation<\(resultType.descriptionName)>",
                 actual: invType.descriptionName
             )
         }

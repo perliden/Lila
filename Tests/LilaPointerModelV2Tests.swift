@@ -155,7 +155,7 @@ final class LilaPointerModelV2Tests: LilaTestCase {
             mum: multiple const ptr Mum
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object MonitorCounter {
             isolated var count: Int := 0
             public mutating fn inc() { self.count := self.count + 1 }
@@ -210,8 +210,8 @@ final class LilaPointerModelV2Tests: LilaTestCase {
                 assert(reflect.isFrozen(single mut ptr Dad) == false, "single mut ptr Dad isFrozen")
                 assert(reflect.isFrozen(sync mut ptr MonitorCounter) == false, "sync isFrozen")
                 assert(reflect.isFrozen(InnerRes) == false, "InnerRes isFrozen")
-                assert(reflect.isFrozen(@sideEffects(Pure) (Int) -> Int) == false, "erased pure fn is not Frozen")
-                assert(reflect.isFrozen(single const ptr @sideEffects(Pure) () -> Int) == false, "owned closure ptr not Frozen")
+                assert(reflect.isFrozen(@effects(Pure) (Int) -> Int) == false, "erased pure fn is not Frozen")
+                assert(reflect.isFrozen(single const ptr @effects(Pure) () -> Int) == false, "owned closure ptr not Frozen")
                 assert(reflect.isFrozen(view () -> Int) == false, "view closure not Frozen")
             }
 
@@ -248,7 +248,7 @@ final class LilaPointerModelV2Tests: LilaTestCase {
             x: Int
             deinit {}
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object BadSync {
             isolated var slot: Optional<single mut ptr Res> := None
         }
@@ -277,7 +277,7 @@ final class LilaPointerModelV2Tests: LilaTestCase {
 
     func testSyncMutPtrRulesContainersGatingAndByValuePassing() async throws {
         let validSync = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter {
             isolated var value: Int := 0
             public fn init(start: Int) { self.value := start }
@@ -315,19 +315,19 @@ final class LilaPointerModelV2Tests: LilaTestCase {
 
         // Bare synchronized object, wrong pointee on sync mut ptr, and user composites containing sync mut ptr rejected
         for badSync in [
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn f(c: C) {}\nfn main() {}",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn f(c: C) {}\nfn main() {}",
             "struct S { v: Int }\nfn f(p: sync mut ptr S) {}\nfn main() {}",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Wrap { c: sync mut ptr C }\nfn main() {}",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Box<T> { item: T }\nfn main() { let _ := Box<sync mut ptr C>(item: C()) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: single const ptr Array<sync mut ptr C> := [C()] }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: multiple const ptr Array<sync mut ptr C> := [C()] }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Wrap { c: sync mut ptr C }\nfn main() {}",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Box<T> { item: T }\nfn main() { let _ := Box<sync mut ptr C>(item: C()) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: single const ptr Array<sync mut ptr C> := [C()] }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: multiple const ptr Array<sync mut ptr C> := [C()] }",
         ] {
             await assertCompileError(badSync)
         }
 
         // Generic Box<sync mut ptr C> diagnostic names concrete instantiation
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Counter { isolated var v: Int := 0 }
         struct Box<T> { item: T }
         fn main() {
@@ -337,15 +337,15 @@ final class LilaPointerModelV2Tests: LilaTestCase {
 
         // == / != and borrow-returning APIs gated on Array<sync mut ptr Counter>
         for gated in [
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := C()\nlet b := C()\nprintln(a == b) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet b := [C()]\nprintln(a == b) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet _ := a.at(0) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { var a := [C()]\nlet _ := a.atMut(0) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet _ := a.asSlice() }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { var a := [C()]\nlet _ := a.splitAtMut(1) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nfor view x in a {} }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn f<T>(x: view T) {}\nfn main() { f(C()) }",
-            "@sideEffects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: view (single mut ptr Array<sync mut ptr C>) := [C()] }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := C()\nlet b := C()\nprintln(a == b) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet b := [C()]\nprintln(a == b) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet _ := a.at(0) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { var a := [C()]\nlet _ := a.atMut(0) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nlet _ := a.asSlice() }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { var a := [C()]\nlet _ := a.splitAtMut(1) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let a := [C()]\nfor view x in a {} }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn f<T>(x: view T) {}\nfn main() { f(C()) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: view (single mut ptr Array<sync mut ptr C>) := [C()] }",
         ] {
             await assertCompileError(gated)
         }
@@ -441,12 +441,12 @@ final class LilaPointerModelV2Tests: LilaTestCase {
             deinit { println("drop:" ++ intToString(id)) }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn releaseRes(take r: single const ptr OwnedRes) {
             println("released:" ++ intToString(r.id))
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object SlotHolder {
             var slot: Optional<single const ptr OwnedRes>
             deinit {
@@ -598,7 +598,7 @@ final class LilaPointerModelV2Tests: LilaTestCase {
             public fn val() -> Int = self.n
         } where fn plusOne(x: Int) -> Int = x + 1
 
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncWithWhere {
             isolated var v: Int := 2
             public mutating fn step() { self.v := nextVal(self.v) }

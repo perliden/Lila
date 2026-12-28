@@ -331,7 +331,8 @@ final class LilaCacheDTOTests: LilaTestCase {
             didMutateSelfAdded: true,
             usedEffectsAdded: [.ioConsole],
             violatesPurityAdded: true,
-            invokedEffectAgnosticRequirementAdded: true
+            invokedEffectAgnosticRequirementAdded: true,
+            sawAdaptingOperationAdded: false
         )
         delta.templateStrictnessOrderAppended = ["std.identity"]
         delta.emittedMonoDeclsByDepthAppended[2] = [

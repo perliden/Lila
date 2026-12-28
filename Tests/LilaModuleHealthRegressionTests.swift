@@ -196,7 +196,7 @@ final class LilaModuleHealthRegressionTests: LilaTestCase {
             value: T
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn id<T>(x: T) -> T = x
         """
         let main = """
@@ -250,16 +250,16 @@ final class LilaModuleHealthRegressionTests: LilaTestCase {
         let lib = """
         module Consts
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn getValue() -> Int = readBox()
         where {
             object Box {
-                @sideEffects(Pure)
+                @effects(Pure)
                 public fn init() {}
-                @sideEffects(Pure)
+                @effects(Pure)
                 public fn read() -> Int = BASE
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             fn readBox() -> Int = Box().read()
         }
 
@@ -282,12 +282,12 @@ final class LilaModuleHealthRegressionTests: LilaTestCase {
         let lib = """
         module Consts
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn getValue() -> Int {
             object LocalBox {
-                @sideEffects(Pure)
+                @effects(Pure)
                 public fn init() {}
-                @sideEffects(Pure)
+                @effects(Pure)
                 public fn read() -> Int = BASE
             }
             return LocalBox().read()

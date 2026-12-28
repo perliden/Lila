@@ -47,7 +47,7 @@ Ownership transfer uses **`take`** on any whole **`!Copyable`** local variable o
 Valid positions include parameter prefixes (`fn consume(take g: Graph)`), call sites (`consume(take g)`), whole-value tuple destructuring (`let (a, b) := take pair`), consuming method receivers (`(take res).expect("...")`), `try (take res)` / `try take res`, `match take x`, `invocation f(take g)`, `std.threads.launch`, `std.channels` `send`/`trySend`, `take comptime`, and `return take g`. Boxing into a unique pointer (`let p: single mut ptr Graph := take g`, requiring `Graph: Escapable`) is permitted. Pointer-only conversions (freeze, `single -> multiple const ptr`, and `single mut ptr -> link T`) remain strictly restricted to direct `single ptr` moves.
 
 **Exclusions:**
-- **Global whole-value `take`:** Forbidden on top-level `let`/`var` globals. Wrap movable global state in `var g: Optional<T>` for destructive extraction (requiring `@sideEffects(Globals.Write)`).
+- **Global whole-value `take`:** Forbidden on top-level `let`/`var` globals. Wrap movable global state in `var g: Optional<T>` for destructive extraction (requiring `@effects(Globals.Write)`).
 - **Bare borrows:** Forbidden on bare `mut T` or `view T` (pass `mut T` via `mut` reborrow).
 - **Partial moves:** `take s.field` and `take pair.0` remain compile-time errors on non-`Optional` fields.
 - **Closure captures:** `[take x]` remains scoped to `single (const | mut) ptr T` and `Optional<single (const | mut) ptr T>`.
@@ -95,7 +95,7 @@ Destructive `take optPlace` generalizes to `Optional<T>` for any `!Copyable & Es
 
 - **Mutable `Optional<T>` places → destructive extraction:** `var opt: Optional<T>`, `mut Optional<T>` borrows, and mutable dot-separated field/tuple paths ending in a `var` field of type `Optional<T>` (including through `let single mut ptr` or `self` in `mutating fn`/`take fn`/`init`/`deinit`) extract destructively, write `None` back, and keep the place `Live`. Permitted inside `deinit` (`take self.slot`) for clean resource handoff.
 - **Immutable `let` and `take` parameters of type `Optional<T>` → whole-value move:** `take opt` moves the entire `Optional<T>` value and marks `opt` statically `Moved` without mutating an immutable binding. (Bind `var opt := ...` explicitly if you need to inspect `opt.isNone()` after `take opt`.)
-- **Rejected:** Inside `@sideEffects(Pure)` on external roots, inside Level 1 Pure-Read Conditions, on subscript `a[i]` (use `let slot := a.atMut(i)` then `take slot`), along any path traversing `link T`, and under active borrow/`for` locks. Requires `@sideEffects(Globals.Write)` on mutable globals. (`Optional.take()` does not exist.)
+- **Rejected:** Inside `@effects(Pure)` on external roots, inside Pure-Read Conditions, on subscript `a[i]` (use `let slot := a.atMut(i)` then `take slot`), along any path traversing `link T`, and under active borrow/`for` locks. Requires `@effects(Globals.Write)` on mutable globals. (`Optional.take()` does not exist.)
 - **No implicit covariance:** Destructive `take` extracts the exact stored type. Expected-type `Some(take p)` or binding conversion freezes `single mut ptr -> single const ptr`.
 
 ---

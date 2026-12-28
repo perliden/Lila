@@ -66,7 +66,7 @@ final class LilaCBackendTests: LilaTestCase {
 
         let source = """
         struct Point { x: Int, y: Int }
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let p := Point(x: 3, y: 4)
             println(p)
@@ -81,14 +81,14 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testMainExitCodes() async throws {
         let srcVoid = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn main() -> Void {}
         """
         let rVoid = try LilaCBackend.compileAndRun(source: srcVoid)
         XCTAssertEqual(rVoid.exitCode, 0)
 
         let srcI32 = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn main() -> Int32 {
             let code: Int32 := 42
             return code
@@ -98,7 +98,7 @@ final class LilaCBackendTests: LilaTestCase {
         XCTAssertEqual(rI32.exitCode, 42)
 
         let srcI64 = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn main() -> Int64 {
             return 7
         }
@@ -107,7 +107,7 @@ final class LilaCBackendTests: LilaTestCase {
         XCTAssertEqual(rI64.exitCode, 7)
 
         let srcOverflowExit = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn main() -> Int64 {
             return 5000000000
         }
@@ -119,7 +119,7 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testIntegerFloatStringArithmeticAndLogicalShifts() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let a: Int8 := -1
             let s1: Int8 := 1
@@ -162,7 +162,7 @@ final class LilaCBackendTests: LilaTestCase {
         let traps: [(String, String)] = [
             // Signed add overflow
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := 9223372036854775807
                  let _ := x + 1
@@ -170,7 +170,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Signed sub overflow
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := -9223372036854775807 - 1
                  let _ := x - 1
@@ -178,7 +178,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Signed mul overflow
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := 9223372036854775807
                  let _ := x * 2
@@ -186,7 +186,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Unary negate INT64_MIN
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := -9223372036854775807 - 1
                  let _ := -x
@@ -194,7 +194,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // INT64_MIN div -1
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := -9223372036854775807 - 1
                  let _ := x div -1
@@ -202,7 +202,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // INT64_MIN mod -1
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x: Int64 := -9223372036854775807 - 1
                  let _ := x mod -1
@@ -210,7 +210,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Int division by zero
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let z := 0
                  let _ := 10 div z
@@ -218,7 +218,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "division by zero"),
             // Float division by zero
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let z := 0.0
                  let _ := 1.0 / z
@@ -226,7 +226,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "division by zero"),
             // Invalid shift amount
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let s := 64
                  let _ := 1 shl s
@@ -234,7 +234,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "shift"),
             // Negative shift amount
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let s := -1
                  let _ := 1 shr s
@@ -242,7 +242,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "shift"),
             // Narrowing conversion overflow
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x := 200
                  let _ := Int8(x)
@@ -250,7 +250,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Float64 -> Float32 overflow
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let x := 1.0e300
                  let _ := Float32(x)
@@ -258,7 +258,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Float -> Int NaN
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  let z := 0.0
                  let x := 1.0e30
@@ -268,7 +268,7 @@ final class LilaCBackendTests: LilaTestCase {
              """, "overflow"),
             // Explicit panic
             ("""
-             @sideEffects(Pure)
+             @effects(Pure)
              fn main() {
                  panic("boom!")
              }
@@ -287,13 +287,13 @@ final class LilaCBackendTests: LilaTestCase {
         var gCounter: Int := gBase + 5
         let (gA, gB) := (100, 200)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn fib(n: Int) -> Int {
             if n <= 1 { return n }
             return fib(n - 1) + fib(n - 2)
         }
 
-        @sideEffects(IO.Console, Globals)
+        @effects(IO.Console, Globals)
         fn main() {
             println(fib(10))
             println(gA + gB)
@@ -321,22 +321,22 @@ final class LilaCBackendTests: LilaTestCase {
         struct Pair { z: Int, a: String }
         object Counter {
             var value: Int := 10
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(start: Int) {
                 self.value := start
             }
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn inc(by: Int) {
                 self.value := self.value + by
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int {
                 return self.value
             }
         }
         union Shape = Zero | Circle(radius: Int) | Square(side: Int)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn area(s: Shape) -> Int {
             match s {
                 Zero => { return 0 }
@@ -345,19 +345,19 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn divChecked(a: Int, b: Int) -> Result<Int, String> {
             if b == 0 { return Err("zero") }
             return Ok(a div b)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn compute(b: Int) -> Result<Int, String> {
             let v := try divChecked(20, b)
             return Ok(v + 1)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let e := Empty()
             println(e)
@@ -390,33 +390,33 @@ final class LilaCBackendTests: LilaTestCase {
         let source = """
         struct Box { n: Int }
 
-        @sideEffects(Pure)
-        fn makeAdder(base: Int) -> @sideEffects(Pure) (Int) -> Int {
-            let add: @sideEffects(Pure) (Int) -> Int := @sideEffects(Pure) fn [base] (x: Int) -> Int = base + x
+        @effects(Pure)
+        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
+            let add: @effects(Pure) (Int) -> Int := @effects(Pure) fn [base] (x: Int) -> Int = base + x
             return add
         }
 
-        @sideEffects(Contained)
-        fn makeCounter() -> single const ptr @sideEffects(Contained) () -> Int {
+        @effects(Contained)
+        fn makeCounter() -> single const ptr @effects(Contained) () -> Int {
             var state: single mut ptr Box := Box(n: 0)
-            let step: single const ptr @sideEffects(Contained) () -> Int := @sideEffects(Contained) fn [take state] () -> Int {
+            let step: single const ptr @effects(Contained) () -> Int := @effects(Contained) fn [take state] () -> Int {
                 state.n := state.n + 1
                 return state.n
             }
             return take step
         }
 
-        @sideEffects(Pure)
-        fn applyTwice(f: view @sideEffects(Pure) (Int) -> Int, x: Int) -> Int {
+        @effects(Pure)
+        fn applyTwice(f: view @effects(Pure) (Int) -> Int, x: Int) -> Int {
             return f(f(x))
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn doubleIt(x: Int) -> Int {
             return x * 2
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let add10 := makeAdder(10)
             println(add10(5))
@@ -425,7 +425,7 @@ final class LilaCBackendTests: LilaTestCase {
             println(next())
             println(next())
             println(applyTwice(doubleIt, 3))
-            println(applyTwice(@sideEffects(Pure) fn (v: Int) -> Int = v + 1, 10))
+            println(applyTwice(@effects(Pure) fn (v: Int) -> Int = v + 1, 10))
         }
         """
         try await assertMatchesVM(source)
@@ -450,13 +450,13 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn consumePtr(take p: single const ptr Res) {
             let v: view Res := p
             println(v.id)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             {
                 let _ := Pair(first: Res(id: 1), second: Res(id: 2))
@@ -494,11 +494,11 @@ final class LilaCBackendTests: LilaTestCase {
             id: Int
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             {
                 var p: single const ptr Data := Data(id: 77)
-                @sideEffects(Pure) fn readId [take p] () -> Int {
+                @effects(Pure) fn readId [take p] () -> Int {
                     let v: view Data := p
                     return v.id
                 }
@@ -521,17 +521,17 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn setTen(x: mut Int) {
             x := 10
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn replacePtr(slot: mut (single const ptr Item)) {
             slot := Item(id: 2, label: "new")
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             var n := 5
             setTen(mut n)
@@ -560,7 +560,7 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testDebugPrintlnMatchesVMInDebugAndReleaseModes() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             Debug.println("trace")
             println("ok")
@@ -586,10 +586,10 @@ final class LilaCBackendTests: LilaTestCase {
             isolated var head: Optional<link Node> := None
             isolated var marker: Owned := Owned(id: 99)
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init() {}
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn buildCycle() {
                 var a: link Node := Node(value: 1, next: None)
                 var b: single mut ptr Node := Node(value: 2, next: Some(a))
@@ -598,7 +598,7 @@ final class LilaCBackendTests: LilaTestCase {
                 self.head := Some(a)
             }
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn sumCycle() -> Int {
                 match self.head {
                     None => { return 0 }
@@ -621,7 +621,7 @@ final class LilaCBackendTests: LilaTestCase {
                 }
             }
 
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             deinit {
                 println("graph deinit")
             }
@@ -632,7 +632,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             {
                 var g := Graph()
@@ -650,10 +650,10 @@ final class LilaCBackendTests: LilaTestCase {
         isolated object Churn {
             isolated var anchor: Optional<link Node> := None
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init() {}
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn runChurn() -> Int {
                 var kept: link Node := Node(value: 42, next: None)
                 kept.next := Some(kept)
@@ -670,7 +670,7 @@ final class LilaCBackendTests: LilaTestCase {
                 return stackRoot.value
             }
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn checkAnchor() -> Int {
                 match self.anchor {
                     None => { return -1 }
@@ -692,7 +692,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             var c := Churn()
             println(c.runChurn())
@@ -810,7 +810,7 @@ final class LilaCBackendTests: LilaTestCase {
         let cURL = tempDir.appendingPathComponent("hello.c")
         let binURL = tempDir.appendingPathComponent("hello")
         let source = """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             println("hello from lila build")
         }
@@ -862,18 +862,18 @@ final class LilaCBackendTests: LilaTestCase {
         object Res {
             let id: Int
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(id: Int) {
                 self.id := id
             }
 
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             deinit {
                 println("drop:" ++ toString(self.id))
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn testArrayReverseDrop() {
             var arr := Array<Res>()
             arr.add(Res(id: 1))
@@ -882,7 +882,7 @@ final class LilaCBackendTests: LilaTestCase {
             println("len=" ++ toString(arr.count()))
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn testContainersAndSlices() {
             var nums := Array<Int>()
             nums.add(30)
@@ -942,7 +942,7 @@ final class LilaCBackendTests: LilaTestCase {
             println(ss == ss2)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             testArrayReverseDrop()
             testContainersAndSlices()
@@ -954,7 +954,7 @@ final class LilaCBackendTests: LilaTestCase {
         let badSlice = """
         open std.string { sliceBytes }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn main() {
             let s := "héllo"
             let bad := sliceBytes(s, 2, 3)
@@ -972,7 +972,7 @@ final class LilaCBackendTests: LilaTestCase {
         open std.random { Rng }
         open std.io { readLine }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let uni := "héllo 🌍"
             println(length(uni))
@@ -1048,7 +1048,7 @@ final class LilaCBackendTests: LilaTestCase {
         open std.time { monotonicNow, unixTimestampMs, sleep, durationFromMilliseconds }
         open std.random { seed }
 
-        @sideEffects(IO.Console, IO.FileSystem, Environment, Time, Random, Blocking)
+        @effects(IO.Console, IO.FileSystem, Environment, Time, Random, Blocking)
         fn main() {
             let root := "\(base)/sub"
             let f1 := root ++ "/a.txt"
@@ -1117,15 +1117,15 @@ final class LilaCBackendTests: LilaTestCase {
         synchronized object Counter {
             isolated var value: Int := 0
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init() {}
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn addOne() {
                 self.value := self.value + 1
             }
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn addViaReentrant(n: Int) {
                 var i := 0
                 while i < n {
@@ -1134,19 +1134,19 @@ final class LilaCBackendTests: LilaTestCase {
                 }
             }
 
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn get() -> Int {
                 return self.value
             }
         }
 
-        @sideEffects(Sync.Write)
+        @effects(Sync.Write)
         fn worker(c: sync mut ptr Counter, count: Int) -> Int {
             c.addViaReentrant(count)
             return count
         }
 
-        @sideEffects(IO.Console, Sync, Threads, Blocking)
+        @effects(IO.Console, Sync, Threads, Blocking)
         fn main() {
             let c := Counter()
             let t1 := launch(invocation worker(c, 500))
@@ -1172,33 +1172,33 @@ final class LilaCBackendTests: LilaTestCase {
         object Item {
             public let id: Int
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(id: Int) {
                 self.id := id
             }
 
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             deinit {
                 println("item-drop:" ++ toString(self.id))
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn makeItem(id: Int) -> Item {
             return Item(id: id)
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn consumeItem(item: Item) -> Int {
             return item.id
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn readBox(take p: single const ptr Box) -> Int {
             return p.v + 1
         }
 
-        @sideEffects(IO.Console, Threads, Time, Blocking)
+        @effects(IO.Console, Threads, Time, Blocking)
         fn main() {
             let p: single const ptr Box := Box(v: 41)
             let h := launch(invocation readBox(take p))
@@ -1237,18 +1237,18 @@ final class LilaCBackendTests: LilaTestCase {
         object Msg {
             public let id: Int
 
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(id: Int) {
                 self.id := id
             }
 
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             deinit {
                 println("msg-drop:" ++ toString(self.id))
             }
         }
 
-        @sideEffects(Channels.Send, Blocking)
+        @effects(Channels.Send, Blocking)
         fn spscProducer(take tx: single mut ptr chan.Sender<Int>, n: Int) -> Int {
             var i := 1
             while i <= n {
@@ -1261,7 +1261,7 @@ final class LilaCBackendTests: LilaTestCase {
             return n
         }
 
-        @sideEffects(Channels.Send, Blocking)
+        @effects(Channels.Send, Blocking)
         fn mpscProducer(take tx: single mut ptr mpsc.MpscSender<Int>, base: Int, count: Int) -> Int {
             var i := 0
             while i < count {
@@ -1274,7 +1274,7 @@ final class LilaCBackendTests: LilaTestCase {
             return count
         }
 
-        @sideEffects(IO.Console, Channels, Threads, Blocking)
+        @effects(IO.Console, Channels, Threads, Blocking)
         fn main() {
             // 1. OneShot
             let (otx, orx) := oneshot.create<String>()
@@ -1381,7 +1381,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Channels.Send, Blocking)
+        @effects(Channels.Send, Blocking)
         fn mpmcProducer(take tx: single mut ptr mpmc.MpmcSender<Int>, start: Int, count: Int) -> Int {
             var i := 0
             while i < count {
@@ -1394,7 +1394,7 @@ final class LilaCBackendTests: LilaTestCase {
             return count
         }
 
-        @sideEffects(Channels.Recv, Blocking)
+        @effects(Channels.Recv, Blocking)
         fn mpmcConsumer(take rx: single mut ptr mpmc.MpmcReceiver<Int>) -> Int {
             var sum := 0
             while true {
@@ -1406,7 +1406,7 @@ final class LilaCBackendTests: LilaTestCase {
             return sum
         }
 
-        @sideEffects(Channels.Recv, Blocking)
+        @effects(Channels.Recv, Blocking)
         fn recvOnceAndDrop(take rx: single mut ptr mpmc.MpmcReceiver<Int>) -> Int {
             match rx.recv() {
                 RecvResult.Value(v) => { return v }
@@ -1414,7 +1414,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Channels.Send, Blocking)
+        @effects(Channels.Send, Blocking)
         fn sendParked(take tx: single mut ptr mpmc.MpmcSender<Int>, val: Int) -> Int {
             match tx.send(val) {
                 SendResult.Sent => { return -1 }
@@ -1422,7 +1422,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Channels, Threads, Blocking)
+        @effects(IO.Console, Channels, Threads, Blocking)
         fn main() {
             // 1. N:M fan-out / fan-in (3 producers, 4 consumers)
             let (tx, rx) := mpmc.bounded<Int>(4)
@@ -1545,7 +1545,7 @@ final class LilaCBackendTests: LilaTestCase {
             offset: Int
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn expand(x: Int) -> single mut ptr Array<Int> {
             var out: single mut ptr Array<Int> := Array<Int>()
             out.add(x)
@@ -1553,10 +1553,10 @@ final class LilaCBackendTests: LilaTestCase {
             return take out
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bump(x: Int) -> Int = x + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn keepEven(x: Int) -> Optional<Int> {
             if x mod 2 == 0 {
                 return Some(x)
@@ -1564,10 +1564,10 @@ final class LilaCBackendTests: LilaTestCase {
             return None
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyPtr(x: Int, s: multiple const ptr Schema) -> Int = x * s.factor + s.offset
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyVal(x: Int, s: Schema) -> Int = x * s.factor + s.offset
 
         fn main() {
@@ -1633,15 +1633,15 @@ final class LilaCBackendTests: LilaTestCase {
         }
         isolated object BoxedGraph {
             var value: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(value: Int) { self.value := value }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.value
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn scale(k: Int) { self.value := self.value * k }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn variableStage(x: Int) -> Int {
             var spin := 0
             if x == 0 {
@@ -1651,12 +1651,12 @@ final class LilaCBackendTests: LilaTestCase {
             }
             return x
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn keepMult3(x: Int) -> Optional<Int> {
             if x mod 3 == 0 { return Some(x) }
             return None
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn expandEvens(x: Int) -> single mut ptr Array<Int> {
             var out: single mut ptr Array<Int> := Array<Int>()
             if x mod 2 == 0 {
@@ -1665,18 +1665,18 @@ final class LilaCBackendTests: LilaTestCase {
             }
             return take out
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bumpRes(take r: single mut ptr PlainRes) -> single mut ptr PlainRes {
             return take r
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn readRes(take r: single mut ptr PlainRes) -> Int = r.id
-        @sideEffects(Contained)
+        @effects(Contained)
         fn scaleGraph(take g: single mut ptr BoxedGraph) -> Int {
             g.scale(3)
             return g.get()
         }
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn mapDropZst(take z: DropZst) -> Int = 1
 
         fn main() {
@@ -1739,11 +1739,11 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testParallelPipeTakeNToReceiverAndAbandonedDeinit() async throws {
         let source = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn idInt(x: Int) -> Int = x
-        @sideEffects(Pure)
+        @effects(Pure)
         fn mul10(x: Int) -> Int = x * 10
-        @sideEffects(Pure)
+        @effects(Pure)
         fn boom(x: Int) -> Int {
             if x == 1 { panic("abandoned-boom") }
             return x
@@ -1822,7 +1822,7 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testParallelPipeTrapPropagationAndSinkTrap() async throws {
         let stageTrap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn explode(x: Int) -> Int {
             if x == 2 { panic("stage-boom") }
             return x
@@ -1838,7 +1838,7 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(stageTrap, expectedStderrContains: "stage-boom")
 
         let flatMapTrap = pipeImports + """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn badExpand(x: Int) -> single mut ptr Array<Int> {
             var a: single mut ptr Array<Int> := Array<Int>()
             a.add(x)
@@ -1854,9 +1854,9 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(flatMapTrap, expectedStderrContains: "bounds")
 
         let stageIOTrap = pipeImports + """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn badIO(x: Int) -> Int { panic("io-boom") }
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn noop(x: Int) {}
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -1867,9 +1867,9 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(stageIOTrap, expectedStderrContains: "io-boom")
 
         let sinkTrap = pipeImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn id(x: Int) -> Int = x
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn badSink(x: Int) {
             if x == 2 { panic("sink-boom") }
         }
@@ -1898,10 +1898,10 @@ final class LilaCBackendTests: LilaTestCase {
         let source = parallelImports + """
         struct Work { n: Int }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn squareWork(take w: single mut ptr Work) -> Int = w.n * w.n
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn maybeTrap(x: Int) -> Int {
             if x < 0 { panic("dropped-trap") }
             return x * 10
@@ -1927,16 +1927,16 @@ final class LilaCBackendTests: LilaTestCase {
         struct Item { id: Int }
         struct Config { base: Int }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addCfg(cfg: multiple const ptr Config, x: Int) -> Int = cfg.base + x
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeItem(id: Int) -> single mut ptr Item = Item(id: id)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn heavy(x: Int) -> Int = x * 10 + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn ctPair(a: Int, b: Int) -> Int {
             let (x, y) := join2(invocation heavy(a), invocation heavy(b))
             let p := offload(invocation heavy(x + y))
@@ -1989,13 +1989,13 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testParallelLayer1TrapDeterminism() async throws {
         let joinTrap = parallelImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapA() -> Int {
             var z := 0
             if z == 0 { panic("join-trap-A") }
             return 1
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn trapB() -> Int {
             var z := 0
             if z == 0 { panic("join-trap-B") }
@@ -2009,7 +2009,7 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(joinTrap, expectedStderrContains: "join-trap-A")
 
         let collectAllTrap = parallelImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn maybeFail(id: Int) -> Int {
             if id == 1 { panic("collect-fail-1") }
             if id == 2 { panic("collect-fail-2") }
@@ -2036,18 +2036,18 @@ final class LilaCBackendTests: LilaTestCase {
 
         isolated object Cell {
             var v: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(v: Int) { self.v := v }
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn scale(k: Int) { self.v := self.v * k }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.v
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn chunkLen(c: local Slice<Int>) -> Int = c.count()
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumFloatChunk(c: local Slice<Float64>) -> Float64 {
             var total := 0.0
             for view x in c {
@@ -2056,61 +2056,61 @@ final class LilaCBackendTests: LilaTestCase {
             return total
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn combineFloat(a: Float64, b: Float64) -> Float64 = (a * 1.0000001) + b
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn parallelSum(nums: Array<Float64>) -> Float64 {
             return foldChunks(nums.asSlice(), initial: 0.0, mapChunk: sumFloatChunk, combine: combineFloat, parts: 4)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn sumToBox(chunk: local Slice<Int>) -> single mut ptr Acc {
             var t := 0
             for view x in chunk { t := t + x }
             return Acc(total: t)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn combineBox(take a: single mut ptr Acc, take b: single mut ptr Acc) -> single mut ptr Acc {
             a.total := a.total + b.total
             return take a
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumWithBias(chunk: local Slice<Int>, tbl: multiple const ptr BigTable) -> Int {
             var t := 0
             for view x in chunk { t := t + x + tbl.bias }
             return t
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addInt(a: Int, b: Int) -> Int = a + b
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn applyCfg(x: view Int, cfg: ScaleCfg) -> Int = (x * cfg.mul) + cfg.add
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn scaleChunk(chunk: mut MutSlice<Float64>, factor: Float64) {
             for mut x in chunk {
                 x := x * factor
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn doubleElem(x: mut Int) {
             x := x * 2
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn scaleCell(c: mut Cell) {
             c.scale(3)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn innerSquare(x: view Int) -> Int = x * x
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn outerMapRow(row: view Array<Int>) -> Int {
             let sq := map(row.asSlice(), innerSquare, parts: 3)
             var s := 0
@@ -2118,10 +2118,10 @@ final class LilaCBackendTests: LilaTestCase {
             return s
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn fibStep(n: Int) -> Int = n * n
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn nestedJoin(x: view Int) -> Int {
             let v := Int(x)
             let (a, b) := join2(invocation fibStep(v), invocation fibStep(v + 1))
@@ -2189,7 +2189,7 @@ final class LilaCBackendTests: LilaTestCase {
 
     func testParallelLayer2TrapsAndPartsValidation() async throws {
         let mapTrap = parallelImports + """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn boom(x: view Int) -> Int {
             let v := Int(x)
             if v == 1 { panic("scoped-fail-1") }
@@ -2204,7 +2204,7 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(mapTrap, expectedStderrContains: "scoped-fail-1")
 
         let chunkPartsZero = parallelImports + """
-        @sideEffects(Pure) fn len(c: local Slice<Int>) -> Int = c.count()
+        @effects(Pure) fn len(c: local Slice<Int>) -> Int = c.count()
         fn main() {
             let xs: Array<Int> := [1, 2, 3]
             let _ := mapChunks(xs.asSlice(), len, parts: 0)
@@ -2213,7 +2213,7 @@ final class LilaCBackendTests: LilaTestCase {
         try await assertTrapsLikeVM(chunkPartsZero, expectedStderrContains: "parts must be >= 1")
 
         let mapPartsNeg = parallelImports + """
-        @sideEffects(Pure) fn f(x: view Int) -> Int = Int(x)
+        @effects(Pure) fn f(x: view Int) -> Int = Int(x)
         fn main() {
             let xs: Array<Int> := [1, 2, 3]
             let _ := map(xs.asSlice(), f, parts: -1)

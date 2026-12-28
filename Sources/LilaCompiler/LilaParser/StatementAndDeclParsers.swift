@@ -993,7 +993,7 @@ private struct StatementWhereDeclarationParser: Parser {
 }
 
 private let forbidSideEffectsPlacementMessage =
-    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
+    "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
 
 /// `[public|private] [comptime] fn name [<T, ...> | [captures...]] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
 private struct FuncDeclarationParser: Parser {
@@ -1052,6 +1052,9 @@ private struct FuncDeclarationParser: Parser {
         if !captures.isEmpty || inStatementWhere {
             if annotations.isForbidSideEffects {
                 throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: declPos)
+            }
+            if annotations.adaptsEffects {
+                throw LilaCompileError.invalidAnnotation("'Adapts' is not allowed on closure declarations")
             }
             if !typeParams.isEmpty {
                 throw LilaSyntaxError("closures in statement-level 'where' cannot declare generic type parameters in v1", at: input)
@@ -1564,7 +1567,7 @@ private func parseObjectDeinitMember(
         throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('public', 'private', or 'isolated')", at: visPos)
     }
     if annotations.isPure {
-        throw LilaSyntaxError("'deinit' cannot be marked '@sideEffects(Pure)'", at: input)
+        throw LilaSyntaxError("'deinit' cannot be marked '@effects(Pure)'", at: input)
     }
     if annotations.isForbidSideEffects {
         throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
@@ -2672,7 +2675,7 @@ private func parseObjectModifierKeyword(
     try Keyword(keyword).parse(&input)
     try Spaces().parse(&input)
     if input.first == "@" {
-        throw LilaSyntaxError("annotations must appear before '\(keyword)' (e.g. '@sideEffects(Contained) \(keyword) object ...')", at: input)
+        throw LilaSyntaxError("annotations must appear before '\(keyword)' (e.g. '@effects(Contained) \(keyword) object ...')", at: input)
     }
     guard let nextFirst = input.first, LilaLexicon.isIdentifierStart(nextFirst),
           let (nextWord, _) = LilaLexicon.peekWord(input) else {
@@ -3216,7 +3219,7 @@ struct StatementParser: Parser {
         input = wordProbe
         try Spaces().parse(&input)
         if input.first == "@" {
-            throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@sideEffects(Pure) \(word) fn ...')", at: input)
+            throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@effects(Pure) \(word) fn ...')", at: input)
         }
         guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
             throw LilaSyntaxError("expected declaration after '\(word)'", at: input)

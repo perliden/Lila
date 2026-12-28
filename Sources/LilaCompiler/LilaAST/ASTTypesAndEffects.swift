@@ -424,9 +424,9 @@ public struct LilaEffectConstraint: Equatable, Hashable, Sendable {
 public enum LilaWarningID: String, CaseIterable, Equatable, Hashable, Sendable {
     // Always-warning IDs (suppressible in all applicable modes, including `laborious`)
     case trappingNumericConversion
-    case broadSideEffects
+    case broadEffects
     case nestedNonCapturingFunction
-    case redundantSideEffects
+    case redundantEffects
     case debugPrintInRelease
     case whereShadowing
 
@@ -438,17 +438,28 @@ public enum LilaWarningID: String, CaseIterable, Equatable, Hashable, Sendable {
     case unnecessaryMutability
     case missingDocumentation
     case implicitNewtypeConversion
-    case missingSideEffects
+    case missingEffects
 
     public static let allValidIDs: [String] = allCases.map(\.rawValue)
 
     public enum ParseResult: Equatable, Sendable {
         case warning(LilaWarningID)
         case errorOnly(String)
+        case renamed(String, to: String)
         case unknown(String)
     }
 
     public static func parseAllowID(_ raw: String) -> ParseResult {
+        switch raw {
+        case "missingSideEffects":
+            return .renamed(raw, to: "missingEffects")
+        case "broadSideEffects":
+            return .renamed(raw, to: "broadEffects")
+        case "redundantSideEffects":
+            return .renamed(raw, to: "redundantEffects")
+        default:
+            break
+        }
         if raw == "tryForbidden" || raw == "unexaminedResult" {
             return .errorOnly(raw)
         }
@@ -461,9 +472,9 @@ public enum LilaWarningID: String, CaseIterable, Equatable, Hashable, Sendable {
     fileprivate var bitMask: UInt32 {
         switch self {
         case .trappingNumericConversion: return 1 << 0
-        case .broadSideEffects: return 1 << 1
+        case .broadEffects: return 1 << 1
         case .nestedNonCapturingFunction: return 1 << 2
-        case .redundantSideEffects: return 1 << 3
+        case .redundantEffects: return 1 << 3
         case .debugPrintInRelease: return 1 << 4
         case .whereShadowing: return 1 << 5
         case .unusedLocal: return 1 << 6
@@ -473,7 +484,7 @@ public enum LilaWarningID: String, CaseIterable, Equatable, Hashable, Sendable {
         case .unnecessaryMutability: return 1 << 10
         case .missingDocumentation: return 1 << 11
         case .implicitNewtypeConversion: return 1 << 12
-        case .missingSideEffects: return 1 << 13
+        case .missingEffects: return 1 << 13
         }
     }
 }
@@ -531,6 +542,10 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let rawSideEffectTokens: [LilaEffect]?
     public let forbiddenSideEffectTokens: [LilaEffect]?
     public let duplicateTierTokens: [String]
+    /// `@effects(<Base>, Adapts)` modifier. `sideEffects` always stores the explicit base set.
+    public let adaptsEffects: Bool
+    /// Number of `Adapts` tokens seen (used for duplicate warning diagnostics).
+    public let adaptsCount: Int
     public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
     /// Compile-time `@allow(...)` warning suppressions. Excluded from `rawNames`
@@ -544,6 +559,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         rawSideEffectTokens: [LilaEffect]? = nil,
         forbiddenSideEffectTokens: [LilaEffect]? = nil,
         duplicateTierTokens: [String] = [],
+        adaptsEffects: Bool = false,
+        adaptsCount: Int = 0,
         lifetime: [LilaLifetimeSource]? = nil,
         rawNames: [String] = [],
         allowedWarnings: LilaAllowedWarnings = .empty
@@ -564,6 +581,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
             self.forbiddenSideEffectTokens = nil
         }
         self.duplicateTierTokens = duplicateTierTokens
+        self.adaptsEffects = adaptsEffects || adaptsCount > 0
+        self.adaptsCount = max(adaptsCount, adaptsEffects ? 1 : 0)
         self.lifetime = lifetime
         self.rawNames = rawNames
         self.allowedWarnings = allowedWarnings
@@ -578,6 +597,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
             || rawSideEffectTokens != nil
             || forbiddenSideEffectTokens != nil
             || !duplicateTierTokens.isEmpty
+            || adaptsEffects
+            || adaptsCount > 0
             || lifetime != nil
             || !rawNames.isEmpty
     }
@@ -593,6 +614,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
             rawSideEffectTokens: rawSideEffectTokens,
             forbiddenSideEffectTokens: forbiddenSideEffectTokens,
             duplicateTierTokens: duplicateTierTokens,
+            adaptsEffects: adaptsEffects,
+            adaptsCount: adaptsCount,
             lifetime: lifetime,
             rawNames: rawNames,
             allowedWarnings: allowedWarnings.union(extra)
@@ -605,6 +628,12 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
 
     public var hasExplicitEffectAnnotation: Bool {
         sideEffects != nil || rawSideEffectTokens != nil || forbiddenSideEffectTokens != nil
+    }
+
+    /// Canonical spelling for the `@effects(...)` argument list.
+    public var canonicalSideEffectsArgument: String? {
+        guard let sideEffects else { return nil }
+        return adaptsEffects ? "\(sideEffects.canonicalString), Adapts" : sideEffects.canonicalString
     }
 
     public var typespecEffectConstraint: LilaEffectConstraint? {
@@ -770,7 +799,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case tuple([LilaType])
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions.
     case function(params: [LilaFunctionParam], returnType: LilaType, effects: LilaEffectSet)
-    /// Deferred invocation type: `[@sideEffects(...)] Invocation<R>`.
+    /// Deferred invocation type: `[@effects(...)] Invocation<R>`.
     case invocation(returnType: LilaType, effects: LilaEffectSet)
     /// Launched thread handle type: `LiThreadHandle<R>`.
     case threadHandle(returnType: LilaType)
@@ -1091,7 +1120,7 @@ extension LilaType {
         if effects == .unannotatedDefault {
             return base
         }
-        return "@sideEffects(\(effects.canonicalString)) \(base)"
+        return "@effects(\(effects.canonicalString)) \(base)"
     }
 
     public var isSignedInteger: Bool {

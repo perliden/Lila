@@ -67,10 +67,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             bias: Int
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn parsePlusOne(x: Int) -> Int = x + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn addInt(a: Int, b: Int) -> Int = a + b
 
         fn main() {
@@ -167,7 +167,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn fetch(x: Int, cfg: Cfg) -> Int {
             return x + cfg.add
         }
@@ -221,30 +221,30 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         isolated object Graph {
             let score: Int
             public fn init(score: Int) { self.score := score }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn value() -> Int = self.score
         }
 
-        typespec Mapper<In, Out> = @sideEffects(Contained) Callable(take In) -> Out & Frozen
+        typespec Mapper<In, Out> = @effects(Contained) Callable(take In) -> Out & Frozen
 
         fn applyMap<In, Out, F: Mapper<In, Out>>(take x: In, f: F) -> Out = f(take x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn callPure<T, R, F: Callable(T) -> R>(x: T, f: F) -> R = f(x)
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn callIO<T, R, F: Callable(T) -> R>(x: T, f: F) -> R = f(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn double(x: Int) -> Int = x * 2
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn consumeGraph(take g: Graph) -> Int = g.value() + 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn pureCaller() -> Int = callPure(5, fn (x: Int) -> Int = x + 3)
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn ioCaller() -> Int = callIO(5, fn (x: Int) -> Int {
             println("io-call")
             return x + 4
@@ -277,11 +277,11 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         isolated object BoxIso {
             let v: Int
             public fn init(v: Int) { self.v := v }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn read() -> Int = self.v
         }
 
-        fn apply<F: @sideEffects(Contained) Callable(Int) -> Int>(take f: F, x: Int) -> Int = f(x)
+        fn apply<F: @effects(Contained) Callable(Int) -> Int>(take f: F, x: Int) -> Int = f(x)
 
         fn main() {
             // Reverse capture drop order: r1 then r2 => drop r2 then r1
@@ -321,39 +321,39 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
 
         var counter: Int := 10
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn runPureWith<F: Callable(Int) -> Int>(x: Int, f: F) -> Int = f(x)
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn runWith<F: Callable(Int) -> Int>(x: Int, f: F) -> Int = f(x)
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn runGlobalRead<F: Callable(Int) -> Int>(x: Int, f: F) -> Int = f(x)
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn runGlobalUnit<F: Callable() -> Void>(f: F) { f() }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn runPure(x: Int) -> Int {
             let addOne := fn (n: Int) -> Int = n + 1
             return runPureWith(x, addOne)
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn runContained(x: mut Int) {
             let inc := fn (target: mut Int) { target := target + 1 }
             inc(mut x)
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn runGlobals() -> Int {
-            let readG := @sideEffects(Globals.Read) fn (x: Int) -> Int = x + counter
-            let bumpG := @sideEffects(Globals) fn () -> Void { counter := counter + 5 }
+            let readG := @effects(Globals.Read) fn (x: Int) -> Int = x + counter
+            let bumpG := @effects(Globals) fn () -> Void { counter := counter + 5 }
             runGlobalUnit(bumpG)
             return runGlobalRead(1, readG)
         }
 
-        @sideEffects(IO.Console, Globals)
+        @effects(IO.Console, Globals)
         fn main() {
             println(runPure(4))
             var n := 9
@@ -378,7 +378,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         let res = try await runVM(source, strictness: .laborious)
         XCTAssertEqual(res.stdout, "5\n10\n16\n120\nloud\n12\n")
         let closureEffWarnings = res.warnings.filter {
-            $0.message.contains("missingSideEffects") || $0.message.contains("broadSideEffects")
+            $0.message.contains("missingEffects") || $0.message.contains("broadEffects")
         }
         XCTAssertTrue(closureEffWarnings.isEmpty, "Unexpected side-effect warnings: \(closureEffWarnings)")
     }
@@ -392,10 +392,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             deinit {}
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn add(a: Int, b: Int) -> Int = a + b
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sub(a: Int, b: Int) -> Int = a - b
 
         comptime fn evalUnboxed(k: Int) -> Int {
@@ -403,7 +403,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             return f(6)
         }
 
-        fn applyGeneric<F: @sideEffects(Pure) Callable(Int) -> Int>(x: Int, f: F) -> Int = f(x)
+        fn applyGeneric<F: @effects(Pure) Callable(Int) -> Int>(x: Int, f: F) -> Int = f(x)
 
         fn checkFnItem<F>(f: F) {
             comptime {
@@ -451,7 +451,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
                 if reflect.isEscapable(F) or not reflect.isLocal(F) or reflect.isFrozen(F) {
                     compileError("localClos capabilities mismatch")
                 }
-                if reflect.isFrozen(@sideEffects(Pure) (Int) -> Int) {
+                if reflect.isFrozen(@effects(Pure) (Int) -> Int) {
                     compileError("erased function must not be Frozen")
                 }
             }
@@ -481,7 +481,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             println(ops[1](10, 3))
 
             // Explicit erased array
-            let erasedOps: Array<@sideEffects(Pure) (Int, Int) -> Int> := [add, sub]
+            let erasedOps: Array<@effects(Pure) (Int, Int) -> Int> := [add, sub]
             println(erasedOps[0](2, 4))
 
             // withSlice backward compatibility
@@ -503,9 +503,9 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         // 1. Frozen bound
         await assertCompileError("""
         fn reqFrozen<T: Frozen>(x: T) {}
-        @sideEffects(Pure) fn inc(x: Int) -> Int = x + 1
+        @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @sideEffects(Pure) (Int) -> Int := inc
+            let f: @effects(Pure) (Int) -> Int := inc
             reqFrozen(f)
         }
         """) { err in
@@ -516,10 +516,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
 
         // 2. multiple const ptr
         await assertCompileError("""
-        @sideEffects(Pure) fn inc(x: Int) -> Int = x + 1
+        @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @sideEffects(Pure) (Int) -> Int := inc
-            let _shared: multiple const ptr @sideEffects(Pure) (Int) -> Int := f
+            let f: @effects(Pure) (Int) -> Int := inc
+            let _shared: multiple const ptr @effects(Pure) (Int) -> Int := f
         }
         """) { err in
             guard case .pointerError = err.kind else {
@@ -529,10 +529,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
 
         // 3. std.threads.launch
         await assertCompileError("""
-        @sideEffects(Pure) fn callFn(f: @sideEffects(Pure) (Int) -> Int) -> Int = f(1)
-        @sideEffects(Pure) fn inc(x: Int) -> Int = x + 1
+        @effects(Pure) fn callFn(f: @effects(Pure) (Int) -> Int) -> Int = f(1)
+        @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @sideEffects(Pure) (Int) -> Int := inc
+            let f: @effects(Pure) (Int) -> Int := inc
             let _ := std.threads.launch(invocation callFn(f))
         }
         """) { err in
@@ -545,10 +545,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         // 4. std.parallel.offload
         await assertCompileError("""
         open std.parallel { offload }
-        @sideEffects(Pure) fn callFn(f: @sideEffects(Pure) (Int) -> Int) -> Int = f(1)
-        @sideEffects(Pure) fn inc(x: Int) -> Int = x + 1
+        @effects(Pure) fn callFn(f: @effects(Pure) (Int) -> Int) -> Int = f(1)
+        @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @sideEffects(Pure) (Int) -> Int := inc
+            let f: @effects(Pure) (Int) -> Int := inc
             let _ := offload(invocation callFn(f))
         }
         """) { err in
@@ -586,13 +586,13 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // Explicitly @sideEffects(Globals.Read) closure rejected in std.threads.launch
+        // Explicitly @effects(Globals.Read) closure rejected in std.threads.launch
         await assertCompileError("""
         var g: Int := 1
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn apply<F: Callable(Int) -> Int>(take f: F) -> Int = f(1)
         fn main() {
-            let f := @sideEffects(Globals.Read) fn (x: Int) -> Int = x + g
+            let f := @effects(Globals.Read) fn (x: Int) -> Int = x + g
             let _ := std.threads.launch(invocation apply(take f))
         }
         """) { err in
@@ -601,13 +601,13 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // Explicitly @sideEffects(Globals.Read) closure rejected in pipe.stageIO
+        // Explicitly @effects(Globals.Read) closure rejected in pipe.stageIO
         await assertCompileError("""
         open std.parallel.pipe as pipe
         var g: Int := 1
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageIO(@sideEffects(Globals.Read) fn (x: Int) -> Int = x + g) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stageIO(@effects(Globals.Read) fn (x: Int) -> Int = x + g) |> pipe.collect()
         }
         """) { err in
             guard case .constraintNotSatisfied(_, _, "F") = err.kind else {
@@ -618,10 +618,10 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         // Ambient IO closure rejected in std.parallel.offload
         await assertCompileError("""
         open std.parallel { offload }
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn apply<F: Callable(Int) -> Int>(take f: F) -> Int = f(1)
         fn main() {
-            let f := @sideEffects(IO.Console) fn (x: Int) -> Int { println(x); return x }
+            let f := @effects(IO.Console) fn (x: Int) -> Int { println(x); return x }
             let _ := offload(invocation apply(take f))
         }
         """) { err in

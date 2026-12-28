@@ -49,10 +49,10 @@ final class BorrowingAndExclusivityTests: LilaTestCase {
             }
         }
 
-        // Drop-site deinit effect check on bare `mut` overwrite inside narrowed `@sideEffects(Contained)`
+        // Drop-site deinit effect check on bare `mut` overwrite inside narrowed `@effects(Contained)`
         SoundnessTestSupport.assertCompileError("""
         struct Loud { id: Int, deinit { println(self.id) } }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn overwrite(m: mut Loud) {
             m := Loud(id: 2)
         }

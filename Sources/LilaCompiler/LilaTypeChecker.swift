@@ -147,6 +147,15 @@ public enum LilaTypeChecker {
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
         var unannotatedWhereHelperUsage = LilaJournaledDictionary<String, UnannotatedWhereHelperUsage>(.unannotatedWhereHelperUsage)
+        /// Computed `(@effects(<Base>, Adapts))` specialization summaries keyed by
+        /// callable specialization key (`func:<mono>`, `method:<mangled>.<name>`, ...).
+        var adaptsSummaries = LilaJournaledDictionary<String, LilaAdaptsSummary>(.adaptsSummaries)
+        /// Syntactic template scan for deferred `comptime if`/`comptime match` Adapts bodies.
+        var adaptsTemplateMayAdapt: [String: Bool] = [:]
+        /// In-progress Adapts specialization collectors/recipes for mutual-recursion fixed point updates.
+        var adaptsCollectors: [String: LilaAdaptsEffectCollector] = [:]
+        var adaptsSummaryRecipes: [String: LilaAdaptsSummaryRecipe] = [:]
+        var adaptsPendingEdges: [String: [String: [LilaAdaptsPendingEdge]]] = [:]
         /// Deferred non-Pure drop-site deinit checks for owned locals; validated at
         /// callable exit so moved/returned locals are not falsely rejected.
         var pendingLocalDeinitChecks: [(key: VarKey, type: LilaType, context: String)] = []
@@ -195,6 +204,7 @@ public enum LilaTypeChecker {
             topLevelLetComptimeInfo.attachCoordinator(journalCoordinator)
             whereLetComptimeDecls.attachCoordinator(journalCoordinator)
             unannotatedWhereHelperUsage.attachCoordinator(journalCoordinator)
+            adaptsSummaries.attachCoordinator(journalCoordinator)
             templateStrictnessAggregates.attachCoordinator(journalCoordinator)
         }
 
@@ -284,6 +294,18 @@ public enum LilaTypeChecker {
         var lastSpecializationParamUsage: [String: (read: Bool, mutated: Bool)] = [:]
         var topLevelLetSawNonFrozenOrMutableGlobal: Bool = false
         var abstractTypespecMethodCalls: [LilaExpr] = []
+        /// Enclosing `@effects(<Base>, Adapts)` deferral context (inherited by closures).
+        var isAdaptsScope: Bool = false
+        var adaptsBaseEffects: LilaEffectSet = .pure
+        /// Non-nil only while checking a monomorphized Adapts body and collecting its summary.
+        var adaptsCollector: LilaAdaptsEffectCollector? = nil
+        /// True while checking omitted/declaration default parameter expressions of an Adapts callable.
+        var isCheckingAdaptsDefaultExpression: Bool = false
+        /// True when the currently checked operation is one of the adapting categories.
+        var checkingAdaptingOperation: Bool = false
+        /// Template-level evidence used by the zero-adapting-operation strictness warning.
+        var sawAdaptingOperation: Bool = false
+        var isClosureBodyInheritingAdapts: Bool = false
     }
 
     enum MoveState: Equatable {
@@ -476,6 +498,16 @@ public enum LilaTypeChecker {
             pendingStatementWhereDecls = [:]
             emittedStatementWhereStmts = []
             pendingWhereMovedVars = []
+        }
+
+        mutating func withAdaptingOperation<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
+            let saved = callable.checkingAdaptingOperation
+            callable.checkingAdaptingOperation = true
+            if callable.isAdaptsScope {
+                callable.sawAdaptingOperation = true
+            }
+            defer { callable.checkingAdaptingOperation = saved }
+            return try body(&self)
         }
 
         mutating func withSavedState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {

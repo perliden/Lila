@@ -65,6 +65,95 @@ public struct LilaCRunResult: Equatable, Sendable {
     }
 }
 
+/// Safe as `@unchecked Sendable`: all mutable state is guarded by `lock`;
+/// cleanup touches only the dedicated temporary cache directory.
+private final class LilaRuntimeObjectCacheMaintenance: @unchecked Sendable {
+    static let shared = LilaRuntimeObjectCacheMaintenance()
+    private static let maxEntries = 64
+
+    private let lock = NSLock()
+    private var preparedDirectories = Set<String>()
+
+    func prepare(root: URL, activeDirectory: URL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !preparedDirectories.contains(activeDirectory.path) else { return }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: activeDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw LilaCBackendError.ioError(
+                "failed creating runtime object cache '\(activeDirectory.path)': \(error)"
+            )
+        }
+        let activeName = activeDirectory.lastPathComponent
+        removeStaleVersions(root: root, keeping: activeName)
+        prune(directory: activeDirectory, keeping: Self.maxEntries)
+        preparedDirectories.insert(activeDirectory.path)
+    }
+
+    private func removeStaleVersions(root: URL, keeping activeName: String) {
+        let fm = FileManager.default
+        let children: [URL]
+        do {
+            children = try fm.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: []
+            )
+        } catch {
+            // Best-effort maintenance; a missing/unreadable listing must not fail a build.
+            return
+        }
+        for child in children {
+            let name = child.lastPathComponent
+            guard name != activeName,
+                  name.hasPrefix("v"),
+                  name.dropFirst().allSatisfy(\.isNumber),
+                  (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            else { continue }
+            do {
+                try fm.removeItem(at: child)
+            } catch {
+                // Best-effort cleanup of an old version directory.
+            }
+        }
+    }
+
+    private func prune(directory: URL, keeping limit: Int) {
+        let fm = FileManager.default
+        let files: [URL]
+        do {
+            files = try fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                options: []
+            )
+        } catch {
+            return
+        }
+        let regularFiles = files.filter { url in
+            (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        guard regularFiles.count > limit else { return }
+        let sorted = regularFiles.sorted { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? .distantPast
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            return lhs.path < rhs.path
+        }
+        for url in sorted.prefix(regularFiles.count - limit) {
+            do {
+                try fm.removeItem(at: url)
+            } catch {
+                // Best-effort eviction of an old runtime object.
+            }
+        }
+    }
+}
+
 public enum LilaCBackend {
     /// Locates the `Runtime/C` directory containing `lila_runtime.h` and `lila_runtime.c`.
     public static func locateRuntimeDirectory(explicitPath: String? = nil) -> URL? {
@@ -251,9 +340,8 @@ public enum LilaCBackend {
         let compiler = options.compiler
             ?? ProcessInfo.processInfo.environment["CC"]
             ?? "cc"
-        let runtimeC = runtimeDir.appendingPathComponent("lila_runtime.c").path
 
-        var args: [String] = [
+        var commonFlags: [String] = [
             "-std=c11",
             "-Wall",
             "-Wextra",
@@ -264,12 +352,19 @@ public enum LilaCBackend {
             "-Wno-unused-parameter",
         ]
         if let opt = options.optimizationLevel, !opt.isEmpty {
-            args.append(opt)
+            commonFlags.append(opt)
         }
+
+        let runtimeObjectURL = try cachedRuntimeObjectURL(
+            runtimeDir: runtimeDir,
+            compiler: compiler,
+            flags: commonFlags
+        )
+        var args = commonFlags
         args.append(contentsOf: [
             "-I", runtimeDir.path,
             cFileURL.path,
-            runtimeC,
+            runtimeObjectURL.path,
             "-o", outputURL.path,
             "-pthread",
             "-lm",
@@ -279,6 +374,93 @@ public enum LilaCBackend {
         if result.exitCode != 0 {
             throw LilaCBackendError.compilerInvocationFailed(exitCode: result.exitCode, stderr: result.stderr)
         }
+    }
+
+    /// Returns a compiled `lila_runtime.c` object shared by all builds whose
+    /// runtime source, compiler command, target, and C flags match. The object
+    /// is built once and published atomically so concurrent builds can reuse it.
+    private static func cachedRuntimeObjectURL(
+        runtimeDir: URL,
+        compiler: String,
+        flags: [String]
+    ) throws -> URL {
+        let fm = FileManager.default
+        let runtimeCURL = runtimeDir.appendingPathComponent("lila_runtime.c")
+        let runtimeHURL = runtimeDir.appendingPathComponent("lila_runtime.h")
+        let runtimeSource: Data
+        let runtimeHeader: Data
+        do {
+            runtimeSource = try Data(contentsOf: runtimeCURL)
+            runtimeHeader = try Data(contentsOf: runtimeHURL)
+        } catch {
+            throw LilaCBackendError.ioError("failed reading C runtime sources: \(error)")
+        }
+
+        var hasher = LilaSHA256Hasher()
+        hasher.update("lila-runtime-object-v1\n")
+        hasher.update(LilaCacheConfig.platformName)
+        hasher.update("\n")
+        hasher.update(compiler)
+        hasher.update("\n")
+        hasher.update(flags.joined(separator: "\n"))
+        hasher.update("\n")
+        hasher.update(runtimeSource)
+        hasher.update("\n")
+        hasher.update(runtimeHeader)
+        let key = hasher.finalizeHex()
+
+        let cacheRoot = fm.temporaryDirectory.appendingPathComponent(
+            "lila-runtime-objects",
+            isDirectory: true
+        )
+        let cacheDirectory = cacheRoot.appendingPathComponent("v1", isDirectory: true)
+        try LilaRuntimeObjectCacheMaintenance.shared.prepare(
+            root: cacheRoot,
+            activeDirectory: cacheDirectory
+        )
+        let objectURL = cacheDirectory.appendingPathComponent("\(key).o")
+        if fm.fileExists(atPath: objectURL.path) {
+            do {
+                let attributes = try fm.attributesOfItem(atPath: objectURL.path)
+                if let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0 {
+                    return objectURL
+                }
+            } catch {
+                throw LilaCBackendError.ioError("failed inspecting runtime object '\(objectURL.path)': \(error)")
+            }
+        }
+
+        let tempObjectURL = cacheDirectory.appendingPathComponent("\(key)-\(UUID().uuidString).o")
+        defer {
+            do { try fm.removeItem(at: tempObjectURL) } catch { _ = error }
+        }
+        var compileArgs = flags
+        compileArgs.append(contentsOf: [
+            "-I", runtimeDir.path,
+            "-c", runtimeCURL.path,
+            "-o", tempObjectURL.path,
+            "-pthread",
+        ])
+        let result = try runProcess(executable: compiler, arguments: compileArgs)
+        if result.exitCode != 0 {
+            throw LilaCBackendError.compilerInvocationFailed(exitCode: result.exitCode, stderr: result.stderr)
+        }
+        let objectData: Data
+        do {
+            objectData = try Data(contentsOf: tempObjectURL)
+        } catch {
+            throw LilaCBackendError.ioError("failed reading compiled runtime object: \(error)")
+        }
+        do {
+            try objectData.write(to: objectURL, options: .atomic)
+        } catch {
+            // Another process may have published the same object concurrently.
+            if fm.fileExists(atPath: objectURL.path) {
+                return objectURL
+            }
+            throw LilaCBackendError.ioError("failed publishing runtime object '\(objectURL.path)': \(error)")
+        }
+        return objectURL
     }
 
     /// Compiles LILA source files directly to a native executable.

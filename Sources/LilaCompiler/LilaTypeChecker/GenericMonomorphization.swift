@@ -723,16 +723,39 @@ extension LilaTypeChecker {
                         ctx.callable.allowedEffects = .all
                     }
                 }
+                let adaptsBase = isPureType ? .pure : m.annotations.effectiveEffects(default: defaultEffects)
+                let adaptsCollector = m.annotations.adaptsEffects
+                    ? LilaAdaptsEffectCollector(baseEffects: adaptsBase)
+                    : nil
+                if let adaptsCollector {
+                    registerAdaptsCollectorForRecipe(
+                        key: methodKey,
+                        baseEffects: adaptsBase,
+                        params: m.params,
+                        selfIsMutatingOrConsuming: m.isConsuming,
+                        collector: adaptsCollector,
+                        ctx: ctx
+                    )
+                }
                 ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
                 ctx.callable.usedEffects = .pure
                 ctx.callable.invokedEffectAgnosticRequirement = false
                 ctx.callable.violatesPurity = paramsHavePurityViolation(m.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                configureAdaptsCallableContext(
+                    annotations: m.annotations,
+                    baseEffects: adaptsBase,
+                    collector: adaptsCollector,
+                    ctx: &ctx
+                )
+                if m.annotations.adaptsEffects { ctx.callable.allowedEffects = .all }
                 try ensureTypeReady(m.returnType, ctx: &ctx)
+                if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
                 try checkCallableParamDefaults(
                     params: m.params,
                     displayName: methodDisplay,
                     ctx: &ctx
                 )
+                ctx.callable.isCheckingAdaptsDefaultExpression = false
                 let (body, _) = try checkCallableBody(
                     body: m.body,
                     whereDecls: m.whereDecls,
@@ -745,6 +768,16 @@ extension LilaTypeChecker {
                     definiteReturnDisplayName: methodDisplay,
                     ctx: &ctx
                 )
+                if let collector = adaptsCollector {
+                    let summary = computeAdaptsSummary(
+                        baseEffects: adaptsBase,
+                        collector: collector,
+                        params: m.params,
+                        selfIsMutatingOrConsuming: m.isConsuming,
+                        ctx: ctx
+                    )
+                    finalizeAdaptsSummary(key: methodKey, summary: summary, ctx: ctx)
+                }
                 if isDeferred {
                     let baseName = mangled.split(separator: "$", maxSplits: 1).first.map(String.init) ?? mangled
                     recordTemplateSpecializationStrictness(
@@ -834,10 +867,31 @@ extension LilaTypeChecker {
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.allowedEffects = isPureType ? .pure : opDecl.annotations.effectiveEffects(default: defaultEffects)
+                let adaptsBase = isPureType ? .pure : opDecl.annotations.effectiveEffects(default: defaultEffects)
+                let adaptsCollector = opDecl.annotations.adaptsEffects
+                    ? LilaAdaptsEffectCollector(baseEffects: adaptsBase)
+                    : nil
+                if let adaptsCollector {
+                    registerAdaptsCollectorForRecipe(
+                        key: opKey,
+                        baseEffects: adaptsBase,
+                        params: opDecl.params,
+                        selfIsMutatingOrConsuming: false,
+                        collector: adaptsCollector,
+                        ctx: ctx
+                    )
+                }
                 ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
                 ctx.callable.usedEffects = .pure
                 ctx.callable.invokedEffectAgnosticRequirement = false
                 ctx.callable.violatesPurity = paramsHavePurityViolation(opDecl.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                configureAdaptsCallableContext(
+                    annotations: opDecl.annotations,
+                    baseEffects: adaptsBase,
+                    collector: adaptsCollector,
+                    ctx: &ctx
+                )
+                if opDecl.annotations.adaptsEffects { ctx.callable.allowedEffects = .all }
                 try ensureTypeReady(opDecl.returnType, ctx: &ctx)
                 let (body, _) = try checkCallableBody(
                     body: opDecl.body,
@@ -850,6 +904,16 @@ extension LilaTypeChecker {
                     definiteReturnDisplayName: opDisplay,
                     ctx: &ctx
                 )
+                if let collector = adaptsCollector {
+                    let summary = computeAdaptsSummary(
+                        baseEffects: adaptsBase,
+                        collector: collector,
+                        params: opDecl.params,
+                        selfIsMutatingOrConsuming: false,
+                        ctx: ctx
+                    )
+                    finalizeAdaptsSummary(key: opKey, summary: summary, ctx: ctx)
+                }
                 if isDeferred {
                     let baseName = mangled.split(separator: "$", maxSplits: 1).first.map(String.init) ?? mangled
                     recordTemplateSpecializationStrictness(
@@ -1364,16 +1428,39 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = nil
             ctx.callable.allowedEffects = objIsPure ? .pure : initDef.annotations.effectiveEffects(default: objDefault)
+            let adaptsBase = objIsPure ? .pure : initDef.annotations.effectiveEffects(default: objDefault)
+            let adaptsCollector = initDef.annotations.adaptsEffects
+                ? LilaAdaptsEffectCollector(baseEffects: adaptsBase)
+                : nil
+            if let adaptsCollector {
+                registerAdaptsCollectorForRecipe(
+                    key: initKey,
+                    baseEffects: adaptsBase,
+                    params: initDef.params,
+                    selfIsMutatingOrConsuming: false,
+                    collector: adaptsCollector,
+                    ctx: ctx
+                )
+            }
             ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
             ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
             ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            configureAdaptsCallableContext(
+                annotations: initDef.annotations,
+                baseEffects: adaptsBase,
+                collector: adaptsCollector,
+                ctx: &ctx
+            )
+            if initDef.annotations.adaptsEffects { ctx.callable.allowedEffects = .all }
             let defaultInitFields = Set(subFields.filter { $0.defaultValue != nil }.map(\.name))
+            if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
             try checkCallableParamDefaults(
                 params: initDef.params,
                 displayName: "\(type.descriptionName).init",
                 ctx: &ctx
             )
+            ctx.callable.isCheckingAdaptsDefaultExpression = false
             let initStateVal = InitDefiniteState(
                 objectName: type.descriptionName,
                 allFieldNames: subFields.map(\.name),
@@ -1393,6 +1480,16 @@ extension LilaTypeChecker {
                 enforceReturn: false,
                 ctx: &ctx
             )
+            if let collector = adaptsCollector {
+                let summary = computeAdaptsSummary(
+                    baseEffects: adaptsBase,
+                    collector: collector,
+                    params: initDef.params,
+                    selfIsMutatingOrConsuming: false,
+                    ctx: ctx
+                )
+                finalizeAdaptsSummary(key: initKey, summary: summary, ctx: ctx)
+            }
             if isDeferred {
                 recordTemplateSpecializationStrictness(
                     templateKey: "objInit:\(objDef.name)",
@@ -1536,6 +1633,20 @@ extension LilaTypeChecker {
                     activeTypeParams: ctx.callable.activeTypeParams
                 )
                 ctx.callable.allowedEffects = objIsPure ? .pure : m.annotations.effectiveEffects(default: objDefault)
+                let adaptsBase = objIsPure ? .pure : m.annotations.effectiveEffects(default: objDefault)
+                let adaptsCollector = m.annotations.adaptsEffects
+                    ? LilaAdaptsEffectCollector(baseEffects: adaptsBase)
+                    : nil
+                if let adaptsCollector {
+                    registerAdaptsCollectorForRecipe(
+                        key: methodKey,
+                        baseEffects: adaptsBase,
+                        params: m.params,
+                        selfIsMutatingOrConsuming: m.isMutating || m.isConsuming,
+                        collector: adaptsCollector,
+                        ctx: ctx
+                    )
+                }
                 if baseName == LilaStdlibNames.pipeType, let elem = args.first {
                     ctx.callable.allowedEffects.formUnion(deinitEffects(of: elem, ctx: ctx))
                 }
@@ -1544,13 +1655,22 @@ extension LilaTypeChecker {
                 ctx.callable.usedEffects = .pure
                 ctx.callable.invokedEffectAgnosticRequirement = false
                 ctx.callable.violatesPurity = m.isMutating || paramsHavePurityViolation(m.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                configureAdaptsCallableContext(
+                    annotations: m.annotations,
+                    baseEffects: adaptsBase,
+                    collector: adaptsCollector,
+                    ctx: &ctx
+                )
+                if m.annotations.adaptsEffects { ctx.callable.allowedEffects = .all }
                 try ensureTypeReady(m.returnType, ctx: &ctx)
+                if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
                 try checkCallableParamDefaults(
                     params: m.params,
                     displayName: methodDisplay,
                     allowObjectWhereScope: m.visibility == .isolated ? objDef.name : nil,
                     ctx: &ctx
                 )
+                ctx.callable.isCheckingAdaptsDefaultExpression = false
                 let (body, _) = try checkCallableBody(
                     body: m.body,
                     whereDecls: m.whereDecls,
@@ -1563,6 +1683,16 @@ extension LilaTypeChecker {
                     definiteReturnDisplayName: methodDisplay,
                     ctx: &ctx
                 )
+                if let collector = adaptsCollector {
+                    let summary = computeAdaptsSummary(
+                        baseEffects: adaptsBase,
+                        collector: collector,
+                        params: m.params,
+                        selfIsMutatingOrConsuming: m.isMutating || m.isConsuming,
+                        ctx: ctx
+                    )
+                    finalizeAdaptsSummary(key: methodKey, summary: summary, ctx: ctx)
+                }
                 if isDeferred {
                     let reqMut = m.isMutating && typespecRequiresMutatingMethod(
                         conformances: objDef.conformances,
@@ -1656,10 +1786,31 @@ extension LilaTypeChecker {
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.allowedEffects = objIsPure ? .pure : opDecl.annotations.effectiveEffects(default: objDefault)
+                let adaptsBase = objIsPure ? .pure : opDecl.annotations.effectiveEffects(default: objDefault)
+                let adaptsCollector = opDecl.annotations.adaptsEffects
+                    ? LilaAdaptsEffectCollector(baseEffects: adaptsBase)
+                    : nil
+                if let adaptsCollector {
+                    registerAdaptsCollectorForRecipe(
+                        key: opKey,
+                        baseEffects: adaptsBase,
+                        params: opDecl.params,
+                        selfIsMutatingOrConsuming: false,
+                        collector: adaptsCollector,
+                        ctx: ctx
+                    )
+                }
                 ctx.callable.callerEffectsForReflect = ctx.callable.allowedEffects
                 ctx.callable.usedEffects = .pure
                 ctx.callable.invokedEffectAgnosticRequirement = false
                 ctx.callable.violatesPurity = paramsHavePurityViolation(opDecl.params, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                configureAdaptsCallableContext(
+                    annotations: opDecl.annotations,
+                    baseEffects: adaptsBase,
+                    collector: adaptsCollector,
+                    ctx: &ctx
+                )
+                if opDecl.annotations.adaptsEffects { ctx.callable.allowedEffects = .all }
                 try ensureTypeReady(opDecl.returnType, ctx: &ctx)
                 let (body, _) = try checkCallableBody(
                     body: opDecl.body,
@@ -1672,6 +1823,16 @@ extension LilaTypeChecker {
                     definiteReturnDisplayName: opDisplay,
                     ctx: &ctx
                 )
+                if let collector = adaptsCollector {
+                    let summary = computeAdaptsSummary(
+                        baseEffects: adaptsBase,
+                        collector: collector,
+                        params: opDecl.params,
+                        selfIsMutatingOrConsuming: false,
+                        ctx: ctx
+                    )
+                    finalizeAdaptsSummary(key: opKey, summary: summary, ctx: ctx)
+                }
                 if isDeferred {
                     recordTemplateSpecializationStrictness(
                         templateKey: "objOp:\(objDef.name).\(opDecl.op.mangledName)",
@@ -1990,6 +2151,12 @@ extension LilaTypeChecker {
                         param: tp.name
                     )
                 }
+                var conformanceCtx = ctx
+                try verifyAdaptsExplicitContractConformance(
+                    type: args[i],
+                    constraint: subConstraint,
+                    ctx: &conformanceCtx
+                )
             }
         }
     }
@@ -2430,7 +2597,7 @@ extension LilaTypeChecker {
         callExpr: LilaExpr,
         subParams: [LilaParam],
         invMeta: [ArgInvocationMeta],
-        ctx: CheckContext,
+        ctx: inout CheckContext,
         argIsLocalTainted: inout Bool,
         invProvenance: inout [ProvenanceRoot],
         invCursorLocks: inout [ProvenanceRoot]
@@ -2646,7 +2813,7 @@ extension LilaTypeChecker {
                 callExpr: callExpr,
                 subParams: subParams,
                 invMeta: invMeta,
-                ctx: ctx,
+                ctx: &ctx,
                 argIsLocalTainted: &argIsLocalTainted,
                 invProvenance: &invProvenance,
                 invCursorLocks: &invCursorLocks
@@ -2681,7 +2848,7 @@ extension LilaTypeChecker {
                 callExpr: callExpr,
                 subParams: subParams,
                 invMeta: invMeta,
-                ctx: ctx,
+                ctx: &ctx,
                 argIsLocalTainted: &argIsLocalTainted,
                 invProvenance: &invProvenance,
                 invCursorLocks: &invCursorLocks
@@ -2718,7 +2885,13 @@ extension LilaTypeChecker {
                 isTransferred: p.isTake
             )
         }
-        var fnEff = effectiveEffects(for: sig)
+        var fnEff: LilaEffectSet
+        if sig.annotations.adaptsEffects,
+           let summary = ctx.program.adaptsSummaries["func:\(targetCanonical)"] {
+            fnEff = summary.effectiveEffects
+        } else {
+            fnEff = effectiveEffects(for: sig)
+        }
         if LilaStdlibNames.channelReceiverTeardownFunctions.contains(sig.canonicalName),
            let firstParamType = resolvedParams.first?.type,
            let elemType = channelReceiverElementType(of: firstParamType, env: ctx.program.env) {
@@ -2783,7 +2956,7 @@ extension LilaTypeChecker {
                 try checkLocalValuePureDeinit(
                     p.type,
                     context: "invocation argument '\(p.name)'",
-                    ctx: ctx
+                    ctx: &ctx
                 )
             }
         }

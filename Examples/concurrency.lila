@@ -1,6 +1,6 @@
 // Example demonstrating deferred invocations, `take comptime`, and `std.threads` concurrency in LILA:
 // - Deferred `invocation f(args...)` (left-to-right eager argument evaluation) and `execute(take inv)`
-// - Effect-annotated `Invocation<R>` (@sideEffects(Pure), @sideEffects(IO.Console)) and effect subtyping
+// - Effect-annotated `Invocation<R>` (@effects(Pure), @effects(IO.Console)) and effect subtyping
 // - Capturing `view` borrow in an invocation executed within the same scope
 // - Deterministic reverse-order deinit cleanup for an unconsumed `Invocation<R>`
 // - `take comptime` parameter on a generic function inspecting reflect.args, returnType, isPure, getFuncSideEffects
@@ -16,7 +16,7 @@ struct Resource {
     }
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn resLabel(id: Int) -> String {
     if id == 1 { return "1" }
     if id == 2 { return "2" }
@@ -29,22 +29,22 @@ struct Box {
     val: Int
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn traceArg(label: String, v: Int) -> Int {
     println("eval:" ++ label)
     return v
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn combine(a: Int, b: Int) -> Int {
     println("executing combine")
     return a + b
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn square(n: Int) -> Int = n * n
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn logMessage(msg: String) {
     println("log:" ++ msg)
 }
@@ -53,8 +53,8 @@ fn readLocalBox(b: view Box) -> Int = b.val
 
 fn consumePair(take a: single const ptr Resource, take b: single const ptr Resource) {}
 
-@sideEffects(IO)
-fn inspectAndExecute<R>(take comptime job: single const ptr @sideEffects(IO) Invocation<R>) -> R {
+@effects(IO)
+fn inspectAndExecute<R>(take comptime job: single const ptr @effects(IO) Invocation<R>) -> R {
     let argCount := comptime reflect.args(job).count()
     let retName := comptime reflect.returnType(job).name()
     let pureFlag := comptime reflect.isPure(job)
@@ -76,7 +76,7 @@ fn bumpResource(take r: single const ptr Resource) -> single const ptr Resource 
     return Resource(id: r.id + 10)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fn readSharedBox(p: multiple const ptr Box) -> Int = p.val * 2
 
 fn main() {
@@ -86,12 +86,12 @@ fn main() {
     println(execute(take inv1))
 
     // 2. Effect annotations & subtyping on Invocation<R>
-    let pureInv: single const ptr @sideEffects(Pure) Invocation<Int> := invocation square(7)
-    let widenedInv: single const ptr @sideEffects(IO.Console) Invocation<Int> := invocation square(5)
+    let pureInv: single const ptr @effects(Pure) Invocation<Int> := invocation square(7)
+    let widenedInv: single const ptr @effects(IO.Console) Invocation<Int> := invocation square(5)
     println(inspectAndExecute(take pureInv))
     println(execute(take widenedInv))
 
-    let logInv: single const ptr @sideEffects(IO.Console) Invocation<Void> := invocation logMessage("subtyped-io")
+    let logInv: single const ptr @effects(IO.Console) Invocation<Void> := invocation logMessage("subtyped-io")
     inspectAndExecute(take logInv)
 
     // 3. Local borrow captured by invocation and executed in the same scope

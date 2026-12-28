@@ -7,12 +7,12 @@ public union ParseError =
     | InvalidFormat(input: String)
     | Overflow(input: String)
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn toString<local? T>(value: T) -> String {
     return __formatValue<T>(value)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn boolToString(b: Bool) -> String {
     if b {
         return "true"
@@ -20,12 +20,12 @@ public fn boolToString(b: Bool) -> String {
     return "false"
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn floatToString(x: Float) -> String {
     return __floatToString(x)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 fileprivate fn digitToString(d: Int) -> String {
     if d == 0 { return "0" }
     if d == 1 { return "1" }
@@ -39,7 +39,7 @@ fileprivate fn digitToString(d: Int) -> String {
     return "9"
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn intToString(n: Int) -> String {
     if n == 0 {
         return "0"
@@ -65,7 +65,7 @@ public fn intToString(n: Int) -> String {
     return rev
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn uintToString(n: UInt64) -> String {
     if n == UInt64(0) {
         return "0"
@@ -82,7 +82,7 @@ public fn uintToString(n: UInt64) -> String {
     return rev
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn parseBool(s: String) -> Result<Bool, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {
@@ -97,7 +97,7 @@ public fn parseBool(s: String) -> Result<Bool, ParseError> {
     return Err(ParseError.InvalidFormat(s))
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn parseInt(s: String) -> Result<Int, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
@@ -147,7 +147,7 @@ public fn parseInt(s: String) -> Result<Int, ParseError> {
     return Ok(0 - acc)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     let val := try parseInt(s)
     if val < -2147483648 or val > 2147483647 {
@@ -156,7 +156,7 @@ public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     return Ok(Int32(val))
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
@@ -209,7 +209,7 @@ public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     return Ok(acc)
 }
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn parseFloat(s: String) -> Result<Float, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {
@@ -226,7 +226,7 @@ public union NumericConversionError implements Equatable =
     | NotANumber
     | Infinite
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn tryConvert<From: Number, To: Number>(value: From) -> Result<To, NumericConversionError> {
     comptime if reflect.name(From) == reflect.name(To) or (reflect.name(From) == "Float32" and reflect.name(To) == "Float64") or (reflect.name(To) == "Float32" and reflect.name(From) != "Float64") or (reflect.name(To) == "Float64") or (reflect.name(From) == "Int8" and (reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int16" and (reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int32" and reflect.name(To) == "Int64") or (reflect.name(From) == "UInt8" and (reflect.name(To) == "UInt16" or reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt16" and (reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt32" and (reflect.name(To) == "UInt64" or reflect.name(To) == "Int64")) {
         @allow(trappingNumericConversion)
@@ -299,21 +299,21 @@ public fn tryConvert<From: Number, To: Number>(value: From) -> Result<To, Numeri
     }
 }
 
-@sideEffects(Pure) public fn tryInt8<From: Number>(value: From) -> Result<Int8, NumericConversionError> { return tryConvert<From, Int8>(value) }
-@sideEffects(Pure) public fn tryInt16<From: Number>(value: From) -> Result<Int16, NumericConversionError> { return tryConvert<From, Int16>(value) }
-@sideEffects(Pure) public fn tryInt32<From: Number>(value: From) -> Result<Int32, NumericConversionError> { return tryConvert<From, Int32>(value) }
-@sideEffects(Pure) public fn tryInt64<From: Number>(value: From) -> Result<Int64, NumericConversionError> { return tryConvert<From, Int64>(value) }
-@sideEffects(Pure) public fn tryUInt8<From: Number>(value: From) -> Result<UInt8, NumericConversionError> { return tryConvert<From, UInt8>(value) }
-@sideEffects(Pure) public fn tryUInt16<From: Number>(value: From) -> Result<UInt16, NumericConversionError> { return tryConvert<From, UInt16>(value) }
-@sideEffects(Pure) public fn tryUInt32<From: Number>(value: From) -> Result<UInt32, NumericConversionError> { return tryConvert<From, UInt32>(value) }
-@sideEffects(Pure) public fn tryUInt64<From: Number>(value: From) -> Result<UInt64, NumericConversionError> { return tryConvert<From, UInt64>(value) }
-@sideEffects(Pure) public fn tryFloat32<From: Number>(value: From) -> Result<Float32, NumericConversionError> { return tryConvert<From, Float32>(value) }
-@sideEffects(Pure) public fn tryFloat64<From: Number>(value: From) -> Result<Float64, NumericConversionError> { return tryConvert<From, Float64>(value) }
+@effects(Pure) public fn tryInt8<From: Number>(value: From) -> Result<Int8, NumericConversionError> { return tryConvert<From, Int8>(value) }
+@effects(Pure) public fn tryInt16<From: Number>(value: From) -> Result<Int16, NumericConversionError> { return tryConvert<From, Int16>(value) }
+@effects(Pure) public fn tryInt32<From: Number>(value: From) -> Result<Int32, NumericConversionError> { return tryConvert<From, Int32>(value) }
+@effects(Pure) public fn tryInt64<From: Number>(value: From) -> Result<Int64, NumericConversionError> { return tryConvert<From, Int64>(value) }
+@effects(Pure) public fn tryUInt8<From: Number>(value: From) -> Result<UInt8, NumericConversionError> { return tryConvert<From, UInt8>(value) }
+@effects(Pure) public fn tryUInt16<From: Number>(value: From) -> Result<UInt16, NumericConversionError> { return tryConvert<From, UInt16>(value) }
+@effects(Pure) public fn tryUInt32<From: Number>(value: From) -> Result<UInt32, NumericConversionError> { return tryConvert<From, UInt32>(value) }
+@effects(Pure) public fn tryUInt64<From: Number>(value: From) -> Result<UInt64, NumericConversionError> { return tryConvert<From, UInt64>(value) }
+@effects(Pure) public fn tryFloat32<From: Number>(value: From) -> Result<Float32, NumericConversionError> { return tryConvert<From, Float32>(value) }
+@effects(Pure) public fn tryFloat64<From: Number>(value: From) -> Result<Float64, NumericConversionError> { return tryConvert<From, Float64>(value) }
 
 public alias tryInt = tryInt64
 public alias tryFloat = tryFloat64
 
-@sideEffects(Pure)
+@effects(Pure)
 public fn saturatingConvert<From: Integer, To: Integer>(value: From) -> To {
     comptime if reflect.name(From) == reflect.name(To) or (reflect.name(From) == "Int8" and (reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int16" and (reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "Int32" and reflect.name(To) == "Int64") or (reflect.name(From) == "UInt8" and (reflect.name(To) == "UInt16" or reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int16" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt16" and (reflect.name(To) == "UInt32" or reflect.name(To) == "UInt64" or reflect.name(To) == "Int32" or reflect.name(To) == "Int64")) or (reflect.name(From) == "UInt32" and (reflect.name(To) == "UInt64" or reflect.name(To) == "Int64")) {
         @allow(trappingNumericConversion)
@@ -358,13 +358,13 @@ public fn saturatingConvert<From: Integer, To: Integer>(value: From) -> To {
     }
 }
 
-@sideEffects(Pure) public fn saturatingInt8<From: Integer>(value: From) -> Int8 { return saturatingConvert<From, Int8>(value) }
-@sideEffects(Pure) public fn saturatingInt16<From: Integer>(value: From) -> Int16 { return saturatingConvert<From, Int16>(value) }
-@sideEffects(Pure) public fn saturatingInt32<From: Integer>(value: From) -> Int32 { return saturatingConvert<From, Int32>(value) }
-@sideEffects(Pure) public fn saturatingInt64<From: Integer>(value: From) -> Int64 { return saturatingConvert<From, Int64>(value) }
-@sideEffects(Pure) public fn saturatingUInt8<From: Integer>(value: From) -> UInt8 { return saturatingConvert<From, UInt8>(value) }
-@sideEffects(Pure) public fn saturatingUInt16<From: Integer>(value: From) -> UInt16 { return saturatingConvert<From, UInt16>(value) }
-@sideEffects(Pure) public fn saturatingUInt32<From: Integer>(value: From) -> UInt32 { return saturatingConvert<From, UInt32>(value) }
-@sideEffects(Pure) public fn saturatingUInt64<From: Integer>(value: From) -> UInt64 { return saturatingConvert<From, UInt64>(value) }
+@effects(Pure) public fn saturatingInt8<From: Integer>(value: From) -> Int8 { return saturatingConvert<From, Int8>(value) }
+@effects(Pure) public fn saturatingInt16<From: Integer>(value: From) -> Int16 { return saturatingConvert<From, Int16>(value) }
+@effects(Pure) public fn saturatingInt32<From: Integer>(value: From) -> Int32 { return saturatingConvert<From, Int32>(value) }
+@effects(Pure) public fn saturatingInt64<From: Integer>(value: From) -> Int64 { return saturatingConvert<From, Int64>(value) }
+@effects(Pure) public fn saturatingUInt8<From: Integer>(value: From) -> UInt8 { return saturatingConvert<From, UInt8>(value) }
+@effects(Pure) public fn saturatingUInt16<From: Integer>(value: From) -> UInt16 { return saturatingConvert<From, UInt16>(value) }
+@effects(Pure) public fn saturatingUInt32<From: Integer>(value: From) -> UInt32 { return saturatingConvert<From, UInt32>(value) }
+@effects(Pure) public fn saturatingUInt64<From: Integer>(value: From) -> UInt64 { return saturatingConvert<From, UInt64>(value) }
 
 public alias saturatingInt = saturatingInt64

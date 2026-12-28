@@ -236,7 +236,7 @@ final class LilaPhase5ArchitectureTests: LilaTestCase {
         public let base := 10
         public let derived := addOne(base)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn addOne(x: Int64) -> Int64 {
             return x + step
         } where {

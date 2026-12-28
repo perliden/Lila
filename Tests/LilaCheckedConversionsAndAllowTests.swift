@@ -80,7 +80,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         open std.assert { assert, assertEq }
         open std.convert { NumericConversionError, tryInt, tryFloat }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn checkEq<T: Equatable>(actual: T, expected: T) {
             assertEq(actual, expected)
         }
@@ -122,7 +122,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             tryFloat32, tryFloat64
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn assertEqRes<T: Equatable>(actual: Result<T, NumericConversionError>, expected: Result<T, NumericConversionError>) {
             match actual {
                 Ok(a) => match expected {
@@ -136,7 +136,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn verifyAllPairs() -> Bool {
             // --- Integer -> Integer (all 64 pairs: identity, widening, narrowing, cross-sign) ---
             assertEqRes(tryInt8(Int8(-128)), Ok(Int8(-128)))
@@ -408,7 +408,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             saturatingUInt8, saturatingUInt16, saturatingUInt32, saturatingUInt64
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn verifySat() -> Bool {
             // Under-min & over-max
             assertEq(saturatingUInt8(-5), UInt8(0))
@@ -495,19 +495,19 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
 
     func testBoundedGenericConversionsAndLosslessSilence() async throws {
         let source = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn widenSigned<T: SignedInt>(x: T) -> Int64 = Int64(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn widenUnsigned<T: UnsignedInt>(x: T) -> UInt64 = UInt64(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn intToF32<T: Integer>(x: T) -> Float32 = Float32(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn anyToF64<T: Number>(x: T) -> Float64 = Float64(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn litConversions() -> Float32 {
             let _a := Int8(-128)
             let _b := Int8((-1))
@@ -536,19 +536,19 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
     func testTrappingLintModesOutOfRangeLiteralsGenericsComptimeAndHints() async throws {
         // Silent in easy; warns in moderate & laborious (never escalates to error)
         let trappingSrc = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn narrowInt(x: Int) -> Int8 = Int8(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn floatToInt(x: Float) -> Int32 = Int32(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn f64ToF32(x: Float64) -> Float32 = Float32(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn unsignedToI64<T: UnsignedInt>(x: T) -> Int64 = Int64(x)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn genericConvert<From: Number, To: Number>(x: From) -> To = To(x)
 
         comptime fn comptimeNarrow(x: Int) -> Int8 = Int8(x)
@@ -617,7 +617,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         // Newtype wrap/unwrap does NOT trigger [trappingNumericConversion]
         let newtypeSrc = """
         newtype CustomerID = Int
-        @sideEffects(Pure)
+        @effects(Pure)
         fn roundtrip(n: Int) -> Int {
             let id := CustomerID(n)
             return Int(id)
@@ -633,26 +633,26 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
     // MARK: - 4. @allow(...) Always-Warning IDs
 
     func testAllowAlwaysWarningIDsIncludingReleaseAndWhereShadowing() async throws {
-        // broadSideEffects, nestedNonCapturingFunction, redundantSideEffects, trappingNumericConversion
+        // broadEffects, nestedNonCapturingFunction, redundantEffects, trappingNumericConversion
         let source = """
-        @allow(broadSideEffects)
-        @sideEffects(Outside)
+        @allow(broadEffects)
+        @effects(Outside)
         fn overlyBroad() -> Int = 1
 
-        @allow(redundantSideEffects)
-        @sideEffects(Pure, Pure)
+        @allow(redundantEffects)
+        @effects(Pure, Pure)
         fn redundant() -> Int = 2
 
         @allow(nestedNonCapturingFunction)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn hasNested(x: Int) -> Int {
-            @sideEffects(Pure)
+            @effects(Pure)
             fn addOne(v: Int) -> Int = v + 1
             return addOne(x)
         }
 
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn narrow(x: Int) -> Int8 = Int8(x)
 
         fn main() {
@@ -690,10 +690,10 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
 
         // whereShadowing canonical ID & suppression
         let shadowUnsuppressed = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn helper() -> Int = 1
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn caller() -> Int = helper()
             where {
                 fn helper() -> Int = 2
@@ -707,11 +707,11 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         XCTAssertTrue(shadowW.contains { $0.message.contains("[whereShadowing]") }, "Got: \(shadowW)")
 
         let shadowSuppressed = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn helper() -> Int = 1
 
         @allow(whereShadowing)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn caller() -> Int = helper()
             where {
                 fn helper() -> Int = 2
@@ -739,11 +739,11 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         @allow(missingDocumentation)
         public module DocMod {
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn undocumented() -> Int = 1
         }
 
-        @allow(missingSideEffects)
+        @allow(missingEffects)
         fn noEffects(x: Int) -> Int {
             return x
         }
@@ -751,17 +751,17 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         newtype Meter = Int
 
         @allow(implicitNewtypeConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn takeInt(x: Int) -> Int {
             let m := Meter(x)
             return m
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn returnsResult() -> Result<Int, String> = Ok(1)
 
         @allow(unusedLocal, unusedParameter, discardedResult, unnecessaryMutability)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn escalated(unusedArg: Int) {
             let unused := 1
             var unchanged := 2
@@ -780,7 +780,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         // Unused @allow(...) stays silent across easy, moderate, laborious
         let unusedAllowSrc = """
         @allow(unusedLocal, trappingNumericConversion, missingDocumentation)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn clean(x: Int) -> Int = x + 1
 
         fn main() {
@@ -809,7 +809,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         assertCompileError(
             """
             @allow(unusedParameter)
-            @sideEffects(Pure)
+            @effects(Pure)
             fn f(p: Int) -> Int = 1
             fn main() { let _ := f(1) }
             """,
@@ -823,7 +823,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
 
         assertCompileError(
             """
-            @sideEffects(Pure)
+            @effects(Pure)
             fn r() -> Result<Int, String> = Ok(1)
             @allow(discardedResult)
             fn main() { r() }
@@ -864,7 +864,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             """
             module docs_test
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn pubFn() -> Int = 1
             """,
             strictness: .laborious
@@ -878,7 +878,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             """
             newtype Tag = Int
             @allow(implicitNewtypeConversion)
-            @sideEffects(Pure)
+            @effects(Pure)
             fn f(x: Int) -> Int {
                 let t := Tag(x)
                 return t
@@ -894,7 +894,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
 
         assertCompileError(
             """
-            @allow(missingSideEffects)
+            @allow(missingEffects)
             fn f(x: Int) -> Int = x
             fn main() { let _ := f(1) }
             """,
@@ -913,21 +913,21 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         @allow(missingDocumentation)
         @strictness(moderate)
         public module ModA {
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn a() -> Int = 1
         }
 
         @strictness(moderate)
         @allow(missingDocumentation)
         public module ModB {
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn b() -> Int = 2
         }
 
         /// Doc before @allow.
         @allow(unusedLocal, unusedLocal)
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn docBefore(x: Int) -> Int8 {
             let unused := 0
             return Int8(x)
@@ -935,11 +935,11 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
 
         @allow(trappingNumericConversion)
         /// Doc between attributes.
-        @sideEffects(Pure)
+        @effects(Pure)
         public fn docBetween(x: Int) -> Int8 = Int8(x)
 
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         /** Block doc after attributes. */
         public fn docAfter(x: Int) -> Int8 = Int8(x)
 
@@ -957,12 +957,12 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             @allow(missingDocumentation)
             type Item
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             fn item() -> Item
         }
 
         @allow(missingDocumentation)
-        @sideEffects(Pure)
+        @effects(Pure)
         public object Box implements HasItem {
             @allow(missingDocumentation)
             type Item = Int
@@ -974,18 +974,18 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
                 self.count := 0
             }
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn item() -> Int = self.value
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.value
             @allow(missingDocumentation)
-            @sideEffects(Pure)
+            @effects(Pure)
             public operator +(lhs: Box, rhs: Box) -> Int = lhs.value + rhs.value
         }
 
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn fromOpt(opt: Optional<Int>) -> Int32 {
             match opt {
                 Some(x) => @allow(trappingNumericConversion) return Int32(x)
@@ -994,7 +994,7 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         }
 
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn genericComptime<T: Number>(x: T) -> Int8 {
             comptime if reflect.name(T) == "Int8" {
                 return x
@@ -1002,12 +1002,12 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
             return Int8(x)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn stmtWhereTest() -> Int {
             @allow(unusedLocal)
             let res := helper()
                 where {
-                    @sideEffects(Pure)
+                    @effects(Pure)
                     fn helper() -> Int {
                         let innerUnused := 1
                         return 42
@@ -1017,13 +1017,13 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
         }
 
         @allow(trappingNumericConversion)
-        @sideEffects(Pure)
+        @effects(Pure)
         fn reflTarget() -> Int = 1
 
         comptime {
             let anns := reflect.annotations(reflTarget)
-            std.assert.assert(anns.count() == 1, "@allow must be excluded from reflect.annotations (only sideEffects remains)")
-            std.assert.assert(reflect.hasAnnotation(reflTarget, "sideEffects"), "sideEffects remains visible")
+            std.assert.assert(anns.count() == 1, "@allow must be excluded from reflect.annotations (only effects remains)")
+            std.assert.assert(reflect.hasAnnotation(reflTarget, "effects"), "effects remains visible")
             std.assert.assert(not reflect.hasAnnotation(reflTarget, "allow"), "@allow must be excluded from reflect.hasAnnotation")
         }
 
@@ -1196,6 +1196,25 @@ final class LilaCheckedConversionsAndAllowTests: LilaTestCase {
                 XCTAssertEqual(id, errorOnlyID)
                 XCTAssertEqual(err.span?.line, 1)
                 XCTAssertEqual(err.span?.column, 8)
+            }
+        }
+
+        // Renamed warning IDs with targeted rename hints and exact SourceSpan
+        for (oldID, newID) in [
+            ("missingSideEffects", "missingEffects"),
+            ("broadSideEffects", "broadEffects"),
+            ("redundantSideEffects", "redundantEffects"),
+        ] {
+            let src = "@allow(\(oldID))\nfn main() {}\n"
+            assertCompileError(src) { err in
+                guard case .allowRenamedWarning(let id, let to) = err.kind else {
+                    XCTFail("Expected allowRenamedWarning for \(oldID), got \(err.kind)"); return
+                }
+                XCTAssertEqual(id, oldID)
+                XCTAssertEqual(to, newID)
+                XCTAssertEqual(err.span?.line, 1)
+                XCTAssertEqual(err.span?.column, 8)
+                XCTAssertTrue(err.description.contains("'\(oldID)' was renamed to '\(newID)'"), "got: \(err)")
             }
         }
     }

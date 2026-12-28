@@ -412,8 +412,8 @@ final class LilaGeneralizedTakeAndConsumingMethodsTests: LilaTestCase {
 
         object Ticket {
             var code: Int
-            @sideEffects(Pure) public fn init(code: Int) { self.code := code }
-            @sideEffects(Contained) deinit {}
+            @effects(Pure) public fn init(code: Int) { self.code := code }
+            @effects(Contained) deinit {}
             public fn getCode() -> Int = self.code
             public take fn upgrade(delta: Int) -> Ticket {
                 self.code := self.code + delta
@@ -456,11 +456,11 @@ final class LilaGeneralizedTakeAndConsumingMethodsTests: LilaTestCase {
             println((take rErr).expectErr("err"))
 
             let optNone: Optional<Ticket> := None
-            let fallback := (take optNone).orElse(@sideEffects(Pure) fn () -> Optional<Ticket> = Some(Ticket(code: 3)))
+            let fallback := (take optNone).orElse(@effects(Pure) fn () -> Optional<Ticket> = Some(Ticket(code: 3)))
             println((take fallback).expect("orElse").redeem())
 
             let rFallback := openTicket(false)
-            let recovered := (take rFallback).unwrapOrElse(@sideEffects(Pure) fn (e: String) -> Ticket = Ticket(code: length(e)))
+            let recovered := (take rFallback).unwrapOrElse(@effects(Pure) fn (e: String) -> Ticket = Ticket(code: length(e)))
             println((take recovered).redeem())
 
             let okOpt := openTicket(true).ok()
@@ -508,13 +508,13 @@ final class LilaGeneralizedTakeAndConsumingMethodsTests: LilaTestCase {
         let source = """
         object Counter {
             public let n: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(n: Int) { self.n := n }
-            @sideEffects(Pure)
+            @effects(Pure)
             public take fn intoInt() -> Int = self.n
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn compute() -> Int {
             let c := Counter(n: 88)
             return (take c).intoInt()

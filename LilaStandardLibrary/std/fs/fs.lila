@@ -11,52 +11,52 @@ public union FsError =
     | InvalidUtf8(path: String)
     | IoFailure(message: String)
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn readText(path: String) -> Result<String, FsError> {
     return __fsReadText(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn writeText(path: String, content: String) -> Result<Void, FsError> {
     return __fsWriteText(path, content)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn appendText(path: String, content: String) -> Result<Void, FsError> {
     return __fsAppendText(path, content)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn exists(path: String) -> Bool {
     return __fsExists(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn isFile(path: String) -> Bool {
     return __fsIsFile(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn isDir(path: String) -> Bool {
     return __fsIsDir(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn createDir(path: String) -> Result<Void, FsError> {
     return __fsCreateDirAll(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn removeFile(path: String) -> Result<Void, FsError> {
     return __fsRemoveFile(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn removeDir(path: String) -> Result<Void, FsError> {
     return __fsRemoveDir(path)
 }
 
-@sideEffects(IO.FileSystem, Blocking)
+@effects(IO.FileSystem, Blocking)
 public fn listDir(path: String) -> Result<Array<String>, FsError> {
     return __fsListDir(path)
 }

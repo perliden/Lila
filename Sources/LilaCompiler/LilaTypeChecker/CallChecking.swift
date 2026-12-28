@@ -143,7 +143,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(callName)'")
         }
         if sig.typeParams.isEmpty {
-            let fnEff = effectiveEffects(for: sig)
+            let fnEff = effectiveEffectsForFunctionValue(sig, ctx: ctx)
             let fnType = LilaType.function(
                 params: sig.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: sig.returnType,
@@ -183,7 +183,13 @@ extension LilaTypeChecker {
         } else {
             monoName = sig.canonicalName
         }
-        let fnEff = effectiveEffects(for: sig)
+        let fnEff: LilaEffectSet
+        if sig.annotations.adaptsEffects,
+           let summary = ctx.program.adaptsSummaries["func:\(monoName)"] {
+            fnEff = summary.effectiveEffects
+        } else {
+            fnEff = effectiveEffects(for: sig)
+        }
         let fnType = LilaType.function(
             params: subParams.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
             returnType: subRet,
@@ -1265,9 +1271,15 @@ extension LilaTypeChecker {
                 ctx: ctx
             ) {
                 throw LilaCompileError.pureViolation(
-                    reason: "pure function cannot call '@sideEffects(Contained)' function '\(callName)' on external mutable state"
+                    reason: "pure function cannot call '@effects(Contained)' function '\(callName)' on external mutable state"
                 )
             }
+            recordAdaptsCallMutationTargets(
+                params: sig.params,
+                args: fullArgs,
+                argProvenances: argProvenances,
+                ctx: ctx
+            )
             let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: sig.returnType, ctx: ctx)
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -1349,9 +1361,15 @@ extension LilaTypeChecker {
             ctx: ctx
         ) {
             throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@sideEffects(Contained)' function '\(callName)' on external mutable state"
+                reason: "pure function cannot call '@effects(Contained)' function '\(callName)' on external mutable state"
             )
         }
+        recordAdaptsCallMutationTargets(
+            params: sig.params,
+            args: fullArgs,
+            argProvenances: argProvenances,
+            ctx: ctx
+        )
         let (specializedExpr, specializedRet) = try specializeAndEmitFunctionCall(
             sig: sig,
             typeArgs: [],
@@ -1531,14 +1549,27 @@ extension LilaTypeChecker {
         }
         let genEff = effectiveEffects(for: sig)
         let allowContainedLocal = ctx.callable.isPure && genEff == .contained
+        let adaptsCalleeInAdaptsScope = ctx.callable.isAdaptsScope && sig.annotations.adaptsEffects
         if checkEffectsAtCallSite {
-            try checkDirectCallableEffects(
-                sig: sig,
-                operation: "calling '\(sig.canonicalName)'",
-                pureOperation: "'\(sig.canonicalName)'",
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
+            if adaptsCalleeInAdaptsScope {
+                try ctx.withAdaptingOperation { inner in
+                    try checkDirectCallableEffects(
+                        sig: sig,
+                        operation: "calling '\(sig.canonicalName)'",
+                        pureOperation: "'\(sig.canonicalName)'",
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                }
+            } else {
+                try checkDirectCallableEffects(
+                    sig: sig,
+                    operation: "calling '\(sig.canonicalName)'",
+                    pureOperation: "'\(sig.canonicalName)'",
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &ctx
+                )
+            }
         }
         let slots = try resolveCallArguments(
             args: args,
@@ -1689,9 +1720,27 @@ extension LilaTypeChecker {
             ctx: ctx
         ) {
             throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@sideEffects(Contained)' function '\(sig.canonicalName)' on external mutable state"
+                reason: "pure function cannot call '@effects(Contained)' function '\(sig.canonicalName)' on external mutable state"
             )
         }
+        if checkEffectsAtCallSite && adaptsCalleeInAdaptsScope,
+           ctx.callable.adaptsBaseEffects.isPure,
+           !isContainedDirectCallLocalSafe(
+               params: subParams,
+               args: fullArgs,
+               argProvenances: argProvenances,
+               ctx: ctx
+           ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@effects(Contained)' function '\(sig.canonicalName)' on external mutable state"
+            )
+        }
+        recordAdaptsCallMutationTargets(
+            params: subParams,
+            args: fullArgs,
+            argProvenances: argProvenances,
+            ctx: ctx
+        )
 
         let (callExpr, finalRet) = try specializeAndEmitFunctionCall(
             sig: sig,
@@ -1703,6 +1752,37 @@ extension LilaTypeChecker {
             invMeta: invMeta,
             ctx: &ctx
         )
+        if checkEffectsAtCallSite && sig.annotations.adaptsEffects {
+            if let resolved = adaptsSummaryFromCallExpr(callExpr, ctx: ctx) {
+                if ctx.callable.isAdaptsScope {
+                    propagateAdaptsSummary(
+                        resolved.summary,
+                        calleeKey: "func:\(resolved.name)",
+                        params: subParams,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        ctx: ctx
+                    )
+                } else {
+                    try enforceAdaptsSpecializationAtCallSite(
+                        summary: resolved.summary,
+                        calleeDisplayName: sig.canonicalName,
+                        params: subParams,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        ctx: &ctx
+                    )
+                }
+            } else if ctx.callable.isAdaptsScope,
+                      let calleeName = adaptsCallExprName(callExpr) {
+                registerAdaptsDependencyEdge(
+                    calleeKey: "func:\(calleeName)",
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    ctx: ctx
+                )
+            }
+        }
         let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: finalRet, ctx: ctx)
         try checkLifetimeArgsNotMultipleMut(
             lifetimeSources: lifetimeSources,
@@ -2001,11 +2081,32 @@ extension LilaTypeChecker {
                     ctx: ctx
                 )
             )
-            ctx.callable.allowedEffects = baseAllowed.union(extraTeardown)
+            let adaptsCollector = sig.annotations.adaptsEffects
+                ? LilaAdaptsEffectCollector(baseEffects: baseAllowed)
+                : nil
+            if let adaptsCollector {
+                registerAdaptsCollectorForRecipe(
+                    key: monoKey,
+                    baseEffects: baseAllowed,
+                    params: subParams,
+                    selfIsMutatingOrConsuming: false,
+                    collector: adaptsCollector,
+                    ctx: ctx
+                )
+            }
+            ctx.callable.allowedEffects = sig.annotations.adaptsEffects
+                ? .all
+                : baseAllowed.union(extraTeardown)
             ctx.callable.callerEffectsForReflect = !comptimeParamDescriptors.isEmpty ? callerAllowedEffects : ctx.callable.allowedEffects
             ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
             ctx.callable.violatesPurity = paramsHavePurityViolation(subParams, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            configureAdaptsCallableContext(
+                annotations: sig.annotations,
+                baseEffects: baseAllowed,
+                collector: adaptsCollector,
+                ctx: &ctx
+            )
             ctx.callable.isCheckingAbstractComptimeFunction = false
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true
@@ -2045,11 +2146,13 @@ extension LilaTypeChecker {
                 ? baseCallableDisplay
                 : "\(baseCallableDisplay)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
             let (checkedMonoBody, _) = try withSyntaxContext(forDeclaration: sig.canonicalName, ctx: &ctx) { ctx in
+                if ctx.callable.isAdaptsScope { ctx.callable.isCheckingAdaptsDefaultExpression = true }
                 try checkCallableParamDefaults(
                     params: subParams,
                     displayName: callableDisplay,
                     ctx: &ctx
                 )
+                ctx.callable.isCheckingAdaptsDefaultExpression = false
                 return try checkCallableBody(
                     body: subBody,
                     whereDecls: subWhere,
@@ -2061,6 +2164,16 @@ extension LilaTypeChecker {
                     enforceReturn: false,
                     ctx: &ctx
                 )
+            }
+            if let collector = adaptsCollector {
+                let summary = computeAdaptsSummary(
+                    baseEffects: baseAllowed,
+                    collector: collector,
+                    params: subParams,
+                    selfIsMutatingOrConsuming: false,
+                    ctx: ctx
+                )
+                finalizeAdaptsSummary(key: monoKey, summary: summary, ctx: ctx)
             }
             if isDeferredTemplate {
                 recordTemplateSpecializationStrictness(

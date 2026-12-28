@@ -181,9 +181,9 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
         synchronized object Counter {
             isolated var count: Int := 0
             public fn init() {}
-            @sideEffects(Contained) public fn get() -> Int { return self.count }
+            @effects(Contained) public fn get() -> Int { return self.count }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn makeCounter() -> sync mut ptr Counter { return Counter() }
         @lifetime(p)
         fn peek<comptime N: Int>(p: sync mut ptr Counter) -> view Int { panic("unused") }
@@ -203,7 +203,7 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
         let source = """
         fn main() {
             let _ := f()
-            where @sideEffects(Globals) fn f() -> Int = 1
+            where @effects(Globals) fn f() -> Int = 1
         }
         """
         await assertCompileError(source) { error in
@@ -218,8 +218,8 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
         object Holder {
             public let value: Int
             public fn init(value: Int) { self.value := value }
-            public fn make() -> @sideEffects(Pure) () -> Int {
-                return @sideEffects(Pure) fn [self] () -> Int = self.value
+            public fn make() -> @effects(Pure) () -> Int {
+                return @effects(Pure) fn [self] () -> Int = self.value
             }
         }
         fn main() {
@@ -234,12 +234,12 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
     func testTakeVariableInWhereHelperRespectsCaptureGuard() async {
         let source = """
         struct Box { v: Int }
-        @sideEffects(Contained)
+        @effects(Contained)
         fn outer() -> Int {
             var p: single mut ptr Box := Box(v: 5)
             return helper()
             where {
-                @sideEffects(Contained) fn helper() -> Int {
+                @effects(Contained) fn helper() -> Int {
                     let q := take p
                     return q.v
                 }
@@ -274,7 +274,7 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
             type Item = Int
             public fn init() {}
             public fn make() -> Int {
-                let f := @sideEffects(Pure) fn (x: Item) -> Item = x
+                let f := @effects(Pure) fn (x: Item) -> Item = x
                 return f(4)
             }
         }

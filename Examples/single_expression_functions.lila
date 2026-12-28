@@ -1,6 +1,6 @@
 // Example demonstrating single-expression functions (= expr) and custom unary/equality operators in LILA:
 // - Single-expression free functions (same-line and next-line expression)
-// - Single-expression Void functions with @sideEffects(IO.Console)
+// - Single-expression Void functions with @effects(IO.Console)
 // - Single-expression generic functions and comptime functions
 // - Single-expression object methods (non-mutating and mutating)
 // - Single-expression custom binary (+), unary (-, not), and equality (==, !=) operators
@@ -13,11 +13,11 @@ fn square(n: Int32) -> Int32 = n * n
 fn add(a: Int32, b: Int32) -> Int32 =
     a + b
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn printLineLabel(label: String, value: Int32) -> Void =
     println(label ++ ": " ++ toText(value))
 
-@sideEffects(Pure)
+@effects(Pure)
 fn toText(n: Int32) -> String {
     if n == 0 { return "0" }
     if n == 5 { return "5" }

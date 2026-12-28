@@ -4,7 +4,7 @@ public module Formatting.Labels
 
 open Geometry.Shapes
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 public fn printRectSummary(name: String, r: Rect) {
     print(name ++ " -> area: ")
     print(area(r))

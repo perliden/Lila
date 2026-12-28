@@ -16,20 +16,20 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
 
     func testLoweredCallableAndCaptureSignaturesCarryIRMetadata() throws {
         let source = """
-        @sideEffects(Pure)
-        fn makeAdder(base: Int) -> @sideEffects(Pure) (Int) -> Int {
-            return @sideEffects(Pure) fn [base] (x: Int) -> Int { return base + x }
+        @effects(Pure)
+        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
+            return @effects(Pure) fn [base] (x: Int) -> Int { return base + x }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn add(a: Int, b: Int) -> Int { return a + b }
 
-        @sideEffects(IO.Console, Blocking)
-        fn runJob(take job: single const ptr @sideEffects(Pure) Invocation<Int>) -> Int {
+        @effects(IO.Console, Blocking)
+        fn runJob(take job: single const ptr @effects(Pure) Invocation<Int>) -> Int {
             return execute(take job)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn main() {
             let f := makeAdder(10)
             println(f(5))
@@ -294,13 +294,13 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
 
     func testMonitorUnwindContractMetadataAndVerifierCoverage() throws {
         let source = """
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object Box {
             isolated var value: Int := 0
             public fn get() -> Int = self.value
         }
 
-        @sideEffects(IO.Console, Blocking, Sync.Read)
+        @effects(IO.Console, Blocking, Sync.Read)
         fn main() {
             let b := Box()
             println(b.get())

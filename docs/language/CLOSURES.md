@@ -12,7 +12,7 @@ LILA has two representations of callable values—erased first-class function ty
 | :--- | :--- | :--- | :--- |
 | **Named `fn` / `where` helper** | Unique zero-sized function item (`__LilaFnItem_<name>`) | `Escapable & Copyable & NoDeinit` (`Frozen` iff non-ambient) | Direct static call (inlinable in C) |
 | **Unboxed closure literal** | Unique anonymous `__LilaClosure_N` struct | Derived structurally from captured fields (`Frozen` iff all fields `Frozen` & non-ambient) | Direct static call to compiler-internal `__call` |
-| **Erased function** | `[@sideEffects(...) \| @forbidSideEffects(...)] (P...) -> R` | `Escapable & Copyable & NoDeinit`, **`!Frozen`** | Indirect call |
+| **Erased function** | `[@effects(...) \| @banEffects(...)] (P...) -> R` | `Escapable & Copyable & NoDeinit`, **`!Frozen`** | Indirect call |
 | **Erased owned / local closure** | `single const ptr (P...) -> R` / `view (P...) -> R` | Existing pointer/local capabilities, **`!Frozen`** | Indirect call |
 
 All four categories satisfy compatible `Callable(P...) -> R` generic bounds (see [TYPESPECS_AND_GENERICS.md](TYPESPECS_AND_GENERICS.md#21-the-built-in-callable-typespec)).
@@ -24,13 +24,13 @@ All four categories satisfy compatible `Callable(P...) -> R` generic bounds (see
 An erased function type is written:
 
 ```text
-[@sideEffects(...) | @forbidSideEffects(...)] ([take] P1, [take] P2, ...) -> R
+[@effects(...) | @banEffects(...)] ([take] P1, [take] P2, ...) -> R
 ```
 
 - Parameter names are not part of the type; `->` is right-associative (`() -> (Int) -> Int`).
 - Default parameter values (`:= expr`) are **not** allowed in function types or closure parameter lists. Calling through a function variable, parameter, or closure is positional-only (passing a labeled argument is a compile-time error).
 - Referencing a named function with default parameters as a value (`let f := createWindow`) yields its full-arity signature (`(String, Int, Int, Bool, Bool) -> Window`); defaults do not synthesize partial-application wrappers or overloads.
-- Unannotated erased function types default to `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`).
+- Unannotated erased function types default to `@banEffects(Globals)` (`Outside, Concurrency, Blocking`).
 - **`!Frozen` & Concurrency Loophole Closed:** Plain erased function types `(P...) -> R` (as well as `single const ptr (P...) -> R` and `view (P...) -> R`) do **not** satisfy `Frozen`. They are unconditionally rejected inside `multiple const ptr`, `std.threads.launch`, `std.parallel.offload`, `std.channels.*`, `std.parallel` Layer 2 / scoped fork-join, and `std.parallel.pipe`. Use unboxed closures or named function items for thread-safe and parallel callables.
 - Function-type subtyping is contravariant in parameters, covariant in return type, and covariant in effect sets (`actualEffects ⊆ expectedEffects`).
 
@@ -47,7 +47,7 @@ let scale := fn [factor] (x: Float64) -> Float64 = x * factor
 // Conceptually desugars to:
 // struct __LilaClosure_1 {
 //     private let factor: Float64
-//     @sideEffects(Pure)
+//     @effects(Pure)
 //     fn __call(x: Float64) -> Float64 = x * self.factor
 // }
 ```
@@ -64,7 +64,7 @@ let scale := fn [factor] (x: Float64) -> Float64 = x * factor
   - **Copy captures (`[x]`, `[cfg.scale]`, `[alias := expr]`):** Evaluated eagerly left-to-right in the enclosing scope and stored in `private let` fields (requires `Copyable`). Accepts `Frozen` values, `multiple const ptr`, `view U`, `local Slice<U>`, `Optional<view U>`, and read-only `link T` inside `isolated object`.
   - **Move captures (`[take x]`):** Generalized from `single (const | mut) ptr` to any `!Copyable & Escapable` whole variable/parameter (`single (const | mut) ptr`, `isolated object`, `deinit` types, non-copyable composites/unions/tuples) or destructive extraction on a mutable `Optional<T>` place (`T: !Copyable & Escapable`). Ownership and `effectiveDeinitEffects` transfer into the closure struct; fields drop in reverse capture declaration order when the closure drops.
 - **Read-only captures inside body:** Captured fields are immutable `private let` fields inside a non-mutating `__call`. Mutating a captured field, mutating through a captured `single mut ptr` field, or `take`-ing a captured field inside an unboxed closure body is rejected.
-- **Creation-time checks & Pure-Read Conditions:** Capture initializers run in the enclosing scope at closure creation time and obey the enclosing callable's allowed effects, move states, borrow locks, and Level 1 Pure-Read Conditions (`[take x]` and mutating/effectful `[alias := expr]` are rejected in Pure-Read Conditions; local `var` mutation strictly inside a closure body defined within a condition remains permitted).
+- **Creation-time checks & Pure-Read Conditions:** Capture initializers run in the enclosing scope at closure creation time and obey the enclosing callable's allowed effects, move states, borrow locks, and Pure-Read Conditions (`[take x]` and mutating/effectful `[alias := expr]` are rejected in Pure-Read Conditions; local `var` mutation strictly inside a closure body defined within a condition remains permitted).
 - **Local captures & lexical locks:** Capturing any `!Escapable` value (`view U`, `local Slice<U>`, `Optional<view U>`) or read-only `link T` inside `isolated object` synthesizes a local struct (`!Escapable`, `!Frozen`) that inherits lexical Read locks on its root containers. Owned `[take p]` escapable captures may coexist with local captures in a local struct closure; owned fields drop before lexical borrow locks release.
 - **Structural capability derivation:**
   - `Escapable`, `Copyable`, and `NoDeinit` derive strictly from the captured fields via existing composite rules.
@@ -77,7 +77,7 @@ struct Header {
     deinit { println("drop header") }
 }
 
-@sideEffects(IO.Console)
+@effects(IO.Console)
 fn applyOwned<F: Callable(Int) -> String>(take f: F, n: Int) -> String = f(n)
 
 fn ownedCaptureExample() {
@@ -99,25 +99,26 @@ fn ownedCaptureExample() {
 
 ## 4. Minimal Effect Inference, Default `Globals` Ban & `@strictness`
 
-- **Unannotated unboxed closure literals:** Forbid `Globals`, `Globals.Read`, and `Globals.Write` by default. Within that non-`Globals` ceiling, the compiler infers the minimal concrete `SideEffectSet` directly from the body:
-  - No ambient effects and purity-compliant → `@sideEffects(Pure)`.
-  - No ambient effects, mutates a `mut` parameter or calls a `Contained` helper on a non-local target → `@sideEffects(Contained)`.
+- **Unannotated unboxed closure literals:** Forbid `Globals`, `Globals.Read`, and `Globals.Write` by default. Within that non-`Globals` ceiling, the compiler infers the minimal concrete `LilaEffectSet` directly from the body:
+  - No ambient effects and purity-compliant → `@effects(Pure)`.
+  - No ambient effects, mutates a `mut` parameter or calls a `Contained` helper on a non-local target → `@effects(Contained)`.
   - Invokes non-`Globals` ambient effects (`Outside`, `Concurrency`, `Blocking`) → minimal union of used effects.
   - For recursive named local closures (`fn rec [n] (x: Int) -> Int = ...`), self-recursive edges contribute no additional effects during fixed-point computation.
-- **Explicitly annotated unboxed closure literals:** An explicit `@sideEffects(...)` annotation is an exact allowlist checked against the body and **may explicitly opt into `Globals`, `Globals.Read`, or `Globals.Write`** (e.g., `@sideEffects(Globals.Read) fn (x: Int) -> Int = x + counter`). `@forbidSideEffects(...)` remains forbidden on concrete closure literals.
+- **Explicitly annotated unboxed closure literals:** An explicit `@effects(...)` annotation is an exact allowlist checked against the body and **may explicitly opt into `Globals`, `Globals.Read`, or `Globals.Write`** (e.g., `@effects(Globals.Read) fn (x: Int) -> Int = x + counter`). `@banEffects(...)` remains forbidden on concrete closure literals.
+- **Closures inside `@effects(<Base>, Adapts)`:** Closure literal bodies inherit the enclosing Adapts deferral context during parametric checking. Constructing/returning a closure does not widen the enclosing specialization; its concrete inferred `__call` carries any specialized adapting effects. Invoking the closure inside the Adapts body (directly or through another Adapts callee) contributes those effects to the enclosing specialization summary. Explicit closure annotations remain hard contracts. `Adapts` itself is forbidden on closure literals.
 - **No effect widening bypass:** Constructing a closure does not execute its body; its inferred or declared body effects are checked wherever it is invoked or bound to an annotated `Callable` (so `Globals`-annotated closures are rejected at thread, channel, `std.parallel`, and `pipe` boundaries).
 - **`@strictness` diagnostics:**
-  - Unannotated unboxed closure literals are exempt from `[missingSideEffects]` and `[broadSideEffects]` in `moderate` and `laborious`.
-  - Explicitly annotated unboxed closure literals participate in `[broadSideEffects]` and `[redundantSideEffects]` normally.
-  - Generic functions invoking at least one unannotated (effect-agnostic) `Callable` bound suppress `[broadSideEffects]` during declaration-time strictness checking.
+  - Unannotated unboxed closure literals are exempt from `[missingEffects]` and `[broadEffects]` in `moderate` and `laborious`.
+  - Explicitly annotated unboxed closure literals participate in `[broadEffects]` and `[redundantEffects]` normally.
+  - Generic functions invoking at least one unannotated (effect-agnostic) `Callable` bound suppress `[broadEffects]` during declaration-time strictness checking.
 
 ---
 
 ## 5. Erased-Context Lowering, Coercion & Statement-Level `where`
 
 - **Erased-expected contexts (zero double allocation):** When a closure literal appears where an erased function type is expected (e.g., `let f: (Int) -> Int := ...`, `Array<(Int) -> Int>`, `nums.withSlice(0, 3, fn [t] (w) = ...)`), it lowers directly via the existing erased closure path:
-  - **Copyable function value:** `@sideEffects(...) (P...) -> R` (non-capturing, or `@sideEffects(Pure)` capturing copyable `Escapable & NoDeinit` values / `multiple const ptr`).
-  - **Owned closure:** `single const ptr (P...) -> R` (non-`Pure` capturing, or `@sideEffects(Pure)` with `[take p]` on `single ptr`).
+  - **Copyable function value:** `@effects(...) (P...) -> R` (non-capturing, or `@effects(Pure)` capturing copyable `Escapable & NoDeinit` values / `multiple const ptr`).
+  - **Owned closure:** `single const ptr (P...) -> R` (non-`Pure` capturing, or `@effects(Pure)` with `[take p]` on `single ptr`).
   - **Local non-escaping closure:** `view (P...) -> R` (capturing `!Escapable` copyable `NoDeinit` values or read-only `link T`).
   - Erased closures retain their v1 limits (no `Globals*`, `NoDeinit` captures only, no mixing local/`link` captures with `[take p]`).
 - **Zero-cost variable coercion:** Named function items (`__LilaFnItem_*`) and 0-capture unboxed closure variables implicitly coerce to compatible erased `(P...) -> R` types (subject to effect subtyping) with zero allocation.
@@ -125,7 +126,7 @@ fn ownedCaptureExample() {
 - **Unannotated array literals & `var` bindings:**
   - `[f1, f2]` with distinct function items or compatible non-capturing closures unifies to the common erased `(P...) -> R` element type.
   - `var g := fn (x: Int) -> Int = x + 1` receives its unique unboxed type `__LilaClosure_N`; reassigning `g` to a different closure requires an explicit erased type annotation (`var g: (Int) -> Int := ...`).
-- **Statement-level `where`:** Attaches local helper/closure `fn` declarations to a single statement. Statement-level `where` closures attached to erased-expected calls stay erased and reject `@sideEffects(Globals*)`. Non-capturing nested `fn` declarations inside function bodies should live in function-level `where` clauses (warned as `[nestedNonCapturingFunction]` under `moderate` and `laborious`).
+- **Statement-level `where`:** Attaches local helper/closure `fn` declarations to a single statement. Statement-level `where` closures attached to erased-expected calls stay erased and reject `@effects(Globals*)`. Non-capturing nested `fn` declarations inside function bodies should live in function-level `where` clauses (warned as `[nestedNonCapturingFunction]` under `moderate` and `laborious`).
 
 ---
 
@@ -134,7 +135,7 @@ fn ownedCaptureExample() {
 - `reflect.kind(T)` returns `"closure"` for `__LilaClosure_N` and `"functionItem"` for `__LilaFnItem_*` (`"function"` remains strictly for erased `(P...) -> R`).
 - `reflect.isUnboxedCallable(T) -> Bool` returns `true` for `__LilaClosure_N` and `__LilaFnItem_*`, and `false` for erased `(P...) -> R` and all other types (`reflect.isFunction(T)` remains `true` strictly for erased `(P...) -> R`; `reflect.isStruct(T)` returns `false` for unboxed callables).
 - `reflect.fields(T)` returns `Array<ReflectFieldInfo>` of captured fields (empty `[]` for function items and 0-capture closures).
-- `reflect.sideEffects(T)`, `reflect.hasSideEffect(T, eff)`, and `reflect.isPure(T)` accept a `ReflectType` of an unboxed closure or function item, reporting `__call` or the function's concrete `SideEffectSet`.
+- `reflect.sideEffects(T)`, `reflect.hasSideEffect(T, eff)`, and `reflect.isPure(T)` accept a `ReflectType` of an unboxed closure or function item, reporting `__call` or the function's concrete `LilaEffectSet`. For instantiated `@effects(<Base>, Adapts)` function items (`min<Int>`), the reported set is the specialized summary and `Frozen` is derived from those specialized effects (`min<Int>` Frozen; `min<LoggingId>` with `IO.Console` not Frozen). `reflect.annotations` still reports `"effects"` only (arguments/Adapts are not exposed as a separate annotation).
 - `reflect.deinitSideEffects(T)` returns `[Pure]` (shallow; transitive field `deinit` effects are checked by recursing over `reflect.fields(T)`).
 - `reflect.isEscapable(T)`, `reflect.isLocal(T)`, `reflect.isCopyable(T)`, `reflect.isNoDeinit(T)`, `reflect.hasDeinit(T)`, and `reflect.isFrozen(T)` report exact structurally derived capabilities.
 - `std/internal/transfer.lila` and `std/parallel/parallel.lila` unconditionally reject `reflect.isFunction(t)` and structurally validate `reflect.isUnboxedCallable(t)` (rejecting `GlobalsRead`/`GlobalsWrite` in `transfer.lila`, rejecting any ambient effect in `std.parallel`, and recursively validating all captured fields).

@@ -424,37 +424,55 @@ extension LilaTypeChecker {
         isComptime: Bool = false,
         isMutating: Bool = false,
         allowLifetime: Bool = false,
-        allowForbidSideEffects: Bool = false
+        allowForbidSideEffects: Bool = false,
+        allowAdapts: Bool = false
     ) throws {
         if !allowLifetime, annotations.lifetime != nil {
             throw LilaCompileError.invalidAnnotation(
                 "'@lifetime(...)' is only valid on functions and methods, not \(context)"
             )
         }
+        if annotations.adaptsEffects {
+            if annotations.isForbidSideEffects {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Adapts' is not allowed inside '@banEffects(...)'"
+                )
+            }
+            if !allowAdapts {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Adapts' is only valid on generic functions and methods of generic types"
+                )
+            }
+            if annotations.sideEffects == nil {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Adapts' requires an explicit base effect set, e.g. '@effects(Contained, Adapts)' or '@effects(Pure, Adapts)'"
+                )
+            }
+        }
         if annotations.isForbidSideEffects {
             if !allowForbidSideEffects {
                 throw LilaCompileError.invalidAnnotation(
-                    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()', not \(context)"
+                    "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()', not \(context)"
                 )
             }
             if annotations.isPure {
                 throw LilaCompileError.invalidAnnotation(
-                    "\(context) cannot combine '@pure' with '@forbidSideEffects(...)'"
+                    "\(context) cannot combine '@pure' with '@banEffects(...)'"
                 )
             }
             if annotations.rawSideEffectTokens != nil {
                 throw LilaCompileError.invalidAnnotation(
-                    "\(context) cannot combine '@sideEffects(...)' with '@forbidSideEffects(...)'"
+                    "\(context) cannot combine '@effects(...)' with '@banEffects(...)'"
                 )
             }
         }
         if isComptime, let se = annotations.sideEffects, se.hasAmbientEffects {
             throw LilaCompileError.invalidAnnotation(
-                "compile-time function '\(context)' cannot declare '@sideEffects(\(se.description))'"
+                "compile-time function '\(context)' cannot declare '@effects(\(se.description))'"
             )
         }
         if isMutating && annotations.isPure {
-            throw LilaCompileError.pureViolation(reason: "mutating method '\(context)' cannot be marked '@sideEffects(Pure)'")
+            throw LilaCompileError.pureViolation(reason: "mutating method '\(context)' cannot be marked '@effects(Pure)'")
         }
     }
 
@@ -481,17 +499,17 @@ extension LilaTypeChecker {
         for param in params {
             if param.isTake {
                 throw LilaCompileError.pureViolation(
-                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot take ownership of parameter '\(param.name)' via 'take'"
+                    reason: "'@effects(Pure)' callable '\(context)' cannot take ownership of parameter '\(param.name)' via 'take'"
                 )
             }
             if param.isMutable {
                 throw LilaCompileError.pureViolation(
-                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept mutable 'var' parameter '\(param.name)'"
+                    reason: "'@effects(Pure)' callable '\(context)' cannot accept mutable 'var' parameter '\(param.name)'"
                 )
             }
             if containsMutableLocal(param.type, env: env, activeTypeParams: activeTypeParams) {
                 throw LilaCompileError.pureViolation(
-                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept mutable local borrow parameter '\(param.name)' of type '\(param.type.descriptionName)'"
+                    reason: "'@effects(Pure)' callable '\(context)' cannot accept mutable local borrow parameter '\(param.name)' of type '\(param.type.descriptionName)'"
                 )
             }
         }
@@ -916,8 +934,27 @@ extension LilaTypeChecker {
         return extra
     }
 
-    static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: CheckContext) throws {
+    static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: inout CheckContext) throws {
         let effects = deinitEffects(of: type, ctx: ctx)
+        if ctx.callable.isAdaptsScope,
+           ctx.callable.adaptsCollector == nil,
+           containsAbstractTypeParam(type, ctx: ctx),
+           !satisfiesNoDeinit(
+               type,
+               env: ctx.program.env,
+               activeTypeParams: ctx.callable.activeTypeParams,
+               localTypeParams: ctx.callable.localTypeParams
+           ) {
+            ctx.callable.sawAdaptingOperation = true
+        }
+        if let collector = ctx.callable.adaptsCollector,
+           !ctx.callable.isCheckingAdaptsDefaultExpression {
+            if !satisfiesPureDeinit(type, ctx: ctx) {
+                collector.pureDeinitFailed = true
+            }
+            collector.recordEffects(effects, source: "dropping \(context) of type '\(type.descriptionName)'")
+            return
+        }
         if ctx.callable.isPure {
             guard satisfiesPureDeinit(type, ctx: ctx) else {
                 throw LilaCompileError.pureViolation(
@@ -1029,7 +1066,8 @@ extension LilaTypeChecker {
         objectDefault: LilaEffectSet,
         objectIsPure: Bool,
         isMutating: Bool = false,
-        allowLifetime: Bool = false
+        allowLifetime: Bool = false,
+        allowAdapts: Bool = false
     ) throws -> LilaEffectSet {
         try EffectContractValidator.validateMemberEffects(
             annotations: annotations,
@@ -1038,7 +1076,8 @@ extension LilaTypeChecker {
             objectDefault: objectDefault,
             objectIsPure: objectIsPure,
             isMutating: isMutating,
-            allowLifetime: allowLifetime
+            allowLifetime: allowLifetime,
+            allowAdapts: allowAdapts
         )
     }
 

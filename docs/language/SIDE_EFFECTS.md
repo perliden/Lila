@@ -1,12 +1,12 @@
 # Side Effects, Purity & Pure-Read Conditions
 
-This document specifies LILA's 4-domain side-effect lattice, `@sideEffects(...)`, `@forbidSideEffects(...)`, `@sideEffects(Pure)` and `@sideEffects(Contained)`, `deinit` effect behavior, object effect inheritance, and Pure-Read Conditions (Snapshot-First). For documentation/style diagnostics, see [STRICTNESS_LEVELS.md](STRICTNESS_LEVELS.md).
+This document specifies LILA's 4-domain side-effect lattice, `@effects(...)`, `@banEffects(...)`, `@effects(Pure)` and `@effects(Contained)`, `deinit` effect behavior, object effect inheritance, and Pure-Read Conditions (Snapshot-First). For documentation/style diagnostics, see [STRICTNESS_LEVELS.md](STRICTNESS_LEVELS.md).
 
 ---
 
 ## 1. The 4-Domain Effect Lattice
 
-Side effects are represented as a 15-bit `SideEffectSet` (`UInt16`). Bit 0 is the internal `localMutation` bit so that:
+Side effects are represented as a 15-bit `LilaEffectSet` (`UInt16`). Bit 0 is the internal `localMutation` bit so that:
 
 - **`Pure`** is `0` (`[]`).
 - **`Contained`** is `{localMutation}` (`1 << 0`).
@@ -16,10 +16,10 @@ This collapses purity and effect subtyping into a single `actual ⊆ allowed` ch
 
 ### Bottom Two Tiers (No Ambient Effects)
 
-- **`Pure`** (`@sideEffects(Pure)`): Zero ambient effects and zero caller-visible mutation.
-- **`Contained`** (`@sideEffects(Contained)`): Zero ambient effects, but permits mutating explicit `mut` parameters, `self` (`mutating fn`), `take` parameters, and `single mut ptr` arguments.
+- **`Pure`** (`@effects(Pure)`): Zero ambient effects and zero caller-visible mutation.
+- **`Contained`** (`@effects(Contained)`): Zero ambient effects, but permits mutating explicit `mut` parameters, `self` (`mutating fn`), `take` parameters, and `single mut ptr` arguments.
 
-Combining `Pure` or `Contained` with any other category is a parse error.
+Combining `Pure` or `Contained` with any other category is a parse error, except `@effects(<Base>, Adapts)` (an explicit `Pure`/`Contained`/ambient base plus the contextual `Adapts` modifier for generic declarations; see §8).
 
 ### Four Orthogonal Ambient Domains
 
@@ -47,36 +47,36 @@ All child effects use **flat spelling** (write `IO.Console`, `Channels.Send`, `T
 
 ---
 
-## 2. Exact `@sideEffects(Pure)` Rules
+## 2. Exact `@effects(Pure)` Rules
 
-Inside `@sideEffects(Pure)`:
+Inside `@effects(Pure)`:
 
 - **Forbidden:** Ambient effects, `mut` borrow parameters, `take` parameters, `mutating fn`, mutating parameters/`self`/captures/mutable globals, `take` on external `single ptr` or `Optional<single ptr>`.
 - **Permitted:**
   - Local `var` mutation and local heap allocation + local mutation.
   - Read-only access to `mut ptr` fields/targets (provided they are never mutated or taken).
-  - **Direct calls to named `@sideEffects(Contained)` helpers/methods/initializers/operators and monomorphized unboxed callables (`Callable` bound to a function item or unboxed closure) whose mutated or taken targets are purely function-local** (no external mutable provenance).
-    - Consequently, `for item in localArr.iter()` works inside `@sideEffects(Pure)` when `localArr` is a function-local `var` array, while `for item in paramArr.iter()` fails because `SliceIter` carries external parameter provenance.
+  - **Direct calls to named `@effects(Contained)` helpers/methods/initializers/operators and monomorphized unboxed callables (`Callable` bound to a function item or unboxed closure) whose mutated or taken targets are purely function-local** (no external mutable provenance).
+    - Consequently, `for item in localArr.iter()` works inside `@effects(Pure)` when `localArr` is a function-local `var` array, while `for item in paramArr.iter()` fails because `SliceIter` carries external parameter provenance.
   - Local values satisfying `NoDeinit`, or `object`s whose `deinit` has effective effects `⊆ Contained`.
 - **Strict / Conservative:**
   - Indirect calls (erased `(P...) -> R` function values, invocations, abstract typespec requirements) stay strict (`actual ⊆ allowed`).
-  - `object` `deinit` cannot be `@sideEffects(Pure)` (strictest valid annotation is `@sideEffects(Contained)`), and an unannotated `object` `deinit` inherits its enclosing object's effect bound rather than inferred `usedEffects`.
-  - `struct` `deinit` has no `@sideEffects(...)` syntax. A top-level `struct` `deinit` checks under `allowedEffects = .all`; a local `struct` declared inside a callable inherits that callable's effect bound. Its recorded `usedEffects` become `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and `struct` `deinit` is conservatively treated as impure by `@sideEffects(Pure)`.
-  - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, whole-target `mut` overwrites (`m := rhs`), rvalue `match` subjects, `take` parameters that may drop unmoved, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@sideEffects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@sideEffects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
+  - `object` `deinit` cannot be `@effects(Pure)` (strictest valid annotation is `@effects(Contained)`), and an unannotated `object` `deinit` inherits its enclosing object's effect bound rather than inferred `usedEffects`.
+  - `struct` `deinit` has no `@effects(...)` syntax. A top-level `struct` `deinit` checks under `allowedEffects = .all`; a local `struct` declared inside a callable inherits that callable's effect bound. Its recorded `usedEffects` become `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and `struct` `deinit` is conservatively treated as impure by `@effects(Pure)`.
+  - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, whole-target `mut` overwrites (`m := rhs`), rvalue `match` subjects, `take` parameters that may drop unmoved, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@effects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@effects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
 
 ```lila
 struct Res { id: Int, deinit { println(self.id) } }   // deinitEffects = IO.Console
 
-@sideEffects(Contained)
+@effects(Contained)
 fn makeRes() -> Res = Res(id: 1)                     // returning a fresh value does not drop it
 
-@sideEffects(Contained)
+@effects(Contained)
 fn bad() {
     let r := makeRes()                               // rejected: dropping 'r' requires IO.Console, not permitted by Contained
     println(r.id)
 }
 
-@sideEffects(IO.Console, Blocking)
+@effects(IO.Console, Blocking)
 fn ok() {
     let r := makeRes()                               // allowed: IO.Console ⊆ allowed effects
     println(r.id)
@@ -87,44 +87,44 @@ fn ok() {
 
 ## 3. Default Permissions & Exact-Allowlist Rule
 
-An explicit `@sideEffects(...)` annotation completely replaces the default.
+An explicit `@effects(...)` annotation completely replaces the default.
 
 | Declaration / Context | Unannotated Default | Notes |
 | :--- | :--- | :--- |
-| Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals` |
-| `object` / `local object` / `isolated object` / `union` headers | `@forbidSideEffects(Globals)` | Members inherit unless explicitly narrowed |
+| Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@banEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals` |
+| `object` / `local object` / `isolated object` / `union` headers | `@banEffects(Globals)` | Members inherit unless explicitly narrowed |
 | Behavioral `typespec` requirements & unannotated `Callable` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
-| Function types, `Invocation<R>`, erased standalone closures | `@forbidSideEffects(Globals)` | Forbids `Globals` |
-| Unboxed closure literals (inline or standalone) | Ceiling `@forbidSideEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@sideEffects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; exempt from `[missingSideEffects]` / `[broadSideEffects]` when unannotated |
+| Function types, `Invocation<R>`, erased standalone closures | `@banEffects(Globals)` | Forbids `Globals` |
+| Unboxed closure literals (inline or standalone) | Ceiling `@banEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@effects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; exempt from `[missingEffects]` / `[broadEffects]` when unannotated |
 | Local argument closures (`map`, `withSlice`, etc.) | Body allows `Outside, Concurrency, Blocking`; infers `Pure`, `Contained`, or narrowed `usedEffects` | Keeps effect-free callbacks pure |
 | `where` helpers | Inherits enclosing declaration's bound | May narrow; cannot widen |
-| `synchronized object` | `@sideEffects(Contained)` | Hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure` |
+| `synchronized object` | `@effects(Contained)` | Hard ceiling `@banEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure` |
 | Top-level entry `fn main()` & REPL | All effects (`Outside, Concurrency, Blocking, Globals`) | Explicit annotation restricts `main()` |
-| `comptime` functions / blocks / expressions | `@sideEffects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
+| `comptime` functions / blocks / expressions | `@effects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
 
 ---
 
-## 4. Forbidden-Effect Ceilings (`@forbidSideEffects(...)`)
+## 4. Forbidden-Effect Ceilings (`@banEffects(...)`)
 
-`@forbidSideEffects(E1, E2, ...)` computes `SideEffectSet.all - {E1, E2, ...}` (preserving `localMutation`).
+`@banEffects(E1, E2, ...)` computes `LilaEffectSet.all - {E1, E2, ...}` (preserving `localMutation`).
 
 - **Allowed positions:**
   1. Behavioral `typespec` method and operator requirements.
-  2. `Callable` typespec bounds (including after `&` in intersections) and first-class function types / callback parameters (`cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`).
-  3. `Invocation<R>` type annotations (`single const ptr @forbidSideEffects(Globals) Invocation<Int>`).
+  2. `Callable` typespec bounds (including after `&` in intersections) and first-class function types / callback parameters (`cb: @banEffects(Globals.Write) (Int) -> Bool`).
+  3. `Invocation<R>` type annotations (`single const ptr @banEffects(Globals) Invocation<Int>`).
   4. Type headers (`object`, `local object`, `isolated object`, `synchronized object`, `union`; on `synchronized object`, the lowered set must exclude `Globals, Blocking, Threads, Sync`).
   5. Top-level entry `fn main()`.
 - **Forbidden positions:** Ordinary concrete `fn` (including non-entry `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, operators, and concrete closure literals.
-- **Validation:** Mutually exclusive with `@sideEffects(...)`. Empty `@forbidSideEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@sideEffects(Contained)` and emits `[redundantSideEffects]` in `moderate`/`laborious`.
+- **Validation:** Mutually exclusive with `@effects(...)`. Empty `@banEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@effects(Contained)` and emits `[redundantEffects]` in `moderate`/`laborious`.
 
 | Built-In Restriction | Equivalent Forbidden-Effect Mask |
 | :--- | :--- |
-| Unannotated `fn`, `object`, `union`, closures, function types, `Invocation<R>` | `@forbidSideEffects(Globals)` |
-| Pure-Read Conditions & Short-Circuit RHS | `@forbidSideEffects(Globals.Write, Sync)` |
-| Active mutable-global Read (`view`) borrow lock | `@forbidSideEffects(Globals.Write)` |
-| Active mutable-global Exclusive (`mut`) borrow lock | `@forbidSideEffects(Globals)` |
-| `synchronized object` ceiling | `@forbidSideEffects(Globals, Blocking, Threads, Sync)` |
-| `std.threads.launch` invocation parameter | `@forbidSideEffects(Globals)` |
+| Unannotated `fn`, `object`, `union`, closures, function types, `Invocation<R>` | `@banEffects(Globals)` |
+| Pure-Read Conditions & Short-Circuit RHS | `@banEffects(Globals.Write, Sync)` |
+| Active mutable-global Read (`view`) borrow lock | `@banEffects(Globals.Write)` |
+| Active mutable-global Exclusive (`mut`) borrow lock | `@banEffects(Globals)` |
+| `synchronized object` ceiling | `@banEffects(Globals, Blocking, Threads, Sync)` |
+| `std.threads.launch` invocation parameter | `@banEffects(Globals)` |
 
 ---
 
@@ -136,15 +136,15 @@ Members declaring effects outside their enclosing object/union bound fail with `
 
 ### Default Parameter Expressions
 
-- Every parameter default expression (`name: Type := defaultExpr`) is checked at declaration time against the callee's effective declared side-effect bound (`@sideEffects(...)`, `@sideEffects(Pure)`, enclosing type `@forbidSideEffects(...)`, or unannotated default `@forbidSideEffects(Globals)`).
-- A `@sideEffects(Pure)` callable's defaults must be `Pure`; a `@sideEffects(Contained)` callable's defaults must satisfy `Contained`; a `@sideEffects(Time)` callable may default `atMs: Int := std.time.unixTimestampMs()`.
+- Every parameter default expression (`name: Type := defaultExpr`) is checked at declaration time against the callee's effective declared side-effect bound (`@effects(...)`, `@effects(Pure)`, enclosing type `@banEffects(...)`, or unannotated default `@banEffects(Globals)`).
+- A `@effects(Pure)` callable's defaults must be `Pure`; a `@effects(Contained)` callable's defaults must satisfy `Contained`; a `@effects(Time)` callable may default `atMs: Int := std.time.unixTimestampMs()`.
 - At each call site omitting a defaulted parameter, the default expression's effects are also checked against the caller's permitted effects.
 
 ---
 
 ## 6. Pure-Read Conditions & Short-Circuit RHS (Snapshot-First)
 
-To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, LILA enforces **Pure-Read Condition** rules (equivalent mask `@forbidSideEffects(Globals.Write, Sync)`) in four positions:
+To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, LILA enforces **Pure-Read Condition** rules (equivalent mask `@banEffects(Globals.Write, Sync)`) in four positions:
 
 1. Every `if` condition.
 2. Every `else if` condition.
@@ -166,7 +166,7 @@ To prevent partial-move, conditional-mutation, and lock-ordering / TOCTOU bugs, 
 - Non-callback container metadata reads (`count()`, `isEmpty()`, `isSome()`, `isNone()`, `isOk()`, `isErr()`).
 - Non-mutating `self.<method>()` calls inside a `synchronized object`'s own method (where `self`'s monitor is already held).
 - Channel `isClosed()` and pure result-union predicates (`isSent()`, `isValue()`, etc.). (`MpmcSender.clone()`, `MpmcReceiver.clone()`, and `MpscSender.clone()` are forbidden.)
-- `@sideEffects(Globals.Read)` helpers, non-mutating/non-`take` `Outside`, `Threads`, and `Blocking` calls (for example, `std.io.readLine()` and `std.time.sleep(...)` are allowed by the effect mask because neither `Blocking`, `Outside`, nor `Threads` is in `@forbidSideEffects(Globals.Write, Sync)`).
+- `@effects(Globals.Read)` helpers, non-mutating/non-`take` `Outside`, `Threads`, and `Blocking` calls (for example, `std.io.readLine()` and `std.time.sleep(...)` are allowed by the effect mask because neither `Blocking`, `Outside`, nor `Threads` is in `@banEffects(Globals.Write, Sync)`).
 - `Debug.println(...)`, and local `var` mutations strictly inside a closure literal defined within the condition.
 - **Omitted default arguments:** When a call inside a Pure-Read Condition omits a defaulted parameter, the omitted default expression must also satisfy all Pure-Read rules (forbidding `take`, `mut`, `mutating fn`, `Globals.Write`, and `Sync`).
 
@@ -180,3 +180,35 @@ Built-in debug-only helper available without imports:
 - Bypasses effect, purity, monitor, Pure-Read Condition, and `comptime` restrictions for the `Debug.println` call itself, while still type-, borrow-, and effect-checking its argument under the enclosing context.
 - Contributes zero effects to inferred effect sets in debug builds.
 - In release builds (`-O` / `--release`), emits `[debugPrintInRelease]` and strips the entire call (including its argument expression) to a no-op after static checking.
+
+---
+
+## 8. Adaptive Generic Side Effects (`@effects(<Base>, Adapts)`)
+
+Generic wrappers around effect-agnostic `Callable` bounds or behavioral typespec requirements (`Comparable`, `Iterator`, `Equatable`, user typespecs) can declare an explicit base effect set plus the contextual `Adapts` modifier:
+
+```lila
+@effects(Pure, Adapts)
+fn min<T: Comparable>(a: T, b: T) -> T {
+    if a.compare(b) <= 0 { return a }
+    return b
+}
+
+@effects(Contained, Adapts)
+fn countItems<T, I: Iterator<T>>(it: mut I) -> Int {
+    var n := 0
+    for _ in it { n := n + 1 }
+    return n
+}
+```
+
+* **Syntax & positions:** `Adapts` is contextual only inside `@effects(...)`/`@banEffects(...)` (never reserved elsewhere). Bare `@effects(Adapts)` and `@effects(Pure, IO.Console, Adapts)`/`@effects(Contained, Time, Adapts)` are `invalidAnnotation` errors; `Adapts` inside `@banEffects(...)` is also rejected. Valid positions: generic top-level/nested `fn`, generic `where` helpers declaring their own type parameter, and methods/`fn init`/operators on generic `object`/`local object`/`isolated object`/`union` declarations. Forbidden on non-generic declarations, `fn main()`, `deinit`, `comptime fn`, `synchronized object` members, type headers, typespec requirements, function types, `Invocation<R>`, `Callable` bounds, and closures. Canonical formatting is `<CanonicalBase>, Adapts`.
+* **Base vs. specialization:** `<Base>` is the exact effect allowance of the declaration's own non-deferred body. At declaration time all non-deferred operations are checked strictly against `<Base>` (Pure structural rules still apply to `Pure` base). Only the effect-allowance check for four exhaustive adapting categories defers to monomorphization: (1) generic `Callable` invocations (including `__pipeCallSinkGuarded<T,F>`) and callback intrinsics, (2) behavioral typespec requirement method/operator dispatches, (3) nested Adapts calls with open type arguments, and (4) T-dependent generic drop-site `deinit` effects. Concrete called Adapts specializations with fully concrete type arguments are ordinary concrete calls.
+* **Specialization summary:** Each concrete specialization computes `effectiveEffects`, `isPure`, signature-conservative plus actual `mutatedParamIndices`/`mutatesSelf` (for Pure local-target gating), and actual `bodyMutatedParamIndices`/`bodyMutatesSelf` (for Pure-Read Conditions). Ambient effects union `<Base>` ambient bits and all propagated adapted ambient effects. With no ambient effects, a `Pure` base remains `Pure` only when every propagated callee is Pure or `Contained` with no external mutated/taken targets and every dropped generic value satisfies pure-deinit; otherwise it specializes to `Contained`. A `Contained` base stays `Contained`. Nested Adapts callees rebase their parameter/self mutation provenance onto actual caller arguments; read-only external views do not mark mutation. Direct self-recursion contributes identity and mutual recursion uses a least fixed point.
+* **Pure-deinit:** Reuses the existing `satisfiesPureDeinit` rules verbatim (no global tightening): `NoDeinit` types, objects with `deinit` effects `⊆ Contained` and pure fields, recursively pure composites/containers, `Invocation<R>` with effects `⊆ Contained` (captured arguments checked separately at construction). `struct`/`local struct` with `deinit` are conservatively impure in Pure.
+* **Generic wrapper deinit split:** Dropping `Box<T>` runs `Box.deinit`'s explicit body under its own fixed declared/inherited bound, then structurally drops fields. Structural `T` field teardown is allowed even when `Box.deinit` is `Contained` and `T` needs `IO.Console`; `effectiveDeinitEffects(Box<LoggingId>)` includes `IO.Console` while shallow `reflect.deinitSideEffects(Box<LoggingId>)` reports only `deinit`'s direct effects. Inside an Adapts body, concrete T-independent `Box.deinit` effects are checked against `<Base>` at declaration time; T-dependent inner effects propagate at monomorphization.
+* **Caller rules:** A specialization is checked at the call site with existing rules: `Pure` callers allow `Pure` or `Contained` specializations whose mutated/taken targets map to caller-local roots (matching `isContainedDirectCallLocalSafe`); Pure-Read Conditions additionally reject any specialization with actual mutated parameters/self (internal local mutations remain allowed); `comptime` requires `⊆ Contained`; normal callers require `effectiveEffects ⊆ callerAllowedEffects` plus existing global borrow locks and synchronized-object ceilings. No new Pure sync/channel restriction is added.
+* **Lazy headers and hard contracts:** Enclosing generic object/union header violations for Adapts members fail lazily on first member invocation/construction/reference (`[methodExceedsObjectEffects]`), not merely when naming or constructing the type. For an explicitly annotated typespec requirement, `<Base>` must satisfy `reqEffects` at implements time and any concrete specialization exceeding it fails lazily on contract use; instantiating a generic whose bound requires that explicit contract with a violating specialization rejects immediately at instantiation.
+* **Function items, invocations & reflection:** Instantiated Adapts function items and coerced function values carry specialized effects and derive `Frozen` from them (`min<Int>` Frozen, `min<LoggingId>` with `IO.Console` not Frozen). `invocation f<T>(...)` stamps the specialization effects immediately (omitted default expressions are checked against the caller and never widen the stamped effects). `reflect.sideEffects`/`hasSideEffect`/`isPure` report specialized/stamped effects; `reflect.annotations` still reports only `"effects"`. Inside an Adapts body, `std.threads.launch` checks effects against the enclosing specialization's summary.
+* **Closures & defaults:** Closure literal bodies inside an Adapts body inherit the deferral context; constructing/returning a closure does not widen the enclosing specialization, while invoking it contributes its concrete specialized `__call` effects. Explicit closure annotations remain hard contracts. Adapting operations in omitted default expressions are excluded from the callee summary and checked against the caller only when the default is omitted.
+* **Strictness:** `@effects(<Base>, Adapts)` satisfies `[missingEffects]`. `[broadEffects]` is re-enabled on `Outside`/`Concurrency` umbrella bases against non-deferred body usage only. `[redundantEffects]` covers duplicate `Adapts`, duplicate/subsumed base entries, and a template-level zero-adapting-operation warning (counting closure bodies, suppressed whenever any `comptime if`/`comptime match` branch can adapt, and excluding drops statically proven `NoDeinit`).

@@ -256,7 +256,7 @@ final class LilaHeaderDiagnosticSpanTests: LilaTestCase {
             """
             @strictness(laborious)
             module M {
-                @sideEffects(Pure)
+                @effects(Pure)
                 public fn foo() {}
             }
             fn main() {}

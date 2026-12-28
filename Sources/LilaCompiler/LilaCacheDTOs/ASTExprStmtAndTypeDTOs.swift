@@ -228,6 +228,8 @@ struct LilaCacheLilaAnnotationsDTO: Codable, Equatable, Hashable, Sendable {
     let rawSideEffectTokens: [LilaCacheLilaEffectDTO]?
     let forbiddenSideEffectTokens: [LilaCacheLilaEffectDTO]?
     let duplicateTierTokens: [String]
+    let adaptsEffects: Bool
+    let adaptsCount: Int
     let lifetime: [LilaCacheLilaLifetimeSourceDTO]?
     let rawNames: [String]
     let allowedWarnings: UInt32
@@ -1149,6 +1151,8 @@ extension LilaAnnotations {
             rawSideEffectTokens: (self.rawSideEffectTokens).map { __v294 in (__v294).map { __v295 in (__v295).toCacheDTO() } },
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v296 in (__v296).map { __v297 in (__v297).toCacheDTO() } },
             duplicateTierTokens: self.duplicateTierTokens,
+            adaptsEffects: self.adaptsEffects,
+            adaptsCount: self.adaptsCount,
             lifetime: (self.lifetime).map { __v298 in (__v298).map { __v299 in (__v299).toCacheDTO() } },
             rawNames: self.rawNames,
             allowedWarnings: self.allowedWarnings.rawValue
@@ -1163,6 +1167,8 @@ extension LilaCacheLilaAnnotationsDTO {
             rawSideEffectTokens: (self.rawSideEffectTokens).map { __v301 in (__v301).map { __v302 in (__v302).toModel() } },
             forbiddenSideEffectTokens: (self.forbiddenSideEffectTokens).map { __v303 in (__v303).map { __v304 in (__v304).toModel() } },
             duplicateTierTokens: self.duplicateTierTokens,
+            adaptsEffects: self.adaptsEffects,
+            adaptsCount: self.adaptsCount,
             lifetime: (self.lifetime).map { __v305 in (__v305).map { __v306 in (__v306).toModel() } },
             rawNames: self.rawNames,
             allowedWarnings: LilaAllowedWarnings(rawValue: self.allowedWarnings)

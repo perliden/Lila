@@ -941,7 +941,7 @@ final class LilaParserTests: LilaTestCase {
             ("sealed struct X { a: Int }", "'sealed' can only modify 'typespec'", 1, 8),
             ("sealed union X = | A | B", "'sealed' can only modify 'typespec'", 1, 8),
             ("sealed newtype X = Int", "'sealed' can only modify 'typespec'", 1, 8),
-            ("@sideEffects(Pure) sealed object X {}", "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", 1, 20),
+            ("@effects(Pure) sealed object X {}", "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", 1, 16),
             ("fn foo<>() {}", "generic parameter list cannot be empty", 1, 8),
             ("let x: Box<> := 1", "generic type argument list cannot be empty", 1, 12),
             ("extend Int implements Foo {}", "expected end of statement (newline or ';')", 1, 8),
@@ -1203,31 +1203,31 @@ final class LilaParserTests: LilaTestCase {
         // Allowed syntax positions parse cleanly.
         let allowedSource = """
         typespec Spec = object {
-            @forbidSideEffects(Globals.Write)
+            @banEffects(Globals.Write)
             fn readOnly() -> Int
-            @forbidSideEffects(Globals)
+            @banEffects(Globals)
             operator ==(a: Self, b: Self) -> Bool
         }
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         object Obj {}
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         local object LocalObj {}
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         isolated object IsoObj {}
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         synchronized object SyncObj {}
-        @forbidSideEffects(Globals.Write)
+        @banEffects(Globals.Write)
         union U = A | B
-        alias Cb = @forbidSideEffects(Globals.Write) (Int) -> Bool
-        alias ViewCb = view @forbidSideEffects(Globals.Write) (Int) -> Bool
-        alias Inv = single const ptr @forbidSideEffects(Globals) Invocation<Int>
-        @forbidSideEffects(Globals)
+        alias Cb = @banEffects(Globals.Write) (Int) -> Bool
+        alias ViewCb = view @banEffects(Globals.Write) (Int) -> Bool
+        alias Inv = single const ptr @banEffects(Globals) Invocation<Int>
+        @banEffects(Globals)
         fn main() {}
         """
         XCTAssertNoThrow(try parseLila(source: allowedSource))
 
         // Function type and Invocation<R> lower directly to subtracted SideEffectSet.
-        let stmts = try parseLila(source: "alias Cb = @forbidSideEffects(Globals.Write) (Int) -> Bool")
+        let stmts = try parseLila(source: "alias Cb = @banEffects(Globals.Write) (Int) -> Bool")
         XCTAssertEqual(stmts, [
             .aliasTypeDecl(
                 name: "Cb",
@@ -1241,25 +1241,25 @@ final class LilaParserTests: LilaTestCase {
 
         // Invalid arguments & mutual exclusion.
         let invalidForms: [(source: String, message: String, line: Int, column: Int)] = [
-            ("@forbidSideEffects() fn main() {}", "'@forbidSideEffects' requires at least one ambient side-effect category", 1, 20),
-            ("@forbidSideEffects(none) fn main() {}", "'@forbidSideEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 20),
-            ("@forbidSideEffects(none, Time) fn main() {}", "'@forbidSideEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 20),
-            ("@sideEffects(Pure) @forbidSideEffects(Globals) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 20),
-            ("@forbidSideEffects(Globals) @sideEffects(Pure) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
-            ("@sideEffects(Outside) @forbidSideEffects(Globals) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 23),
-            ("@forbidSideEffects(Globals) @sideEffects(Outside) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
-            ("@forbidSideEffects(Time) @forbidSideEffects(Random) fn main() {}", "duplicate '@forbidSideEffects' annotation", 1, 26),
-            ("@forbidSideEffects(Globals) fn helper() {}", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 29),
-            ("@forbidSideEffects(Globals) comptime fn main() -> Int { return 1 }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 29),
-            ("fn f() -> Void where {\n    @forbidSideEffects(Globals) fn main() {}\n}", "expected '{'", 1, 16),
-            ("object O { @forbidSideEffects(Globals) public fn init() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
-            ("object O { @forbidSideEffects(Globals) deinit {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 40),
-            ("object O { @forbidSideEffects(Globals) public fn m() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
-            ("object O { @forbidSideEffects(Globals) public operator ==(a: O, b: O) -> Bool { return true } }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
-            ("union U = A | B { @forbidSideEffects(Globals) public fn m() {} }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 54),
-            ("union U = A | B { @forbidSideEffects(Globals) public operator ==(a: U, b: U) -> Bool { return true } }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 54),
-            ("fn main() { let f := @forbidSideEffects(Globals) fn(x: Int) -> Int = x }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 22),
-            ("fn main() { let x := 1 } where { @forbidSideEffects(Globals) fn g(n: Int) -> Int = n }", "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 62),
+            ("@banEffects() fn main() {}", "'@banEffects' requires at least one ambient side-effect category", 1, 13),
+            ("@banEffects(none) fn main() {}", "'@banEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 13),
+            ("@banEffects(none, Time) fn main() {}", "'@banEffects(none)' is not allowed; list specific ambient side effects to forbid", 1, 13),
+            ("@effects(Pure) @banEffects(Globals) fn main() {}", "'@banEffects' cannot be combined with '@effects'", 1, 16),
+            ("@banEffects(Globals) @effects(Pure) fn main() {}", "'@effects' cannot be combined with '@banEffects'", 1, 22),
+            ("@effects(Outside) @banEffects(Globals) fn main() {}", "'@banEffects' cannot be combined with '@effects'", 1, 19),
+            ("@banEffects(Globals) @effects(Outside) fn main() {}", "'@effects' cannot be combined with '@banEffects'", 1, 22),
+            ("@banEffects(Time) @banEffects(Random) fn main() {}", "duplicate '@banEffects' annotation", 1, 19),
+            ("@banEffects(Globals) fn helper() {}", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 22),
+            ("@banEffects(Globals) comptime fn main() -> Int { return 1 }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 22),
+            ("fn f() -> Void where {\n    @banEffects(Globals) fn main() {}\n}", "expected '{'", 1, 16),
+            ("object O { @banEffects(Globals) public fn init() {} }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 40),
+            ("object O { @banEffects(Globals) deinit {} }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 33),
+            ("object O { @banEffects(Globals) public fn m() {} }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 40),
+            ("object O { @banEffects(Globals) public operator ==(a: O, b: O) -> Bool { return true } }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 40),
+            ("union U = A | B { @banEffects(Globals) public fn m() {} }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
+            ("union U = A | B { @banEffects(Globals) public operator ==(a: U, b: U) -> Bool { return true } }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 47),
+            ("fn main() { let f := @banEffects(Globals) fn(x: Int) -> Int = x }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 22),
+            ("fn main() { let x := 1 } where { @banEffects(Globals) fn g(n: Int) -> Int = n }", "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'", 1, 55),
         ]
         for item in invalidForms {
             assertParseError(

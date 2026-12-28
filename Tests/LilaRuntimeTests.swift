@@ -640,7 +640,7 @@ final class LilaRuntimeTests: LilaTestCase {
 
     func testVoidFunction() async throws {
         let source = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn greet(name: String) {
             println("Hello, " ++ name ++ "!")
         }
@@ -1323,7 +1323,7 @@ final class LilaRuntimeTests: LilaTestCase {
         }
 
         let globalInitFailure = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn boom() -> Int {
             println("before boom")
             return 1 div 0
@@ -1450,12 +1450,12 @@ final class LilaRuntimeTests: LilaTestCase {
             }
             println(total)
 
-            var savedFn: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn () -> Int = -1
+            var savedFn: @effects(Pure) () -> Int := @effects(Pure) fn () -> Int = -1
             var j := 0
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                let f: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [captured] () -> Int {
+                let f: @effects(Pure) () -> Int := @effects(Pure) fn [captured] () -> Int {
                     return captured
                 }
                 if j == 0 {
@@ -1500,7 +1500,7 @@ final class LilaRuntimeTests: LilaTestCase {
         fn add(a: Int32, b: Int32) -> Int32 =
             a + b
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn printHello() -> Void = println("Hello!")
 
         fn identity<T>(x: T) -> T = x
@@ -1569,7 +1569,7 @@ final class LilaRuntimeTests: LilaTestCase {
         }
 
         // Unannotated single-expression functions default to Outside (so println works);
-        // explicit @sideEffects(Contained) still enforces effect checking on = expr bodies.
+        // explicit @effects(Contained) still enforces effect checking on = expr bodies.
         let outsideDefaultExpr = """
         fn printHello() -> Void = println("Hello-expr!")
         fn main() { printHello() }
@@ -1577,7 +1577,7 @@ final class LilaRuntimeTests: LilaTestCase {
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: outsideDefaultExpr), "Hello-expr!\n")
 
         let disallowedSideEffects = """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn printHello() -> Void = println("Hello!")
         fn main() { printHello() }
         """

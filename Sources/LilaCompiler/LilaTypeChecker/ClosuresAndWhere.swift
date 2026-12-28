@@ -341,7 +341,7 @@ extension LilaTypeChecker {
         let resolvedParams = paramsOverride ?? sig.params
         let resolvedRet = returnOverride ?? sig.returnType
         if ctx.program.env.instantiatedStructs[itemName] == nil {
-            let fnEff = effectiveEffects(for: sig)
+            let fnEff = effectiveEffectsForFunctionValue(sig, ctx: ctx)
             let info = CheckedUnboxedCallableInfo(
                 kind: .functionItem,
                 callTargetCanonicalName: sig.canonicalName,
@@ -466,13 +466,25 @@ extension LilaTypeChecker {
                 )
             }
             let allowContainedLocal = ctx.callable.isPure && info.effects == .contained
-            try EffectContractValidator.checkCallContract(
-                effects: info.effects,
-                operation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
-                pureOperation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
+            if ctx.callable.isAdaptsScope {
+                try ctx.withAdaptingOperation { inner in
+                    try EffectContractValidator.checkCallContract(
+                        effects: info.effects,
+                        operation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
+                        pureOperation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                }
+            } else {
+                try EffectContractValidator.checkCallContract(
+                    effects: info.effects,
+                    operation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
+                    pureOperation: "calling '\(calleeName ?? info.callTargetCanonicalName)'",
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &ctx
+                )
+            }
             let params = info.params.enumerated().map {
                 LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
             }
@@ -483,16 +495,25 @@ extension LilaTypeChecker {
                 defaultContext: nil,
                 ctx: &ctx
             )
-            if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            let adaptsPureLocalCheck = ctx.callable.isAdaptsScope
+                && ctx.callable.adaptsBaseEffects.isPure
+                && (allowContainedLocal || info.effects == .contained)
+            if (allowContainedLocal || adaptsPureLocalCheck) && !isContainedDirectCallLocalSafe(
                 params: params,
                 args: args,
                 argProvenances: argProvenances,
                 ctx: ctx
             ) {
                 throw LilaCompileError.pureViolation(
-                    reason: "pure function cannot call '@sideEffects(Contained)' callable '\(calleeName ?? info.callTargetCanonicalName)' on external mutable state"
+                    reason: "pure function cannot call '@effects(Contained)' callable '\(calleeName ?? info.callTargetCanonicalName)' on external mutable state"
                 )
             }
+            recordAdaptsCallMutationTargets(
+                params: params,
+                args: args,
+                argProvenances: argProvenances,
+                ctx: ctx
+            )
             var finalArgs: [LilaCallArg] = []
             if info.takesSelf {
                 finalArgs.append(LilaCallArg(expr: loweredCallee))
@@ -513,20 +534,36 @@ extension LilaTypeChecker {
             }
             let effForArgs: LilaEffectSet
             let allowContainedLocal: Bool
+            let adaptsScope = ctx.callable.isAdaptsScope
+            if adaptsScope { ctx.callable.sawAdaptingOperation = true }
             if let constraint = callableCap.effectConstraint {
                 effForArgs = constraint.effects
                 allowContainedLocal = ctx.callable.isPure && effForArgs == .contained
-                try EffectContractValidator.checkCallContract(
-                    effects: effForArgs,
-                    operation: "calling '\(calleeName ?? baseType.descriptionName)'",
-                    pureOperation: "calling '\(calleeName ?? baseType.descriptionName)'",
-                    allowContainedLocalCallInPure: allowContainedLocal,
-                    ctx: &ctx
-                )
+                if adaptsScope {
+                    try ctx.withAdaptingOperation { inner in
+                        try EffectContractValidator.checkCallContract(
+                            effects: effForArgs,
+                            operation: "calling '\(calleeName ?? baseType.descriptionName)'",
+                            pureOperation: "calling '\(calleeName ?? baseType.descriptionName)'",
+                            allowContainedLocalCallInPure: allowContainedLocal,
+                            ctx: &inner
+                        )
+                    }
+                } else {
+                    try EffectContractValidator.checkCallContract(
+                        effects: effForArgs,
+                        operation: "calling '\(calleeName ?? baseType.descriptionName)'",
+                        pureOperation: "calling '\(calleeName ?? baseType.descriptionName)'",
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &ctx
+                    )
+                }
             } else {
                 effForArgs = .pure
                 allowContainedLocal = false
-                ctx.callable.invokedEffectAgnosticRequirement = true
+                if !adaptsScope {
+                    ctx.callable.invokedEffectAgnosticRequirement = true
+                }
             }
             let params = callableCap.params.enumerated().map {
                 LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
@@ -538,16 +575,23 @@ extension LilaTypeChecker {
                 defaultContext: nil,
                 ctx: &ctx
             )
-            if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            let adaptsPureLocalCheck = adaptsScope && ctx.callable.adaptsBaseEffects.isPure
+            if (allowContainedLocal || adaptsPureLocalCheck) && !isContainedDirectCallLocalSafe(
                 params: params,
                 args: args,
                 argProvenances: argProvenances,
                 ctx: ctx
             ) {
                 throw LilaCompileError.pureViolation(
-                    reason: "pure function cannot call '@sideEffects(Contained)' callable '\(calleeName ?? baseType.descriptionName)' on external mutable state"
+                    reason: "pure function cannot call '@effects(Contained)' callable '\(calleeName ?? baseType.descriptionName)' on external mutable state"
                 )
             }
+            recordAdaptsCallMutationTargets(
+                params: params,
+                args: args,
+                argProvenances: argProvenances,
+                ctx: ctx
+            )
             return (.callValue(callee: loweredCallee, args: loweredArgs), callableCap.returnType)
         }
 
@@ -1305,6 +1349,28 @@ extension LilaTypeChecker {
         try ctx.withSavedState { bodyCtx in
             bodyCtx.resetStatementWhereState()
 
+            let inheritedAdaptsScope = bodyCtx.callable.isAdaptsScope
+            let inheritedAdaptsBase = bodyCtx.callable.adaptsBaseEffects
+            let inheritedCollectorActive = bodyCtx.callable.adaptsCollector != nil
+            let closureAdaptsCollector: LilaAdaptsEffectCollector?
+            if inheritedAdaptsScope && !annotations.hasExplicitEffectAnnotation && inheritedCollectorActive {
+                closureAdaptsCollector = LilaAdaptsEffectCollector(baseEffects: inheritedAdaptsBase)
+            } else {
+                closureAdaptsCollector = nil
+            }
+            if inheritedAdaptsScope {
+                if annotations.hasExplicitEffectAnnotation && inheritedCollectorActive {
+                    // Explicit closure annotation is a hard contract: enforce concrete
+                    // adapting callee effects against it at monomorphization.
+                    bodyCtx.callable.isAdaptsScope = false
+                    bodyCtx.callable.adaptsCollector = nil
+                } else {
+                    bodyCtx.callable.isAdaptsScope = true
+                    bodyCtx.callable.adaptsBaseEffects = inheritedAdaptsBase
+                    bodyCtx.callable.adaptsCollector = closureAdaptsCollector
+                }
+            }
+
             let hadLocalSelf = (bodyCtx.callable.selfMode == .initializing || bodyCtx.callable.selfMode == .deinitializing || bodyCtx.callable.enclosingLocalSelfContext)
             bodyCtx.flow.resetForCallable()
             bodyCtx.callable.key = nil
@@ -1324,7 +1390,7 @@ extension LilaTypeChecker {
             bodyCtx.closureCapturedVarNames = capturedVarNames
             bodyCtx.closureCapturedPaths = capturedPathMap
             bodyCtx.closureInferredImpure = false
-            bodyCtx.callable.allowedEffects = closureAllowedEffects
+            bodyCtx.callable.allowedEffects = (closureAdaptsCollector != nil) ? .all : closureAllowedEffects
             bodyCtx.callable.usedEffects = .pure
             bodyCtx.callable.invokedEffectAgnosticRequirement = false
             bodyCtx.callable.violatesPurity = paramsHavePurityViolation(resolvedParams, env: bodyCtx.program.env, activeTypeParams: bodyCtx.callable.activeTypeParams)
@@ -1446,6 +1512,20 @@ extension LilaTypeChecker {
             bodyViolatesPurity = bodyCtx.callable.violatesPurity
             if let explicitEffects = annotations.sideEffects {
                 finalEffects = explicitEffects
+            } else if let collector = closureAdaptsCollector {
+                bodyUsedEffects.formUnion(collector.collectedEffects)
+                if !bodyUsedEffects.hasAmbientEffects {
+                    if collector.collectedEffects.isPure
+                        && !collector.pureDeinitFailed
+                        && !bodyCtx.callable.violatesPurity
+                        && !bodyCtx.closureInferredImpure {
+                        finalEffects = .pure
+                    } else {
+                        finalEffects = .contained
+                    }
+                } else {
+                    finalEffects = LilaEffectSet.normalizedAmbient(bodyUsedEffects)
+                }
             } else if mode == .unboxed || isLocalArg {
                 if !bodyCtx.callable.violatesPurity && !bodyCtx.callable.usedEffects.hasAmbientEffects && !bodyCtx.closureInferredImpure {
                     finalEffects = .pure
@@ -1471,9 +1551,14 @@ extension LilaTypeChecker {
         _ annotations: LilaAnnotations,
         isUnboxed: Bool
     ) throws {
-        if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" }) {
+        if annotations.adaptsEffects {
+            throw LilaCompileError.invalidAnnotation(
+                "'Adapts' is not allowed on closure literals"
+            )
+        }
+        if let badAnnotation = annotations.rawNames.first(where: { $0 != "effects" }) {
             throw LilaCompileError.closureError(
-                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@sideEffects(...)'"
+                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@effects(...)'"
             )
         }
         if !isUnboxed, let se = annotations.sideEffects, se.hasAnyGlobals {

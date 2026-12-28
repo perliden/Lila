@@ -27,7 +27,7 @@ final class LilaResultTests: LilaTestCase {
         let source = """
         alias IntResult = Result<Int, String>
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn show(r: Result<Int, String>) {
             match r {
                 Ok(v) => { println(v) }
@@ -172,7 +172,7 @@ final class LilaResultTests: LilaTestCase {
 
     func testResultVoidSuccess() async throws {
         let source = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn validate(flag: Bool) -> Result<Void, String> {
             if not flag {
                 return Err("validation failed")
@@ -181,7 +181,7 @@ final class LilaResultTests: LilaTestCase {
             return Ok()
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn runAll(flag: Bool) -> Result<Int, String> {
             try validate(flag)
             let direct := Result<Void, String>.Ok()
@@ -493,18 +493,18 @@ final class LilaResultTests: LilaTestCase {
         }
     }
 
-    // MARK: - 7. @sideEffects(Pure), @sideEffects, & comptime fn
+    // MARK: - 7. @effects(Pure), @effects, & comptime fn
 
     func testPuritySideEffectsAndComptimeFuncWithTry() async throws {
         let validSource = """
-        @sideEffects(Pure) fn pureHalf(n: Int) -> Result<Int, String> {
+        @effects(Pure) fn pureHalf(n: Int) -> Result<Int, String> {
             if n < 0 {
                 return Err("neg")
             }
             return Ok(n div 2)
         }
 
-        @sideEffects(Pure) fn pureDoubleHalf(n: Int) -> Result<Int, String> {
+        @effects(Pure) fn pureDoubleHalf(n: Int) -> Result<Int, String> {
             let h := try pureHalf(n)
             return Ok(h * 2)
         }
@@ -556,13 +556,13 @@ final class LilaResultTests: LilaTestCase {
         try await assertEqualAsync(try await run(validSource), "150\n10\nneg\n")
 
         await assertCompileError("""
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn noisy() -> Result<Int, String> {
             println("hi")
             return Ok(1)
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn badPure() -> Result<Int, String> {
             let x := try noisy()
             return Ok(x)
@@ -587,7 +587,7 @@ final class LilaResultTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn id_str(n: Int) -> String {
             if n == 1 { return "1" }
             if n == 2 { return "2" }
@@ -595,17 +595,17 @@ final class LilaResultTests: LilaTestCase {
             return "other"
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn fail() -> Result<Int, String> {
             return Err("abort")
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn takeGuardAndFail(g: Guard, n: Int) -> Int {
             return n
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn runEarlyExit() -> Result<Int, String> {
             let g1 := Guard(id: 1)
             if true {

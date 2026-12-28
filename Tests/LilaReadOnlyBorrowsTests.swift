@@ -148,7 +148,7 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
         // 9. Closure parameter mutation
         await assertCompileError("""
         fn main() {
-            let f := @sideEffects(Pure) fn(x: Int) -> Int {
+            let f := @effects(Pure) fn(x: Int) -> Int {
                 x := x + 1
                 return x
             }
@@ -220,7 +220,7 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
 
     func testMultipleSimultaneousReadOnlyBorrowsAllowed() async throws {
         let source = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumTwo(a: Array<Int>, b: Array<Int>) -> Int {
             var total := 0
             for x in a { total := total + x }
@@ -228,7 +228,7 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
             return total
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn concatSelf(a: String, b: String) -> String = a ++ "-" ++ b
 
         object Bag {
@@ -318,14 +318,14 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
         try await assertEqualAsync(try await run(allowed), "10\n3\nalpha\n")
     }
 
-    // MARK: - 4. Mutable Global + @sideEffects(Globals) Guard
+    // MARK: - 4. Mutable Global + @effects(Globals) Guard
 
     func testMutableGlobalAliasingGuardWithStateEffect() async throws {
-        // Borrowing a mutable global in an @sideEffects(Globals) call is rejected
+        // Borrowing a mutable global in an @effects(Globals) call is rejected
         await assertPointerError("""
         var gItems: Array<Int> := [1, 2, 3]
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn inspectAndMutate(xs: Array<Int>) -> Int {
             gItems.clear()
             return xs.count()
@@ -336,12 +336,12 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
         }
         """)
 
-        // Borrowing a mutable global via `view` in an @sideEffects(Globals) call is also rejected
+        // Borrowing a mutable global via `view` in an @effects(Globals) call is also rejected
         await assertPointerError("""
         struct Data { v: Int }
         var gData: Data := Data(v: 1)
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn inspectPtrAndMutate(d: view Data) -> Int {
             gData.v := 99
             return d.v
@@ -353,29 +353,29 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
         """)
 
         // Safe cases all succeed:
-        // - mutable global passed to @sideEffects(Pure) / @sideEffects(Contained) / @sideEffects(IO.Console)
-        // - immutable `let` global passed to @sideEffects(Globals)
-        // - explicit local snapshot of mutable global passed to @sideEffects(Globals)
-        // - scalar mutable global passed to @sideEffects(Globals)
+        // - mutable global passed to @effects(Pure) / @effects(Contained) / @effects(IO.Console)
+        // - immutable `let` global passed to @effects(Globals)
+        // - explicit local snapshot of mutable global passed to @effects(Globals)
+        // - scalar mutable global passed to @effects(Globals)
         let safeSource = """
         var gItems: Array<Int> := [10, 20, 30]
         let kFixed: Array<Int> := [1, 2]
         var gCount: Int := 7
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn sumAll(xs: Array<Int>) -> Int {
             var s := 0
             for x in xs { s := s + x }
             return s
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn inspectWithState(xs: Array<Int>) -> Int {
             gCount := gCount + 1
             return xs.count()
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bumpScalar(n: Int) -> Int {
             gCount := gCount + n
             return gCount
@@ -402,7 +402,7 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
             public fn read() -> Int = self.v
             public mutating fn bump(d: Int) { self.v := self.v + d }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         synchronized object SyncBox {
             isolated var v: Int := 0
             public fn get() -> Int = self.v
@@ -498,14 +498,14 @@ final class LilaReadOnlyBorrowsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn peek(r: Res) -> Int {
             print("peek:")
             println(r.id)
             return r.id
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         comptime fn sumComptime(xs: Array<Int>) -> Int {
             var total := 0
             for x in xs { total := total + x }

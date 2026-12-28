@@ -1384,7 +1384,7 @@ extension LilaTypeChecker {
             try requirePureCall(calleeIsPure: false, operation: "constructing synchronized object '\(name)'", ctx: &ctx)
         }
         if ctx.callable.isPure {
-            try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: ctx)
+            try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: &ctx)
         }
         if let initDef = objDef.initializer {
             if initDef.visibility == .private && !canAccessPrivateMember(of: name, ctx: ctx) {
@@ -1395,15 +1395,36 @@ extension LilaTypeChecker {
             let isUnannotatedDefault = !initDef.annotations.hasExplicitEffectAnnotation
                 && !objDef.annotations.hasExplicitEffectAnnotation
                 && !objDef.isSynchronized
-            try requireEffects(
-                initEffects,
-                operation: "initializer of '\(name)'",
-                isUnannotatedCalleeDefault: isUnannotatedDefault,
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
-            if !allowContainedLocal {
-                try requirePureCall(calleeIsPure: initEffects.isPure, operation: "initializer of '\(name)'", ctx: &ctx)
+            let initKey = "init:\(objDef.callGraphID)"
+            let adaptsSummary = initDef.annotations.adaptsEffects
+                ? ctx.program.adaptsSummaries[initKey]
+                : nil
+            let adaptsScope = ctx.callable.isAdaptsScope
+            if initDef.annotations.adaptsEffects && adaptsScope {
+                ctx.callable.sawAdaptingOperation = true
+                try ctx.withAdaptingOperation { inner in
+                    try requireEffects(
+                        initEffects,
+                        operation: "initializer of '\(name)'",
+                        isUnannotatedCalleeDefault: isUnannotatedDefault,
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                    if !allowContainedLocal {
+                        try requirePureCall(calleeIsPure: initEffects.isPure, operation: "initializer of '\(name)'", ctx: &inner)
+                    }
+                }
+            } else {
+                try requireEffects(
+                    initEffects,
+                    operation: "initializer of '\(name)'",
+                    isUnannotatedCalleeDefault: isUnannotatedDefault,
+                    allowContainedLocalCallInPure: allowContainedLocal,
+                    ctx: &ctx
+                )
+                if !allowContainedLocal {
+                    try requirePureCall(calleeIsPure: initEffects.isPure, operation: "initializer of '\(name)'", ctx: &ctx)
+                }
             }
             let fullArgs: [LilaCallArg]
             if alreadyResolvedInitArgs {
@@ -1426,14 +1447,57 @@ extension LilaTypeChecker {
                 defaultContext: .forObjectMember(objDef, visibility: initDef.visibility),
                 ctx: &ctx
             )
-            if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            if (allowContainedLocal || (initDef.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
+                && !isContainedDirectCallLocalSafe(
+                    params: initDef.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    ctx: ctx
+                ) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot call '@effects(Contained)' initializer of '\(name)' on external mutable state"
+                )
+            }
+            recordAdaptsCallMutationTargets(
                 params: initDef.params,
                 args: fullArgs,
                 argProvenances: argProvenances,
                 ctx: ctx
-            ) {
-                throw LilaCompileError.pureViolation(
-                    reason: "pure function cannot call '@sideEffects(Contained)' initializer of '\(name)' on external mutable state"
+            )
+            if initDef.annotations.adaptsEffects, let summary = adaptsSummary {
+                let headerBound = adaptsObjectHeaderBound(objDef)
+                try enforceAdaptsMemberHeaderBound(
+                    summary: summary,
+                    objectDisplayName: baseNominalDisplayName(objDef.name),
+                    memberName: "init",
+                    memberEffects: summary.effectiveEffects,
+                    objectBound: headerBound
+                )
+                if adaptsScope {
+                    propagateAdaptsSummary(
+                        summary,
+                        calleeKey: initKey,
+                        params: initDef.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        ctx: ctx
+                    )
+                } else {
+                    try enforceAdaptsSpecializationAtCallSite(
+                        summary: summary,
+                        calleeDisplayName: "\(name).init",
+                        params: initDef.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        ctx: &ctx
+                    )
+                }
+            } else if initDef.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+                registerAdaptsDependencyEdge(
+                    calleeKey: initKey,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    ctx: ctx
                 )
             }
             let objHasLocalFields = objDef.isLocal

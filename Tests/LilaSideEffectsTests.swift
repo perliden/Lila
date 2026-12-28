@@ -27,7 +27,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         // Ordinary unannotated helper defaults to Outside (permits IO.Console, forbids Globals),
         // while unannotated main permits Outside + Globals.
         let mainOk = """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn add(a: Int, b: Int) -> Int {
             return a + b
         }
@@ -41,9 +41,9 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(mainOk), "mul\n14\n")
 
-        // Explicit @sideEffects(Contained) forbids IO.Console.
+        // Explicit @effects(Contained) forbids IO.Console.
         let helperPrints = """
-        @sideEffects(Contained)
+        @effects(Contained)
         fn badHelper() {
             println("oops")
         }
@@ -62,25 +62,25 @@ final class LilaSideEffectsTests: LilaTestCase {
     func testEffectHierarchyAndCombinedCategories() async throws {
         // IO subsumes IO.Console, IO.FileSystem, IO.Network
         let ioSubsumes = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn logConsole(msg: String) {
             println(msg)
         }
-        @sideEffects(IO.FileSystem)
+        @effects(IO.FileSystem)
         fn touchFile() -> Int { return 1 }
-        @sideEffects(IO.Network)
+        @effects(IO.Network)
         fn pingNet() -> Int { return 2 }
 
-        @sideEffects(IO, Blocking)
+        @effects(IO, Blocking)
         fn doAllIO() -> Int {
             logConsole("io-ok")
             return touchFile() + pingNet()
         }
 
-        @sideEffects(Environment, Time, Random, Globals)
+        @effects(Environment, Time, Random, Globals)
         fn miscEffects() -> Int { return 42 }
 
-        @sideEffects(IO, Environment, Time, Random, Blocking, Globals)
+        @effects(IO, Environment, Time, Random, Blocking, Globals)
         fn orchestrate() -> Int {
             return doAllIO() + miscEffects()
         }
@@ -93,10 +93,10 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // IO.Console does NOT permit IO.FileSystem
         let siblingRejected = """
-        @sideEffects(IO.FileSystem)
+        @effects(IO.FileSystem)
         fn readFileStub() -> Int { return 1 }
 
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         fn consoleOnly() -> Int {
             return readFileStub()
         }
@@ -116,9 +116,9 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // Calling a Time helper from IO helper fails
         let crossCategoryRejected = """
-        @sideEffects(Time)
+        @effects(Time)
         fn nowStub() -> Int { return 10 }
-        @sideEffects(IO)
+        @effects(IO)
         fn badCaller() -> Int { return nowStub() }
         fn main() {}
         """
@@ -135,12 +135,12 @@ final class LilaSideEffectsTests: LilaTestCase {
         let constantVal: Int := 10
         var counter: Int := 0
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn readConst() -> Int {
             return constantVal * 2
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bump() -> Int {
             counter := counter + 1
             return counter
@@ -192,7 +192,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         XCTAssertEqual(out1, "repl-ok\n")
 
         let (_, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
-            source: "@sideEffects(IO.Console, Blocking) fn sayHi() { println(\"hi\") }",
+            source: "@effects(IO.Console, Blocking) fn sayHi() { println(\"hi\") }",
             session: env
         )
         let (out2, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
@@ -202,25 +202,25 @@ final class LilaSideEffectsTests: LilaTestCase {
         XCTAssertEqual(out2, "hi\n")
     }
 
-    // MARK: - Purity (@sideEffects(Pure))
+    // MARK: - Purity (@effects(Pure))
 
     func testPureRulesAndViolations() async throws {
-        // Valid @sideEffects(Pure): reads immutable global, mutates local var, calls another @sideEffects(Pure) function, uses @sideEffects(Pure) init
+        // Valid @effects(Pure): reads immutable global, mutates local var, calls another @effects(Pure) function, uses @effects(Pure) init
         let validPure = """
         let baseFactor: Int := 3
 
-        @sideEffects(Pure)
+        @effects(Pure)
         object Box {
             public let x: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(v: Int) {
                 self.x := v * baseFactor
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int { return self.x }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn step(n: Int) -> Int {
             var acc := 0
             for i in 1..n {
@@ -229,7 +229,7 @@ final class LilaSideEffectsTests: LilaTestCase {
             return acc
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn total(n: Int) -> Int {
             let b := Box(n)
             return step(n) + b.get()
@@ -241,10 +241,10 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(validPure), "22\n")
 
-        // @sideEffects(Pure) cannot call unannotated (non-@sideEffects(Pure)) function even with @sideEffects(Contained)
+        // @effects(Pure) cannot call unannotated (non-@effects(Pure)) function even with @effects(Contained)
         await assertCompileError("""
         fn ordinary() -> Int { return 1 }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn p() -> Int { return ordinary() }
         fn main() {}
         """) { err in
@@ -254,10 +254,10 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // @sideEffects(Pure) cannot read or mutate mutable global
+        // @effects(Pure) cannot read or mutate mutable global
         await assertCompileError("""
         var g: Int := 1
-        @sideEffects(Pure)
+        @effects(Pure)
         fn p() -> Int { return g }
         fn main() {}
         """) { err in
@@ -267,9 +267,9 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Ordinary parameters are immutable by default (even before @sideEffects(Pure) checks)
+        // Ordinary parameters are immutable by default (even before @effects(Pure) checks)
         await assertCompileError("""
-        @sideEffects(Pure)
+        @effects(Pure)
         fn p(x: Int) -> Int {
             x := x + 1
             return x
@@ -279,10 +279,10 @@ final class LilaSideEffectsTests: LilaTestCase {
             XCTAssertEqual(err, .cannotAssignToImmutableVariable("x"))
         }
 
-        // @sideEffects(Pure) cannot mutate through a mutable pointer parameter
+        // @effects(Pure) cannot mutate through a mutable pointer parameter
         await assertCompileError("""
         struct Pt { x: Int }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn p(pt: mut Pt) -> Int {
             pt.x := 2
             return pt.x
@@ -295,11 +295,11 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // mutating method cannot be @sideEffects(Pure)
+        // mutating method cannot be @effects(Pure)
         await assertCompileError("""
         object Counter {
             public var count: Int := 0
-            @sideEffects(Pure)
+            @effects(Pure)
             public mutating fn inc() {
                 self.count := self.count + 1
             }
@@ -312,9 +312,9 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // @sideEffects(Pure) + @sideEffects(IO.Console) is invalid at parse or compile time
+        // @effects(Pure) + @effects(IO.Console) is invalid at parse or compile time
         await assertThrowsAsync(try await run("""
-        @sideEffects(Pure) @sideEffects(IO.Console)
+        @effects(Pure) @effects(IO.Console)
         fn bad() {}
         fn main() {}
         """))
@@ -326,7 +326,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         let validObj = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, Blocking, Globals)
+        @effects(IO.Console, Blocking, Globals)
         object Service {
             public let id: Int
             public fn init(id: Int) {
@@ -340,15 +340,15 @@ final class LilaSideEffectsTests: LilaTestCase {
                 return logCount
             }
             // Narrows to IO.Console, Blocking only
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public fn greet() {
                 println("hello")
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn getId() -> Int {
                 return self.id
             }
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public operator +(a: Self, b: Self) -> Self {
                 println("adding")
                 return Service(a.id + b.id)
@@ -356,20 +356,20 @@ final class LilaSideEffectsTests: LilaTestCase {
         }
 
         typespec Dumpable = object {
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             fn dump()
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object IntPrinter implements Dumpable {
             public let value: Int
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public fn dump() {
                 println(self.value)
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn callerIOOnly() -> Int {
             let x := IntPrinter(value: 10)
             x.dump()
@@ -401,10 +401,10 @@ final class LilaSideEffectsTests: LilaTestCase {
         let validFixed = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, Blocking, Globals)
+        @effects(IO.Console, Blocking, Globals)
         object Service {
             public let id: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn init(id: Int) {
                 self.id := id
             }
@@ -413,22 +413,22 @@ final class LilaSideEffectsTests: LilaTestCase {
                 logCount := logCount + 1
                 return logCount
             }
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public fn greet() {
                 println("hello")
             }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn getId() -> Int {
                 return self.id
             }
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             public operator +(a: Self, b: Self) -> Self {
                 println("adding")
                 return Service(a.id + b.id)
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn doConsole() {
             let s := Service(3)
             s.greet()
@@ -447,9 +447,9 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // Method exceeding object bound is rejected
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         object ConsoleOnly {
-            @sideEffects(IO.FileSystem)
+            @effects(IO.FileSystem)
             public fn save() {}
         }
         fn main() {}
@@ -465,44 +465,44 @@ final class LilaSideEffectsTests: LilaTestCase {
 
     func testAnnotatedFunctionTypesAndSubtyping() async throws {
         let source = """
-        @sideEffects(Pure)
+        @effects(Pure)
         fn dbl(x: Int) -> Int { return x * 2 }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn logVal(x: Int) { println(x) }
 
-        fn applyPure(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int {
+        fn applyPure(f: @effects(Pure) (Int) -> Int, x: Int) -> Int {
             return f(x)
         }
 
-        @sideEffects(IO, Blocking)
-        fn runLogger(f: @sideEffects(IO, Blocking) (Int) -> Void, x: Int) {
+        @effects(IO, Blocking)
+        fn runLogger(f: @effects(IO, Blocking) (Int) -> Void, x: Int) {
             f(x)
         }
 
-        @sideEffects(Pure)
-        fn useFn(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int {
+        @effects(Pure)
+        fn useFn(f: @effects(Pure) (Int) -> Int, x: Int) -> Int {
             return f(x)
         }
 
         fn main() {
-            // Pure function satisfies @sideEffects(Pure) parameter, unannotated (none) parameter, and @sideEffects(IO) parameter
-            let p: @sideEffects(Pure) (Int) -> Int := dbl
+            // Pure function satisfies @effects(Pure) parameter, unannotated (none) parameter, and @effects(IO) parameter
+            let p: @effects(Pure) (Int) -> Int := dbl
             let n: (Int) -> Int := dbl
             println(applyPure(dbl, 5))
             println(useFn(p, 6))
             println(n(7))
-            // @sideEffects(IO.Console, Blocking) function satisfies @sideEffects(IO, Blocking) parameter
-            let ioFn: @sideEffects(IO, Blocking) (Int) -> Void := logVal
+            // @effects(IO.Console, Blocking) function satisfies @effects(IO, Blocking) parameter
+            let ioFn: @effects(IO, Blocking) (Int) -> Void := logVal
             runLogger(ioFn, 99)
         }
         """
         try await assertEqualAsync(try await run(source), "10\n12\n14\n99\n")
 
-        // Passing unannotated non-pure function to @sideEffects(Pure) parameter fails
+        // Passing unannotated non-pure function to @effects(Pure) parameter fails
         await assertCompileError("""
         fn ordinary(x: Int) -> Int { return x + 1 }
-        fn needPure(f: @sideEffects(Pure) (Int) -> Int) -> Int { return f(1) }
+        fn needPure(f: @effects(Pure) (Int) -> Int) -> Int { return f(1) }
         fn main() { needPure(ordinary) }
         """) { err in
             guard case .typeMismatch = err.kind else {
@@ -511,10 +511,10 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Assigning @sideEffects(Globals) fn to unannotated (Outside) variable fails
+        // Assigning @effects(Globals) fn to unannotated (Outside) variable fails
         await assertCompileError("""
         var g: Int := 0
-        @sideEffects(Globals)
+        @effects(Globals)
         fn stateful(x: Int) -> Int {
             g := g + x
             return g
@@ -529,15 +529,15 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Assigning @sideEffects(IO.Console) fn to @sideEffects(Contained) variable fails
+        // Assigning @effects(IO.Console) fn to @effects(Contained) variable fails
         await assertCompileError("""
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn noisy(x: Int) -> Int {
             println(x)
             return x
         }
         fn main() {
-            let f: @sideEffects(Contained) (Int) -> Int := noisy
+            let f: @effects(Contained) (Int) -> Int := noisy
         }
         """) { err in
             guard case .typeMismatch = err.kind else {
@@ -546,9 +546,9 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Unannotated function type (Outside) accepts @sideEffects(IO.Console) fn and can be invoked from unannotated fn
+        // Unannotated function type (Outside) accepts @effects(IO.Console) fn and can be invoked from unannotated fn
         let outsideFnTypeOk = """
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn say(x: Int) { println(x) }
         fn invoke(f: (Int) -> Void, x: Int) {
             f(x)
@@ -560,10 +560,10 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(outsideFnTypeOk), "7\n")
 
-        // Calling @sideEffects(IO.Console) function variable inside @sideEffects(Contained) function fails
+        // Calling @effects(IO.Console) function variable inside @effects(Contained) function fails
         await assertCompileError("""
-        @sideEffects(Contained)
-        fn invoke(f: @sideEffects(IO.Console, Blocking) (Int) -> Void, x: Int) {
+        @effects(Contained)
+        fn invoke(f: @effects(IO.Console, Blocking) (Int) -> Void, x: Int) {
             f(x)
         }
         fn main() {}
@@ -578,23 +578,23 @@ final class LilaSideEffectsTests: LilaTestCase {
     func testTypespecEffectAndPurityConformance() async throws {
         let validConformance = """
         typespec PureDigest = object {
-            @sideEffects(Pure)
+            @effects(Pure)
             fn digest() -> Int
         }
         typespec Printable = object {
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             fn display()
         }
 
         object Key implements PureDigest, Printable {
             public let code: Int
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn digest() -> Int { return self.code }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn display() {}
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn getDigest<T: PureDigest>(x: T) -> Int {
             return x.digest()
         }
@@ -606,10 +606,10 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(validConformance), "123\n")
 
-        // Non-pure method cannot satisfy @sideEffects(Pure) typespec requirement
+        // Non-pure method cannot satisfy @effects(Pure) typespec requirement
         await assertCompileError("""
         typespec PureDigest = object {
-            @sideEffects(Pure)
+            @effects(Pure)
             fn digest() -> Int
         }
         object BadKey implements PureDigest {
@@ -629,7 +629,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         typespec Describable = object {
             fn describe() -> String
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object Noisy implements Describable {
             public fn describe() -> String {
                 println("side effect")
@@ -643,13 +643,13 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(outsideSpecOk), "side effect\nnoisy\n")
 
-        // Method with IO.Console cannot satisfy explicit @sideEffects(Contained) typespec requirement
+        // Method with IO.Console cannot satisfy explicit @effects(Contained) typespec requirement
         await assertCompileError("""
         typespec Describable = object {
-            @sideEffects(Contained)
+            @effects(Contained)
             fn describe() -> String
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object Noisy implements Describable {
             public fn describe() -> String {
                 println("side effect")
@@ -708,7 +708,7 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // 3. Exact allowlist rejections and acceptances
         await assertCompileError("""
-        @sideEffects(Time)
+        @effects(Time)
         fn f() { println("nope") }
         fn main() {}
         """) { err in
@@ -721,7 +721,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn g() { println("nope") }
         fn main() {}
         """) { err in
@@ -735,7 +735,7 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         let exactPairOk = """
         var gVal: Int := 41
-        @sideEffects(IO.Console, Globals.Read)
+        @effects(IO.Console, Globals.Read)
         fn f() {
             println(gVal + 1)
         }
@@ -745,7 +745,7 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // 4. Migration errors (State -> Globals, Outside.<Child>) and invalid combinations
         for oldState in ["State", "State.Read", "State.Write"] {
-            let src = "@sideEffects(\(oldState))\nfn f() {}\nfn main() {}"
+            let src = "@effects(\(oldState))\nfn f() {}\nfn main() {}"
             await assertThrowsAsync(try await run(src)) { err in
                 guard let parseErr = err as? LilaParseError else {
                     XCTFail("expected LilaParseError for '\(oldState)', got \(err)")
@@ -757,7 +757,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         }
 
         for badPrefix in ["Outside.IO", "Outside.Time", "Outside.IO.Console"] {
-            let src = "@sideEffects(\(badPrefix))\nfn f() {}\nfn main() {}"
+            let src = "@effects(\(badPrefix))\nfn f() {}\nfn main() {}"
             await assertThrowsAsync(try await run(src)) { err in
                 guard let parseErr = err as? LilaParseError else {
                     XCTFail("expected LilaParseError for '\(badPrefix)', got \(err)")
@@ -768,50 +768,50 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        await assertThrowsAsync(try await run("@sideEffects(none, IO)\nfn f() {}\nfn main() {}")) { err in
+        await assertThrowsAsync(try await run("@effects(none, IO)\nfn f() {}\nfn main() {}")) { err in
             guard let parseErr = err as? LilaParseError else {
                 return XCTFail("Expected LilaParseError, got \(err)")
             }
-            XCTAssertEqual(parseErr.message, "'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'")
+            XCTAssertEqual(parseErr.message, "'none' side effect was renamed to 'Contained'; use '@effects(Contained)'")
             XCTAssertEqual(parseErr.line, 1)
-            XCTAssertEqual(parseErr.column, 14)
+            XCTAssertEqual(parseErr.column, 10)
             XCTAssertNotNil(parseErr.span)
         }
-        await assertThrowsAsync(try await run("@sideEffects(Pure) @sideEffects(Time)\nfn f() {}\nfn main() {}")) { err in
+        await assertThrowsAsync(try await run("@effects(Pure) @effects(Time)\nfn f() {}\nfn main() {}")) { err in
             guard let parseErr = err as? LilaParseError else {
                 return XCTFail("Expected LilaParseError, got \(err)")
             }
-            XCTAssertEqual(parseErr.message, "duplicate '@sideEffects' annotation")
+            XCTAssertEqual(parseErr.message, "duplicate '@effects' annotation")
             XCTAssertEqual(parseErr.line, 1)
-            XCTAssertEqual(parseErr.column, 20)
+            XCTAssertEqual(parseErr.column, 16)
             XCTAssertNotNil(parseErr.span)
         }
 
         // 5. Canonical formatting in function type mismatch diagnostics
         await assertCompileError("""
-        @sideEffects(Globals.Read, Time, IO.Console)
+        @effects(Globals.Read, Time, IO.Console)
         fn messy() {}
-        fn needPure(f: @sideEffects(Pure) () -> Void) {}
+        fn needPure(f: @effects(Pure) () -> Void) {}
         fn main() { needPure(messy) }
         """) { err in
             guard case .typeMismatch(_, let actual) = err.kind else {
                 XCTFail("expected typeMismatch, got \(err)")
                 return
             }
-            XCTAssertTrue(actual.contains("@sideEffects(IO.Console, Time, Globals.Read)"), "actual: \(actual)")
+            XCTAssertTrue(actual.contains("@effects(IO.Console, Time, Globals.Read)"), "actual: \(actual)")
         }
 
         // 6. Full ReflectSideEffect union coverage (Pure, NoneEffect, IO, Outside, Globals, hierarchy)
         let reflectUnionSrc = """
-        @sideEffects(Pure) fn pureFn() {}
-        @sideEffects(Contained) fn noneFn() {}
-        @sideEffects(IO.Console, IO.FileSystem, IO.Network) fn allIOFn() {}
+        @effects(Pure) fn pureFn() {}
+        @effects(Contained) fn noneFn() {}
+        @effects(IO.Console, IO.FileSystem, IO.Network) fn allIOFn() {}
         fn defaultOutsideFn() {}
-        @sideEffects(Globals.Read, Globals.Write) object RWGlobalsObj {
+        @effects(Globals.Read, Globals.Write) object RWGlobalsObj {
             public fn touch() {}
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn testOutsideCaller() -> Bool {
             comptime {
                 let p := reflect.sideEffects(pureFn)
@@ -855,7 +855,7 @@ final class LilaSideEffectsTests: LilaTestCase {
             return true
         }
 
-        @sideEffects(Outside)
+        @effects(Outside)
         fn outsideWorker() -> Int {
             return 7
         }
@@ -900,7 +900,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         var compares: Int := 0
         var nextCalls: Int := 0
 
-        @sideEffects(Globals)
+        @effects(Globals)
         object CountingId implements Comparable, Equatable, Hashable {
             public let v: Int
             public fn compare(other: CountingId) -> Int {
@@ -923,7 +923,7 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         object GlobalIter implements Iterator<Int> {
             private var cur: Int := 0
             public mutating fn next() -> Optional<Int> {
@@ -935,7 +935,7 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        @sideEffects(Globals)
+        @effects(Globals)
         fn sumFirst<I: Iterator<Int>>(it: mut I) -> Int {
             var acc := 0
             match it.next() {
@@ -964,16 +964,16 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(globalsImplementor), "true\nfalse\n1\n1\n3\n2\n")
 
-        // 3. @sideEffects(Pure) generic body compiles parametrically & passes with @sideEffects(Pure) built-ins and custom @sideEffects(Pure)
+        // 3. @effects(Pure) generic body compiles parametrically & passes with @effects(Pure) built-ins and custom @effects(Pure)
         let pureGenericOk = """
-        @sideEffects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
+        @effects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
             if a.compare(b) <= 0 { return a }
             return b
         }
-        @sideEffects(Pure) fn sameVal<T: Equatable>(a: T, b: T) -> Bool {
+        @effects(Pure) fn sameVal<T: Equatable>(a: T, b: T) -> Bool {
             return a == b
         }
-        @sideEffects(Pure) object PureKey implements Comparable {
+        @effects(Pure) object PureKey implements Comparable {
             public let k: Int
             public fn compare(other: PureKey) -> Int { return self.k - other.k }
         }
@@ -986,13 +986,13 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(pureGenericOk), "3\na\n4\ntrue\n")
 
-        // 4. Parametric acceptance + monomorphization-time rejection in @sideEffects(Pure) caller
+        // 4. Parametric acceptance + monomorphization-time rejection in @effects(Pure) caller
         await assertCompileError("""
-        @sideEffects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
+        @effects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
             if a.compare(b) <= 0 { return a }
             return b
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object NoisyKey implements Comparable {
             public let k: Int
             public fn compare(other: NoisyKey) -> Int {
@@ -1010,13 +1010,13 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // 5. Generic Iterator fails at monomorphization in @sideEffects(Contained) caller with IO iterator
+        // 5. Generic Iterator fails at monomorphization in @effects(Contained) caller with IO iterator
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         fn takeOne<I: Iterator<Int>>(it: mut I) -> Optional<Int> {
             return it.next()
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object NoisyIter implements Iterator<Int> {
             public mutating fn next() -> Optional<Int> {
                 println("next")
@@ -1043,7 +1043,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         ] {
             let base = """
             var hits: Int := 0
-            @sideEffects(Globals)
+            @effects(Globals)
             object MutKey implements Comparable {
                 public let k: Int
                 public fn compare(other: MutKey) -> Int {
@@ -1051,7 +1051,7 @@ final class LilaSideEffectsTests: LilaTestCase {
                     return self.k - other.k
                 }
             }
-            @sideEffects(Globals)
+            @effects(Globals)
             fn pick<T: Comparable>(a: T, b: T) -> T {
                 \(condUse)
             }
@@ -1070,7 +1070,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         // 7. Monomorphization-time rejection under global Read / Exclusive borrow locks
         await assertCompileError("""
         var g: Int := 1
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         object WriterKey implements Comparable {
             public let k: Int
             public fn compare(other: WriterKey) -> Int {
@@ -1078,7 +1078,7 @@ final class LilaSideEffectsTests: LilaTestCase {
                 return self.k - other.k
             }
         }
-        @sideEffects(Globals)
+        @effects(Globals)
         fn callUnderReadLock<T: Comparable>(x: view Int, a: T, b: T) -> Int {
             let _ := x
             return a.compare(b)
@@ -1096,14 +1096,14 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         await assertCompileError("""
         var g: Int := 1
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         object ReaderKey implements Comparable {
             public let k: Int
             public fn compare(other: ReaderKey) -> Int {
                 return g + self.k - other.k
             }
         }
-        @sideEffects(Globals)
+        @effects(Globals)
         fn callUnderWriteLock<T: Comparable>(x: mut Int, a: T, b: T) -> Int {
             return a.compare(b)
         }
@@ -1121,7 +1121,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         // 8. Monomorphization-time rejection in synchronized object & comptime
         await assertCompileError("""
         var g: Int := 0
-        @sideEffects(Globals)
+        @effects(Globals)
         object GlobKey implements Comparable {
             public let k: Int
             public fn compare(other: GlobKey) -> Int {
@@ -1146,7 +1146,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         }
 
         let comptimeOk = """
-        @sideEffects(Pure) object PureNum implements Comparable {
+        @effects(Pure) object PureNum implements Comparable {
             public let v: Int
             public fn compare(other: PureNum) -> Int { return self.v - other.v }
         }
@@ -1161,7 +1161,7 @@ final class LilaSideEffectsTests: LilaTestCase {
         try await assertEqualAsync(try await run(comptimeOk), "-2\n")
 
         await assertCompileError("""
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object IoNum implements Comparable {
             public let v: Int
             public fn compare(other: IoNum) -> Int {
@@ -1191,10 +1191,10 @@ final class LilaSideEffectsTests: LilaTestCase {
                 fn run() -> Int
             }
             typespec PureReq = object {
-                @sideEffects(Pure)
+                @effects(Pure)
                 fn run() -> Int
             }
-            @sideEffects(IO.Console, Blocking)
+            @effects(IO.Console, Blocking)
             object BadImpl implements Agnostic, PureReq {
                 public fn run() -> Int {
                     println("boom")
@@ -1209,19 +1209,19 @@ final class LilaSideEffectsTests: LilaTestCase {
                 }
             }
 
-            // Inside a generic body, the explicit @sideEffects(Pure) contract takes precedence parametrically.
+            // Inside a generic body, the explicit @effects(Pure) contract takes precedence parametrically.
             let parametricOk = """
             typespec Agnostic = object {
                 fn run() -> Int
             }
             typespec PureReq = object {
-                @sideEffects(Pure)
+                @effects(Pure)
                 fn run() -> Int
             }
-            @sideEffects(Pure) fn callRun<T: \(bound)>(x: T) -> Int {
+            @effects(Pure) fn callRun<T: \(bound)>(x: T) -> Int {
                 return x.run()
             }
-            @sideEffects(Pure) object GoodImpl implements Agnostic, PureReq {
+            @effects(Pure) object GoodImpl implements Agnostic, PureReq {
                 public fn run() -> Int { return 9 }
             }
             fn main() {
@@ -1234,18 +1234,18 @@ final class LilaSideEffectsTests: LilaTestCase {
         // Two explicit contracts intersect (IO.Console, Time) ∩ (Time, Random) = Time.
         let intersectOk = """
         typespec A = object {
-            @sideEffects(IO.Console, Time)
+            @effects(IO.Console, Time)
             fn act() -> Int
         }
         typespec B = object {
-            @sideEffects(Time, Random)
+            @effects(Time, Random)
             fn act() -> Int
         }
-        @sideEffects(Time)
+        @effects(Time)
         fn callAct<T: A & B>(x: T) -> Int {
             return x.act()
         }
-        @sideEffects(Time)
+        @effects(Time)
         object TimeOnly implements A, B {
             public fn act() -> Int { return 4 }
         }
@@ -1257,14 +1257,14 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         await assertCompileError("""
         typespec A = object {
-            @sideEffects(IO.Console, Time)
+            @effects(IO.Console, Time)
             fn act() -> Int
         }
         typespec B = object {
-            @sideEffects(Time, Random)
+            @effects(Time, Random)
             fn act() -> Int
         }
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         object TooWide implements A, B {
             public fn act() -> Int {
                 println("io")
@@ -1286,64 +1286,64 @@ final class LilaSideEffectsTests: LilaTestCase {
         var g: Int := 40
 
         typespec Reader = object {
-            @forbidSideEffects(Globals.Write)
+            @banEffects(Globals.Write)
             fn read() -> Int
-            @forbidSideEffects(Globals)
+            @banEffects(Globals)
             operator ==(a: Self, b: Self) -> Bool
         }
 
-        @forbidSideEffects(Globals.Write)
+        @banEffects(Globals.Write)
         object GoodReader implements Reader {
             public let tag: Int
-            @sideEffects(IO.Console, Globals.Read)
+            @effects(IO.Console, Globals.Read)
             public fn read() -> Int {
                 return g + self.tag
             }
-            @sideEffects(Contained)
+            @effects(Contained)
             public operator ==(a: GoodReader, b: GoodReader) -> Bool {
                 return a.tag == b.tag
             }
         }
 
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         local object LocalBox {
             public let v: Int
         }
 
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         isolated object IsoBox {
             public let v: Int
         }
 
-        @forbidSideEffects(Globals, Blocking, Threads, Sync)
+        @banEffects(Globals, Blocking, Threads, Sync)
         synchronized object SyncBox {
             isolated var v: Int := 0
             public mutating fn set(x: Int) { self.v := x }
             public fn get() -> Int { return self.v }
         }
 
-        @forbidSideEffects(Globals.Write)
+        @banEffects(Globals.Write)
         union Choice = One(x: Int) | Two {
-            @sideEffects(Globals.Read)
+            @effects(Globals.Read)
             public fn readGlobal() -> Int { return g }
         }
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn checkCb(x: Int) -> Bool { return x < g }
 
-        @sideEffects(Outside, Concurrency, Blocking, Globals.Read)
-        fn applyCb(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool, x: Int) -> Bool {
+        @effects(Outside, Concurrency, Blocking, Globals.Read)
+        fn applyCb(cb: @banEffects(Globals.Write) (Int) -> Bool, x: Int) -> Bool {
             return cb(x)
         }
 
-        fn runInv(take inv: single const ptr @forbidSideEffects(Globals) Invocation<Int>) -> Int {
+        fn runInv(take inv: single const ptr @banEffects(Globals) Invocation<Int>) -> Int {
             return execute(take inv)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @effects(IO.Console, Blocking)
         fn makeNum() -> Int { return 2 }
 
-        @forbidSideEffects(Globals.Write)
+        @banEffects(Globals.Write)
         fn main() {
             let r := GoodReader(tag: 2)
             println(r.read())
@@ -1359,12 +1359,12 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(allPositions), "42\ntrue\n2\n46\n")
 
-        // 2. Canonical diagnostic formatting for @forbidSideEffects(Globals.Write)
+        // 2. Canonical diagnostic formatting for @banEffects(Globals.Write)
         await assertCompileError("""
-        @sideEffects(Globals)
+        @effects(Globals)
         fn writer(x: Int) -> Bool { return x > 0 }
-        @sideEffects(Outside, Concurrency, Blocking, Globals.Read)
-        fn needReadOnly(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool) -> Bool {
+        @effects(Outside, Concurrency, Blocking, Globals.Read)
+        fn needReadOnly(cb: @banEffects(Globals.Write) (Int) -> Bool) -> Bool {
             return cb(1)
         }
         fn main() { let _ := needReadOnly(writer) }
@@ -1374,14 +1374,14 @@ final class LilaSideEffectsTests: LilaTestCase {
                 return
             }
             XCTAssertTrue(
-                expected.contains("@sideEffects(Outside, Concurrency, Blocking, Globals.Read)"),
-                "expected canonical @sideEffects(Outside, Concurrency, Blocking, Globals.Read), got: \(expected)"
+                expected.contains("@effects(Outside, Concurrency, Blocking, Globals.Read)"),
+                "expected canonical @effects(Outside, Concurrency, Blocking, Globals.Read), got: \(expected)"
             )
         }
 
-        // 3. synchronized object rejects @forbidSideEffects(Time) (still allows Blocking, Globals)
+        // 3. synchronized object rejects @banEffects(Time) (still allows Blocking, Globals)
         await assertCompileError("""
-        @forbidSideEffects(Time)
+        @banEffects(Time)
         synchronized object BadSync {
             public fn f() -> Int { return 1 }
         }
@@ -1397,9 +1397,9 @@ final class LilaSideEffectsTests: LilaTestCase {
         // 4. Top-level fn main() ceiling rejects Globals calls
         await assertCompileError("""
         var g: Int := 0
-        @sideEffects(Globals)
+        @effects(Globals)
         fn bump() { g := g + 1 }
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         fn main() { bump() }
         """) { err in
             guard case .sideEffectNotPermitted = err.kind else {
@@ -1408,14 +1408,14 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // 5. Typespec requirement @forbidSideEffects(Globals.Write) rejects Globals.Write implementor
+        // 5. Typespec requirement @banEffects(Globals.Write) rejects Globals.Write implementor
         await assertCompileError("""
         var g: Int := 0
         typespec NoWrite = object {
-            @forbidSideEffects(Globals.Write)
+            @banEffects(Globals.Write)
             fn f() -> Int
         }
-        @sideEffects(Globals.Write)
+        @effects(Globals.Write)
         object Bad implements NoWrite {
             public fn f() -> Int {
                 g := 1
@@ -1432,6 +1432,24 @@ final class LilaSideEffectsTests: LilaTestCase {
     }
 
     // MARK: - Part 1 Reorganization Targeted Tests
+
+    func testRenamedEffectAnnotationMigrationDiagnostics() async throws {
+        let cases: [(source: String, message: String)] = [
+            ("@sideEffects(Pure)\nfn f() {}\nfn main() {}", "'@sideEffects' was renamed to '@effects'"),
+            ("@forbidSideEffects(Globals)\nfn main() {}", "'@forbidSideEffects' was renamed to '@banEffects'"),
+        ]
+        for item in cases {
+            await assertThrowsAsync(try await run(item.source)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    return XCTFail("Expected LilaParseError for '\(item.source)', got \(err)")
+                }
+                XCTAssertEqual(parseErr.message, item.message)
+                XCTAssertEqual(parseErr.line, 1)
+                XCTAssertEqual(parseErr.column, 1)
+                XCTAssertNotNil(parseErr.span)
+            }
+        }
+    }
 
     func testEffectSetCanonicalFormattingAndHardRemovalParseErrors() async throws {
         // 1. 15-bit LilaEffectSet canonical order & umbrella collapsing
@@ -1464,19 +1482,19 @@ final class LilaSideEffectsTests: LilaTestCase {
 
         // 2. Hard-removed `@pure` and `none`
         let removedCases: [(source: String, message: String, line: Int, column: Int)] = [
-            ("@pure fn f() -> Int = 1\nfn main() {}", "'@pure' was removed; use '@sideEffects(Pure)'", 1, 1),
-            ("@sideEffects(none) fn f() -> Int = 1\nfn main() {}", "'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'", 1, 14),
-            ("@forbidSideEffects(Pure) fn main() {}", "'@forbidSideEffects(Pure)' is not allowed; list specific ambient side effects to forbid", 1, 20),
-            ("@forbidSideEffects(Contained) fn main() {}", "'@forbidSideEffects(Contained)' is not allowed; list specific ambient side effects to forbid", 1, 20),
-            ("@sideEffects(Pure, IO.Console) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
-            ("@sideEffects(Contained, Threads) fn f() {}\nfn main() {}", "'Contained' cannot be combined with other side-effect categories", 1, 1),
-            ("@sideEffects(Pure, Contained) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
-            ("@sideEffects(Concurrency.Sync) fn f() {}\nfn main() {}", "write 'Sync' directly without the 'Concurrency.' prefix", 1, 14),
-            ("@sideEffects(Concurrency.Channels.Send) fn f() {}\nfn main() {}", "write 'Channels.Send' directly without the 'Concurrency.' prefix", 1, 14),
-            ("@sideEffects(Concurrency.Threads) fn f() {}\nfn main() {}", "write 'Threads' directly without the 'Concurrency.' prefix", 1, 14),
-            ("@sideEffects(Outside.IO) fn f() {}\nfn main() {}", "write 'IO' directly without the 'Outside.' prefix", 1, 14),
-            ("@sideEffects(Globals) @forbidSideEffects(Time) fn main() {}", "'@forbidSideEffects' cannot be combined with '@sideEffects'", 1, 23),
-            ("@forbidSideEffects(Globals) @sideEffects(Time) fn main() {}", "'@sideEffects' cannot be combined with '@forbidSideEffects'", 1, 29),
+            ("@pure fn f() -> Int = 1\nfn main() {}", "'@pure' was removed; use '@effects(Pure)'", 1, 1),
+            ("@effects(none) fn f() -> Int = 1\nfn main() {}", "'none' side effect was renamed to 'Contained'; use '@effects(Contained)'", 1, 10),
+            ("@banEffects(Pure) fn main() {}", "'@banEffects(Pure)' is not allowed; list specific ambient side effects to forbid", 1, 13),
+            ("@banEffects(Contained) fn main() {}", "'@banEffects(Contained)' is not allowed; list specific ambient side effects to forbid", 1, 13),
+            ("@effects(Pure, IO.Console) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
+            ("@effects(Contained, Threads) fn f() {}\nfn main() {}", "'Contained' cannot be combined with other side-effect categories", 1, 1),
+            ("@effects(Pure, Contained) fn f() {}\nfn main() {}", "'Pure' cannot be combined with other side-effect categories", 1, 1),
+            ("@effects(Concurrency.Sync) fn f() {}\nfn main() {}", "write 'Sync' directly without the 'Concurrency.' prefix", 1, 10),
+            ("@effects(Concurrency.Channels.Send) fn f() {}\nfn main() {}", "write 'Channels.Send' directly without the 'Concurrency.' prefix", 1, 10),
+            ("@effects(Concurrency.Threads) fn f() {}\nfn main() {}", "write 'Threads' directly without the 'Concurrency.' prefix", 1, 10),
+            ("@effects(Outside.IO) fn f() {}\nfn main() {}", "write 'IO' directly without the 'Outside.' prefix", 1, 10),
+            ("@effects(Globals) @banEffects(Time) fn main() {}", "'@banEffects' cannot be combined with '@effects'", 1, 19),
+            ("@banEffects(Globals) @effects(Time) fn main() {}", "'@effects' cannot be combined with '@banEffects'", 1, 22),
         ]
         for item in removedCases {
             await assertThrowsAsync(try await run(item.source)) { err in
@@ -1490,18 +1508,18 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // 3. @forbidSideEffects rejected on regular functions and methods (at parse time)
+        // 3. @banEffects rejected on regular functions and methods (at parse time)
         await assertThrowsAsync(try await run("""
-        @forbidSideEffects(Globals)
+        @banEffects(Globals)
         fn helper() -> Int = 1
         fn main() {}
         """)) { err in
             guard let parseErr = err as? LilaParseError else {
-                return XCTFail("Expected LilaParseError for @forbidSideEffects on function, got \(err)")
+                return XCTFail("Expected LilaParseError for @banEffects on function, got \(err)")
             }
             XCTAssertEqual(
                 parseErr.message,
-                "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
+                "'@banEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
             )
             XCTAssertEqual(parseErr.line, 2)
             XCTAssertEqual(parseErr.column, 1)
@@ -1510,41 +1528,41 @@ final class LilaSideEffectsTests: LilaTestCase {
     }
 
     func testPureTierLocalContainedCallsProvenanceAndDeinit() async throws {
-        // Allowed inside @sideEffects(Pure):
+        // Allowed inside @effects(Pure):
         // - local var mutation
         // - local heap allocation + local mutation
-        // - direct @sideEffects(Contained) function / method calls on purely local targets
+        // - direct @effects(Contained) function / method calls on purely local targets
         // - read-only single mut ptr param (never mutated)
-        // - local object with @sideEffects(Contained) deinit
+        // - local object with @effects(Contained) deinit
         let validPure = """
         struct LocalNum { v: Int }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bumpLocal(b: mut LocalNum) {
             b.v := b.v + 1
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object Counter {
             public var value: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(v: Int) { self.value := v }
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn add(d: Int) { self.value := self.value + d }
-            @sideEffects(Pure)
+            @effects(Pure)
             public fn get() -> Int = self.value
-            @sideEffects(Contained)
+            @effects(Contained)
             deinit {}
         }
 
-        @sideEffects(Contained)
+        @effects(Contained)
         object PtrHolder {
             public let item: single mut ptr Counter
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn init(take p: single mut ptr Counter) { self.item := take p }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn computePure(h: view PtrHolder) -> Int {
             var localX := LocalNum(v: 10)
             bumpLocal(mut localX)
@@ -1561,19 +1579,19 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(validPure), "42\n")
 
-        // Rejected: mutating through a single mut ptr held inside a view parameter inside @sideEffects(Pure)
+        // Rejected: mutating through a single mut ptr held inside a view parameter inside @effects(Pure)
         await assertCompileError("""
-        @sideEffects(Contained)
+        @effects(Contained)
         object Counter {
             public var value: Int
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn add(d: Int) { self.value := self.value + d }
         }
-        @sideEffects(Contained)
+        @effects(Contained)
         object PtrHolder {
             public let item: single mut ptr Counter
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad(h: view PtrHolder) { h.item.add(1) }
         fn main() {}
         """) { err in
@@ -1586,30 +1604,30 @@ final class LilaSideEffectsTests: LilaTestCase {
         // Rejected: mutating fn, mut borrow param, take param, take on external single ptr
         for badSrc in [
             """
-            @sideEffects(Pure)
+            @effects(Pure)
             fn bad(x: mut Int) { x := 1 }
             fn main() {}
             """,
             """
             struct Box { v: Int }
-            @sideEffects(Pure)
+            @effects(Pure)
             fn bad(take b: single const ptr Box) -> Int = b.v
             fn main() {}
             """,
             """
-            @sideEffects(Contained)
+            @effects(Contained)
             object Box {
                 public var v: Int
-                @sideEffects(Pure)
+                @effects(Pure)
                 public mutating fn bad() {}
             }
             fn main() {}
             """,
             """
             struct Box { v: Int }
-            @sideEffects(Contained)
+            @effects(Contained)
             fn consume(take b: single const ptr Box) -> Int = b.v
-            @sideEffects(Pure)
+            @effects(Pure)
             fn bad(take p: single const ptr Box) -> Int = consume(take p)
             fn main() {}
             """,
@@ -1622,10 +1640,10 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Rejected: indirect @sideEffects(Contained) closure call inside @sideEffects(Pure)
+        // Rejected: indirect @effects(Contained) closure call inside @effects(Pure)
         await assertCompileError("""
-        @sideEffects(Pure)
-        fn bad(cb: @sideEffects(Contained) (Int) -> Int) -> Int = cb(1)
+        @effects(Pure)
+        fn bad(cb: @effects(Contained) (Int) -> Int) -> Int = cb(1)
         fn main() {}
         """) { err in
             guard case .pureViolation = err.kind else {
@@ -1634,15 +1652,15 @@ final class LilaSideEffectsTests: LilaTestCase {
             }
         }
 
-        // Rejected: local value with ambient-effect deinit inside @sideEffects(Pure)
+        // Rejected: local value with ambient-effect deinit inside @effects(Pure)
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         object Noisy {
             public let x: Int
-            @sideEffects(IO.Console)
+            @effects(IO.Console)
             deinit { println(self.x) }
         }
-        @sideEffects(Pure)
+        @effects(Pure)
         fn bad() -> Int {
             let n := Noisy(x: 1)
             return n.x
@@ -1662,32 +1680,32 @@ final class LilaSideEffectsTests: LilaTestCase {
         // reentrant self.helper() inside monitor emits no Sync effect,
         // monitor opting into IO.Console (non-blocking) can call println.
         let validSync = """
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         synchronized object Meter {
             public let name: String := "rpm"
             isolated var count: Int := 0
-            @sideEffects(Contained)
+            @effects(Contained)
             public mutating fn bump() {
                 self.addOne()
             }
-            @sideEffects(Contained)
+            @effects(Contained)
             isolated mutating fn addOne() {
                 self.count := self.count + 1
             }
-            @sideEffects(Contained)
+            @effects(Contained)
             public fn get() -> Int = self.count
             public fn announce() {
                 println(self.name)
             }
         }
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn readName(m: sync const ptr Meter) -> String = m.name
 
-        @sideEffects(Sync.Read)
+        @effects(Sync.Read)
         fn readCount(m: sync const ptr Meter) -> Int = m.get()
 
-        @sideEffects(Sync.Write)
+        @effects(Sync.Write)
         fn bumpIt(m: sync mut ptr Meter) { m.bump() }
 
         fn main() {
@@ -1706,7 +1724,7 @@ final class LilaSideEffectsTests: LilaTestCase {
             isolated var count: Int := 0
             public mutating fn bump() { self.count := self.count + 1 }
         }
-        @sideEffects(Sync.Read)
+        @effects(Sync.Read)
         fn bad(m: sync mut ptr Meter) { m.bump() }
         fn main() {}
         """) { err in
@@ -1718,10 +1736,10 @@ final class LilaSideEffectsTests: LilaTestCase {
             XCTAssertEqual(allowed, "Sync.Read")
         }
 
-        // Non-blocking std.io.println allowed in monitor with @sideEffects(IO.Console),
+        // Non-blocking std.io.println allowed in monitor with @effects(IO.Console),
         // while blocking std.io.readLine and std.fs.exists are rejected.
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @effects(IO.Console)
         synchronized object BadRead {
             isolated var x: Int := 0
             public fn read() { let _ := std.io.readLine() }
@@ -1745,10 +1763,10 @@ final class LilaSideEffectsTests: LilaTestCase {
         }
         let NON_FROZEN: single mut ptr Holder := Holder(x: 2)
 
-        @sideEffects(Pure)
+        @effects(Pure)
         fn readFrozen() -> Int = FROZEN_NUM
 
-        @sideEffects(Globals.Read)
+        @effects(Globals.Read)
         fn readNonFrozen() -> Int = NON_FROZEN.x
 
         fn unannotatedPred(n: Int) -> Bool = n > 0
@@ -1761,11 +1779,11 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(frozenAndLevel1Valid), "42\n")
 
-        // @sideEffects(Contained) cannot read non-Frozen top-level let global
+        // @effects(Contained) cannot read non-Frozen top-level let global
         await assertCompileError("""
         object Holder { public var x: Int }
         let NON_FROZEN: single mut ptr Holder := Holder(x: 2)
-        @sideEffects(Contained)
+        @effects(Contained)
         fn bad() -> Int = NON_FROZEN.x
         fn main() {}
         """) { err in
@@ -1787,7 +1805,7 @@ final class LilaSideEffectsTests: LilaTestCase {
                     return true
                 }
             }
-            @sideEffects(Sync)
+            @effects(Sync)
             fn check(m: sync mut ptr M) -> Int {
                 if \(callBody) { return 1 }
                 return 0
@@ -1805,17 +1823,17 @@ final class LilaSideEffectsTests: LilaTestCase {
     func testReflectSideEffectNewDomainsAndStrictnessDiagnostics() async throws {
         // ReflectSideEffect variants + hierarchy checks
         let reflectSrc = """
-        @sideEffects(Channels.Send) fn sendOnly() {}
-        @sideEffects(Channels.Recv) fn recvOnly() {}
-        @sideEffects(Channels) fn bothChannels() {}
-        @sideEffects(Threads) fn launchOnly() {}
-        @sideEffects(Sync.Read) fn syncReadOnly() {}
-        @sideEffects(Sync.Write) fn syncWriteOnly() {}
-        @sideEffects(Sync) fn bothSync() {}
-        @sideEffects(Concurrency) fn allConcurrency() {}
-        @sideEffects(Blocking) fn blockingOnly() {}
+        @effects(Channels.Send) fn sendOnly() {}
+        @effects(Channels.Recv) fn recvOnly() {}
+        @effects(Channels) fn bothChannels() {}
+        @effects(Threads) fn launchOnly() {}
+        @effects(Sync.Read) fn syncReadOnly() {}
+        @effects(Sync.Write) fn syncWriteOnly() {}
+        @effects(Sync) fn bothSync() {}
+        @effects(Concurrency) fn allConcurrency() {}
+        @effects(Blocking) fn blockingOnly() {}
 
-        @sideEffects(Concurrency)
+        @effects(Concurrency)
         fn verify() -> Bool {
             comptime {
                 if reflect.sideEffects(sendOnly)[0] != ReflectSideEffect.ChannelsSend {
@@ -1862,24 +1880,24 @@ final class LilaSideEffectsTests: LilaTestCase {
         """
         try await assertEqualAsync(try await run(reflectSrc), "true\n")
 
-        // Strictness: [broadSideEffects] on Concurrency and [redundantSideEffects] on Pure/Contained/Concurrency
+        // Strictness: [broadEffects] on Concurrency and [redundantEffects] on Pure/Contained/Concurrency
         let strictSrc = """
-        @sideEffects(Concurrency)
+        @effects(Concurrency)
         fn onlyThreads() {
             let _ := std.threads.launch(invocation work())
         }
 
-        @sideEffects(Pure) fn work() -> Int = 1
+        @effects(Pure) fn work() -> Int = 1
 
-        @sideEffects(Pure, Pure)
+        @effects(Pure, Pure)
         fn dupPure() -> Int = 1
 
         struct LocalBox { v: Int }
 
-        @sideEffects(Contained, Contained)
+        @effects(Contained, Contained)
         fn dupContained(b: mut LocalBox) { b.v := 1 }
 
-        @sideEffects(Concurrency, Channels.Send, Sync)
+        @effects(Concurrency, Channels.Send, Sync)
         fn redConcurrency() {}
 
         fn main() {
@@ -1896,24 +1914,24 @@ final class LilaSideEffectsTests: LilaTestCase {
         )
         let msgs = warnings.map(\.description)
         XCTAssertTrue(
-            msgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'onlyThreads'") && $0.contains("Concurrency") },
-            "expected broadSideEffects on Concurrency, got: \(msgs)"
+            msgs.contains { $0.contains("[broadEffects]") && $0.contains("'onlyThreads'") && $0.contains("Concurrency") },
+            "expected broadEffects on Concurrency, got: \(msgs)"
         )
         XCTAssertTrue(
-            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Pure") },
-            "expected redundantSideEffects for duplicate Pure, got: \(msgs)"
+            msgs.contains { $0.contains("[redundantEffects]") && $0.contains("Pure") },
+            "expected redundantEffects for duplicate Pure, got: \(msgs)"
         )
         XCTAssertTrue(
-            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Contained") },
-            "expected redundantSideEffects for duplicate Contained, got: \(msgs)"
+            msgs.contains { $0.contains("[redundantEffects]") && $0.contains("Contained") },
+            "expected redundantEffects for duplicate Contained, got: \(msgs)"
         )
         XCTAssertTrue(
-            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Channels.Send") && $0.contains("Concurrency") },
-            "expected redundantSideEffects for Channels.Send under Concurrency, got: \(msgs)"
+            msgs.contains { $0.contains("[redundantEffects]") && $0.contains("Channels.Send") && $0.contains("Concurrency") },
+            "expected redundantEffects for Channels.Send under Concurrency, got: \(msgs)"
         )
         XCTAssertTrue(
-            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Sync") && $0.contains("Concurrency") },
-            "expected redundantSideEffects for Sync under Concurrency, got: \(msgs)"
+            msgs.contains { $0.contains("[redundantEffects]") && $0.contains("Sync") && $0.contains("Concurrency") },
+            "expected redundantEffects for Sync under Concurrency, got: \(msgs)"
         )
     }
 }

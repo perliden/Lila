@@ -928,7 +928,8 @@ extension LilaTypeChecker {
                 objectDefault: unionDefault,
                 objectIsPure: rawUnion.annotations.isPure,
                 isMutating: false,
-                allowLifetime: true
+                allowLifetime: true,
+                allowAdapts: !rawUnion.typeParams.isEmpty
             )
             var seenParams = Set<String>()
             let resolvedParams = try method.params.map { param in
@@ -988,7 +989,8 @@ extension LilaTypeChecker {
                 memberName: "operator \(opDecl.op.rawValue)",
                 objectDefault: unionDefault,
                 objectIsPure: rawUnion.annotations.isPure,
-                allowLifetime: true
+                allowLifetime: true,
+                allowAdapts: !rawUnion.typeParams.isEmpty
             )
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
@@ -1046,11 +1048,11 @@ extension LilaTypeChecker {
         let offending = se.intersection(.synchronizedObjectForbidden).canonicalString
         if annotations.isForbidSideEffects {
             throw LilaCompileError.synchronizedObjectError(
-                "\(subject) cannot allow '\(offending)' side effects; effective set is '@sideEffects(\(se.canonicalString))'"
+                "\(subject) cannot allow '\(offending)' side effects; effective set is '@effects(\(se.canonicalString))'"
             )
         }
         throw LilaCompileError.synchronizedObjectError(
-            "\(subject) cannot declare '\(offending)' side effects, found '@sideEffects(\(se.canonicalString))'"
+            "\(subject) cannot declare '\(offending)' side effects, found '@effects(\(se.canonicalString))'"
         )
     }
 
@@ -1061,7 +1063,7 @@ extension LilaTypeChecker {
         guard rawObj.isSynchronized else { return }
         if rawObj.annotations.isPure {
             throw LilaCompileError.synchronizedObjectError(
-                "synchronized object '\(objectName)' cannot be marked '@sideEffects(Pure)'"
+                "synchronized object '\(objectName)' cannot be marked '@effects(Pure)'"
             )
         }
         try validateSynchronizedObjectEffects(
@@ -1303,7 +1305,7 @@ extension LilaTypeChecker {
         )
         if rawObj.isSynchronized && initDef.annotations.isPure {
             throw LilaCompileError.synchronizedObjectError(
-                "initializer of synchronized object '\(objectName)' cannot be marked '@sideEffects(Pure)'"
+                "initializer of synchronized object '\(objectName)' cannot be marked '@effects(Pure)'"
             )
         }
         if rawObj.isSynchronized {
@@ -1317,7 +1319,8 @@ extension LilaTypeChecker {
             objectName: objectName,
             memberName: "init",
             objectDefault: objDefault,
-            objectIsPure: rawObj.annotations.isPure
+            objectIsPure: rawObj.annotations.isPure,
+            allowAdapts: !rawObj.typeParams.isEmpty && !rawObj.isSynchronized
         )
         var seenParams = Set<String>()
         let resolvedParams = try initDef.params.enumerated().map { paramIndex, param in
@@ -1374,7 +1377,7 @@ extension LilaTypeChecker {
             )
             if rawObj.isSynchronized && method.annotations.isPure {
                 throw LilaCompileError.synchronizedObjectError(
-                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@sideEffects(Pure)'"
+                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@effects(Pure)'"
                 )
             }
             if rawObj.isSynchronized {
@@ -1395,7 +1398,8 @@ extension LilaTypeChecker {
                 objectDefault: objDefault,
                 objectIsPure: rawObj.annotations.isPure,
                 isMutating: method.isMutating,
-                allowLifetime: !rawObj.isSynchronized
+                allowLifetime: !rawObj.isSynchronized,
+                allowAdapts: !rawObj.typeParams.isEmpty && !rawObj.isSynchronized
             )
             var seenParams = Set<String>()
             let resolvedParams = try method.params.map { param in
@@ -1464,7 +1468,8 @@ extension LilaTypeChecker {
                 memberName: "operator \(opDecl.op.rawValue)",
                 objectDefault: objDefault,
                 objectIsPure: rawObj.annotations.isPure,
-                allowLifetime: !rawObj.isSynchronized
+                allowLifetime: !rawObj.isSynchronized,
+                allowAdapts: !rawObj.typeParams.isEmpty && !rawObj.isSynchronized
             )
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
@@ -2063,16 +2068,18 @@ extension LilaTypeChecker {
             }
             try withDeclarationSyntaxContext(name: funcName, kind: "func", ctx: &ctx) { ctx in
                 let isTopLevelEntryMain = (funcName == "main" && scopeIdx == 0 && !rawFn.isComptime && ctx.whereCheckContext == nil)
+                let allowAdapts = !rawFn.typeParams.isEmpty && !rawFn.isComptime && funcName != "main" && !isTopLevelEntryMain
                 try validateAnnotations(
                     rawFn.annotations,
                     context: "fn '\(funcName)'",
                     isComptime: rawFn.isComptime,
                     allowLifetime: true,
-                    allowForbidSideEffects: isTopLevelEntryMain
+                    allowForbidSideEffects: isTopLevelEntryMain,
+                    allowAdapts: allowAdapts
                 )
                 var effectiveAnnotations = rawFn.annotations
                 var isUnannotatedWhereHelper = false
-                // comptime functions remain effect-free; @sideEffects(Pure) restricts any enclosing bound.
+                // comptime functions remain effect-free; @effects(Pure) restricts any enclosing bound.
                 if let wCtx = ctx.whereCheckContext, !rawFn.isComptime, !rawFn.annotations.isPure {
                     if let declared = rawFn.annotations.sideEffects {
                         if !declared.isSubset(of: wCtx.enclosingAllowedEffects) {
@@ -2810,9 +2817,9 @@ extension LilaTypeChecker {
                 }
             }
         case .callable(let annotations, let params, let returnType):
-            if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" && $0 != "forbidSideEffects" }) {
+            if let badAnnotation = annotations.rawNames.first(where: { $0 != "effects" && $0 != "banEffects" }) {
                 throw LilaCompileError.invalidAnnotation(
-                    "unsupported annotation '@\(badAnnotation)' on 'Callable' typespec; only '@sideEffects(...)' and '@forbidSideEffects(...)' are allowed"
+                    "unsupported annotation '@\(badAnnotation)' on 'Callable' typespec; only '@effects(...)' and '@banEffects(...)' are allowed"
                 )
             }
             try ctx.withSavedState { ctx in
