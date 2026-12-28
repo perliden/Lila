@@ -358,7 +358,6 @@ struct VMParallelScopedRequest: @unchecked Sendable {
     let typeArgs: [LilaType]
     let sliceArg: VMValue
     let callbackArg: VMValue
-    let ctxArg: VMValue?
     let partsArg: VMValue
 }
 
@@ -385,32 +384,18 @@ private func computeBalancedPartitions(totalCount n: Int, effectiveParts p: Int)
 extension LilaVM {
     private static func scopedMode(for op: IRParallelIntrinsic) -> VMParallelScopedRequest.Mode? {
         switch op {
-        case .parallelScopedMapChunks, .parallelScopedMapChunksWith:
+        case .parallelScopedMapChunks:
             return .mapChunks
-        case .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith:
+        case .parallelScopedForEachChunkMut:
             return .forEachChunkMut
-        case .parallelScopedMap, .parallelScopedMapWith:
+        case .parallelScopedMap:
             return .map
-        case .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+        case .parallelScopedForEachMut:
             return .forEachMut
         case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt:
             return nil
-        }
-    }
-
-    private func hasWithCtx(_ op: IRParallelIntrinsic) -> Bool {
-        switch op {
-        case .parallelScopedMapChunksWith, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMapWith, .parallelScopedForEachMutWith:
-            return true
-        case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
-             .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
-             .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedForEachChunkMut,
-             .parallelScopedMap, .parallelScopedForEachMut:
-            return false
         }
     }
 
@@ -489,22 +474,20 @@ extension LilaVM {
             }
             return .parallelPendingDrop(task: task, dstReg: dstReg)
 
-        case .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+        case .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             guard let sMode = Self.scopedMode(for: op) else {
                 throw LilaRuntimeError.invalidControlFlow("missing scoped mode for '\(op.rawValue)'")
             }
-            let withCtx = hasWithCtx(op)
             let req = VMParallelScopedRequest(
                 op: op,
                 scopedMode: sMode,
                 typeArgs: typeArgs,
                 sliceArg: args[0],
                 callbackArg: args[1],
-                ctxArg: withCtx ? args[2] : nil,
-                partsArg: withCtx ? args[3] : args[2]
+                partsArg: args[2]
             )
             if mode.isComptime {
                 frame.registers[dstReg] = try executeParallelScopedComptime(request: req)
@@ -835,18 +818,27 @@ extension LilaVM {
         }
     }
 
-    private func extractCallback(_ arg: VMValue) throws -> (funcID: IRFuncID, captures: [VMCaptureCell]) {
+    private func extractCallback(_ arg: VMValue) throws -> (funcID: IRFuncID, captures: [VMCaptureCell], selfArg: VMValue?) {
         let val = try unwrapPointerOrSelf(arg)
-        guard case .closure(let fnID, let caps) = val else {
+        switch val {
+        case .closure(let fnID, let caps):
+            return (fnID, caps, nil)
+        case .structVal(let sid, _):
+            guard module.structs.indices.contains(sid),
+                  let target = module.structs[sid].callableTarget else {
+                throw LilaRuntimeError.typeMismatch(expected: "callable", actual: val.typeName(in: module))
+            }
+            return (target.funcID, [], target.takesSelf ? val : nil)
+        default:
             throw LilaRuntimeError.typeMismatch(expected: "function", actual: val.typeName(in: module))
         }
-        return (fnID, caps)
     }
 
     private func runChunkWork(
         childVM: LilaVM,
         fnID: IRFuncID,
         caps: [VMCaptureCell],
+        selfArg: VMValue?,
         request: VMParallelScopedRequest,
         chunk: BalancedPartition,
         inType: LilaType,
@@ -866,8 +858,7 @@ extension LilaVM {
                 len: chunk.length,
                 mutable: false
             )
-            var callArgs: [VMValue] = [subSlice]
-            if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+            let callArgs: [VMValue] = selfArg.map { [$0, subSlice] } ?? [subSlice]
             let outVal = isAsync
                 ? try await childVM.runAsync(funcID: fnID, captures: caps, args: callArgs)
                 : try childVM.runSync(funcID: fnID, captures: caps, args: callArgs)
@@ -884,8 +875,7 @@ extension LilaVM {
                     kind: .local(isMutable: false),
                     target: .ref(.bufferElement(parent: roBufRef, index: chunk.start + offset))
                 )
-                var callArgs: [VMValue] = [elemPtr]
-                if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
                 let outVal: VMValue
                 do {
                     outVal = isAsync
@@ -916,8 +906,7 @@ extension LilaVM {
             )
             let sliceBox = VMHeapBox(subSlice)
             let slicePtr: VMValue = .pointer(kind: .local(isMutable: true), target: .heapBox(sliceBox))
-            var callArgs: [VMValue] = [slicePtr]
-            if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+            let callArgs: [VMValue] = selfArg.map { [$0, slicePtr] } ?? [slicePtr]
             if isAsync {
                 _ = try await childVM.runAsync(funcID: fnID, captures: caps, args: callArgs)
             } else {
@@ -934,8 +923,7 @@ extension LilaVM {
                     kind: .local(isMutable: true),
                     target: .ref(.bufferElement(parent: .heapBox(localMutBufBox), index: offset))
                 )
-                var callArgs: [VMValue] = [elemPtr]
-                if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
                 if isAsync {
                     _ = try await childVM.runAsync(funcID: fnID, captures: caps, args: callArgs)
                 } else {
@@ -1010,7 +998,7 @@ extension LilaVM {
             return .void
         }
         let partitions = computeBalancedPartitions(totalCount: slice.len, effectiveParts: partsCount)
-        let (fnID, caps) = try extractCallback(request.callbackArg)
+        let (fnID, caps, selfArg) = try extractCallback(request.callbackArg)
 
         let roBufRef: VMRef?
         let mutState: (origCap: Int, fullElems: [VMValue?], chunkBoxes: [VMHeapBox])?
@@ -1040,6 +1028,7 @@ extension LilaVM {
                     childVM: childVM,
                     fnID: fnID,
                     caps: caps,
+                    selfArg: selfArg,
                     request: request,
                     chunk: shifted,
                     inType: inType,
@@ -1083,6 +1072,7 @@ extension LilaVM {
         childVM: LilaVM,
         fnID: IRFuncID,
         caps: [VMCaptureCell],
+        selfArg: VMValue?,
         request: VMParallelScopedRequest,
         chunk: BalancedPartition,
         inType: LilaType,
@@ -1095,8 +1085,7 @@ extension LilaVM {
                 throw LilaRuntimeError.invalidControlFlow("missing read-only buffer ref for mapChunks")
             }
             let subSlice = try makeSliceObject(elementType: inType, bufferRef: roBufRef, offset: chunk.start, len: chunk.length, mutable: false)
-            var callArgs: [VMValue] = [subSlice]
-            if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+            let callArgs: [VMValue] = selfArg.map { [$0, subSlice] } ?? [subSlice]
             return [try childVM.runSync(funcID: fnID, captures: caps, args: callArgs)]
         case .map:
             guard let roBufRef else {
@@ -1109,8 +1098,7 @@ extension LilaVM {
                     kind: .local(isMutable: false),
                     target: .ref(.bufferElement(parent: roBufRef, index: chunk.start + offset))
                 )
-                var callArgs: [VMValue] = [elemPtr]
-                if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
                 outputs.append(try childVM.runSync(funcID: fnID, captures: caps, args: callArgs))
             }
             return outputs
@@ -1120,8 +1108,7 @@ extension LilaVM {
             }
             let subSlice = try makeSliceObject(elementType: inType, bufferRef: .heapBox(localMutBufBox), offset: 0, len: chunk.length, mutable: true)
             let slicePtr: VMValue = .pointer(kind: .local(isMutable: true), target: .heapBox(VMHeapBox(subSlice)))
-            var callArgs: [VMValue] = [slicePtr]
-            if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+            let callArgs: [VMValue] = selfArg.map { [$0, slicePtr] } ?? [slicePtr]
             _ = try childVM.runSync(funcID: fnID, captures: caps, args: callArgs)
             return []
         case .forEachMut:
@@ -1133,8 +1120,7 @@ extension LilaVM {
                     kind: .local(isMutable: true),
                     target: .ref(.bufferElement(parent: .heapBox(localMutBufBox), index: offset))
                 )
-                var callArgs: [VMValue] = [elemPtr]
-                if let ctxArg = request.ctxArg { callArgs.append(ctxArg) }
+                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
                 _ = try childVM.runSync(funcID: fnID, captures: caps, args: callArgs)
             }
             return []
@@ -1154,7 +1140,7 @@ extension LilaVM {
             return .void
         }
         let partitions = computeBalancedPartitions(totalCount: slice.len, effectiveParts: partsCount)
-        let (fnID, caps) = try extractCallback(request.callbackArg)
+        let (fnID, caps, selfArg) = try extractCallback(request.callbackArg)
 
         let roBufRef: VMRef?
         let mutState: (origCap: Int, fullElems: [VMValue?], chunkBoxes: [VMHeapBox])?
@@ -1191,6 +1177,7 @@ extension LilaVM {
                         childVM: childVM,
                         fnID: fnID,
                         caps: caps,
+                        selfArg: selfArg,
                         request: request,
                         chunk: part,
                         inType: inType,

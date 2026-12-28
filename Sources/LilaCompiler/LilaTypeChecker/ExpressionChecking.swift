@@ -726,6 +726,18 @@ extension LilaTypeChecker {
                     callName: name,
                     ctx: &ctx
                 )
+                if let exp = expectedType?.pointeeType ?? expectedType, case .function = exp {
+                    return (.functionRef(monoName), fnType, nil)
+                }
+                if let monoSig = ctx.program.env.lookupFunctionByCanonical(monoName) {
+                    let (itemExpr, itemType) = try synthesizeFunctionItem(for: monoSig, displayName: name, ctx: &ctx)
+                    return (itemExpr, itemType, nil)
+                }
+                if case .function(let fnParams, let fnRet, _) = fnType {
+                    let pOverride = fnParams.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake) }
+                    let (itemExpr, itemType) = try synthesizeFunctionItem(for: gfa.targetFunction, displayName: name, paramsOverride: pOverride, returnOverride: fnRet, ctx: &ctx)
+                    return (itemExpr, itemType, nil)
+                }
                 return (.functionRef(monoName), fnType, nil)
             }
             if let exp = expectedType?.pointeeType ?? expectedType,
@@ -771,12 +783,16 @@ extension LilaTypeChecker {
                 }
                 throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
             }
-            let fnType = try functionValueType(
-                for: fn,
-                displayName: name,
-                isInComptimeContext: ctx.callable.isInComptimeContext
-            )
-            return (.functionRef(fn.canonicalName), fnType, nil)
+            if let exp = expectedType?.pointeeType ?? expectedType, case .function = exp {
+                let fnType = try functionValueType(
+                    for: fn,
+                    displayName: name,
+                    isInComptimeContext: ctx.callable.isInComptimeContext
+                )
+                return (.functionRef(fn.canonicalName), fnType, nil)
+            }
+            let (itemExpr, itemType) = try synthesizeFunctionItem(for: fn, displayName: name, ctx: &ctx)
+            return (itemExpr, itemType, nil)
         }
         if let (uDef, variant) = try resolveUnqualifiedVariant(name: name, expectedType: expectedType, tryErrorHint: tryErrHint, ctx: &ctx) {
             let (e, t) = try checkUnionVariantConstruction(
@@ -832,6 +848,15 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let (loweredCallee, calleeType) = try checkExpr(calleeExpr, expectedType: nil, ctx: &ctx)
+        if let (callExpr, retType) = try checkUnboxedOrAbstractCallableCall(
+            calleeName: nil,
+            loweredCallee: loweredCallee,
+            calleeType: calleeType,
+            args: args,
+            ctx: &ctx
+        ) {
+            return (callExpr, retType, nil)
+        }
         let fnSigType = calleeType.pointeeType ?? calleeType
         guard case .function(let paramTypes, let returnType, let effects) = fnSigType else {
             throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
@@ -1765,7 +1790,17 @@ extension LilaTypeChecker {
             )
         }
         if !allowReflectTypeEq && (containsFunctionType(lType, env: ctx.program.env) || containsComptimeOnlyType(lType)) {
-            throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: lType.descriptionName)
+            let displayType: String
+            if let info = unboxedCallableInfo(for: lType, env: ctx.program.env) {
+                displayType = LilaType.function(
+                    params: info.params,
+                    returnType: info.returnType,
+                    effects: info.effects
+                ).descriptionName
+            } else {
+                displayType = lType.descriptionName
+            }
+            throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: displayType)
         }
         if containsSynchronizedObject(lType, env: ctx.program.env) {
             throw LilaCompileError.synchronizedObjectError(

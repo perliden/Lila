@@ -55,11 +55,11 @@ Inside `@sideEffects(Pure)`:
 - **Permitted:**
   - Local `var` mutation and local heap allocation + local mutation.
   - Read-only access to `mut ptr` fields/targets (provided they are never mutated or taken).
-  - **Direct calls to named `@sideEffects(Contained)` helpers/methods/initializers/operators whose mutated or taken targets are purely function-local** (no external mutable provenance).
+  - **Direct calls to named `@sideEffects(Contained)` helpers/methods/initializers/operators and monomorphized unboxed callables (`Callable` bound to a function item or unboxed closure) whose mutated or taken targets are purely function-local** (no external mutable provenance).
     - Consequently, `for item in localArr.iter()` works inside `@sideEffects(Pure)` when `localArr` is a function-local `var` array, while `for item in paramArr.iter()` fails because `SliceIter` carries external parameter provenance.
   - Local values satisfying `NoDeinit`, or `object`s whose `deinit` has effective effects `⊆ Contained`.
 - **Strict / Conservative:**
-  - Indirect calls (closures, function values, invocations, abstract typespec requirements) stay strict (`actual ⊆ allowed`).
+  - Indirect calls (erased `(P...) -> R` function values, invocations, abstract typespec requirements) stay strict (`actual ⊆ allowed`).
   - `object` `deinit` cannot be `@sideEffects(Pure)` (strictest valid annotation is `@sideEffects(Contained)`), and an unannotated `object` `deinit` inherits its enclosing object's effect bound rather than inferred `usedEffects`.
   - `struct` `deinit` has no `@sideEffects(...)` syntax. A top-level `struct` `deinit` checks under `allowedEffects = .all`; a local `struct` declared inside a callable inherits that callable's effect bound. Its recorded `usedEffects` become `deinitEffects` (exposed via `reflect.deinitSideEffects(T)`), and `struct` `deinit` is conservatively treated as impure by `@sideEffects(Pure)`.
   - **Drop-site `deinit` effects:** Every owned local or temporary drop — local variables, fresh temporaries, `_` destructuring discards, whole-target `mut` overwrites (`m := rhs`), rvalue `match` subjects, `take` parameters that may drop unmoved, nested fields, generic containers, and objects/structs — computes the aggregate `deinitEffects` of the dropped type and requires `deinitEffects ⊆ allowedEffects`. Inside `@sideEffects(Pure)`, any ambient-effect `deinit` (including conservatively impure `struct` `deinit`) fails with `[pureViolation]`. Inside a non-`Pure` narrowed `@sideEffects(...)` caller, dropping a value whose `deinit` requires an effect outside the caller's bound fails with a side-effect error naming the deinit drop (e.g. `dropping local variable 'r' ... whose 'deinit' requires 'IO.Console'`). Locals that are returned or moved out before scope exit are not drop sites in the callee.
@@ -93,8 +93,9 @@ An explicit `@sideEffects(...)` annotation completely replaces the default.
 | :--- | :--- | :--- |
 | Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@forbidSideEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals` |
 | `object` / `local object` / `isolated object` / `union` headers | `@forbidSideEffects(Globals)` | Members inherit unless explicitly narrowed |
-| Behavioral `typespec` requirements | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
-| Function types, `Invocation<R>`, standalone closures | `@forbidSideEffects(Globals)` | Forbids `Globals` |
+| Behavioral `typespec` requirements & unannotated `Callable` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
+| Function types, `Invocation<R>`, erased standalone closures | `@forbidSideEffects(Globals)` | Forbids `Globals` |
+| Unboxed closure literals (inline or standalone) | Ceiling `@forbidSideEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@sideEffects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; exempt from `[missingSideEffects]` / `[broadSideEffects]` when unannotated |
 | Local argument closures (`map`, `withSlice`, etc.) | Body allows `Outside, Concurrency, Blocking`; infers `Pure`, `Contained`, or narrowed `usedEffects` | Keeps effect-free callbacks pure |
 | `where` helpers | Inherits enclosing declaration's bound | May narrow; cannot widen |
 | `synchronized object` | `@sideEffects(Contained)` | Hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`; forbids `Pure` |
@@ -109,11 +110,11 @@ An explicit `@sideEffects(...)` annotation completely replaces the default.
 
 - **Allowed positions:**
   1. Behavioral `typespec` method and operator requirements.
-  2. First-class function types / callback parameters (`cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`).
+  2. `Callable` typespec bounds (including after `&` in intersections) and first-class function types / callback parameters (`cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`).
   3. `Invocation<R>` type annotations (`single const ptr @forbidSideEffects(Globals) Invocation<Int>`).
   4. Type headers (`object`, `local object`, `isolated object`, `synchronized object`, `union`; on `synchronized object`, the lowered set must exclude `Globals, Blocking, Threads, Sync`).
   5. Top-level entry `fn main()`.
-- **Forbidden positions:** Ordinary concrete `fn` (including non-entry `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, operators, and closures.
+- **Forbidden positions:** Ordinary concrete `fn` (including non-entry `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, operators, and concrete closure literals.
 - **Validation:** Mutually exclusive with `@sideEffects(...)`. Empty `@forbidSideEffects()`, `Pure`, `Contained`, and `none` are parse errors. Subtracting all four ambient domains lowers to `@sideEffects(Contained)` and emits `[redundantSideEffects]` in `moderate`/`laborious`.
 
 | Built-In Restriction | Equivalent Forbidden-Effect Mask |

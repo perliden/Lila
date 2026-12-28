@@ -376,8 +376,14 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pureViolation(reason: "cannot perform '\(required.description)' via \(operation)")
             }
             guard required.isSubset(of: ctx.callable.allowedEffects) else {
+                let opDesc: String
+                if ctx.isCheckingUnannotatedUnboxedClosureBody && required.hasAnyGlobals {
+                    opDesc = "\(operation) (unannotated closures forbid Globals by default; annotate explicitly with '@sideEffects(\(required.canonicalString))')"
+                } else {
+                    opDesc = operation
+                }
                 throw LilaCompileError.sideEffectNotPermitted(
-                    operation: operation,
+                    operation: opDesc,
                     required: required.description,
                     allowed: ctx.callable.allowedEffects.description
                 )

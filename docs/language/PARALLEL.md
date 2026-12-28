@@ -140,101 +140,67 @@ Layer 2 partitions a contiguous `local Slice<T>` or `mut MutSlice<T>` into `k :=
 ```lila
 // Chunk-level APIs (`parts: Int >= 1` required for strict host-independent determinism)
 @sideEffects(Contained)
-public fn mapChunks<In, Out>(
+public fn mapChunks<In, Out, F: @sideEffects(Contained) Callable(local Slice<In>) -> Out & Frozen>(
     data: local Slice<In>,
-    f: @sideEffects(Contained) (local Slice<In>) -> Out,
+    f: F,
     parts: Int
 ) -> Array<Out>
 
 @sideEffects(Contained)
-public fn mapChunksWith<In, Out, Ctx: Frozen>(
-    data: local Slice<In>,
-    f: @sideEffects(Contained) (local Slice<In>, Ctx) -> Out,
-    ctx: Ctx,
-    parts: Int
-) -> Array<Out>
-
-@sideEffects(Contained)
-public fn forEachChunkMut<T>(
+public fn forEachChunkMut<T, F: @sideEffects(Contained) Callable(mut MutSlice<T>) -> Void & Frozen>(
     data: mut MutSlice<T>,
-    f: @sideEffects(Contained) (mut MutSlice<T>) -> Void,
+    f: F,
     parts: Int
 )
 
 @sideEffects(Contained)
-public fn forEachChunkMutWith<T, Ctx: Frozen>(
-    data: mut MutSlice<T>,
-    f: @sideEffects(Contained) (mut MutSlice<T>, Ctx) -> Void,
-    ctx: Ctx,
-    parts: Int
-)
-
-@sideEffects(Contained)
-public fn foldChunks<T, Acc>(
+public fn foldChunks<
+    T,
+    Acc,
+    FMap: @sideEffects(Contained) Callable(local Slice<T>) -> Acc & Frozen,
+    FCombine: @sideEffects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
+>(
     data: local Slice<T>,
     initial: Acc,
-    mapChunk: @sideEffects(Contained) (local Slice<T>) -> Acc,
-    combine: @sideEffects(Contained) (Acc, Acc) -> Acc,
-    parts: Int
-) -> Acc
-
-@sideEffects(Contained)
-public fn foldChunksWith<T, Acc, Ctx: Frozen>(
-    data: local Slice<T>,
-    initial: Acc,
-    mapChunk: @sideEffects(Contained) (local Slice<T>, Ctx) -> Acc,
-    combine: @sideEffects(Contained) (Acc, Acc) -> Acc,
-    ctx: Ctx,
+    mapChunk: FMap,
+    combine: FCombine,
     parts: Int
 ) -> Acc
 
 // Element-wise APIs (`parts: Int := 0` auto-sizes to pool width; output invariant to `parts`)
 @sideEffects(Contained)
-public fn map<In, Out>(
+public fn map<In, Out, F: @sideEffects(Contained) Callable(view In) -> Out & Frozen>(
     data: local Slice<In>,
-    f: @sideEffects(Contained) (view In) -> Out,
+    f: F,
     parts: Int := 0
 ) -> Array<Out>
 
 @sideEffects(Contained)
-public fn mapWith<In, Out, Ctx: Frozen>(
-    data: local Slice<In>,
-    f: @sideEffects(Contained) (view In, Ctx) -> Out,
-    ctx: Ctx,
-    parts: Int := 0
-) -> Array<Out>
-
-@sideEffects(Contained)
-public fn forEachMut<T>(
+public fn forEachMut<T, F: @sideEffects(Contained) Callable(mut T) -> Void & Frozen>(
     data: mut MutSlice<T>,
-    f: @sideEffects(Contained) (mut T) -> Void,
-    parts: Int := 0
-)
-
-@sideEffects(Contained)
-public fn forEachMutWith<T, Ctx: Frozen>(
-    data: mut MutSlice<T>,
-    f: @sideEffects(Contained) (mut T, Ctx) -> Void,
-    ctx: Ctx,
+    f: F,
     parts: Int := 0
 )
 ```
 
+*(Note: The former `*With` variants — `mapChunksWith`, `forEachChunkMutWith`, `foldChunksWith`, `mapWith`, and `forEachMutWith` — have been removed in favor of zero-allocation inline captures on unboxed closures.)*
+
 ### Key Rules & Compile-Time Validation
 
-- **Parameter name `initial` on `foldChunks*`:** Because `init` is a reserved keyword in LILA, `foldChunks` and `foldChunksWith` name the initial accumulator parameter `initial: Acc` (matching `std.collections.fold`).
-- **`foldChunks*` accumulator rule:** `Acc` must be `Copyable` or `single (const | mut) ptr U` (handled via `comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single` with `take`). Bare non-pointer `!Copyable` accumulators are rejected at compile time. For `single mut ptr` accumulators, callers bind `let initAcc: single mut ptr Acc := ...` and pass `initial: take initAcc`.
-- **Shared read-only context (`*With`):** `Ctx: Frozen` accepts small `Frozen` values (scalars, structs) with zero heap allocation and `multiple const ptr U` with zero copying.
-- **Mutable slice binding:** `forEachChunkMut*` and `forEachMut*` take `data: mut MutSlice<T>`, so callers bind `var ms := nums.asMutSlice()` inside a lexical scope and pass `mut ms`.
-- **Non-capturing callbacks:** Layer 2 callbacks must be non-capturing functions (or non-capturing closures). Both inline capturing closures (`fn [k] ...`) and bound capturing closures are rejected at compile time; pass shared read-only state via `*With` and `Ctx: Frozen`.
+- **Parameter name `initial` on `foldChunks`:** Because `init` is a reserved keyword in LILA, `foldChunks` names the initial accumulator parameter `initial: Acc` (matching `std.collections.fold`).
+- **`foldChunks` accumulator rule:** `Acc` must be `Copyable` or `single (const | mut) ptr U` (handled via `comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single` with `take`). Bare non-pointer `!Copyable` accumulators are rejected at compile time. For `single mut ptr` accumulators, callers bind `let initAcc: single mut ptr Acc := ...` and pass `initial: take initAcc`.
+- **Inline `Frozen` captures:** Layer 2 callbacks are constrained by `@sideEffects(Contained) Callable(...) -> ... & Frozen`. Callers may pass named function items or inline unboxed closures capturing `Frozen` values and `multiple const ptr` handles (e.g., `fn [factor] (x) = x * factor`) with zero heap allocation and full C loop inlining.
+- **Mutable slice binding:** `forEachChunkMut` and `forEachMut` take `data: mut MutSlice<T>`, so callers bind `var ms := nums.asMutSlice()` inside a lexical scope and pass `mut ms`.
 - **Primitive borrow auto-deref:** Local borrows (`view`/`mut`) of numeric primitives, `Bool`, and `String` auto-dereference in built-in operators and explicit numeric conversions (`Int(x)`, `Float64(x)`), enabling concise kernels like `for mut x in chunk { x := x * factor }` and `fn sq(x: view Int) -> Int = x * x`. Direct escape into a non-pointer target remains forbidden.
-- **Recursive non-ambient sendability validation:** All `std.parallel` APIs validate element/argument/return types via `reflect.*`:
+- **Recursive non-ambient sendability validation:** All `std.parallel` APIs validate element/argument/return/callback types via `validateParallelValueType` / `validateScopedParallelType` using `reflect.*`:
   - Rejects `Void` returns/outputs/accumulators.
-  - Rejects `Pending<R>`, `Invocation<R>`, `LiThreadHandle<R>`, `!Escapable` (`view`/`mut`/local composites), `sync (const | mut) ptr`, unsealed `link U` (`ReflectPointerAccess.Isolated`), mutable `multiple` pointers, capturing closure pointers, and any type whose transitive `effectiveDeinitEffects` includes ambient effects (`Outside`, `Concurrency`, `Blocking`, `Globals`).
+  - Unconditionally rejects erased function types (`reflect.isFunction(t)` — `(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`, and composites holding them).
+  - Structurally validates unboxed callables (`reflect.isUnboxedCallable(t)`), rejecting any ambient effect (must be `Pure` or `Contained`) and recursively validating all captured fields in `reflect.fields(t)`.
+  - Rejects `Pending<R>`, `Invocation<R>`, `LiThreadHandle<R>`, `!Escapable` (`view`/`mut`/local composites outside scoped fork-join), `sync (const | mut) ptr`, unsealed `link U` (`ReflectPointerAccess.Isolated`), mutable `multiple` pointers, and any type whose transitive `effectiveDeinitEffects` includes ambient effects (`Outside`, `Concurrency`, `Blocking`, `Globals`).
   - Bare `isolated object` elements (e.g., `Array<IsolatedObj>`) are allowed in **Layer 2 slice inputs (`In`/`T`)** only because each element owns an independent `RegionHeap`; outputs (`Out`, `Acc`) and Layer 1 arguments/returns reject bare `isolated object` (wrap in `single ptr`).
 - **Unconditional join-on-trap invariant:** Scoped Layer 2 execution guarantees every `Running` worker finishes before the call returns or propagates a trap (preventing use-after-free on the caller's backing buffer), drops produced partial outputs in reverse order, and re-raises the lowest-index failing chunk's trap.
-- **Runtime `parts` validation:** `parts <= 0` traps with `"parts must be >= 1"` on `mapChunks*`/`forEachChunkMut*`/`foldChunks*`; `parts < 0` traps with `"parts must be >= 0"` on `map*`/`forEachMut*`.
-- **Pure-Read Conditions:** `forEachChunkMut*` and `forEachMut*` accept `mut` parameters and are rejected in Pure-Read Conditions; `mapChunks*`, `foldChunks*`, and `map*` over read-only slices are permitted (unless passing `take` for a `single ptr` `Acc` in `foldChunks*`).
+- **Runtime `parts` validation:** `parts <= 0` traps with `"parts must be >= 1"` on `mapChunks`/`forEachChunkMut`/`foldChunks`; `parts < 0` traps with `"parts must be >= 0"` on `map`/`forEachMut`.
+- **Pure-Read Conditions:** `forEachChunkMut` and `forEachMut` accept `mut` parameters and are rejected in Pure-Read Conditions; `mapChunks`, `foldChunks`, and `map` over read-only slices are permitted (unless passing `take` for a `single ptr` `Acc` in `foldChunks`).
 
 ---
 
@@ -274,23 +240,17 @@ fn parallelSum(nums: Array<Float64>) -> Float64 {
 }
 
 @sideEffects(Contained)
-fn scaleChunk(chunk: mut MutSlice<Float64>, factor: Float64) {
-    for mut x in chunk {
-        x := x * factor
-    }
-}
-
-@sideEffects(Contained)
 fn scaleAll(nums: mut Array<Float64>, factor: Float64) {
     var ms := nums.asMutSlice()
-    forEachChunkMutWith(mut ms, scaleChunk, ctx: factor, parts: 4)
+    forEachChunkMut(mut ms, fn [factor] (chunk) {
+        for mut x in chunk {
+            x := x * factor
+        }
+    }, parts: 4)
 }
 
 @sideEffects(Pure)
-fn squareView(x: view Int) -> Int = x * x
-
-@sideEffects(Pure)
-fn squareAll(nums: Array<Int>) -> Array<Int> {
-    return map(nums.asSlice(), squareView)
+fn scaleAndSquare(nums: Array<Int>, factor: Int) -> Array<Int> {
+    return map(nums.asSlice(), fn [factor] (x) = (x * factor) * (x * factor))
 }
 ```

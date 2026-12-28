@@ -633,7 +633,7 @@ final class LilaUpwardsBorrowTests: LilaTestCase {
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
             let s := nums.asSlice()
-            let f := @sideEffects(Pure) fn [s] () -> Int = s.count()
+            let f: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [s] () -> Int = s.count()
             println(f())
         }
         """)

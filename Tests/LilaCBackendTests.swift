@@ -392,14 +392,14 @@ final class LilaCBackendTests: LilaTestCase {
 
         @sideEffects(Pure)
         fn makeAdder(base: Int) -> @sideEffects(Pure) (Int) -> Int {
-            @sideEffects(Pure) fn add [base] (x: Int) -> Int = base + x
+            let add: @sideEffects(Pure) (Int) -> Int := @sideEffects(Pure) fn [base] (x: Int) -> Int = base + x
             return add
         }
 
         @sideEffects(Contained)
         fn makeCounter() -> single const ptr @sideEffects(Contained) () -> Int {
             var state: single mut ptr Box := Box(n: 0)
-            @sideEffects(Contained) fn step [take state] () -> Int {
+            let step: single const ptr @sideEffects(Contained) () -> Int := @sideEffects(Contained) fn [take state] () -> Int {
                 state.n := state.n + 1
                 return state.n
             }
@@ -1592,7 +1592,7 @@ final class LilaCBackendTests: LilaTestCase {
             }
             println(std.convert.intToString(r1.count()) ++ ":" ++ std.convert.intToString(sum1))
 
-            // Auto micro-batching + stageWith (multiple const ptr and Frozen struct)
+            // Auto micro-batching + stage inline capture (multiple const ptr and Frozen struct)
             var nums: single mut ptr Array<Int> := Array<Int>()
             i := 1
             while i <= 600 {
@@ -1602,7 +1602,7 @@ final class LilaCBackendTests: LilaTestCase {
             let ptrSchema: multiple const ptr Schema := Schema(factor: 2, offset: 1)
             let r2 := take nums
                 |> pipe.from(buffer: 8, batchSize: 0)
-                |> pipe.stageWith(applyPtr, ctx: ptrSchema, workers: 4, ordered: true)
+                |> pipe.stage(fn [ptrSchema] (x) = applyPtr(x, ptrSchema), workers: 4, ordered: true)
                 |> pipe.collect()
             println(std.convert.intToString(r2.get(0)) ++ "," ++ std.convert.intToString(r2.get(599)))
 
@@ -1612,7 +1612,7 @@ final class LilaCBackendTests: LilaTestCase {
             let valSchema := Schema(factor: 3, offset: 2)
             let r3 := take nums2
                 |> pipe.from(buffer: 4, batchSize: 1)
-                |> pipe.stageWith(applyVal, ctx: valSchema, workers: 4, ordered: true)
+                |> pipe.stage(fn [valSchema] (x) = applyVal(x, valSchema), workers: 4, ordered: true)
                 |> pipe.collect()
             println(std.convert.intToString(r3.get(0)) ++ "," ++ std.convert.intToString(r3.get(1)))
         }
@@ -1676,8 +1676,8 @@ final class LilaCBackendTests: LilaTestCase {
             g.scale(3)
             return g.get()
         }
-        @sideEffects(Pure)
-        fn mapDropZst(z: DropZst) -> Int = 1
+        @sideEffects(IO.Console)
+        fn mapDropZst(take z: DropZst) -> Int = 1
 
         fn main() {
             var items: single mut ptr Array<Int> := Array<Int>()
@@ -1729,7 +1729,7 @@ final class LilaCBackendTests: LilaTestCase {
             dzs.add(DropZst())
             let dv := take dzs
                 |> pipe.from(buffer: 4, batchSize: 16)
-                |> pipe.stage(mapDropZst)
+                |> pipe.stageIO(mapDropZst)
                 |> pipe.collect()
             println(dv.count())
         }
@@ -2145,14 +2145,16 @@ final class LilaCBackendTests: LilaTestCase {
             println(acc.total)
 
             let tbl: multiple const ptr BigTable := BigTable(bias: 10)
-            println(foldChunksWith(xs.asSlice(), initial: 0, mapChunk: sumWithBias, combine: addInt, ctx: tbl, parts: 3))
+            println(foldChunks(xs.asSlice(), initial: 0, mapChunk: fn [tbl] (chunk) = sumWithBias(chunk, tbl), combine: addInt, parts: 3))
 
-            println(mapWith(xs.asSlice(), applyCfg, ctx: ScaleCfg(mul: 10, add: 1)))
+            let cfg := ScaleCfg(mul: 10, add: 1)
+            println(map(xs.asSlice(), fn [cfg] (x) = applyCfg(x, cfg)))
 
             var fnums: Array<Float64> := [1.0, 2.0, 3.0, 4.0, 5.0]
             {
                 var ms := fnums.asMutSlice()
-                forEachChunkMutWith(mut ms, scaleChunk, ctx: 2.0, parts: 3)
+                let scale := 2.0
+                forEachChunkMut(mut ms, fn [scale] (chunk) = scaleChunk(chunk, scale), parts: 3)
             }
             println(fnums)
 

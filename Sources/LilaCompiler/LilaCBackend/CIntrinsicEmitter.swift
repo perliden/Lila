@@ -630,21 +630,13 @@ final class CIntrinsicEmitter {
         case .parallelArrayTakeAt:
             try emitPipeArrayTakeAt(dst: dst, dstType: dstType, arrReg: args[0], idxReg: args[1], fn: fn, into: &lines)
         case .parallelScopedMapChunks:
-            try emitParallelScoped(kind: .mapChunks, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
-        case .parallelScopedMapChunksWith:
-            try emitParallelScoped(kind: .mapChunks, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+            try emitParallelScoped(kind: .mapChunks, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
         case .parallelScopedForEachChunkMut:
-            try emitParallelScoped(kind: .forEachChunkMut, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
-        case .parallelScopedForEachChunkMutWith:
-            try emitParallelScoped(kind: .forEachChunkMut, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+            try emitParallelScoped(kind: .forEachChunkMut, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
         case .parallelScopedMap:
-            try emitParallelScoped(kind: .map, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
-        case .parallelScopedMapWith:
-            try emitParallelScoped(kind: .map, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+            try emitParallelScoped(kind: .map, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
         case .parallelScopedForEachMut:
-            try emitParallelScoped(kind: .forEachMut, withCtx: false, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
-        case .parallelScopedForEachMutWith:
-            try emitParallelScoped(kind: .forEachMut, withCtx: true, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+            try emitParallelScoped(kind: .forEachMut, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
         }
     }
 
@@ -672,9 +664,45 @@ final class CIntrinsicEmitter {
         lines.append("    lila_invocation_drop(\(invTmp));")
     }
 
+    private enum ResolvedParallelCallback {
+        case erased(sig: IRFunctionSignature, expr: String)
+        case direct(structID: IRTypeID, funcID: IRFuncID, takesSelf: Bool, selfPtrExpr: String)
+    }
+
+    private func resolveParallelCallback(cbReg: IRReg, in fn: IRFunction) throws -> ResolvedParallelCallback {
+        let cbType = localType(cbReg, in: fn)
+        switch cbType {
+        case .function(let s):
+            return .erased(sig: s, expr: ctx.regName(cbReg))
+        case .pointer(.local, .function(let s)):
+            return .erased(sig: s, expr: "*\(ctx.regName(cbReg))")
+        case .pointer(.single, .function(let s)), .pointer(.multiple(isMutable: false), .function(let s)):
+            return .erased(sig: s, expr: "\(ctx.regName(cbReg))->value")
+        case .structType(let sid):
+            guard ctx.module.structs.indices.contains(sid),
+                  let target = ctx.module.structs[sid].callableTarget else {
+                throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected callable struct, got '\(cbType.displayName)'")
+            }
+            return .direct(structID: sid, funcID: target.funcID, takesSelf: target.takesSelf, selfPtrExpr: "&\(ctx.regName(cbReg))")
+        case .pointer(.local, .structType(let sid)):
+            guard ctx.module.structs.indices.contains(sid),
+                  let target = ctx.module.structs[sid].callableTarget else {
+                throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected callable struct, got '\(cbType.displayName)'")
+            }
+            return .direct(structID: sid, funcID: target.funcID, takesSelf: target.takesSelf, selfPtrExpr: ctx.regName(cbReg))
+        case .pointer(.single, .structType(let sid)), .pointer(.multiple(isMutable: false), .structType(let sid)):
+            guard ctx.module.structs.indices.contains(sid),
+                  let target = ctx.module.structs[sid].callableTarget else {
+                throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected callable struct, got '\(cbType.displayName)'")
+            }
+            return .direct(structID: sid, funcID: target.funcID, takesSelf: target.takesSelf, selfPtrExpr: "&\(ctx.regName(cbReg))->value")
+        default:
+            throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected callable callback, got '\(cbType.displayName)'")
+        }
+    }
+
     private func emitParallelScoped(
         kind: ParallelScopedKind,
-        withCtx: Bool,
         dst: IRReg,
         dstType: IRType,
         args: [IRReg],
@@ -685,8 +713,7 @@ final class CIntrinsicEmitter {
         let isMap = (kind == .mapChunks || kind == .map)
         let dataReg = args[0]
         let cbReg = args[1]
-        let ctxReg = withCtx ? args[2] : nil
-        let partsReg = withCtx ? args[3] : args[2]
+        let partsReg = args[2]
 
         let dataInfo = unwrapIfLocalPtr(reg: dataReg, in: fn)
         guard case .objectType(let sliceOID) = dataInfo.valueType,
@@ -710,25 +737,7 @@ final class CIntrinsicEmitter {
         }
         let elemCT = ctx.cTypeName(for: elemIRType)
 
-        let cbType = localType(cbReg, in: fn)
-        let cbSig: IRFunctionSignature
-        let cbExpr: String
-        switch cbType {
-        case .function(let s):
-            cbSig = s
-            cbExpr = ctx.regName(cbReg)
-        case .pointer(.local, .function(let s)):
-            cbSig = s
-            cbExpr = "*\(ctx.regName(cbReg))"
-        case .pointer(.single, .function(let s)), .pointer(.multiple(isMutable: false), .function(let s)):
-            cbSig = s
-            cbExpr = "\(ctx.regName(cbReg))->value"
-        default:
-            throw LilaCBackendError.unsupportedConstruct("parallel scoped op expected function callback, got '\(cbType.displayName)'")
-        }
-
-        let ctxIRType = ctxReg.map { localType($0, in: fn) }
-        let ctxCT = ctxIRType.map { ctx.cTypeName(for: $0) }
+        let resolvedCB = try resolveParallelCallback(cbReg: cbReg, in: fn)
 
         var outObjID: IRTypeID?
         var outElemType: IRType?
@@ -770,17 +779,45 @@ final class CIntrinsicEmitter {
         helper.append("    int64_t chunk_count;")
         helper.append("    int64_t base_chunk;")
         helper.append("    int64_t rem_chunk;")
-        helper.append("    LilaClosure cb;")
-        if let ctxCT {
-            helper.append("    \(ctxCT) user_ctx;")
+        switch resolvedCB {
+        case .erased:
+            helper.append("    LilaClosure cb;")
+        case .direct(let sid, _, let takesSelf, _):
+            if takesSelf {
+                helper.append("    const \(ctx.cTypeName(for: .structType(sid)))* cb_ptr;")
+            }
         }
         if isMap {
             helper.append("    LilaBuffer* out_buf;")
         }
         helper.append("} \(ctxStructName);")
 
-        let fnParamTypes = (["LilaClosureEnv*"] + cbSig.params.map { ctx.cTypeName(for: $0) }).joined(separator: ", ")
-        let fnRetCT = ctx.cTypeName(for: cbSig.returnType, isReturn: true)
+        let isIRPointer: (IRType) -> Bool = { t in
+            if case .pointer = t { return true }
+            return false
+        }
+
+        func callExpr(userArgPtr: String, userArgVal: String) -> String {
+            switch resolvedCB {
+            case .erased(let sig, _):
+                let fnParamTypes = (["LilaClosureEnv*"] + sig.params.map { ctx.cTypeName(for: $0) }).joined(separator: ", ")
+                let fnRetCT = ctx.cTypeName(for: sig.returnType, isReturn: true)
+                let uArg = sig.params.first.map(isIRPointer) == true ? userArgPtr : userArgVal
+                return "((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, \(uArg))"
+            case .direct(_, let funcID, let takesSelf, _):
+                let callee = ctx.module.functions[funcID]
+                var cArgs: [String] = []
+                if takesSelf {
+                    let selfByPtr = ctx.isPassedByConstPtr(callee.params[0])
+                    cArgs.append(selfByPtr ? "c->cb_ptr" : "*c->cb_ptr")
+                }
+                let userIdx = takesSelf ? 1 : 0
+                let userByPtr = callee.params.indices.contains(userIdx)
+                    && (ctx.isPassedByConstPtr(callee.params[userIdx]) || isIRPointer(callee.params[userIdx].irType))
+                cArgs.append(userByPtr ? userArgPtr : userArgVal)
+                return "\(ctx.funcName(funcID))(\(cArgs.joined(separator: ", ")))"
+            }
+        }
 
         helper.append("static void \(runFnName)(void* raw, int64_t i) {")
         helper.append("    \(ctxStructName)* c = (\(ctxStructName)*)raw;")
@@ -789,34 +826,27 @@ final class CIntrinsicEmitter {
         helper.append("    int64_t _abs_start = c->base_offset + _cstart;")
         helper.append("    LilaBuffer* _lbuf = c->buf;")
 
-        let isIRPointer: (IRType) -> Bool = { t in
-            if case .pointer = t { return true }
-            return false
-        }
-        let ctxArgSuffix = (ctxCT != nil) ? ", c->user_ctx" : ""
         switch kind {
         case .mapChunks:
-            let mapChunkArg = cbSig.params.first.map(isIRPointer) == true ? "&_sub" : "_sub"
             helper.append("    \(slicePtrCT) _sub = { &_lbuf, _abs_start, _clen };")
-            helper.append("    \(outElemCT!) _res = ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, \(mapChunkArg)\(ctxArgSuffix));")
+            helper.append("    \(outElemCT!) _res = \(callExpr(userArgPtr: "&_sub", userArgVal: "_sub"));")
             helper.append("    if (c->out_buf->elem_size > 0) memcpy((char*)c->out_buf->data + (size_t)i * c->out_buf->elem_size, &_res, c->out_buf->elem_size);")
             helper.append("    c->out_buf->init_flags[i] = 1u;")
         case .forEachChunkMut:
             helper.append("    \(slicePtrCT) _sub = { &_lbuf, _abs_start, _clen };")
-            helper.append("    ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, &_sub\(ctxArgSuffix));")
+            helper.append("    \(callExpr(userArgPtr: "&_sub", userArgVal: "_sub"));")
         case .map:
-            let mapElemExpr = cbSig.params.first.map(isIRPointer) == true ? "_ep" : "*_ep"
             helper.append("    for (int64_t _off = 0; _off < _clen; ++_off) {")
             helper.append("        int64_t _slot = _cstart + _off;")
             helper.append("        \(elemCT)* _ep = (\(elemCT)*)lila_buffer_get_ptr(_lbuf, c->base_offset + _slot);")
-            helper.append("        \(outElemCT!) _res = ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, \(mapElemExpr)\(ctxArgSuffix));")
+            helper.append("        \(outElemCT!) _res = \(callExpr(userArgPtr: "_ep", userArgVal: "*_ep"));")
             helper.append("        if (c->out_buf->elem_size > 0) memcpy((char*)c->out_buf->data + (size_t)_slot * c->out_buf->elem_size, &_res, c->out_buf->elem_size);")
             helper.append("        c->out_buf->init_flags[_slot] = 1u;")
             helper.append("    }")
         case .forEachMut:
             helper.append("    for (int64_t _off = 0; _off < _clen; ++_off) {")
             helper.append("        \(elemCT)* _ep = (\(elemCT)*)((char*)_lbuf->data + (size_t)(_abs_start + _off) * _lbuf->elem_size);")
-            helper.append("        ((\(fnRetCT) (*)(\(fnParamTypes)))c->cb.fn)(c->cb.env, _ep\(ctxArgSuffix));")
+            helper.append("        \(callExpr(userArgPtr: "_ep", userArgVal: "*_ep"));")
             helper.append("    }")
         }
         helper.append("}")
@@ -869,6 +899,17 @@ final class CIntrinsicEmitter {
         lines.append("    int64_t \(nTmp) = \(slAccess)f\(lIdx);")
         lines.append("    int64_t \(offTmp) = \(slAccess)f\(oIdx);")
 
+        func emitCBInit(_ ctxVar: String) {
+            switch resolvedCB {
+            case .erased(_, let expr):
+                lines.append("        \(ctxVar).cb = \(expr);")
+            case .direct(_, _, let takesSelf, let selfPtrExpr):
+                if takesSelf {
+                    lines.append("        \(ctxVar).cb_ptr = \(selfPtrExpr);")
+                }
+            }
+        }
+
         if isMap, let oid = outObjID, let oe = outElemType, let oeCT = outElemCT,
            let sIdx = outStorageIdx, let lnIdx = outLenIdx, let cpIdx = outCapIdx {
             let eKey = ctx.typeKey(for: oe)
@@ -893,10 +934,8 @@ final class CIntrinsicEmitter {
             lines.append("        \(ctxStructName) \(ctxTmp) = {0};")
             lines.append("        \(ctxTmp).buf = \(bufTmp); \(ctxTmp).base_offset = \(offTmp); \(ctxTmp).total_len = \(nTmp);")
             lines.append("        \(ctxTmp).chunk_count = \(kTmp); \(ctxTmp).base_chunk = \(baseTmp); \(ctxTmp).rem_chunk = \(remTmp);")
-            lines.append("        \(ctxTmp).cb = \(cbExpr); \(ctxTmp).out_buf = \(outBufTmp);")
-            if let ctxReg {
-                lines.append("        \(ctxTmp).user_ctx = \(ctx.regName(ctxReg));")
-            }
+            lines.append("        \(ctxTmp).out_buf = \(outBufTmp);")
+            emitCBInit(ctxTmp)
             lines.append("        lila_parallel_scoped_run(\(kTmp), \(runFnName), \(dropFnName), &\(ctxTmp));")
             lines.append("        lila_obj_\(oid) \(outArrTmp) = {0};")
             lines.append("        \(outArrTmp).f\(sIdx) = \(outBufTmp); \(outArrTmp).f\(lnIdx) = \(outCapTmp); \(outArrTmp).f\(cpIdx) = \(outCapTmp);")
@@ -915,10 +954,7 @@ final class CIntrinsicEmitter {
             lines.append("        \(ctxStructName) \(ctxTmp) = {0};")
             lines.append("        \(ctxTmp).buf = \(bufTmp); \(ctxTmp).base_offset = \(offTmp); \(ctxTmp).total_len = \(nTmp);")
             lines.append("        \(ctxTmp).chunk_count = \(kTmp); \(ctxTmp).base_chunk = \(baseTmp); \(ctxTmp).rem_chunk = \(remTmp);")
-            lines.append("        \(ctxTmp).cb = \(cbExpr);")
-            if let ctxReg {
-                lines.append("        \(ctxTmp).user_ctx = \(ctx.regName(ctxReg));")
-            }
+            emitCBInit(ctxTmp)
             lines.append("        lila_parallel_scoped_run(\(kTmp), \(runFnName), NULL, &\(ctxTmp));")
             lines.append("    }")
         }
@@ -1055,28 +1091,34 @@ final class CIntrinsicEmitter {
     ) throws {
         let ctrl = ctx.regName(ctrlReg)
         let sinkTy = localType(sinkReg, in: fn)
+        let resolvedSink = try resolveParallelCallback(cbReg: sinkReg, in: fn)
         let itemTy = localType(itemReg, in: fn)
-        let closureExpr: String
-        switch sinkTy {
-        case .function:
-            closureExpr = ctx.regName(sinkReg)
-        case .pointer(.local, _):
-            closureExpr = "*\(ctx.regName(sinkReg))"
-        case .pointer(.single, _), .pointer(.multiple(isMutable: false), _):
-            closureExpr = "\(ctx.regName(sinkReg))->value"
-        default:
-            throw LilaCBackendError.unsupportedConstruct("pipeCallSinkGuarded expected function callee, got \(sinkTy.displayName)")
-        }
-        let itemCT = ctx.cTypeName(for: itemTy)
         let trapTmp = freshTmp()
-        let clsTmp = freshTmp()
         let okTmp = freshTmp()
-        lines.append("    LilaClosure \(clsTmp) = \(closureExpr);")
         lines.append("    LilaTrapFrame \(trapTmp);")
         lines.append("    volatile bool \(okTmp) = false;")
         lines.append("    lila_trap_push(&\(trapTmp));")
         lines.append("    if (setjmp(\(trapTmp).env) == 0) {")
-        lines.append("        ((void (*)(LilaClosureEnv*, \(itemCT)))\(clsTmp).fn)(\(clsTmp).env, \(ctx.regName(itemReg)));")
+        switch resolvedSink {
+        case .erased(_, let closureExpr):
+            let itemCT = ctx.cTypeName(for: itemTy)
+            let clsTmp = freshTmp()
+            lines.append("        LilaClosure \(clsTmp) = \(closureExpr);")
+            lines.append("        ((void (*)(LilaClosureEnv*, \(itemCT)))\(clsTmp).fn)(\(clsTmp).env, \(ctx.regName(itemReg)));")
+        case .direct(_, let funcID, let takesSelf, let selfPtrExpr):
+            let callee = ctx.module.functions[funcID]
+            var cArgs: [String] = []
+            if takesSelf {
+                let selfByPtr = ctx.isPassedByConstPtr(callee.params[0])
+                cArgs.append(selfByPtr ? selfPtrExpr : "*(\(selfPtrExpr))")
+            }
+            let itemParamIdx = takesSelf ? 1 : 0
+            let itemByPtr = callee.params.indices.contains(itemParamIdx) && ctx.isPassedByConstPtr(callee.params[itemParamIdx])
+            let _ = itemTy
+            let _ = sinkTy
+            cArgs.append(itemByPtr ? "&\(ctx.regName(itemReg))" : ctx.regName(itemReg))
+            lines.append("        \(ctx.funcName(funcID))(\(cArgs.joined(separator: ", ")));")
+        }
         lines.append("        lila_trap_pop(&\(trapTmp));")
         lines.append("        \(okTmp) = true;")
         lines.append("    } else {")

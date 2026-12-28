@@ -68,34 +68,25 @@ public fn fromReceiver<T>(
 ### Default Middle Stages (`@sideEffects(Channels, Threads, Blocking)`)
 
 ```lila
-public fn stage<In, Out>(
+public fn stage<In, Out, F: @sideEffects(Contained) Callable(take In) -> Out & Frozen>(
     take up: single mut ptr Pipe<In>,
-    f: @sideEffects(Contained) (In) -> Out,
+    f: F,
     workers: Int := 1,
     ordered: Bool := false,
     buffer: Int := 64
 ) -> single mut ptr Pipe<Out>
 
-public fn stageWith<In, Out, Ctx: Frozen>(
+public fn filterMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
-    f: @sideEffects(Contained) (In, Ctx) -> Out,
-    ctx: Ctx,
+    f: F,
     workers: Int := 1,
     ordered: Bool := false,
     buffer: Int := 64
 ) -> single mut ptr Pipe<Out>
 
-public fn filterMap<In, Out>(
+public fn flatMap<In, Out, F: @sideEffects(Contained) Callable(take In) -> single mut ptr Array<Out> & Frozen>(
     take up: single mut ptr Pipe<In>,
-    f: @sideEffects(Contained) (In) -> Optional<Out>,
-    workers: Int := 1,
-    ordered: Bool := false,
-    buffer: Int := 64
-) -> single mut ptr Pipe<Out>
-
-public fn flatMap<In, Out>(
-    take up: single mut ptr Pipe<In>,
-    f: @sideEffects(Contained) (In) -> single mut ptr Array<Out>,
+    f: F,
     workers: Int := 1,
     ordered: Bool := false,
     buffer: Int := 64
@@ -108,20 +99,24 @@ public fn rebatch<T>(
 ) -> single mut ptr Pipe<T>
 ```
 
+*(Note: `pipe.stageWith` has been removed in favor of zero-allocation inline captures on unboxed closures.)*
+
 - `workers <= 0` traps. `workers == 1` preserves input order with zero reorder overhead.
 - `rebatch` adjusts batch granularity mid-pipeline (`batchSize == 0` re-applies the auto heuristic, `batchSize == 1` unbatches to `Single`, `batchSize < 0` traps), flushes any non-empty partial batch on normal EOF, drops partial batches on cancellation, and skips `Empty` tombstones.
 
 ### Opt-In I/O Middle Stage (`@sideEffects(Outside, Concurrency, Blocking)`)
 
 ```lila
-public fn stageIO<In, Out>(
+public fn stageIO<In, Out, F: @forbidSideEffects(Globals) Callable(take In) -> Out & Copyable>(
     take up: single mut ptr Pipe<In>,
-    f: @forbidSideEffects(Globals) (In) -> Out,
+    f: F,
     workers: Int := 1,
     ordered: Bool := false,
     buffer: Int := 64
 ) -> single mut ptr Pipe<Out>
 ```
+
+`stageIO` intentionally requires `Copyable` (not `Frozen`) because I/O callables have ambient effects and are `!Frozen`. Thread safety is enforced by `Copyable`, implicit `Escapable`, and `std.internal.checkTypeTransferableNoSync` rejecting `Globals*` and validating all captured fields.
 
 ### Terminals
 
@@ -133,18 +128,22 @@ public fn collect<T>(take up: single mut ptr Pipe<T>) -> single mut ptr Array<T>
 public fn takeN<T>(take up: single mut ptr Pipe<T>, count: Int) -> single mut ptr Array<T>
 
 @sideEffects(Outside, Concurrency, Blocking)
-public fn forEach<T>(take up: single mut ptr Pipe<T>, sink: @forbidSideEffects(Globals) (T) -> Void) -> Void
+public fn forEach<T, local? F: @forbidSideEffects(Globals) Callable(take T) -> Void>(
+    take up: single mut ptr Pipe<T>,
+    sink: F
+) -> Void
 
 @sideEffects(Channels, Threads, Blocking)
 public fn toReceiver<T>(take up: single mut ptr Pipe<T>, buffer: Int := 64) -> single mut ptr MpmcReceiver<T>
 ```
 
+- `forEach` executes on the calling thread and uses `<local? F>`, permitting both local view captures (`fn [prefixView] (x) = ...`) and owned `[take sinkHandle]` captures.
 - `takeN(count: 0)` cancels immediately, joins workers, discards any trap, and returns `[]`. `count < 0` traps.
 - Narrowed callers invoking `stageIO` or `forEach` must allow `Outside, Concurrency, Blocking` (unannotated functions and `fn main()` satisfy this by default).
 
 ---
 
-## 3. Shared Context (`stageWith`) & Opt-In I/O Examples
+## 3. Inline Captures & Opt-In I/O Examples
 
 ```lila
 open std.parallel.pipe as pipe
@@ -153,14 +152,8 @@ struct Schema {
     minScore: Int
 }
 
-@sideEffects(Pure)
-fn checkScore(x: Int, schema: multiple const ptr Schema) -> Bool = x >= schema.minScore
-
 @sideEffects(IO.Console)
-fn fetchLabel(id: Int) -> String = "item-" ++ std.convert.intToString(id)
-
-@sideEffects(IO.Console)
-fn emit(line: String) { println(line) }
+fn fetchLabel(id: Int, prefix: String) -> String = prefix ++ std.convert.intToString(id)
 
 fn main() {
     let schema: multiple const ptr Schema := Schema(minScore: 10)
@@ -169,17 +162,18 @@ fn main() {
     scores.add(12)
     let verdicts := take scores
         |> pipe.from(buffer: 32)
-        |> pipe.stageWith(checkScore, ctx: schema, workers: 4, ordered: true)
+        |> pipe.stage(fn [schema] (x) = x >= schema.minScore, workers: 4, ordered: true)
         |> pipe.collect()
     println(verdicts.get(1)) // true
 
+    let prefix := "item-"
     var ids: single mut ptr Array<Int> := Array<Int>()
     ids.add(1)
     ids.add(2)
     take ids
         |> pipe.from(buffer: 16, batchSize: 1)
-        |> pipe.stageIO(fetchLabel, workers: 4, ordered: true)
-        |> pipe.forEach(emit)
+        |> pipe.stageIO(fn [prefix] (id) = fetchLabel(id, prefix), workers: 4, ordered: true)
+        |> pipe.forEach(fn [prefix] (line) { println(prefix ++ line) })
 }
 ```
 
@@ -193,6 +187,6 @@ fn main() {
 - **`Pipe<T>` capabilities & transitive drop effects:**
   - `Escapable`, `!Copyable`, `!NoDeinit`, `!Frozen`, unprintable, rejects `==`/`!=`.
   - Shallow `reflect.deinitSideEffects(Pipe<T>)` reports `[ReflectSideEffect.Channels, ReflectSideEffect.Threads, ReflectSideEffect.Blocking]`.
-  - Static drop-site checking on `Pipe<T>.deinit` and every `std.parallel.pipe` combinator propagates `effectiveDeinitEffects(T)` (for example, `Pipe<single mut ptr MpmcSender<Int>>` requires `Channels.Send`).
-- **Transferability (v1):** Uses `std.internal.checkTypeTransferableNoSync` — accepts transferable values, `single (const | mut) ptr U` (including sealed `isolated object` and channel endpoints), and `multiple const ptr U` (`U: Frozen`); rejects `Void`, `!Escapable`, bare `isolated object`, standalone `link T`, `sync (const | mut) ptr U` (and containers holding it), `Invocation<R>`, `LiThreadHandle<R>`, nested `Pipe<U>`, capturing closure pointers, functions permitting `Globals`, and types with transitive `Globals`-using `deinit`.
+  - Static drop-site checking on `Pipe<T>.deinit` and every `std.parallel.pipe` combinator propagates `effectiveDeinitEffects(T)`.
+- **Transferability (v1):** Uses `std.internal.checkTypeTransferableNoSync` — accepts transferable values, `single (const | mut) ptr U` (including sealed `isolated object` and channel endpoints), `multiple const ptr U` (`U: Frozen`), and valid unboxed callables (`reflect.isUnboxedCallable(t)` without `GlobalsRead`/`GlobalsWrite` and with transferable captured fields); unconditionally rejects erased function types (`reflect.isFunction(t)`), `Void`, `!Escapable`, bare `isolated object`, standalone `link T`, `sync (const | mut) ptr U` (and containers holding it), `Invocation<R>`, `LiThreadHandle<R>`, nested `Pipe<U>`, and types with transitive `Globals`-using `deinit`.
 - **Non-copyable value types & ZSTs:** Elements with `ReflectPointerAccess.Single` move via `take`. Non-copyable non-pointer values (such as zero-sized structs with `deinit` or tuples holding `single ptr`) transport exclusively in `Batch` packets via O(1) internal move-drain helpers so every item drops exactly once.

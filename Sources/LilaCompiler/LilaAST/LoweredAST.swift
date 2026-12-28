@@ -383,6 +383,18 @@ public struct LilaLoweredStatementOrigin: Equatable, Sendable {
     }
 }
 
+/// Links a synthesized unboxed callable struct (`__LilaClosure_N` or `__LilaFnItem_*`)
+/// to its lowered direct-call target function name and whether it takes a self argument.
+public struct LoweredCallableStructTarget: Equatable, Hashable, Sendable {
+    public let funcName: String
+    public let takesSelf: Bool
+
+    public init(funcName: String, takesSelf: Bool) {
+        self.funcName = funcName
+        self.takesSelf = takesSelf
+    }
+}
+
 public struct LoweredProgram: Equatable, Sendable {
     public let statements: [LoweredStmt]
     public let exprTypes: CheckedExprTypeTable
@@ -402,6 +414,8 @@ public struct LoweredProgram: Equatable, Sendable {
     public var stdlibSnapshotID: String = ""
     /// Build-mode/platform/schema identity for per-declaration chunk keys.
     public var buildKey: String = ""
+    /// Synthesized unboxed callable struct names mapped to their direct-call targets.
+    public var callableStructTargets: [String: LoweredCallableStructTarget] = [:]
 
     public init(
         statements: [LoweredStmt],
@@ -409,7 +423,8 @@ public struct LoweredProgram: Equatable, Sendable {
         exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
         mainName: String?,
         mainReturnType: LilaType,
-        cacheKey: String? = nil
+        cacheKey: String? = nil,
+        callableStructTargets: [String: LoweredCallableStructTarget] = [:]
     ) {
         self.statements = statements
         self.exprTypes = exprTypes
@@ -417,6 +432,7 @@ public struct LoweredProgram: Equatable, Sendable {
         self.mainName = mainName
         self.mainReturnType = mainReturnType
         self.cacheKey = cacheKey
+        self.callableStructTargets = callableStructTargets
     }
 
     /// Materializes the content-derived cache key for backends that consult

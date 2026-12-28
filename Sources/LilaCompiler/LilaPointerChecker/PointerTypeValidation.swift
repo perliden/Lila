@@ -344,6 +344,28 @@ extension LilaTypeChecker {
         let isIsolated: Bool
         let isSynchronized: Bool
         let hasDeinit: Bool
+        let isUnboxedCallable: Bool
+        let hasAmbientCallableEffects: Bool
+
+        init(
+            kind: NominalKind,
+            name: String,
+            isLocal: Bool,
+            isIsolated: Bool,
+            isSynchronized: Bool,
+            hasDeinit: Bool,
+            isUnboxedCallable: Bool = false,
+            hasAmbientCallableEffects: Bool = false
+        ) {
+            self.kind = kind
+            self.name = name
+            self.isLocal = isLocal
+            self.isIsolated = isIsolated
+            self.isSynchronized = isSynchronized
+            self.hasDeinit = hasDeinit
+            self.isUnboxedCallable = isUnboxedCallable
+            self.hasAmbientCallableEffects = hasAmbientCallableEffects
+        }
     }
 
     enum ResolvedNominalInfo {
@@ -530,8 +552,34 @@ extension LilaTypeChecker {
         let isIsolated: Bool
         let isSynchronized: Bool
         let hasDeinit: Bool
+        let isUnboxedCallable: Bool
+        let hasAmbientCallableEffects: Bool
         let typeParams: [LilaTypeParam]
         let fieldTypes: [LilaType]
+
+        init(
+            kind: NominalKind,
+            name: String,
+            isLocal: Bool,
+            isIsolated: Bool,
+            isSynchronized: Bool,
+            hasDeinit: Bool,
+            isUnboxedCallable: Bool = false,
+            hasAmbientCallableEffects: Bool = false,
+            typeParams: [LilaTypeParam],
+            fieldTypes: [LilaType]
+        ) {
+            self.kind = kind
+            self.name = name
+            self.isLocal = isLocal
+            self.isIsolated = isIsolated
+            self.isSynchronized = isSynchronized
+            self.hasDeinit = hasDeinit
+            self.isUnboxedCallable = isUnboxedCallable
+            self.hasAmbientCallableEffects = hasAmbientCallableEffects
+            self.typeParams = typeParams
+            self.fieldTypes = fieldTypes
+        }
     }
 
     private struct NominalLookupTables {
@@ -566,6 +614,8 @@ extension LilaTypeChecker {
             isIsolated: false,
             isSynchronized: false,
             hasDeinit: st.deinitBody != nil,
+            isUnboxedCallable: st.callableInfo != nil,
+            hasAmbientCallableEffects: st.callableInfo?.effects.hasAmbientEffects == true,
             typeParams: st.typeParams,
             fieldTypes: st.fields.map(\.type)
         )
@@ -605,6 +655,8 @@ extension LilaTypeChecker {
             isIsolated: false,
             isSynchronized: false,
             hasDeinit: st.hasDeinit,
+            isUnboxedCallable: st.callableInfo != nil,
+            hasAmbientCallableEffects: st.callableInfo?.effects.hasAmbientEffects == true,
             typeParams: st.typeParams,
             fieldTypes: st.fields.map(\.type)
         )
@@ -666,7 +718,9 @@ extension LilaTypeChecker {
                 isLocal: decl.isLocal,
                 isIsolated: decl.isIsolated,
                 isSynchronized: decl.isSynchronized,
-                hasDeinit: decl.hasDeinit
+                hasDeinit: decl.hasDeinit,
+                isUnboxedCallable: decl.isUnboxedCallable,
+                hasAmbientCallableEffects: decl.hasAmbientCallableEffects
             ),
             fieldTypes: fieldTypes
         )

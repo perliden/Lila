@@ -606,6 +606,16 @@ public struct IRStructFieldLayout: Equatable, Sendable {
     }
 }
 
+public struct IRCallableStructTarget: Equatable, Hashable, Sendable {
+    public let funcID: IRFuncID
+    public let takesSelf: Bool
+
+    public init(funcID: IRFuncID, takesSelf: Bool) {
+        self.funcID = funcID
+        self.takesSelf = takesSelf
+    }
+}
+
 public struct IRStructLayout: Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
@@ -621,6 +631,8 @@ public struct IRStructLayout: Equatable, Sendable {
     /// IR-owned classification of stdlib special-layout structs (never derived by name in the VM).
     public var specialKind: IRStructSpecialKind?
     public var fieldRoles: IRStructFieldRoles
+    /// Direct static call target for compiler-synthesized unboxed closure/function-item structs.
+    public var callableTarget: IRCallableStructTarget?
 
     public init(
         id: IRTypeID,
@@ -634,7 +646,8 @@ public struct IRStructLayout: Equatable, Sendable {
         representation: IRStorageRepresentation = .value,
         destructor: IRDestructorRecord = .none,
         specialKind: IRStructSpecialKind? = nil,
-        fieldRoles: IRStructFieldRoles = IRStructFieldRoles()
+        fieldRoles: IRStructFieldRoles = IRStructFieldRoles(),
+        callableTarget: IRCallableStructTarget? = nil
     ) {
         self.id = id
         self.name = name
@@ -648,6 +661,7 @@ public struct IRStructLayout: Equatable, Sendable {
         self.destructor = destructor
         self.specialKind = specialKind
         self.fieldRoles = fieldRoles
+        self.callableTarget = callableTarget
     }
 
     public func fieldIndex(named name: String) -> Int? {
@@ -1198,13 +1212,9 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case parallelWorkerCount = "__parallelWorkerCount"
     case parallelArrayTakeAt = "__parallelArrayTakeAt"
     case parallelScopedMapChunks = "__parallelScopedMapChunks"
-    case parallelScopedMapChunksWith = "__parallelScopedMapChunksWith"
     case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
-    case parallelScopedForEachChunkMutWith = "__parallelScopedForEachChunkMutWith"
     case parallelScopedMap = "__parallelScopedMap"
-    case parallelScopedMapWith = "__parallelScopedMapWith"
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
-    case parallelScopedForEachMutWith = "__parallelScopedForEachMutWith"
 
     var parallelKind: IRParallelIntrinsic? {
         IRParallelIntrinsic(rawValue: rawValue)
@@ -1227,13 +1237,9 @@ public enum IRParallelIntrinsic: String, CaseIterable, Equatable, Hashable, Send
     case parallelWorkerCount = "__parallelWorkerCount"
     case parallelArrayTakeAt = "__parallelArrayTakeAt"
     case parallelScopedMapChunks = "__parallelScopedMapChunks"
-    case parallelScopedMapChunksWith = "__parallelScopedMapChunksWith"
     case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
-    case parallelScopedForEachChunkMutWith = "__parallelScopedForEachChunkMutWith"
     case parallelScopedMap = "__parallelScopedMap"
-    case parallelScopedMapWith = "__parallelScopedMapWith"
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
-    case parallelScopedForEachMutWith = "__parallelScopedForEachMutWith"
 }
 
 /// Pipe-family subset of `IRIntrinsic` used for exhaustive dispatch.

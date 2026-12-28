@@ -149,6 +149,11 @@ struct LilaCachePortableIRStructFieldDTO: Codable, Equatable, Hashable, Sendable
     let irType: LilaCachePortableIRTypeDTO
 }
 
+struct LilaCachePortableIRCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
+    let function: String
+    let takesSelf: Bool
+}
+
 struct LilaCachePortableIRStructLayoutDTO: Codable, Equatable, Hashable, Sendable {
     let name: String
     let fields: [LilaCachePortableIRStructFieldDTO]
@@ -156,6 +161,7 @@ struct LilaCachePortableIRStructLayoutDTO: Codable, Equatable, Hashable, Sendabl
     let isTuple: Bool
     let specialKind: LilaCacheIRStructSpecialKindDTO?
     let fieldRoles: LilaCacheIRStructFieldRolesDTO
+    let callableTarget: LilaCachePortableIRCallableStructTargetDTO?
 }
 
 struct LilaCachePortableIRObjectFieldDTO: Codable, Equatable, Hashable, Sendable {
@@ -521,6 +527,12 @@ extension PortableIRStructField {
     }
 }
 
+extension PortableIRCallableStructTarget {
+    func toCacheDTO() -> LilaCachePortableIRCallableStructTargetDTO {
+        LilaCachePortableIRCallableStructTargetDTO(function: function, takesSelf: takesSelf)
+    }
+}
+
 extension PortableIRStructLayout {
     func toCacheDTO() -> LilaCachePortableIRStructLayoutDTO {
         LilaCachePortableIRStructLayoutDTO(
@@ -529,7 +541,8 @@ extension PortableIRStructLayout {
             deinitFunc: self.deinitFunc,
             isTuple: self.isTuple,
             specialKind: self.specialKind.map { $0.toCacheDTO() },
-            fieldRoles: self.fieldRoles.toCacheDTO()
+            fieldRoles: self.fieldRoles.toCacheDTO(),
+            callableTarget: self.callableTarget?.toCacheDTO()
         )
     }
 }
@@ -946,6 +959,12 @@ extension LilaCachePortableIRStructFieldDTO {
     }
 }
 
+extension LilaCachePortableIRCallableStructTargetDTO {
+    func toModel() -> PortableIRCallableStructTarget {
+        PortableIRCallableStructTarget(function: function, takesSelf: takesSelf)
+    }
+}
+
 extension LilaCachePortableIRStructLayoutDTO {
     func toModel() -> PortableIRStructLayout {
         PortableIRStructLayout(
@@ -954,7 +973,8 @@ extension LilaCachePortableIRStructLayoutDTO {
             deinitFunc: self.deinitFunc,
             isTuple: self.isTuple,
             specialKind: self.specialKind.map { $0.toModel() },
-            fieldRoles: self.fieldRoles.toModel()
+            fieldRoles: self.fieldRoles.toModel(),
+            callableTarget: self.callableTarget?.toModel()
         )
     }
 }

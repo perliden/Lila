@@ -242,8 +242,8 @@ final class LilaParallelPipeTests: LilaTestCase {
         @sideEffects(Pure)
         fn mapZst(z: PlainZst) -> Int = 1
 
-        @sideEffects(Pure)
-        fn mapDropZst(z: DropZst) -> Int = 1
+        @sideEffects(IO.Console)
+        fn mapDropZst(take z: DropZst) -> Int = 1
 
         fn main() {
             // Auto-batched Int (512 default) + rebatch partial flush
@@ -302,7 +302,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             dzs.add(DropZst())
             let outDzs := take dzs
                 |> pipe.from(buffer: 4, batchSize: 16)
-                |> pipe.stage(mapDropZst)
+                |> pipe.stageIO(mapDropZst)
                 |> pipe.collect()
             println(outDzs.count())
         }
@@ -340,7 +340,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             let ptrSchema: multiple const ptr Schema := Schema(factor: 3, offset: 2)
             let r1 := take a
                 |> pipe.from(buffer: 8, batchSize: 1)
-                |> pipe.stageWith(applyPtr, ctx: ptrSchema, workers: 4, ordered: true)
+                |> pipe.stage(fn [ptrSchema] (x) = applyPtr(x, ptrSchema), workers: 4, ordered: true)
                 |> pipe.collect()
             println(std.convert.intToString(r1.get(0)) ++ "," ++ std.convert.intToString(r1.get(4)))
 
@@ -353,7 +353,7 @@ final class LilaParallelPipeTests: LilaTestCase {
             let valSchema := Schema(factor: 2, offset: 1)
             let r2 := take b
                 |> pipe.from(buffer: 8, batchSize: 1)
-                |> pipe.stageWith(applyVal, ctx: valSchema, workers: 4, ordered: true)
+                |> pipe.stage(fn [valSchema] (x) = applyVal(x, valSchema), workers: 4, ordered: true)
                 |> pipe.collect()
             println(std.convert.intToString(r2.get(0)) ++ "," ++ std.convert.intToString(r2.get(4)))
         }
@@ -678,11 +678,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stage<Int, Int>(bad) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(bad) |> pipe.collect()
         }
         """
         await assertCompileError(source) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
     }
@@ -700,7 +700,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         """
         await assertCompileError(source) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
     }
@@ -729,17 +729,15 @@ final class LilaParallelPipeTests: LilaTestCase {
             items: Array<Int>
             deinit {}
         }
-        @sideEffects(Pure)
-        fn f(x: Int, ctx: NotFrozen) -> Int = x
-
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageWith(f, ctx: NotFrozen(items: Array<Int>())) |> pipe.collect()
+            var nf := NotFrozen(items: Array<Int>())
+            let _ := take a |> pipe.from() |> pipe.stage(fn [take nf] (x) = x) |> pipe.collect()
         }
         """
         await assertCompileError(source) { error in
-            if case .constraintNotSatisfied(_, let constraint, let param) = error.kind {
-                return constraint == "Frozen" && param == "Ctx"
+            if case .constraintNotSatisfied(_, _, let param) = error.kind {
+                return param == "F"
             }
             return false
         }
@@ -872,20 +870,21 @@ final class LilaParallelPipeTests: LilaTestCase {
     }
 
     func testRejectsAmbientCallbacksAcrossDefaultMiddleStages() async {
-        // Blocking in stageWith
-        let blockingStageWith = pipeImports + """
+        // Blocking in stage with inline capture
+        let blockingStageCapture = pipeImports + """
         @sideEffects(Time, Blocking)
         fn slow(x: Int, k: Int) -> Int {
             std.time.sleep(std.time.durationFromMilliseconds(0))
             return x + k
         }
         fn main() {
+            let k := 1
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageWith<Int, Int, Int>(slow, ctx: 1) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(fn [k] (x: Int) -> Int = slow(x, k)) |> pipe.collect()
         }
         """
-        await assertCompileError(blockingStageWith) { error in
-            if case .typeMismatch = error.kind { return true }
+        await assertCompileError(blockingStageCapture) { error in
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
 
@@ -900,11 +899,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.filterMap<Int, Int>(f) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.filterMap(f) |> pipe.collect()
         }
         """
         await assertCompileError(channelsFilterMap) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
 
@@ -922,11 +921,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.flatMap<Int, Int>(f) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.flatMap(f) |> pipe.collect()
         }
         """
         await assertCompileError(threadsFlatMap) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
 
@@ -936,11 +935,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         fn f(x: Int) -> Int = x
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stage<Int, Int>(f) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(f) |> pipe.collect()
         }
         """
         await assertCompileError(syncStage) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
 
@@ -951,11 +950,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         fn f(x: Int) -> Int = x + g
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stage<Int, Int>(f) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(f) |> pipe.collect()
         }
         """
         await assertCompileError(globalsStage) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
     }
@@ -970,11 +969,11 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageIO<Int, Int>(bad) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stageIO(bad) |> pipe.collect()
         }
         """
         await assertCompileError(globalsStageIO) { error in
-            if case .typeMismatch = error.kind { return true }
+            if case .constraintNotSatisfied(_, _, let param) = error.kind { return param == "F" }
             return false
         }
 
@@ -1003,7 +1002,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         fn dropToVoid(x: Int) -> Void {}
         fn main() {
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stage<Int, Void>(dropToVoid) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(dropToVoid) |> pipe.collect()
         }
         """
         await assertCompileError(voidElem) { error in
@@ -1082,7 +1081,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         """
         await assertCompileError(capturingClosurePtr) { error in
             if case .comptimeError(let msg) = error.kind {
-                return msg.contains("capturing closure")
+                return msg.contains("erased function type")
             }
             return false
         }
@@ -1090,14 +1089,14 @@ final class LilaParallelPipeTests: LilaTestCase {
         let capturingClosureStage = pipeImports + """
         fn main() {
             var k := 10
-            let f := @sideEffects(Contained) fn [k](x: Int) -> Int = x + k
+            let f: single const ptr @sideEffects(Contained) (Int) -> Int := @sideEffects(Contained) fn [k](x: Int) -> Int = x + k
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stage<Int, Int>(f) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(f) |> pipe.collect()
         }
         """
         await assertCompileError(capturingClosureStage) { error in
-            if case .pointerError(let msg) = error.kind {
-                return msg.contains("cannot convert") && msg.contains("single const ptr")
+            if case .constraintNotSatisfied(_, _, let param) = error.kind {
+                return param == "F"
             }
             return false
         }
@@ -1256,8 +1255,9 @@ final class LilaParallelPipeTests: LilaTestCase {
             let _ := take a |> pipe.from() |> pipe.stage(id, buffer: -1) |> pipe.collect()
             """),
             ("buffer", """
+            let k := 1
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageWith(idWith, ctx: 1, buffer: -1) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(fn [k] (x: Int) -> Int = idWith(x, k), buffer: -1) |> pipe.collect()
             """),
             ("buffer", """
             var a: single mut ptr Array<Int> := Array<Int>()
@@ -1285,8 +1285,9 @@ final class LilaParallelPipeTests: LilaTestCase {
             let _ := take a |> pipe.from() |> pipe.rebatch(batchSize: -1) |> pipe.collect()
             """),
             ("workers", """
+            let k := 1
             var a: single mut ptr Array<Int> := Array<Int>()
-            let _ := take a |> pipe.from() |> pipe.stageWith(idWith, ctx: 1, workers: 0) |> pipe.collect()
+            let _ := take a |> pipe.from() |> pipe.stage(fn [k] (x: Int) -> Int = idWith(x, k), workers: 0) |> pipe.collect()
             """),
             ("workers", """
             var a: single mut ptr Array<Int> := Array<Int>()

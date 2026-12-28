@@ -132,6 +132,21 @@ struct LilaCacheCheckedFunctionSigDTO: Codable, Equatable, Hashable, Sendable {
     let definingScopeDepth: Int
 }
 
+enum LilaCacheUnboxedCallableKindDTO: String, Codable, Equatable, Hashable, Sendable {
+    case closure
+    case functionItem
+}
+
+struct LilaCacheCheckedUnboxedCallableInfoDTO: Codable, Equatable, Hashable, Sendable {
+    let kind: LilaCacheUnboxedCallableKindDTO
+    let callTargetCanonicalName: String
+    let takesSelf: Bool
+    let params: [LilaCacheLilaFunctionParamDTO]
+    let returnType: LilaCacheLilaTypeDTO
+    let effects: LilaCacheLilaEffectSetDTO
+    let annotations: LilaCacheLilaAnnotationsDTO
+}
+
 struct LilaCacheCheckedStructDefDTO: Codable, Equatable, Hashable, Sendable {
     let isLocal: Bool
     let name: String
@@ -142,6 +157,7 @@ struct LilaCacheCheckedStructDefDTO: Codable, Equatable, Hashable, Sendable {
     let deinitEffects: LilaCacheLilaEffectSetDTO
     let definingScopeDepth: Int
     let isIsolatedWhereType: Bool
+    let callableInfo: LilaCacheCheckedUnboxedCallableInfoDTO?
 }
 
 struct LilaCacheCheckedUnionDefDTO: Codable, Equatable, Hashable, Sendable {
@@ -703,6 +719,52 @@ extension LilaCacheCheckedFunctionSigDTO {
     }
 }
 
+extension UnboxedCallableKind {
+    func toCacheDTO() -> LilaCacheUnboxedCallableKindDTO {
+        switch self {
+        case .closure: return .closure
+        case .functionItem: return .functionItem
+        }
+    }
+}
+
+extension LilaCacheUnboxedCallableKindDTO {
+    func toModel() -> UnboxedCallableKind {
+        switch self {
+        case .closure: return .closure
+        case .functionItem: return .functionItem
+        }
+    }
+}
+
+extension CheckedUnboxedCallableInfo {
+    func toCacheDTO() -> LilaCacheCheckedUnboxedCallableInfoDTO {
+        LilaCacheCheckedUnboxedCallableInfoDTO(
+            kind: kind.toCacheDTO(),
+            callTargetCanonicalName: callTargetCanonicalName,
+            takesSelf: takesSelf,
+            params: params.map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) },
+            returnType: returnType.toCacheDTO(),
+            effects: effects.toCacheDTO(),
+            annotations: annotations.toCacheDTO()
+        )
+    }
+}
+
+extension LilaCacheCheckedUnboxedCallableInfoDTO {
+    func toModel() -> CheckedUnboxedCallableInfo {
+        CheckedUnboxedCallableInfo(
+            kind: kind.toModel(),
+            callTargetCanonicalName: callTargetCanonicalName,
+            takesSelf: takesSelf,
+            params: params.map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) },
+            returnType: returnType.toModel(),
+            effects: effects.toModel(),
+            annotations: annotations.toModel()
+        )
+    }
+}
+
 extension CheckedStructDef {
     func toCacheDTO() -> LilaCacheCheckedStructDefDTO {
         LilaCacheCheckedStructDefDTO(
@@ -714,7 +776,8 @@ extension CheckedStructDef {
             deinitBody: (self.deinitBody).map { __v488 in (__v488).map { __v489 in (__v489).toCacheDTO() } },
             deinitEffects: (self.deinitEffects).toCacheDTO(),
             definingScopeDepth: self.definingScopeDepth,
-            isIsolatedWhereType: self.isIsolatedWhereType
+            isIsolatedWhereType: self.isIsolatedWhereType,
+            callableInfo: self.callableInfo?.toCacheDTO()
         )
     }
 }
@@ -730,7 +793,8 @@ extension LilaCacheCheckedStructDefDTO {
             deinitBody: (self.deinitBody).map { __v493 in (__v493).map { __v494 in (__v494).toModel() } },
             deinitEffects: (self.deinitEffects).toModel(),
             definingScopeDepth: self.definingScopeDepth,
-            isIsolatedWhereType: self.isIsolatedWhereType
+            isIsolatedWhereType: self.isIsolatedWhereType,
+            callableInfo: self.callableInfo?.toModel()
         )
     }
 }

@@ -366,10 +366,10 @@ extension LilaVM {
         case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             // Parallel-family intrinsics are dispatched above via `op.parallelKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled parallel intrinsic '\(op.rawValue)'")
 
@@ -789,10 +789,10 @@ extension LilaVM {
                  .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
                  .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
                  .parallelWorkerCount, .parallelArrayTakeAt,
-                 .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-                 .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-                 .parallelScopedMap, .parallelScopedMapWith,
-                 .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+                 .parallelScopedMapChunks,
+                 .parallelScopedForEachChunkMut,
+                 .parallelScopedMap,
+                 .parallelScopedForEachMut:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

@@ -144,6 +144,13 @@ extension LilaTypeChecker {
             return buildMemberResult(fieldType: fieldCap.type)
         }
         if let structDef = try lookupCheckedStruct(for: targetType, ctx: &ctx) {
+            if structDef.callableInfo != nil {
+                if case .variable("__closure_self") = targetExpr {
+                    // Internal field load inside synthesized __call body.
+                } else {
+                    throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
+                }
+            }
             guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
             }
@@ -408,14 +415,37 @@ extension LilaTypeChecker {
             )
         }
 
-        // 2b. Field holding a function value: `obj.callback(args)`
-        if let fieldType = try functionFieldType(of: targetType, member: methodName, target: targetExpr, ctx: &ctx), case .function = fieldType {
-            _ = try finalizeNonConsumingTakeIfNeeded()
-            return try checkExprFull(
-                .callValue(callee: .memberAccess(target: targetExpr, member: methodName), args: args),
-                expectedType: expectedType,
-                ctx: &ctx
-            )
+        // 2b. Reject method/internal calls (such as `.__call`) on unboxed callables.
+        if let info = unboxedCallableInfo(for: targetType, env: ctx.program.env) {
+            let displaySig = LilaType.function(
+                params: info.params,
+                returnType: info.returnType,
+                effects: info.effects
+            ).descriptionName
+            throw LilaCompileError.undefinedMember(type: displaySig, member: methodName)
+        }
+
+        // 2c. Field holding a function or Callable value: `obj.callback(args)`
+        if let fieldType = try functionFieldType(of: targetType, member: methodName, target: targetExpr, ctx: &ctx) {
+            let fieldBase = fieldType.pointeeType ?? fieldType
+            let isCallableField: Bool
+            if case .function = fieldBase {
+                isCallableField = true
+            } else if unboxedCallableInfo(for: fieldBase, env: ctx.program.env) != nil {
+                isCallableField = true
+            } else if isAbstractType(fieldBase, ctx: ctx) && capabilities(for: fieldBase, ctx: ctx).callable != nil {
+                isCallableField = true
+            } else {
+                isCallableField = false
+            }
+            if isCallableField {
+                _ = try finalizeNonConsumingTakeIfNeeded()
+                return try checkExprFull(
+                    .callValue(callee: .memberAccess(target: targetExpr, member: methodName), args: args),
+                    expectedType: expectedType,
+                    ctx: &ctx
+                )
+            }
         }
 
         // 2b2. Tag predicates (`isSome`/`isNone`/`isOk`/`isErr`) & gated combinator diagnostics on Optional/Result
@@ -1566,17 +1596,47 @@ extension LilaTypeChecker {
 
         let seedIdx = elements.firstIndex(where: { !isUntypedNumericExpr($0) }) ?? 0
         let seedChecked = try checkExprFull(elements[seedIdx], expectedType: nil, ctx: &ctx)
-        let elemType = seedChecked.type
+        var elemType = seedChecked.type
+        var preCheckedByIndex: [Int: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)] = [seedIdx: seedChecked]
+
+        let seedIsCallable: Bool = {
+            if case .function = elemType { return true }
+            if let info = unboxedCallableInfo(for: elemType, env: ctx.program.env),
+               info.kind == .functionItem || (info.kind == .closure && !info.takesSelf) {
+                return true
+            }
+            return false
+        }()
+        if seedIsCallable && elements.count >= 2 {
+            var elementTypes: [LilaType] = Array(repeating: elemType, count: elements.count)
+            var allChecked = true
+            let savedState = ctx.captureSpeculativeState()
+            for (i, el) in elements.enumerated() where i != seedIdx {
+                do {
+                    let checked = try checkExprFull(el, expectedType: nil, ctx: &ctx)
+                    preCheckedByIndex[i] = checked
+                    elementTypes[i] = checked.type
+                } catch {
+                    ctx.restoreSpeculativeState(savedState)
+                    preCheckedByIndex = [seedIdx: seedChecked]
+                    allChecked = false
+                    break
+                }
+            }
+            if allChecked, let commonFn = commonErasedFunctionType(for: elementTypes, ctx: ctx) {
+                elemType = commonFn
+            }
+        }
+
         guard elemType != .void && ctx.program.env.eraseToRuntimeType(elemType) != .void else {
             throw LilaCompileError.invalidArrayLiteral("array element cannot have type 'Void'")
         }
         var loweredElems: [LilaExpr] = []
         let expectedElType = elemType.pointeeType ?? elemType
         for (i, el) in elements.enumerated() {
-            let preChecked: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)? = (i == seedIdx) ? seedChecked : nil
             let finalEl = try checkArrayLiteralElement(
                 el,
-                preChecked: preChecked,
+                preChecked: preCheckedByIndex[i],
                 expectedElType: expectedElType,
                 elemType: elemType,
                 containerDescription: "an Array",

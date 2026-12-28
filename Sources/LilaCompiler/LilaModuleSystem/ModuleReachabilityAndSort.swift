@@ -237,6 +237,9 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
                     collectType(returnType)
                 }
             }
+        case .callable(_, let params, let returnType):
+            for param in params { collectType(param.type) }
+            collectType(returnType)
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
             collectTypespec(lhs)
             collectTypespec(rhs)

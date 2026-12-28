@@ -142,8 +142,7 @@ public enum LilaTypeChecker {
         var closureCounter: Int = 0
         /// Deterministic per-scope synthetic-name state (independent of global
         /// compile order) so cached lowered bodies stay hygienic across compiles.
-        var syntheticNameScopeKey: String = ""
-        var syntheticNameCounter: Int = 0
+        var syntheticNameCounters: [String: Int] = [:]
         /// Nested functions referenced from a deeper nested callable are boxed into
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
@@ -209,12 +208,8 @@ public enum LilaTypeChecker {
         }
 
         func freshSyntheticNameProgramHelper(base: String, scopeKey: String) -> String {
-            if syntheticNameScopeKey != scopeKey {
-                syntheticNameScopeKey = scopeKey
-                syntheticNameCounter = 0
-            }
-            let idx = syntheticNameCounter
-            syntheticNameCounter += 1
+            let idx = syntheticNameCounters[scopeKey, default: 0]
+            syntheticNameCounters[scopeKey] = idx + 1
             let hash = LilaStableHash.hex(LilaStableHash.fnv1a64(scopeKey))
             return "\(base)#\(hash)_\(idx)"
         }
@@ -377,6 +372,21 @@ public enum LilaTypeChecker {
         }
     }
 
+    struct UnboxedCallableHint: Equatable, Sendable {
+        let params: [LilaFunctionParam]
+        let returnType: LilaType?
+    }
+
+    struct SelfRecursiveClosureInfo: Equatable, Sendable {
+        let name: String
+        let structName: String
+        let callTargetCanonicalName: String
+        let takesSelf: Bool
+        let selfParamName: String
+        let params: [LilaParam]
+        let returnType: LilaType
+    }
+
     struct CheckContext {
         let program: ProgramCheckState
         var callable = CallableFrame()
@@ -388,6 +398,10 @@ public enum LilaTypeChecker {
         var whereCaptureGuard: WhereCaptureGuard? = nil
         var whereCheckContext: WhereCheckContext? = nil
         var isCheckingLocalClosureArg: Bool = false
+        var unboxedCallableHint: UnboxedCallableHint? = nil
+        var selfRecursiveClosure: SelfRecursiveClosureInfo? = nil
+        var isCheckingUnannotatedUnboxedClosureBody: Bool = false
+        var isCheckingUnboxedClosureBody: Bool = false
         var closureCapturedVarNames: Set<String> = []
         var closureCapturedPaths: [[String]: String] = [:]
         var closureInferredImpure: Bool = false
@@ -511,8 +525,7 @@ public enum LilaTypeChecker {
                 deferFunctionConstants: program.deferFunctionConstants,
                 didDeferInstantiation: program.didDeferInstantiation,
                 closureCounter: program.closureCounter,
-                syntheticNameScopeKey: program.syntheticNameScopeKey,
-                syntheticNameCounter: program.syntheticNameCounter,
+                syntheticNameCounters: program.syntheticNameCounters,
                 capturedNestedFunctionCanonicals: program.capturedNestedFunctionCanonicals,
                 templateStrictnessOrder: program.templateStrictnessOrder
             )
@@ -535,8 +548,7 @@ public enum LilaTypeChecker {
             program.deferFunctionConstants = snapshot.deferFunctionConstants
             program.didDeferInstantiation = snapshot.didDeferInstantiation
             program.closureCounter = snapshot.closureCounter
-            program.syntheticNameScopeKey = snapshot.syntheticNameScopeKey
-            program.syntheticNameCounter = snapshot.syntheticNameCounter
+            program.syntheticNameCounters = snapshot.syntheticNameCounters
             program.capturedNestedFunctionCanonicals = snapshot.capturedNestedFunctionCanonicals
             program.templateStrictnessOrder = snapshot.templateStrictnessOrder
             program.typeQueryGeneration &+= 1
@@ -568,6 +580,7 @@ public enum LilaTypeChecker {
                 ctx.whereCaptureGuard = nil
                 ctx.whereCheckContext = nil
                 ctx.closureCapturedVarNames = []
+                ctx.isCheckingUnboxedClosureBody = false
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
                 ctx.isCheckingMemberAccessBase = false
@@ -619,8 +632,7 @@ public enum LilaTypeChecker {
         let deferFunctionConstants: Bool
         let didDeferInstantiation: Bool
         let closureCounter: Int
-        let syntheticNameScopeKey: String
-        let syntheticNameCounter: Int
+        let syntheticNameCounters: [String: Int]
         let capturedNestedFunctionCanonicals: Set<String>
         let templateStrictnessOrder: [String]
     }
@@ -1115,7 +1127,7 @@ public enum LilaTypeChecker {
     ) throws -> CheckedProgram {
         let cacheEnabled = LilaCompilationCache.shared.isEnabled
         let allSourcesAvailable = files.allSatisfy { $0.source != nil }
-        let cachedSourceHash: String? = cacheEnabled
+        let cachedSourceHash: String? = (cacheEnabled && allSourcesAvailable)
             ? LilaCacheKeys.sourceContentHash(files: files)
             : nil
         let preparedStdlib = try LilaModuleSystem.prepareStandardLibraryForCompilation(

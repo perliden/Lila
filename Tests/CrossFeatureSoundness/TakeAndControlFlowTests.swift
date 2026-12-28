@@ -182,9 +182,10 @@ final class TakeAndControlFlowTests: LilaTestCase {
             let _ := c()
         }
         """) { err in
-            guard case .closureError = err.kind else {
-                return XCTFail("Expected closureError, got \(err)")
+            guard case .pointerError(let msg) = err.kind else {
+                return XCTFail("Expected pointerError, got \(err)")
             }
+            XCTAssertTrue(msg.contains("cannot capture non-copyable value 'r'"), "Unexpected message: \(msg)")
         }
 
         // Taking captured single ptr inside closure body

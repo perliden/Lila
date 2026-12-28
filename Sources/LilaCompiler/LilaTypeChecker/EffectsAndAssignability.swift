@@ -102,7 +102,7 @@ private struct PublicSignatureVisibilityChecker {
 
     private func associatedTypeNames(in expr: LilaTypespecExpr) -> Set<String> {
         switch expr {
-        case .named:
+        case .named, .callable:
             return []
         case .behavioral(let members):
             var names = Set<String>()
@@ -150,6 +150,11 @@ private struct PublicSignatureVisibilityChecker {
                     try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
             }
+        case .callable(_, let params, let returnType):
+            for param in params {
+                try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            }
+            try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
             try checkTypespecExpr(lhs, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
             try checkTypespecExpr(rhs, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
@@ -1073,6 +1078,11 @@ extension LilaTypeChecker {
 
     static func noteCapturedPointerMutation(name: String, ctx: inout CheckContext) throws {
         if ctx.closureCapturedVarNames.contains(name) {
+            if ctx.isCheckingUnboxedClosureBody {
+                throw LilaCompileError.closureError(
+                    "cannot mutate through captured '\(name)' inside an unboxed closure; captured fields are read-only in v1"
+                )
+            }
             ctx.callable.violatesPurity = true
             ctx.closureInferredImpure = true
             if ctx.callable.isPure {

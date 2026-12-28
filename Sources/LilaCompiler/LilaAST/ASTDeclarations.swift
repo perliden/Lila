@@ -334,6 +334,7 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable {
 public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
     case named(name: String, typeArgs: [LilaType])
     case behavioral(members: [LilaTypespecMember])
+    case callable(annotations: LilaAnnotations, params: [LilaFunctionParam], returnType: LilaType)
     case intersection(LilaTypespecExpr, LilaTypespecExpr)
     case union(LilaTypespecExpr, LilaTypespecExpr)
 
@@ -343,6 +344,15 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
             return genericDescriptionName(name, typeArgs)
         case .behavioral:
             return "object { ... }"
+        case .callable(let annotations, let params, let returnType):
+            let sig = "Callable(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
+            if let forb = annotations.forbiddenSideEffectTokens, !forb.isEmpty {
+                return "@forbidSideEffects(\(forb.map(\.displayName).joined(separator: ", "))) \(sig)"
+            }
+            if let eff = annotations.sideEffects {
+                return LilaType.formatEffectPrefix(effects: eff, base: sig)
+            }
+            return sig
         case .intersection(let lhs, let rhs):
             return "\(lhs.descriptionName) & \(rhs.descriptionName)"
         case .union(let lhs, let rhs):

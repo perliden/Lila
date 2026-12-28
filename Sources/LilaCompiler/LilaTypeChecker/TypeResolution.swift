@@ -267,6 +267,9 @@ struct CommittedScopeLookup: TypeLookupProvider {
                 throw LilaCompileError.undefinedType(name)
             }
         }
+        if let st = env.instantiatedStructs[name], st.callableInfo != nil {
+            return .custom(name)
+        }
         if LilaTypeEnv.builtInTypespecs[name] != nil {
             throw LilaCompileError.typespecUsedAsConcreteType(name)
         }
@@ -761,6 +764,28 @@ extension LilaTypeChecker {
                     )
                 )
 
+            case .callable(let annotations, let params, let returnType):
+                let resolvedParams = try params.map { p in
+                    LilaFunctionParam(
+                        type: try resolveType(
+                            p.type,
+                            typeParamNames: typeParamNames,
+                            assocNames: assocNames,
+                            allowSelf: true,
+                            ctx: ctx
+                        ),
+                        isTake: p.isTake
+                    )
+                }
+                let resolvedRet = try resolveType(
+                    returnType,
+                    typeParamNames: typeParamNames,
+                    assocNames: assocNames,
+                    allowSelf: true,
+                    ctx: ctx
+                )
+                return .callable(annotations: annotations, params: resolvedParams, returnType: resolvedRet)
+
             case .intersection(let lhs, let rhs):
                 return .intersection(
                     try resolveTypespecExpr(lhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, assocNames: assocNames, ctx: ctx),
@@ -1159,6 +1184,9 @@ extension LilaTypeChecker {
                 if let fnAlias = scope.functionAliases[name] {
                     return .existingFunction(fnAlias)
                 }
+            }
+            if let st = ctx.program.env.instantiatedStructs[name], st.callableInfo != nil {
+                return .type(.custom(name))
             }
             return nil
         }

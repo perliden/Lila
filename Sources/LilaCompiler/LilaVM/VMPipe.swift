@@ -255,7 +255,23 @@ extension LilaVM {
             throw LilaCompileError.comptimeUnsupportedOperation("'__pipeCallSinkGuarded' cannot execute at compile time")
         }
         let sinkValue = try unwrapPointerOrSelf(sink)
-        guard case .closure(let fnID, let captures) = sinkValue else {
+        let fnID: IRFuncID
+        let captures: [VMCaptureCell]
+        let callArgs: [VMValue]
+        switch sinkValue {
+        case .closure(let id, let caps):
+            fnID = id
+            captures = caps
+            callArgs = [item]
+        case .structVal(let sid, _):
+            guard module.structs.indices.contains(sid),
+                  let target = module.structs[sid].callableTarget else {
+                throw LilaRuntimeError.typeMismatch(expected: "callable", actual: sinkValue.typeName(in: module))
+            }
+            fnID = target.funcID
+            captures = []
+            callArgs = target.takesSelf ? [sinkValue, item] : [item]
+        default:
             throw LilaRuntimeError.typeMismatch(expected: "function", actual: sinkValue.typeName(in: module))
         }
         let childVM = LilaVM(
@@ -266,7 +282,7 @@ extension LilaVM {
             channelDebugOwnerTracking: channelDebugOwnerTracking
         )
         do {
-            _ = try await childVM.runAsync(funcID: fnID, captures: captures, args: [item])
+            _ = try await childVM.runAsync(funcID: fnID, captures: captures, args: callArgs)
             return .bool(true)
         } catch {
             control.recordSinkTrap(error)

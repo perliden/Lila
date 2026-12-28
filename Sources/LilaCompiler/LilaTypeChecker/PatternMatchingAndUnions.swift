@@ -1622,7 +1622,8 @@ extension LilaTypeChecker {
                 return containsFunctionType(aliasT, env: env, visited: &visited)
             case .newtype(_, let baseRuntimeType):
                 return containsFunctionType(baseRuntimeType, env: env, visited: &visited)
-            case .nominal(_, let fieldTypes):
+            case .nominal(let flags, let fieldTypes):
+                if flags.isUnboxedCallable { return true }
                 return fieldTypes.contains { containsFunctionType($0, env: env, visited: &visited) }
             case .activeTypeParam, .none:
                 return false

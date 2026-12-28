@@ -60,7 +60,6 @@ public enum LilaStdlibNames {
         parallelPipePrefix + "from",
         parallelPipePrefix + "fromReceiver",
         parallelPipePrefix + "stage",
-        parallelPipePrefix + "stageWith",
         parallelPipePrefix + "filterMap",
         parallelPipePrefix + "flatMap",
         parallelPipePrefix + "rebatch",
@@ -82,18 +81,6 @@ public enum LilaStdlibNames {
         parallelJoin2,
         parallelJoin3,
         parallelJoin4,
-    ]
-    public static let parallelLayer2CallbackFunctions: Set<String> = [
-        "mapChunks",
-        "mapChunksWith",
-        "forEachChunkMut",
-        "forEachChunkMutWith",
-        "foldChunks",
-        "foldChunksWith",
-        "map",
-        "mapWith",
-        "forEachMut",
-        "forEachMutWith",
     ]
 
     public static let deque = "std.collections.Deque"
@@ -120,12 +107,6 @@ public enum LilaStdlibNames {
 
     public static func isDirectStdParallelSymbol(_ name: String) -> Bool {
         name.hasPrefix(parallelPrefix) && !name.hasPrefix(parallelPipePrefix)
-    }
-
-    public static func isDirectStdParallelLayer2Callback(_ canonicalName: String) -> Bool {
-        guard canonicalName.hasPrefix(parallelPrefix) else { return false }
-        let suffix = String(canonicalName.dropFirst(parallelPrefix.count))
-        return parallelLayer2CallbackFunctions.contains(suffix)
     }
 }
 
@@ -940,7 +921,7 @@ extension LilaType {
     public static let builtInTypespecNames: Set<String> = [
         "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
         "Equatable", "Comparable", "Hashable",
-        "Escapable", "Copyable", "NoDeinit", "Frozen",
+        "Escapable", "Copyable", "NoDeinit", "Frozen", "Callable",
     ]
 
     /// Maps a type name as written in source to its AST representation.
@@ -1106,7 +1087,7 @@ extension LilaType {
         return nil
     }
 
-    private static func formatEffectPrefix(effects: LilaEffectSet, base: String) -> String {
+    static func formatEffectPrefix(effects: LilaEffectSet, base: String) -> String {
         if effects == .unannotatedDefault {
             return base
         }

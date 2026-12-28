@@ -53,12 +53,38 @@ LILA pre-defines nine **sealed**, compiler-derived typespecs:
 | `Escapable` | `!isLocal(T)`: values that may outlive their declaring lexical scope. Implicitly required by every unannotated `<T>` and every associated type requirement. |
 | `Copyable` | Values that may be copied implicitly without violating unique ownership, exclusivity, or `deinit` (`Copyable => NoDeinit`). Includes primitives, `String`, `Bool`, `view U`, `local Slice<T>`, `local SliceIter<T>`, `local StringSlice`, `multiple const ptr U`, `sync (const \| mut) ptr C`, `link U`, and plain/local closures. Excludes `single (const \| mut) ptr`, `mut U`, `MutSlice<T>`, `MutSliceIter<T>`, `deinit` types, bare `isolated object` / `synchronized object`, `Invocation<R>`, `LiThreadHandle<R>`, and channel endpoints. |
 | `NoDeinit` | Values that run no custom `deinit` or deterministic resource teardown on drop (decoupled from escapability). Includes primitives, `view U`, `mut U`, `Slice<T>`, `MutSlice<T>`, `SliceIter<T>`, `MutSliceIter<T>`, `StringSlice`, `multiple const ptr U`, `sync (const \| mut) ptr C`, and `link U`. `single (const \| mut) ptr U` satisfies `NoDeinit` iff `U: NoDeinit`. Excludes `deinit` types (e.g., `Guard<view Int>`), `Invocation<R>`, `LiThreadHandle<R>`, and channel endpoints. |
-| `Frozen` | Deeply immutable, copyable, escapable, thread-safe values (`Frozen => Escapable & Copyable & NoDeinit`). Permits primitives, `String`, `Bool`, `Range`/`ClosedRange`, `Array`/`FixedArray`/`Optional`/`Result`/tuples of `Frozen` (`Void` in `Result<Void, E>` acts as `Frozen`), `multiple const ptr U` (not closure pointers), non-ambient plain function types (`@sideEffects(Pure)` or `@sideEffects(Contained)`), and deeply immutable copyable value composites. Excludes `single (const \| mut) ptr`, `link T`, `sync (const \| mut) ptr`, local types, `isolated object`, `synchronized object`, `Invocation<R>`, `LiThreadHandle<R>`, channel endpoints, and ambient-effectful/owned/local closures. |
+| `Frozen` | Deeply immutable, copyable, escapable, thread-safe values (`Frozen => Escapable & Copyable & NoDeinit`). Permits primitives, `String`, `Bool`, `Range`/`ClosedRange`, `Array`/`FixedArray`/`Optional`/`Result`/tuples of `Frozen` (`Void` in `Result<Void, E>` acts as `Frozen`), `multiple const ptr U` (not closure pointers), non-ambient **unboxed** callables (named function items `__LilaFnItem_*` and unboxed closures `__LilaClosure_N` whose captured fields are all `Frozen` and whose body is `Pure` or `Contained`), and deeply immutable copyable value composites. Excludes erased function types (`(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`), `single (const \| mut) ptr`, `link T`, `sync (const \| mut) ptr`, local types, `isolated object`, `synchronized object`, `Invocation<R>`, `LiThreadHandle<R>`, channel endpoints, and ambient-effectful/non-`Frozen`-capturing closures. |
 | `SignedInt` | `Int8 \| Int16 \| Int32 \| Int64` |
 | `UnsignedInt` | `UInt8 \| UInt16 \| UInt32 \| UInt64` |
 | `Integer` | `SignedInt \| UnsignedInt` |
 | `FloatingPoint` | `Float32 \| Float64` |
 | `Number` | `Integer \| FloatingPoint` |
+
+### 2.1 The Built-In `Callable` Typespec
+
+`Callable` is a sealed, compiler-derived behavioral typespec (orthogonal to `Escapable`) that reuses LILA's function-signature grammar inside generic bounds, typespec intersection aliases, and associated type constraints:
+
+```text
+[@sideEffects(...) | @forbidSideEffects(...)] Callable(P1, P2, ...) -> R
+```
+
+```lila
+typespec Mapper<In, Out> = @sideEffects(Contained) Callable(take In) -> Out & Frozen
+
+@sideEffects(Pure)
+fn applyTwice<T, F: @sideEffects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
+
+@sideEffects(IO.Console)
+fn runWithLocal<T, local? F: Callable(T) -> Void>(x: T, f: F) -> Void = f(x)
+```
+
+- **Explicit return type required:** `-> R` is always required (including `-> Void`).
+- **Valid positions & sealing:** Permitted in generic parameter bounds (`<F: ...>`, `<local? F: ...>`), `&` intersection aliases (any term may carry a leading `@sideEffects(...)` or `@forbidSideEffects(...)` before `Callable`), and associated type constraints. User declarations cannot write `implements Callable(...) -> ...`, and `Callable` is disallowed inside `|` typespec unions in v1.
+- **Conflicting intersections:** Intersecting two `Callable` bounds with incompatible signatures is rejected at declaration time; intersecting same-signature `Callable` bounds combines their effect contracts (`reqA ∩ reqB`).
+- **Locality & return constraint:** Unannotated `<F: Callable(...)>` implicitly requires `F: Escapable`; `<local? F: Callable(...)>` accepts both escapable and `!Escapable` callables. In v1, the return type `R` must satisfy `Escapable` (parameter slots `Pi` may be `!Escapable`).
+- **Parameter modes & `Callable(take P)` normalization:** Each slot accepts by-value `T`, `take T`, `view T`, or `mut T` (positional-only; no labels or defaults). Declaring concrete `Callable(take Int) -> Int` is rejected at declaration time (matching Generalized `take`). When a generic `P` in `Callable(take P)` instantiates to a `Copyable` type, it accepts by-value `P`; when `P` instantiates to `!Copyable`, it requires `take P` (plus backward-compatible bare `single (const | mut) ptr U`). Matching is contravariant in parameters and covariant in return type.
+- **Effect contracts:** Annotated `Callable` bounds verify `concreteEffects ⊆ reqEffects` (plus purity when `Pure`). Unannotated `Callable` bounds are **effect-agnostic**—calls to `f(...)` are deferred parametrically and verified at monomorphization against the caller's allowed effects, Pure-Read Conditions, global borrow locks, `synchronized object` ceilings, and `comptime`. Calling a monomorphized unboxed callable inside `@sideEffects(Pure)` follows direct-call rules (a `@sideEffects(Contained)` callable is permitted iff all mutated/taken arguments are purely function-local).
+- **Bidirectional inference:** When calling a generic function with `f: F` where `F: [...] Callable(P1, ..., Pn) -> R` and passing a closure literal (including via `|>`), type parameters already resolved from earlier arguments substitute into `P1, ..., Pn`, propagate into omitted closure parameter annotations, type-check the closure body (under the default non-`Globals` ceiling unless annotated), unify the inferred return type against `R`, verify `F`'s bounds, and bind `F := __LilaClosure_N`.
 
 ---
 

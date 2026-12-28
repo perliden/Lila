@@ -218,6 +218,11 @@ struct LilaCacheIRStructFieldLayoutDTO: Codable, Equatable, Hashable, Sendable {
     let alignment: Int
 }
 
+struct LilaCacheIRCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
+    let funcID: Int
+    let takesSelf: Bool
+}
+
 struct LilaCacheIRStructLayoutDTO: Codable, Equatable, Hashable, Sendable {
     let id: Int
     let name: String
@@ -231,6 +236,7 @@ struct LilaCacheIRStructLayoutDTO: Codable, Equatable, Hashable, Sendable {
     let destructor: LilaCacheIRDestructorRecordDTO
     let specialKind: LilaCacheIRStructSpecialKindDTO?
     let fieldRoles: LilaCacheIRStructFieldRolesDTO
+    let callableTarget: LilaCacheIRCallableStructTargetDTO?
 }
 
 struct LilaCacheIRObjectFieldLayoutDTO: Codable, Equatable, Hashable, Sendable {
@@ -1102,6 +1108,18 @@ extension LilaCacheIRStructFieldLayoutDTO {
     }
 }
 
+extension IRCallableStructTarget {
+    func toCacheDTO() -> LilaCacheIRCallableStructTargetDTO {
+        LilaCacheIRCallableStructTargetDTO(funcID: funcID, takesSelf: takesSelf)
+    }
+}
+
+extension LilaCacheIRCallableStructTargetDTO {
+    func toModel() -> IRCallableStructTarget {
+        IRCallableStructTarget(funcID: funcID, takesSelf: takesSelf)
+    }
+}
+
 extension IRStructLayout {
     func toCacheDTO() -> LilaCacheIRStructLayoutDTO {
         LilaCacheIRStructLayoutDTO(
@@ -1116,7 +1134,8 @@ extension IRStructLayout {
             representation: (self.representation).toCacheDTO(),
             destructor: (self.destructor).toCacheDTO(),
             specialKind: (self.specialKind).map { __v324 in (__v324).toCacheDTO() },
-            fieldRoles: (self.fieldRoles).toCacheDTO()
+            fieldRoles: (self.fieldRoles).toCacheDTO(),
+            callableTarget: self.callableTarget?.toCacheDTO()
         )
     }
 }
@@ -1135,7 +1154,8 @@ extension LilaCacheIRStructLayoutDTO {
             representation: (self.representation).toModel(),
             destructor: (self.destructor).toModel(),
             specialKind: (self.specialKind).map { __v326 in (__v326).toModel() },
-            fieldRoles: (self.fieldRoles).toModel()
+            fieldRoles: (self.fieldRoles).toModel(),
+            callableTarget: self.callableTarget?.toModel()
         )
     }
 }

@@ -7,6 +7,13 @@ import Foundation
 
 extension LilaTypeChecker {
 
+    struct CallableCapability: Equatable, Sendable {
+        let params: [LilaFunctionParam]
+        let returnType: LilaType
+        let effectConstraint: LilaEffectConstraint?
+        let annotations: LilaAnnotations
+    }
+
     struct TypeCapabilities {
         var isSignedInteger = false
         var isUnsignedInteger = false
@@ -23,6 +30,7 @@ extension LilaTypeChecker {
         var fields: [String: (isMutable: Bool, type: LilaType)] = [:]
         var operators: [OperatorKey: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)]] = [:]
         var associatedTypes: [String: LilaTypespecExpr?] = [:]
+        var callable: CallableCapability? = nil
     }
 
     struct FlattenedRequirements {
@@ -412,7 +420,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .constant:
             return true
         case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
             return false
         default:
             break
@@ -439,10 +447,8 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .constant:
             return true
         case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
             return false
-        case .function(_, _, let effects):
-            if effects.hasAmbientEffects { return false }
         default:
             break
         }
@@ -454,11 +460,9 @@ extension LilaTypeChecker {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .constant:
                 return .skip
-            case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+            case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+                 .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
                 return .stop(false)
-            case .function(_, _, let effects):
-                guard !effects.hasAmbientEffects else { return .stop(false) }
-                return .skip
             case .tuple(let elements):
                 return .descend(elements)
             case .pointer(let kind, let inner):
@@ -490,7 +494,7 @@ extension LilaTypeChecker {
                 case .newtype(let immediateUnderlying, _):
                     return .descend([immediateUnderlying])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
+                    if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit || flags.hasAmbientCallableEffects {
                         return .stop(false)
                     }
                     return .descend(fieldTypes)
@@ -509,7 +513,7 @@ extension LilaTypeChecker {
             return false
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
             return isPurelyCompositional(lhs) && isPurelyCompositional(rhs)
-        case .named:
+        case .named, .callable:
             return true
         }
     }
@@ -542,6 +546,15 @@ extension LilaTypeChecker {
         visited: Set<String> = []
     ) -> Bool {
         if have == need { return true }
+
+        // Callable implication: matching signature and compatible effect contract.
+        if case .callable(let hAnn, let hParams, let hRet) = have,
+           case .callable(let nAnn, let nParams, let nRet) = need {
+            return callableConstraintImplies(
+                haveAnn: hAnn, haveParams: hParams, haveRet: hRet,
+                needAnn: nAnn, needParams: nParams, needRet: nRet
+            )
+        }
 
         // If `have` is a union, every branch of `have` must imply `need`.
         if case .union(let l, let r) = have {
@@ -611,6 +624,164 @@ extension LilaTypeChecker {
         return false
     }
 
+    // MARK: - Callable Typespec Helpers
+
+    private static func callableConstraintImplies(
+        haveAnn: LilaAnnotations,
+        haveParams: [LilaFunctionParam],
+        haveRet: LilaType,
+        needAnn: LilaAnnotations,
+        needParams: [LilaFunctionParam],
+        needRet: LilaType
+    ) -> Bool {
+        guard haveParams.count == needParams.count else { return false }
+        for (hp, np) in zip(haveParams, needParams) {
+            guard hp.isTake == np.isTake && isTypeAssignable(np.type, to: hp.type) else {
+                return false
+            }
+        }
+        guard isTypeAssignable(haveRet, to: needRet) else { return false }
+        if let needEff = needAnn.typespecEffectConstraint {
+            guard let haveEff = haveAnn.typespecEffectConstraint else { return false }
+            if needEff.isPure && !haveEff.isPure { return false }
+            return haveEff.effects.isSubset(of: needEff.effects)
+        }
+        return true
+    }
+
+    struct ConcreteCallableSignature: Equatable, Sendable {
+        let params: [LilaFunctionParam]
+        let returnType: LilaType
+        let effects: LilaEffectSet
+        let unboxedInfo: CheckedUnboxedCallableInfo?
+    }
+
+    static func concreteCallableInfo(for type: LilaType, env: LilaTypeEnv) -> ConcreteCallableSignature? {
+        switch type {
+        case .function(let params, let ret, let effects):
+            return ConcreteCallableSignature(params: params, returnType: ret, effects: effects, unboxedInfo: nil)
+        case .pointer(.single(isMutable: false), .function(let params, let ret, let effects)),
+             .pointer(.local(isMutable: false), .function(let params, let ret, let effects)):
+            return ConcreteCallableSignature(params: params, returnType: ret, effects: effects, unboxedInfo: nil)
+        case .custom(let name):
+            if let st = env.lookupStruct(name), let info = st.callableInfo {
+                return ConcreteCallableSignature(
+                    params: info.params,
+                    returnType: info.returnType,
+                    effects: info.effects,
+                    unboxedInfo: info
+                )
+            }
+            if let aliasT = env.lookupTypeAlias(name) {
+                return concreteCallableInfo(for: aliasT, env: env)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func unboxedCallableInfo(for type: LilaType, env: LilaTypeEnv) -> CheckedUnboxedCallableInfo? {
+        guard case .custom(let name) = type,
+              let st = env.lookupStruct(name) else {
+            return nil
+        }
+        return st.callableInfo
+    }
+
+    static func callableParamMatches(
+        concreteParam: LilaFunctionParam,
+        requiredParam: LilaFunctionParam,
+        ctx: CheckContext
+    ) -> Bool {
+        guard isTypeAssignable(requiredParam.type, to: concreteParam.type) else {
+            return false
+        }
+        if concreteParam.isTake == requiredParam.isTake {
+            return true
+        }
+        // Generic `Callable(take P)` instantiated to a Copyable type accepts by-value `P`.
+        let reqIsCopyable = !containsAbstractTypeParam(requiredParam.type, ctx: ctx)
+            && satisfiesCopyable(
+                requiredParam.type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            )
+        if requiredParam.isTake && !concreteParam.isTake && reqIsCopyable {
+            return true
+        }
+        // Backward-compatible bare `single (const | mut) ptr U` matches either `take` or non-`take`.
+        if requiredParam.type.pointerKind?.isSingle == true || concreteParam.type.pointerKind?.isSingle == true {
+            return true
+        }
+        return false
+    }
+
+    static func satisfiesCallableConstraint(
+        _ type: LilaType,
+        annotations reqAnn: LilaAnnotations,
+        params reqParams: [LilaFunctionParam],
+        returnType reqRet: LilaType,
+        ctx: CheckContext
+    ) -> Bool {
+        guard let sig = concreteCallableInfo(for: type, env: ctx.program.env) else {
+            return false
+        }
+        guard sig.params.count == reqParams.count else {
+            return false
+        }
+        for (cp, rp) in zip(sig.params, reqParams) {
+            if !callableParamMatches(concreteParam: cp, requiredParam: rp, ctx: ctx) {
+                return false
+            }
+        }
+        guard isTypeAssignable(sig.returnType, to: reqRet) else {
+            return false
+        }
+        if let reqConstraint = reqAnn.typespecEffectConstraint {
+            if reqConstraint.isPure && !sig.effects.isPure {
+                return false
+            }
+            if !sig.effects.isSubset(of: reqConstraint.effects) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func typespecContainsCallable(
+        _ expr: LilaTypespecExpr,
+        env: LilaTypeEnv,
+        visited: Set<String> = []
+    ) -> Bool {
+        switch expr {
+        case .callable:
+            return true
+        case .behavioral(let members):
+            for m in members {
+                if case .associatedType(_, let constraint?) = m,
+                   typespecContainsCallable(constraint, env: env, visited: visited) {
+                    return true
+                }
+            }
+            return false
+        case .intersection(let l, let r), .union(let l, let r):
+            return typespecContainsCallable(l, env: env, visited: visited)
+                || typespecContainsCallable(r, env: env, visited: visited)
+        case .named(let name, _):
+            if name == "Callable" { return true }
+            guard !visited.contains(name),
+                  let def = env.lookupTypespec(name),
+                  let body = def.body else {
+                return false
+            }
+            var next = visited
+            next.insert(name)
+            return typespecContainsCallable(body, env: env, visited: next)
+        }
+    }
+
     // MARK: - Type Satisfaction Checking
 
     static func typeSatisfies(
@@ -652,6 +823,8 @@ extension LilaTypeChecker {
         case .behavioral:
             // Structural similarity alone never establishes conformance.
             return false
+        case .callable(let reqAnn, let reqParams, let reqRet):
+            return satisfiesCallableConstraint(type, annotations: reqAnn, params: reqParams, returnType: reqRet, ctx: ctx)
         case .intersection(let l, let r):
             return typeSatisfies(type, l, ctx: ctx) && typeSatisfies(type, r, ctx: ctx)
         case .union(let l, let r):
@@ -782,6 +955,8 @@ extension LilaTypeChecker {
                 }
             }
             return false
+        case .callable:
+            return false
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
             return typespecExprHasMutatingRequirement(lhs, ctx: ctx, visited: &visited)
                 || typespecExprHasMutatingRequirement(rhs, ctx: ctx, visited: &visited)
@@ -877,7 +1052,7 @@ extension LilaTypeChecker {
             case .intersection(let l, let r):
                 collectFromExpr(l)
                 collectFromExpr(r)
-            case .union, .behavioral:
+            case .union, .behavioral, .callable:
                 break
             }
         }
@@ -925,7 +1100,7 @@ extension LilaTypeChecker {
         return result
     }
 
-    private static func capabilities(
+    static func capabilities(
         forConstraint expr: LilaTypespecExpr,
         selfType: LilaType,
         ctx: CheckContext,
@@ -979,6 +1154,23 @@ extension LilaTypeChecker {
 
         case .behavioral(let members):
             return behavioralCapabilities(from: members, selfType: selfType)
+
+        case .callable(let annotations, let params, let returnType):
+            var caps = TypeCapabilities()
+            let subParams = params.map {
+                LilaFunctionParam(
+                    type: substituteTypeRaw($0.type, map: [:], selfType: selfType),
+                    isTake: $0.isTake
+                )
+            }
+            let subRet = substituteTypeRaw(returnType, map: [:], selfType: selfType)
+            caps.callable = CallableCapability(
+                params: subParams,
+                returnType: subRet,
+                effectConstraint: annotations.typespecEffectConstraint,
+                annotations: annotations
+            )
+            return caps
 
         case .intersection(let lhs, let rhs):
             return joinCapabilities(
@@ -1165,6 +1357,29 @@ extension LilaTypeChecker {
             } else {
                 res.associatedTypes[name] = constraint
             }
+        }
+        switch (a.callable, b.callable) {
+        case (nil, let cb?):
+            res.callable = cb
+        case (let ca?, nil):
+            res.callable = ca
+        case (let ca?, let cb?):
+            let mergedAnn = intersectRequirementAnnotations(ca.annotations, cb.annotations)
+            let mergedEff: LilaEffectConstraint?
+            switch (ca.effectConstraint, cb.effectConstraint) {
+            case (let ea?, let eb?): mergedEff = ea.intersecting(eb)
+            case (let ea?, nil): mergedEff = ea
+            case (nil, let eb?): mergedEff = eb
+            case (nil, nil): mergedEff = nil
+            }
+            res.callable = CallableCapability(
+                params: ca.params,
+                returnType: ca.returnType,
+                effectConstraint: mergedEff,
+                annotations: mergedAnn
+            )
+        case (nil, nil):
+            res.callable = nil
         }
         return res
     }

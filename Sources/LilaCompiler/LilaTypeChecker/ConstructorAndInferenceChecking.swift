@@ -380,6 +380,82 @@ extension LilaTypeChecker {
         return isConcreteOrAbstract ? (subPat.pointeeType ?? subPat) : nil
     }
 
+    /// Looks up a callee type parameter's `Callable` capability when `pattern` is that type parameter.
+    private static func callableCapability(
+        forPattern pattern: LilaType,
+        typeParams: [LilaTypeParam],
+        ctx: CheckContext
+    ) -> CallableCapability? {
+        let base = pattern.pointeeType ?? pattern
+        guard case .custom(let tpName) = base,
+              let tp = typeParams.first(where: { $0.name == tpName }),
+              let constraint = tp.constraint else {
+            return nil
+        }
+        return capabilities(forConstraint: constraint, selfType: base, ctx: ctx).callable
+    }
+
+    private static func shouldDeferCallableArg(
+        subPat: LilaType,
+        argExpr: LilaExpr,
+        typeParams: [LilaTypeParam],
+        bindings: [String: LilaType],
+        paramNames: Set<String>,
+        ctx: CheckContext
+    ) -> Bool {
+        if closureShouldDeferForParams(pattern: subPat, argExpr: argExpr, paramNames: paramNames, ctx: ctx) {
+            return true
+        }
+        let (isClos, hasOmitted) = isClosureArgExpr(argExpr, ctx: ctx)
+        guard isClos && hasOmitted,
+              let callableCap = callableCapability(forPattern: subPat, typeParams: typeParams, ctx: ctx) else {
+            return false
+        }
+        return callableCap.params.contains { param in
+            let pSub = substituteTypeRaw(param.type, map: bindings, selfType: nil)
+            return containsAnyTypeParam(pSub, paramNames)
+        }
+    }
+
+    private static func unboxedCallableHintForArg(
+        subPat: LilaType,
+        isClos: Bool,
+        typeParams: [LilaTypeParam],
+        bindings: [String: LilaType],
+        paramNames: Set<String>,
+        ctx: CheckContext
+    ) -> UnboxedCallableHint? {
+        guard isClos,
+              let callableCap = callableCapability(forPattern: subPat, typeParams: typeParams, ctx: ctx) else {
+            return nil
+        }
+        let subParams = callableCap.params.map { param in
+            LilaFunctionParam(type: substituteTypeRaw(param.type, map: bindings, selfType: nil), isTake: param.isTake)
+        }
+        let subRetRaw = substituteTypeRaw(callableCap.returnType, map: bindings, selfType: nil)
+        let subRet: LilaType? = containsAnyTypeParam(subRetRaw, paramNames) ? nil : subRetRaw
+        return UnboxedCallableHint(params: subParams, returnType: subRet)
+    }
+
+    private static func unifyCallableConstraint(
+        callableCap: CallableCapability,
+        concreteType: LilaType,
+        paramNames: Set<String>,
+        bindings: inout [String: LilaType],
+        ctx: CheckContext
+    ) -> Bool {
+        guard let concInfo = concreteCallableInfo(for: concreteType, env: ctx.program.env),
+              concInfo.params.count == callableCap.params.count else {
+            return false
+        }
+        let before = bindings.count
+        for (patP, concP) in zip(callableCap.params, concInfo.params) {
+            _ = unifyType(pattern: patP.type, concrete: concP.type, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
+        }
+        _ = unifyType(pattern: callableCap.returnType, concrete: concInfo.returnType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
+        return bindings.count > before
+    }
+
     /// Checks one argument, records its pre-checked expression/invocation metadata, and unifies its
     /// parameter pattern into `bindings`.
     private static func checkInferredArgument(
@@ -388,6 +464,8 @@ extension LilaTypeChecker {
         argExpr: LilaExpr,
         isClos: Bool,
         hint: LilaType?,
+        unboxedHint: UnboxedCallableHint?,
+        typeParams: [LilaTypeParam],
         paramNames: Set<String>,
         bindings: inout [String: LilaType],
         preChecked: inout [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?],
@@ -395,8 +473,13 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws {
         let prevLocalClos = ctx.isCheckingLocalClosureArg
+        let prevUnboxedHint = ctx.unboxedCallableHint
         if isClos { ctx.isCheckingLocalClosureArg = true }
-        defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
+        ctx.unboxedCallableHint = unboxedHint
+        defer {
+            ctx.isCheckingLocalClosureArg = prevLocalClos
+            ctx.unboxedCallableHint = prevUnboxedHint
+        }
         ctx.lastExprProvenance = .empty
         let (checkedExpr, actualType, actualIso) = try checkExprFull(argExpr, expectedType: hint, ctx: &ctx)
         preChecked[index] = (checkedExpr, actualType, actualIso)
@@ -406,7 +489,23 @@ extension LilaTypeChecker {
             containsLocal: ctx.lastExprContainsLocalAccess,
             provenance: ctx.lastExprProvenance
         )
-        _ = unifyType(pattern: paramType, concrete: actualType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
+        var unifyConcrete = actualType
+        let patBase = paramType.pointeeType ?? paramType
+        if case .function = patBase,
+           let info = unboxedCallableInfo(for: actualType, env: ctx.program.env),
+           (info.kind == .functionItem || !info.takesSelf) {
+            unifyConcrete = .function(params: info.params, returnType: info.returnType, effects: info.effects)
+        }
+        _ = unifyType(pattern: paramType, concrete: unifyConcrete, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
+        if let callableCap = callableCapability(forPattern: paramType, typeParams: typeParams, ctx: ctx) {
+            _ = unifyCallableConstraint(
+                callableCap: callableCap,
+                concreteType: actualType,
+                paramNames: paramNames,
+                bindings: &bindings,
+                ctx: ctx
+            )
+        }
     }
 
     static func inferTypeArgumentsWithMeta(
@@ -458,11 +557,12 @@ extension LilaTypeChecker {
             if !isUntypedNumericExpr(argExprs[i]) {
                 let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
                 let (isClos, _) = isClosureArgExpr(argExprs[i], ctx: ctx)
-                if closureShouldDeferForParams(pattern: subPat, argExpr: argExprs[i], paramNames: paramNames, ctx: ctx) {
+                if shouldDeferCallableArg(subPat: subPat, argExpr: argExprs[i], typeParams: typeParams, bindings: bindings, paramNames: paramNames, ctx: ctx) {
                     deferredIndices.append(i)
                     continue
                 }
                 let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
+                let unboxedHint = unboxedCallableHintForArg(subPat: subPat, isClos: isClos, typeParams: typeParams, bindings: bindings, paramNames: paramNames, ctx: ctx)
                 let savedState = ctx.captureSpeculativeState()
                 do {
                     try checkInferredArgument(
@@ -471,6 +571,8 @@ extension LilaTypeChecker {
                         argExpr: argExprs[i],
                         isClos: isClos,
                         hint: hint,
+                        unboxedHint: unboxedHint,
+                        typeParams: typeParams,
                         paramNames: paramNames,
                         bindings: &bindings,
                         preChecked: &preChecked,
@@ -504,6 +606,8 @@ extension LilaTypeChecker {
                 argExpr: argExprs[i],
                 isClos: false,
                 hint: hint,
+                unboxedHint: nil,
+                typeParams: typeParams,
                 paramNames: paramNames,
                 bindings: &bindings,
                 preChecked: &preChecked,
@@ -519,11 +623,12 @@ extension LilaTypeChecker {
             for i in deferredIndices {
                 let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
                 let (isClos, _) = isClosureArgExpr(argExprs[i], ctx: ctx)
-                if closureShouldDeferForParams(pattern: subPat, argExpr: argExprs[i], paramNames: paramNames, ctx: ctx) {
+                if shouldDeferCallableArg(subPat: subPat, argExpr: argExprs[i], typeParams: typeParams, bindings: bindings, paramNames: paramNames, ctx: ctx) {
                     remaining.append(i)
                     continue
                 }
                 let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
+                let unboxedHint = unboxedCallableHintForArg(subPat: subPat, isClos: isClos, typeParams: typeParams, bindings: bindings, paramNames: paramNames, ctx: ctx)
                 let savedState = ctx.captureSpeculativeState()
                 do {
                     try checkInferredArgument(
@@ -532,6 +637,8 @@ extension LilaTypeChecker {
                         argExpr: argExprs[i],
                         isClos: isClos,
                         hint: hint,
+                        unboxedHint: unboxedHint,
+                        typeParams: typeParams,
                         paramNames: paramNames,
                         bindings: &bindings,
                         preChecked: &preChecked,
@@ -558,21 +665,32 @@ extension LilaTypeChecker {
                 let subPat = substituteTypeRaw(paramTypes[firstIdx], map: bindings, selfType: nil)
                 let (isClos, _) = isClosureArgExpr(argExprs[firstIdx], ctx: ctx)
                 let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
+                let unboxedHint = unboxedCallableHintForArg(subPat: subPat, isClos: isClos, typeParams: typeParams, bindings: bindings, paramNames: paramNames, ctx: ctx)
                 let prevLocalClos = ctx.isCheckingLocalClosureArg
+                let prevUnboxedHint = ctx.unboxedCallableHint
                 if isClos { ctx.isCheckingLocalClosureArg = true }
-                defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
+                ctx.unboxedCallableHint = unboxedHint
+                defer {
+                    ctx.isCheckingLocalClosureArg = prevLocalClos
+                    ctx.unboxedCallableHint = prevUnboxedHint
+                }
                 _ = try checkExpr(argExprs[firstIdx], expectedType: hint, ctx: &ctx)
                 break
             }
             deferredIndices = remaining
         }
 
-        // Phase D: Infer remaining unbound params from constraints of bound params (e.g., `<E, C: Container<E>>`)
+        // Phase D: Infer remaining unbound params from constraints of bound params (e.g., `<E, C: Container<E>>`, `<In, Out, F: Callable(In) -> Out>`)
         var progressed = true
         while progressed {
             progressed = false
             for tp in typeParams {
                 guard let bound = bindings[tp.name], let constraint = tp.constraint else { continue }
+                if let callableCap = capabilities(forConstraint: constraint, selfType: .custom(tp.name), ctx: ctx).callable {
+                    if unifyCallableConstraint(callableCap: callableCap, concreteType: bound, paramNames: paramNames, bindings: &bindings, ctx: ctx) {
+                        progressed = true
+                    }
+                }
                 var refs: [LilaTypespecRef] = []
                 collectNamedRefs(in: constraint, into: &refs)
                 for ref in refs where !ref.typeArgs.isEmpty {
@@ -617,7 +735,7 @@ extension LilaTypeChecker {
         case .intersection(let l, let r):
             collectNamedRefs(in: l, into: &refs)
             collectNamedRefs(in: r, into: &refs)
-        case .union, .behavioral:
+        case .union, .behavioral, .callable:
             break
         }
     }
@@ -979,7 +1097,16 @@ extension LilaTypeChecker {
             let hint: LilaType? = (isUntypedNumericExpr(rawArgExpr) && baseErased.isNumeric)
                 ? baseErased
                 : baseErased.pointeeType
-            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: hint, ctx: &ctx)
+            var (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: hint, ctx: &ctx)
+            if let coerced = try tryCoerceUnboxedCallableToErased(
+                expr: checkedArg,
+                actualType: argType,
+                targetType: baseErased,
+                ctx: ctx
+            ) {
+                checkedArg = coerced.expr
+                argType = coerced.type
+            }
             if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                 throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }

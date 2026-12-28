@@ -48,6 +48,13 @@ struct ConformanceListParser: Parser {
         var refs: [LilaTypespecRef] = []
         while true {
             try Spaces().parse(&input)
+            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" {
+                var probe = afterWord
+                try Spaces(includesLineBreaks: false).parse(&probe)
+                if probe.first == "(" {
+                    throw LilaCompileError.cannotImplementSealedTypespec(typespec: "Callable", type: "<declaration>")
+                }
+            }
             let ref = try TypespecRefParser().parse(&input)
             refs.append(ref)
             var commaProbe = input
@@ -538,6 +545,32 @@ struct TypespecExprParser: Parser {
 
     private func parsePrimary(_ input: inout Substring) throws -> LilaTypespecExpr {
         try Spaces(includesLineBreaks: multiline).parse(&input)
+        if input.first == "@" {
+            let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
+            try Spaces(includesLineBreaks: false).parse(&input)
+            guard let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" else {
+                throw LilaSyntaxError(
+                    "annotations in typespec bounds can only be applied to 'Callable(...) -> R'",
+                    at: input
+                )
+            }
+            if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" && $0 != "forbidSideEffects" }) {
+                throw LilaSyntaxError(
+                    "unsupported annotation '@\(badAnnotation)' on 'Callable'; only '@sideEffects(...)' and '@forbidSideEffects(...)' are allowed",
+                    at: input
+                )
+            }
+            input = afterWord
+            try Spaces(includesLineBreaks: false).parse(&input)
+            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: "Callable", rejectLabels: true)
+            return .callable(annotations: annotations, params: sig.params, returnType: sig.returnType)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" {
+            input = afterWord
+            try Spaces(includesLineBreaks: false).parse(&input)
+            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: "Callable", rejectLabels: true)
+            return .callable(annotations: .empty, params: sig.params, returnType: sig.returnType)
+        }
         if input.first == "(" {
             input = input.dropFirst()
             let inner = try TypespecExprParser(multiline: true).parse(&input)

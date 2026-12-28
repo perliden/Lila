@@ -145,13 +145,9 @@ indirect enum LilaCacheIRIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
     case parallelWorkerCount
     case parallelArrayTakeAt
     case parallelScopedMapChunks
-    case parallelScopedMapChunksWith
     case parallelScopedForEachChunkMut
-    case parallelScopedForEachChunkMutWith
     case parallelScopedMap
-    case parallelScopedMapWith
     case parallelScopedForEachMut
-    case parallelScopedForEachMutWith
 }
 
 indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -165,13 +161,9 @@ indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sen
     case parallelWorkerCount
     case parallelArrayTakeAt
     case parallelScopedMapChunks
-    case parallelScopedMapChunksWith
     case parallelScopedForEachChunkMut
-    case parallelScopedForEachChunkMutWith
     case parallelScopedMap
-    case parallelScopedMapWith
     case parallelScopedForEachMut
-    case parallelScopedForEachMutWith
 }
 
 indirect enum LilaCacheIRPipeIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -494,20 +486,12 @@ extension IRIntrinsic {
             return .parallelArrayTakeAt
         case .parallelScopedMapChunks:
             return .parallelScopedMapChunks
-        case .parallelScopedMapChunksWith:
-            return .parallelScopedMapChunksWith
         case .parallelScopedForEachChunkMut:
             return .parallelScopedForEachChunkMut
-        case .parallelScopedForEachChunkMutWith:
-            return .parallelScopedForEachChunkMutWith
         case .parallelScopedMap:
             return .parallelScopedMap
-        case .parallelScopedMapWith:
-            return .parallelScopedMapWith
         case .parallelScopedForEachMut:
             return .parallelScopedForEachMut
-        case .parallelScopedForEachMutWith:
-            return .parallelScopedForEachMutWith
         }
     }
 }
@@ -791,20 +775,12 @@ extension LilaCacheIRIntrinsicDTO {
             return .parallelArrayTakeAt
         case .parallelScopedMapChunks:
             return .parallelScopedMapChunks
-        case .parallelScopedMapChunksWith:
-            return .parallelScopedMapChunksWith
         case .parallelScopedForEachChunkMut:
             return .parallelScopedForEachChunkMut
-        case .parallelScopedForEachChunkMutWith:
-            return .parallelScopedForEachChunkMutWith
         case .parallelScopedMap:
             return .parallelScopedMap
-        case .parallelScopedMapWith:
-            return .parallelScopedMapWith
         case .parallelScopedForEachMut:
             return .parallelScopedForEachMut
-        case .parallelScopedForEachMutWith:
-            return .parallelScopedForEachMutWith
         }
     }
 }
@@ -822,13 +798,9 @@ extension IRParallelIntrinsic {
         case .parallelWorkerCount: return .parallelWorkerCount
         case .parallelArrayTakeAt: return .parallelArrayTakeAt
         case .parallelScopedMapChunks: return .parallelScopedMapChunks
-        case .parallelScopedMapChunksWith: return .parallelScopedMapChunksWith
         case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
-        case .parallelScopedForEachChunkMutWith: return .parallelScopedForEachChunkMutWith
         case .parallelScopedMap: return .parallelScopedMap
-        case .parallelScopedMapWith: return .parallelScopedMapWith
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
-        case .parallelScopedForEachMutWith: return .parallelScopedForEachMutWith
         }
     }
 }
@@ -846,13 +818,9 @@ extension LilaCacheIRParallelIntrinsicDTO {
         case .parallelWorkerCount: return .parallelWorkerCount
         case .parallelArrayTakeAt: return .parallelArrayTakeAt
         case .parallelScopedMapChunks: return .parallelScopedMapChunks
-        case .parallelScopedMapChunksWith: return .parallelScopedMapChunksWith
         case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
-        case .parallelScopedForEachChunkMutWith: return .parallelScopedForEachChunkMutWith
         case .parallelScopedMap: return .parallelScopedMap
-        case .parallelScopedMapWith: return .parallelScopedMapWith
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
-        case .parallelScopedForEachMutWith: return .parallelScopedForEachMutWith
         }
     }
 }

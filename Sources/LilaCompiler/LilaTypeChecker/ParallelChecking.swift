@@ -97,15 +97,22 @@ extension LilaTypeChecker {
         return expr
     }
 
-    private static func checkParallelCallback(
+    private static func checkParallelCallable(
         _ raw: LilaCallArg,
-        expected: LilaType,
+        callbackType: LilaType,
+        expectedParams: [LilaFunctionParam],
+        expectedReturn: LilaType,
         ctx: inout CheckContext
     ) throws -> LilaExpr {
-        let (expr, actualType) = try checkExpr(raw.expr, expectedType: expected, ctx: &ctx)
-        guard isTypeAssignable(actualType, to: expected) else {
+        let (expr, actualType) = try checkExpr(raw.expr, expectedType: callbackType, ctx: &ctx)
+        let ann = LilaAnnotations(sideEffects: .contained)
+        guard typeSatisfies(
+            actualType,
+            .callable(annotations: ann, params: expectedParams, returnType: expectedReturn),
+            ctx: ctx
+        ) else {
             throw LilaCompileError.typeMismatch(
-                expected: expected.descriptionName,
+                expected: callbackType.descriptionName,
                 actual: actualType.descriptionName
             )
         }
@@ -251,124 +258,78 @@ extension LilaTypeChecker {
             return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [arrExpr, idxExpr]), ta[0])
 
         case .parallelScopedMapChunks:
-            let ta = try requireTypeArgCount(2)
+            let ta = try requireTypeArgCount(3)
             try requireCount(3)
             let inType = ta[0]
             let outType = ta[1]
+            let fnParamType = ta[2]
             let sliceType: LilaType = .generic(name: LilaStdlibNames.slice, args: [inType])
-            let fnType: LilaType = .function(paramTypes: [sliceType], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: sliceType, isTake: false)],
+                expectedReturn: outType,
+                ctx: &ctx
+            )
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
             let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
             try ensureTypeReady(outArrType, ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, partsExpr]), outArrType)
-
-        case .parallelScopedMapChunksWith:
-            let ta = try requireTypeArgCount(3)
-            try requireCount(4)
-            let inType = ta[0]
-            let outType = ta[1]
-            let ctxType = ta[2]
-            let sliceType: LilaType = .generic(name: LilaStdlibNames.slice, args: [inType])
-            let fnType: LilaType = .function(paramTypes: [sliceType, ctxType], returnType: outType, effects: .contained)
-            let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
-            let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
-            guard isTypeAssignable(actualCtxType, to: ctxType) else {
-                throw LilaCompileError.typeMismatch(expected: ctxType.descriptionName, actual: actualCtxType.descriptionName)
-            }
-            let partsExpr = try checkParallelParts(args[3], ctx: &ctx)
-            let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
-            try ensureTypeReady(outArrType, ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, ctxExpr, partsExpr]), outArrType)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [inType, outType], args: [dataExpr, fnExpr, partsExpr]), outArrType)
 
         case .parallelScopedForEachChunkMut:
-            let ta = try requireTypeArgCount(1)
+            let ta = try requireTypeArgCount(2)
             try requireCount(3)
             let elemType = ta[0]
+            let fnParamType = ta[1]
             let mutSliceType: LilaType = .pointer(.local(isMutable: true), .generic(name: LilaStdlibNames.mutSlice, args: [elemType]))
-            let fnType: LilaType = .function(paramTypes: [mutSliceType], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: mutSliceType, isTake: false)],
+                expectedReturn: .void,
+                ctx: &ctx
+            )
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, partsExpr]), .void)
-
-        case .parallelScopedForEachChunkMutWith:
-            let ta = try requireTypeArgCount(2)
-            try requireCount(4)
-            let elemType = ta[0]
-            let ctxType = ta[1]
-            let mutSliceType: LilaType = .pointer(.local(isMutable: true), .generic(name: LilaStdlibNames.mutSlice, args: [elemType]))
-            let fnType: LilaType = .function(paramTypes: [mutSliceType, ctxType], returnType: .void, effects: .contained)
-            let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
-            let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
-            guard isTypeAssignable(actualCtxType, to: ctxType) else {
-                throw LilaCompileError.typeMismatch(expected: ctxType.descriptionName, actual: actualCtxType.descriptionName)
-            }
-            let partsExpr = try checkParallelParts(args[3], ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, ctxExpr, partsExpr]), .void)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [elemType], args: [dataExpr, fnExpr, partsExpr]), .void)
 
         case .parallelScopedMap:
-            let ta = try requireTypeArgCount(2)
+            let ta = try requireTypeArgCount(3)
             try requireCount(3)
             let inType = ta[0]
             let outType = ta[1]
+            let fnParamType = ta[2]
             let viewElem: LilaType = .pointer(.local(isMutable: false), inType)
-            let fnType: LilaType = .function(paramTypes: [viewElem], returnType: outType, effects: .contained)
             let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: viewElem, isTake: false)],
+                expectedReturn: outType,
+                ctx: &ctx
+            )
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
             let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
             try ensureTypeReady(outArrType, ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, partsExpr]), outArrType)
-
-        case .parallelScopedMapWith:
-            let ta = try requireTypeArgCount(3)
-            try requireCount(4)
-            let inType = ta[0]
-            let outType = ta[1]
-            let ctxType = ta[2]
-            let viewElem: LilaType = .pointer(.local(isMutable: false), inType)
-            let fnType: LilaType = .function(paramTypes: [viewElem, ctxType], returnType: outType, effects: .contained)
-            let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
-            let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
-            guard isTypeAssignable(actualCtxType, to: ctxType) else {
-                throw LilaCompileError.typeMismatch(expected: ctxType.descriptionName, actual: actualCtxType.descriptionName)
-            }
-            let partsExpr = try checkParallelParts(args[3], ctx: &ctx)
-            let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
-            try ensureTypeReady(outArrType, ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, ctxExpr, partsExpr]), outArrType)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [inType, outType], args: [dataExpr, fnExpr, partsExpr]), outArrType)
 
         case .parallelScopedForEachMut:
-            let ta = try requireTypeArgCount(1)
+            let ta = try requireTypeArgCount(2)
             try requireCount(3)
             let elemType = ta[0]
+            let fnParamType = ta[1]
             let mutElem: LilaType = .pointer(.local(isMutable: true), elemType)
-            let fnType: LilaType = .function(paramTypes: [mutElem], returnType: .void, effects: .contained)
             let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: mutElem, isTake: false)],
+                expectedReturn: .void,
+                ctx: &ctx
+            )
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, partsExpr]), .void)
-
-        case .parallelScopedForEachMutWith:
-            let ta = try requireTypeArgCount(2)
-            try requireCount(4)
-            let elemType = ta[0]
-            let ctxType = ta[1]
-            let mutElem: LilaType = .pointer(.local(isMutable: true), elemType)
-            let fnType: LilaType = .function(paramTypes: [mutElem, ctxType], returnType: .void, effects: .contained)
-            let dataExpr = try checkParallelMutSlice(args[0], elementType: elemType, ctx: &ctx)
-            let fnExpr = try checkParallelCallback(args[1], expected: fnType, ctx: &ctx)
-            let (ctxExpr, actualCtxType) = try checkExpr(args[2].expr, expectedType: ctxType, ctx: &ctx)
-            guard isTypeAssignable(actualCtxType, to: ctxType) else {
-                throw LilaCompileError.typeMismatch(expected: ctxType.descriptionName, actual: actualCtxType.descriptionName)
-            }
-            let partsExpr = try checkParallelParts(args[3], ctx: &ctx)
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [dataExpr, fnExpr, ctxExpr, partsExpr]), .void)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [elemType], args: [dataExpr, fnExpr, partsExpr]), .void)
         }
     }
 }

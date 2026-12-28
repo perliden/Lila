@@ -1665,6 +1665,13 @@ extension LilaTypeChecker {
         switch expr {
         case .named:
             return
+        case .callable(let annotations, _, _):
+            ctx.program.strictness.checkRedundantSideEffects(
+                annotations: annotations,
+                level: level,
+                suppress: ctx.callable.isInsideStdlib,
+                allowedWarnings: ownerAllowedWarnings.union(annotations.allowedWarnings)
+            )
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
             checkTypespecRedundantSideEffects(in: lhs, level: level, ownerAllowedWarnings: ownerAllowedWarnings, ctx: &ctx)
             checkTypespecRedundantSideEffects(in: rhs, level: level, ownerAllowedWarnings: ownerAllowedWarnings, ctx: &ctx)
@@ -1771,6 +1778,7 @@ extension LilaTypeChecker {
                         ctx.callable.allowLinkInCurrentTypeDecl = st.isIsolatedWhereType
                         ctx.bindTypeParams(st.typeParams)
                         try validateLocalTypeParamConstraints(st.typeParams, env: ctx.program.env)
+                        try validateTypeParamBounds(st.typeParams, ctx: &ctx)
                         for f in st.fields {
                             let pos: PointerTypePosition = st.isLocal
                                 ? .localField(owner: structName, name: f.name)
@@ -1830,6 +1838,7 @@ extension LilaTypeChecker {
             ? .custom(unionName)
             : .generic(name: unionName, args: u.typeParams.map { .custom($0.name) })
         try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
+        try validateTypeParamBounds(u.typeParams, ctx: &ctx)
         for (_, assocT) in u.associatedTypes.sorted(by: { $0.key < $1.key }) {
             try ensureTypeReady(assocT, ctx: &ctx)
         }
@@ -1932,6 +1941,7 @@ extension LilaTypeChecker {
             ? .custom(objectName)
             : .generic(name: objectName, args: obj.typeParams.map { .custom($0.name) })
         try validateLocalTypeParamConstraints(obj.typeParams, env: ctx.program.env)
+        try validateTypeParamBounds(obj.typeParams, ctx: &ctx)
         for (_, assocT) in obj.associatedTypes.sorted(by: { $0.key < $1.key }) {
             try ensureTypeReady(assocT, ctx: &ctx)
         }
@@ -2084,6 +2094,7 @@ extension LilaTypeChecker {
                 }
                 let resolvedTypeParams = try rawLookup.resolveTypeParams(rawFn.typeParams, ctx: ctx)
                 try validateLocalTypeParamConstraints(resolvedTypeParams, env: ctx.program.env)
+                try validateTypeParamBounds(resolvedTypeParams, ctx: &ctx)
                 let allowInferredHere = (ctx.whereCheckContext != nil && resolvedTypeParams.isEmpty)
                 let allowWhereSelf = (ctx.whereCheckContext != nil && ctx.callable.selfType != nil)
                 let (resolvedParams, resolvedRet) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType) in
@@ -2731,6 +2742,28 @@ extension LilaTypeChecker {
         return loweredStatements + remainingMonos
     }
 
+    static func validateTypeParamBounds(
+        _ typeParams: [LilaTypeParam],
+        ctx: inout CheckContext
+    ) throws {
+        let paramMap = Dictionary(uniqueKeysWithValues: typeParams.map { ($0.name, $0.activeEntry) })
+        let savedLocal = ctx.callable.localTypeParams
+        let savedActive = ctx.callable.activeTypeParams
+        for tp in typeParams {
+            ctx.callable.activeTypeParams[tp.name] = tp.activeEntry
+            if tp.allowsLocal { ctx.callable.localTypeParams.insert(tp.name) }
+        }
+        defer {
+            ctx.callable.localTypeParams = savedLocal
+            ctx.callable.activeTypeParams = savedActive
+        }
+        for tp in typeParams {
+            if let constraint = tp.constraint {
+                try validateTypespecExprGenerics(constraint, activeTypeParams: paramMap, ctx: &ctx)
+            }
+        }
+    }
+
     static func validateTypespecExprGenerics(
         _ expr: LilaTypespecExpr,
         activeTypeParams: [String: LilaTypespecExpr?],
@@ -2738,6 +2771,11 @@ extension LilaTypeChecker {
     ) throws {
         switch expr {
         case .named(let name, let args):
+            if name == "Callable" {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Callable' requires a function signature: 'Callable(P1, ...) -> R'"
+                )
+            }
             if let def = ctx.program.env.lookupTypespec(name) {
                 guard args.count == def.typeParams.count else {
                     throw LilaCompileError.genericArgumentCountMismatch(
@@ -2771,9 +2809,94 @@ extension LilaTypeChecker {
                     }
                 }
             }
-        case .intersection(let l, let r), .union(let l, let r):
+        case .callable(let annotations, let params, let returnType):
+            if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" && $0 != "forbidSideEffects" }) {
+                throw LilaCompileError.invalidAnnotation(
+                    "unsupported annotation '@\(badAnnotation)' on 'Callable' typespec; only '@sideEffects(...)' and '@forbidSideEffects(...)' are allowed"
+                )
+            }
+            try ctx.withSavedState { ctx in
+                for (k, v) in activeTypeParams { ctx.callable.activeTypeParams[k] = v }
+                for p in params {
+                    if p.type == .void || ctx.program.env.eraseToRuntimeType(p.type) == .void {
+                        throw LilaCompileError.voidVariable("parameter")
+                    }
+                    try validatePointerType(p.type, position: .functionTypeParam, isTake: p.isTake, ctx: ctx)
+                    try ensureTypeReady(p.type, ctx: &ctx)
+                    if p.isTake && !containsAbstractTypeParam(p.type, ctx: ctx)
+                        && satisfiesCopyable(
+                            p.type,
+                            env: ctx.program.env,
+                            activeTypeParams: ctx.callable.activeTypeParams,
+                            localTypeParams: ctx.callable.localTypeParams
+                        ) {
+                        throw LilaCompileError.pointerError(
+                            "'take' cannot be used on Copyable parameter type '\(p.type.descriptionName)' in 'Callable'"
+                        )
+                    }
+                }
+                if returnType != .void {
+                    try validatePointerType(returnType, position: .other(context: "Callable return type"), isTake: false, ctx: ctx)
+                    try ensureTypeReady(returnType, ctx: &ctx)
+                    if containsLocalType(returnType, ctx: ctx) {
+                        throw LilaCompileError.pointerError(
+                            "'Callable' return type '\(returnType.descriptionName)' must satisfy 'Escapable' in v1"
+                        )
+                    }
+                }
+            }
+        case .intersection(let l, let r):
             try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
             try validateTypespecExprGenerics(r, activeTypeParams: activeTypeParams, ctx: &ctx)
+            var leftSigs: [(params: [LilaFunctionParam], returnType: LilaType)] = []
+            var rightSigs: [(params: [LilaFunctionParam], returnType: LilaType)] = []
+            collectCallableSignatures(in: l, env: ctx.program.env, into: &leftSigs)
+            collectCallableSignatures(in: r, env: ctx.program.env, into: &rightSigs)
+            for ls in leftSigs {
+                for rs in rightSigs {
+                    guard ls.params == rs.params && ls.returnType == rs.returnType else {
+                        throw LilaCompileError.conflictingConformance(
+                            type: "<Callable bound>",
+                            typespec: "Callable",
+                            reason: "cannot intersect conflicting 'Callable' signatures 'Callable(\(ls.params.map(\.descriptionName).joined(separator: ", "))) -> \(ls.returnType.descriptionName)' and 'Callable(\(rs.params.map(\.descriptionName).joined(separator: ", "))) -> \(rs.returnType.descriptionName)'"
+                        )
+                    }
+                }
+            }
+        case .union(let l, let r):
+            if typespecContainsCallable(l, env: ctx.program.env) || typespecContainsCallable(r, env: ctx.program.env) {
+                throw LilaCompileError.invalidAnnotation(
+                    "'Callable' cannot be used inside a typespec union ('|') in v1"
+                )
+            }
+            try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
+            try validateTypespecExprGenerics(r, activeTypeParams: activeTypeParams, ctx: &ctx)
+        }
+    }
+
+    private static func collectCallableSignatures(
+        in expr: LilaTypespecExpr,
+        env: LilaTypeEnv,
+        visited: Set<String> = [],
+        into out: inout [(params: [LilaFunctionParam], returnType: LilaType)]
+    ) {
+        switch expr {
+        case .callable(_, let params, let ret):
+            out.append((params: params, returnType: ret))
+        case .intersection(let l, let r), .union(let l, let r):
+            collectCallableSignatures(in: l, env: env, visited: visited, into: &out)
+            collectCallableSignatures(in: r, env: env, visited: visited, into: &out)
+        case .named(let name, let args):
+            guard !visited.contains(name),
+                  let def = env.lookupTypespec(name),
+                  let body = def.body else { return }
+            let subMap = typeParamSubstitutionMap(def.typeParams, args: args)
+            let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: nil)
+            var next = visited
+            next.insert(name)
+            collectCallableSignatures(in: subBody, env: env, visited: next, into: &out)
+        case .behavioral:
+            break
         }
     }
 

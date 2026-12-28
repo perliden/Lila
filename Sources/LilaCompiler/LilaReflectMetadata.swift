@@ -175,6 +175,7 @@ enum ReflectMethodTable {
         desc("isUnion", .typeTarget, .bool),
         desc("isNewtype", .typeTarget, .bool),
         desc("isFunction", .typeTarget, .bool),
+        desc("isUnboxedCallable", .typeTarget, .bool),
         desc("isPointer", .typeTarget, .bool),
         desc("isArray", .typeTarget, .bool),
         desc("isTuple", .typeTarget, .bool),

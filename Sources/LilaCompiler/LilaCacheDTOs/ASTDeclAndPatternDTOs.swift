@@ -129,6 +129,7 @@ indirect enum LilaCacheLilaTypespecMemberDTO: Codable, Equatable, Hashable, Send
 indirect enum LilaCacheLilaTypespecExprDTO: Codable, Equatable, Hashable, Sendable {
     case named(name: String, typeArgs: [LilaCacheLilaTypeDTO])
     case behavioral(members: [LilaCacheLilaTypespecMemberDTO])
+    case callable(annotations: LilaCacheLilaAnnotationsDTO, params: [LilaCacheLilaFunctionParamDTO], returnType: LilaCacheLilaTypeDTO)
     case intersection(LilaCacheLilaTypespecExprDTO, LilaCacheLilaTypespecExprDTO)
     case union(LilaCacheLilaTypespecExprDTO, LilaCacheLilaTypespecExprDTO)
 }
@@ -623,6 +624,8 @@ extension LilaTypespecExpr {
             return .named(name: __p0, typeArgs: (__p1).map { __v71 in (__v71).toCacheDTO() })
         case .behavioral(members: let __p0):
             return .behavioral(members: (__p0).map { __v72 in (__v72).toCacheDTO() })
+        case .callable(annotations: let __p0, params: let __p1, returnType: let __p2):
+            return .callable(annotations: (__p0).toCacheDTO(), params: (__p1).map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p2).toCacheDTO())
         case .intersection(let __p0, let __p1):
             return .intersection((__p0).toCacheDTO(), (__p1).toCacheDTO())
         case .union(let __p0, let __p1):
@@ -638,6 +641,8 @@ extension LilaCacheLilaTypespecExprDTO {
             return .named(name: __p0, typeArgs: (__p1).map { __v73 in (__v73).toModel() })
         case .behavioral(members: let __p0):
             return .behavioral(members: (__p0).map { __v74 in (__v74).toModel() })
+        case .callable(annotations: let __p0, params: let __p1, returnType: let __p2):
+            return .callable(annotations: (__p0).toModel(), params: (__p1).map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p2).toModel())
         case .intersection(let __p0, let __p1):
             return .intersection((__p0).toModel(), (__p1).toModel())
         case .union(let __p0, let __p1):

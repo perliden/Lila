@@ -822,22 +822,33 @@ extension LilaTypeChecker {
         _ state: inout CallArgEvaluationState,
         ctx: inout CheckContext
     ) throws -> EvaluatedCallArg {
+        var out: EvaluatedCallArg
         if let pre = state.preCheckedArg {
             state.capturedProvenance = state.preCheckedProvenance
-            return EvaluatedCallArg(expr: pre.expr, type: pre.type, isolation: pre.isolation)
-        }
-        ctx.lastExprProvenance = .empty
-        let evaluated: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)
-        if state.isClosureArg {
-            let prev = ctx.isCheckingLocalClosureArg
-            ctx.isCheckingLocalClosureArg = true
-            defer { ctx.isCheckingLocalClosureArg = prev }
-            evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+            out = EvaluatedCallArg(expr: pre.expr, type: pre.type, isolation: pre.isolation)
         } else {
-            evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+            ctx.lastExprProvenance = .empty
+            let evaluated: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)
+            if state.isClosureArg {
+                let prev = ctx.isCheckingLocalClosureArg
+                ctx.isCheckingLocalClosureArg = true
+                defer { ctx.isCheckingLocalClosureArg = prev }
+                evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+            } else {
+                evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+            }
+            state.capturedProvenance = ctx.lastExprProvenance
+            out = EvaluatedCallArg(expr: evaluated.expr, type: evaluated.type, isolation: evaluated.isolation)
         }
-        state.capturedProvenance = ctx.lastExprProvenance
-        return EvaluatedCallArg(expr: evaluated.expr, type: evaluated.type, isolation: evaluated.isolation)
+        if let coerced = try tryCoerceUnboxedCallableToErased(
+            expr: out.expr,
+            actualType: out.type,
+            targetType: state.param.type,
+            ctx: ctx
+        ) {
+            out = EvaluatedCallArg(expr: coerced.expr, type: coerced.type, isolation: out.isolation)
+        }
+        return out
     }
 
     private static func verifyCallArgBaseType(

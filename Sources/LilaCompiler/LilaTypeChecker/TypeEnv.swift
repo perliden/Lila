@@ -267,6 +267,39 @@ struct StructDeinitCheckResult {
     let usedEffects: LilaEffectSet
 }
 
+public enum UnboxedCallableKind: String, Equatable, Hashable, Sendable {
+    case closure
+    case functionItem
+}
+
+public struct CheckedUnboxedCallableInfo: Equatable, Hashable, Sendable {
+    public let kind: UnboxedCallableKind
+    public let callTargetCanonicalName: String
+    public let takesSelf: Bool
+    public let params: [LilaFunctionParam]
+    public let returnType: LilaType
+    public let effects: LilaEffectSet
+    public let annotations: LilaAnnotations
+
+    public init(
+        kind: UnboxedCallableKind,
+        callTargetCanonicalName: String,
+        takesSelf: Bool,
+        params: [LilaFunctionParam],
+        returnType: LilaType,
+        effects: LilaEffectSet,
+        annotations: LilaAnnotations = .empty
+    ) {
+        self.kind = kind
+        self.callTargetCanonicalName = callTargetCanonicalName
+        self.takesSelf = takesSelf
+        self.params = params
+        self.returnType = returnType
+        self.effects = effects
+        self.annotations = annotations
+    }
+}
+
 public struct CheckedStructDef: Equatable, Sendable {
     public let isLocal: Bool
     public let name: String
@@ -277,6 +310,7 @@ public struct CheckedStructDef: Equatable, Sendable {
     public let deinitEffects: LilaEffectSet
     public let definingScopeDepth: Int
     public let isIsolatedWhereType: Bool
+    public let callableInfo: CheckedUnboxedCallableInfo?
 
     public init(
         isLocal: Bool = false,
@@ -287,7 +321,8 @@ public struct CheckedStructDef: Equatable, Sendable {
         deinitBody: [LilaStmt]? = nil,
         deinitEffects: LilaEffectSet = .pure,
         definingScopeDepth: Int = 0,
-        isIsolatedWhereType: Bool = false
+        isIsolatedWhereType: Bool = false,
+        callableInfo: CheckedUnboxedCallableInfo? = nil
     ) {
         self.isLocal = isLocal
         self.name = name
@@ -298,6 +333,7 @@ public struct CheckedStructDef: Equatable, Sendable {
         self.deinitEffects = deinitEffects
         self.definingScopeDepth = definingScopeDepth
         self.isIsolatedWhereType = isIsolatedWhereType
+        self.callableInfo = callableInfo
     }
 }
 

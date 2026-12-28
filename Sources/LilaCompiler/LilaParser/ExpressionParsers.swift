@@ -441,7 +441,7 @@ private struct PostfixParser: Parser {
 
     private static let reflectTypeArgMethods: Set<String> = [
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
-        "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
+        "isFunction", "isUnboxedCallable", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
         "isInvocation", "isThreadHandle", "isPending", "isSynchronized", "isIsolated", "isEscapable", "isLocal",
         "isCopyable", "hasDeinit", "isNoDeinit", "isFrozen", "deinitSideEffects", "typeOf",

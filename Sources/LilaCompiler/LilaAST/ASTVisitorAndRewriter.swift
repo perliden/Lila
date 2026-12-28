@@ -78,6 +78,9 @@ extension LilaASTRewriter {
             return .named(name: name, typeArgs: try rewriteTypes(args))
         case .behavioral(let members):
             return .behavioral(members: try rewriteTypespecMembers(members))
+        case .callable(let annotations, let params, let returnType):
+            let newParams = try params.map { LilaFunctionParam(type: try rewriteType($0.type), isTake: $0.isTake) }
+            return .callable(annotations: annotations, params: newParams, returnType: try rewriteType(returnType))
         case .intersection(let lhs, let rhs):
             return .intersection(try rewriteTypespecExpr(lhs), try rewriteTypespecExpr(rhs))
         case .union(let lhs, let rhs):

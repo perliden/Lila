@@ -1086,7 +1086,7 @@ extension LilaTypeChecker {
                     return exprImplies(body, visited: nextVisited)
                 case .intersection(let l, let r):
                     return exprImplies(l, visited: visited) || exprImplies(r, visited: visited)
-                case .behavioral, .union:
+                case .behavioral, .union, .callable:
                     return false
                 }
             }
@@ -1117,7 +1117,7 @@ extension LilaTypeChecker {
                     return extractItem(from: subBody, visited: nextVisited)
                 case .intersection(let l, let r):
                     return extractItem(from: l, visited: visited) ?? extractItem(from: r, visited: visited)
-                case .behavioral, .union:
+                case .behavioral, .union, .callable:
                     return nil
                 }
             }

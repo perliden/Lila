@@ -943,10 +943,13 @@ extension LilaTypeChecker {
             name: String,
             loweredClosure: LilaExpr,
             closureType: LilaType,
+            provenance: TwoComponentProvenance = .empty,
+            derivedThroughLink: Bool = false,
             ctx: inout CheckContext
         ) throws -> LilaStmt {
             let scopeIdx = ctx.program.env.scopes.count - 1
-            if closureType.pointerKind?.isLocal == true {
+            let isUnboxed = unboxedCallableInfo(for: closureType, env: ctx.program.env) != nil
+            if !isUnboxed && closureType.pointerKind?.isLocal == true {
                 throw LilaCompileError.pointerError("local closure '\(name)' cannot escape into variable binding")
             }
             try forbidComptimeOnlyTypeAtRuntime(
@@ -954,11 +957,23 @@ extension LilaTypeChecker {
                 contextDesc: "closure '\(name)'",
                 allowComptimeOnly: ctx.callable.isInComptimeContext
             )
+            let isLocal = containsLocalType(closureType, ctx: ctx) || !provenance.isEmpty
             ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
                 type: closureType,
                 isMutable: false,
+                localProvenance: provenance,
+                containsLocalAccess: isLocal,
+                derivedThroughLink: derivedThroughLink,
                 isCapturingClosure: LilaTypeChecker.isCapturingClosureExpr(loweredClosure, ctx: ctx)
             )
+            if !provenance.isEmpty {
+                BorrowLockValidator.recordLock(
+                    ownerScopeDepth: scopeIdx,
+                    ownerVarName: name,
+                    provenance: provenance,
+                    ctx: &ctx
+                )
+            }
             ctx.program.strictness.registerLocal(
                 scopeDepth: scopeIdx,
                 name: name,

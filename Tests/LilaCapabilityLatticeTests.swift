@@ -149,7 +149,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             checkCaps<LiThreadHandle<Int>>("LiThreadHandle<Int>", true, false, false, false)
 
             // Closures / function types
-            checkCaps<@sideEffects(Pure) (Int) -> Int>("pure fn", true, true, true, true)
+            checkCaps<@sideEffects(Pure) (Int) -> Int>("pure fn", true, true, true, false)
             checkCaps<@sideEffects(IO.Console) (Int) -> Int>("io fn", true, true, true, false)
             checkCaps<single const ptr (Int) -> Int>("owned closure", true, false, true, false)
             checkCaps<view (Int) -> Int>("local closure", false, true, true, false)

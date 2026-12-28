@@ -389,11 +389,11 @@ final class LilaIsolationTests: LilaTestCase {
         """
         await assertIsolationError(assignToGlobal, containing: "global variable")
 
-        // Capturing view in standalone named closure escapes local scope
+        // Capturing view in escapable erased closure escapes local scope
         let nestedFuncCapture = """
         struct Data { v: Int }
         fn useLocal(d: view Data) -> Int {
-            @sideEffects(Pure) fn inner [d] () -> Int {
+            let inner: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [d] () -> Int {
                 return d.v
             }
             return inner()

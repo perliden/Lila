@@ -615,6 +615,7 @@ extension LilaTypeChecker {
             exprSpans: loweredEnv.exprSpans,
             externalGlobals: externalGlobals
         )
+        lowerer.resolveCallableStructTargets(LoweredASTBuilder.extractCallableStructTargets(from: ctx.program.env))
 
         var bcModule = LilaBytecodeCompiler.compile(lowerer.module)
         let convertedExpr = try LoweredASTBuilder.lowerExpr(

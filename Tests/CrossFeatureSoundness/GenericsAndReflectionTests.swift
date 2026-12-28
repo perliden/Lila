@@ -272,8 +272,8 @@ final class GenericsAndReflectionTests: LilaTestCase {
             if not reflect.isEscapable((view Int) -> Int) or reflect.isLocal((view Int) -> Int) {
                 compileError("plain function type with borrow param must be Escapable")
             }
-            if not reflect.isFrozen(@sideEffects(Pure) (view Int) -> Int) {
-                compileError("pure plain function type with borrow param must be Frozen")
+            if reflect.isFrozen(@sideEffects(Pure) (view Int) -> Int) {
+                compileError("erased plain function type must NOT be Frozen")
             }
 
             // Regression: uninstantiated generic struct deinitSideEffects must NOT be stale [Pure]

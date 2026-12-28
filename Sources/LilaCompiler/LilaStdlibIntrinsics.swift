@@ -832,10 +832,10 @@ public enum LilaStdlibIntrinsics {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return nil
         }
     }
@@ -957,10 +957,10 @@ public enum LilaStdlibIntrinsics {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return nil
         }
     }

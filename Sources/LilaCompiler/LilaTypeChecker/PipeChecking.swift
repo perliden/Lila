@@ -227,30 +227,35 @@ extension LilaTypeChecker {
             )
 
         case .pipeCallSinkGuarded:
-            let ta = try requireTypeArgCount(1)
+            let ta = try requireTypeArgCount(2)
             try requireCount(3)
             let elemType = ta[0]
+            let sinkParamType = ta[1]
             let ctrl = try checkControl(0)
-            let expectedSinkType: LilaType = .function(
-                paramTypes: [elemType],
-                returnType: .void,
-                effects: .unannotatedDefault
-            )
-            let (sinkExpr, sinkType) = try checkExpr(args[1].expr, expectedType: expectedSinkType, ctx: &ctx)
-            guard isTypeAssignable(sinkType, to: expectedSinkType) else {
+            let (sinkExpr, sinkType) = try checkExpr(args[1].expr, expectedType: sinkParamType, ctx: &ctx)
+            let sinkAnn = LilaAnnotations(forbiddenSideEffectTokens: [.globals])
+            guard typeSatisfies(
+                sinkType,
+                .callable(
+                    annotations: sinkAnn,
+                    params: [LilaFunctionParam(type: elemType, isTake: true)],
+                    returnType: .void
+                ),
+                ctx: ctx
+            ) else {
                 throw LilaCompileError.typeMismatch(
-                    expected: expectedSinkType.descriptionName,
+                    expected: "@forbidSideEffects(Globals) Callable(take \(elemType.descriptionName)) -> Void",
                     actual: sinkType.descriptionName
                 )
             }
-            let itemParam = LilaParam(name: "item", type: elemType)
+            let itemParam = LilaParam(name: "item", type: elemType, isTake: isNonCopyable(elemType, ctx: ctx))
             let loweredItem = try checkPointerAwareCallArguments(
                 [args[2]],
                 params: [itemParam],
                 calleeEffects: reqEffects,
                 ctx: &ctx
             )
-            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [ctrl, sinkExpr, loweredItem[0].expr]), .bool)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [elemType], args: [ctrl, sinkExpr, loweredItem[0].expr]), .bool)
 
         case .pipeArrayTakeAt:
             let ta = try requireTypeArgCount(1)

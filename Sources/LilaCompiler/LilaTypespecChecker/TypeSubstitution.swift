@@ -196,6 +196,15 @@ extension LilaTypeChecker {
             return .behavioral(members: members.map {
                 substituteTypespecMemberRaw($0, map: map, selfType: selfType)
             })
+        case .callable(let annotations, let params, let returnType):
+            let subParams = params.map {
+                LilaFunctionParam(
+                    type: substituteTypeRaw($0.type, map: map, selfType: selfType),
+                    isTake: $0.isTake
+                )
+            }
+            let subRet = substituteTypeRaw(returnType, map: map, selfType: selfType)
+            return .callable(annotations: annotations, params: subParams, returnType: subRet)
         case .intersection(let l, let r):
             return .intersection(
                 substituteTypespecExprRaw(l, map: map, selfType: selfType),

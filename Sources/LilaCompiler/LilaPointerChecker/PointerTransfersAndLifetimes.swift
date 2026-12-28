@@ -89,6 +89,36 @@ extension LilaTypeChecker {
             )
         }
 
+        // Zero-cost coercion of function items / 0-capture closures to erased function types;
+        // reject silent boxing of bound capturing unboxed closure variables.
+        if let coerced = try tryCoerceUnboxedCallableToErased(
+            expr: loweredValue,
+            actualType: inferredType,
+            targetType: target,
+            ctx: ctx
+        ) {
+            if case .pointer(let targetKind, let targetPointee) = target {
+                try validatePointerTarget(
+                    target: target,
+                    targetKind: targetKind,
+                    targetPointee: targetPointee,
+                    ctx: ctx
+                )
+                return try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: rawValueExpr,
+                    loweredValue: coerced.expr,
+                    inferredType: coerced.type,
+                    targetType: target,
+                    isMutableBinding: isMutableBinding,
+                    contextDesc: contextDesc,
+                    allowLocalFieldStore: allowLocalFieldStore,
+                    allowLocalReturn: allowLocalReturn,
+                    ctx: &ctx
+                )
+            }
+            return (coerced.expr, coerced.type, nil)
+        }
+
         // Explicit target type given (annotated var/let, reassignment, or function return)
         if case .pointer(let targetKind, let targetPointee) = target {
             try validatePointerTarget(

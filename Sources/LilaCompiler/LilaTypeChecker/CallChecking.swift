@@ -21,25 +21,6 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func rejectCapturingClosureInParallelLayer2(
-        canonicalName: String,
-        displayName: String,
-        params: [LilaParam],
-        loweredArgs: [LilaCallArg],
-        ctx: CheckContext
-    ) throws {
-        guard LilaStdlibNames.isDirectStdParallelLayer2Callback(canonicalName) else { return }
-        for (idx, param) in params.enumerated() where idx < loweredArgs.count {
-            let base = param.type.pointeeType ?? param.type
-            guard case .function = base else { continue }
-            if isCapturingClosureExpr(loweredArgs[idx].expr, ctx: ctx) {
-                throw LilaCompileError.pointerError(
-                    "capturing closures cannot be passed to std.parallel '\(displayName)'; use a non-capturing function and pass shared read-only state via '*With' and 'Ctx: Frozen'"
-                )
-            }
-        }
-    }
-
     static func resolveCallGenericArg(
         _ type: LilaType,
         ctx: inout CheckContext
@@ -316,6 +297,14 @@ extension LilaTypeChecker {
             )
         }
 
+        // Calling a self-recursive named local closure inside its own body.
+        if let selfCall = try checkSelfRecursiveClosureCall(name: name, args: args, ctx: &ctx) {
+            if let typeArgs = explicitTypeArgs {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
+            }
+            return selfCall
+        }
+
         // Calling a statement-level `where` closure directly.
         if ctx.pendingStatementWhereDecls[name] != nil {
             if let typeArgs = explicitTypeArgs {
@@ -327,6 +316,15 @@ extension LilaTypeChecker {
                 isLocalArg: false,
                 ctx: &ctx
             )
+            if let unboxedCall = try checkUnboxedOrAbstractCallableCall(
+                calleeName: name,
+                loweredCallee: resolvedCallee,
+                calleeType: calleeType,
+                args: args,
+                ctx: &ctx
+            ) {
+                return unboxedCall
+            }
             let fnSigType = calleeType.pointeeType ?? calleeType
             guard case .function(let paramTypes, let returnType, let effects) = fnSigType else {
                 throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
@@ -349,10 +347,17 @@ extension LilaTypeChecker {
             return (.callValue(callee: resolvedCallee, args: loweredArgs), returnType)
         }
 
-        // Calling a variable (or parameter) holding a function value.
+        // Calling a variable (or parameter) holding a function or Callable value.
         if let binding = ctx.program.env.lookupVariable(name) {
             let fnSigType = binding.type.pointeeType ?? binding.type
             if case .function = fnSigType {
+                if let typeArgs = explicitTypeArgs {
+                    throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
+                }
+                return try checkExpr(.callValue(callee: .variable(name), args: args), expectedType: expectedType, ctx: &ctx)
+            }
+            if unboxedCallableInfo(for: fnSigType, env: ctx.program.env) != nil
+                || (isAbstractType(fnSigType, ctx: ctx) && capabilities(for: fnSigType, ctx: ctx).callable != nil) {
                 if let typeArgs = explicitTypeArgs {
                     throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
                 }
@@ -656,6 +661,19 @@ extension LilaTypeChecker {
             }
         case .custom, .generic:
             guard visited.insert(type).inserted else { return }
+            if let info = unboxedCallableInfo(for: type, env: ctx.program.env) {
+                let displayType: String
+                if type == rootType {
+                    displayType = LilaType.function(
+                        params: info.params,
+                        returnType: info.returnType,
+                        effects: info.effects
+                    ).descriptionName
+                } else {
+                    displayType = rootType.descriptionName
+                }
+                throw LilaCompileError.typeMismatch(expected: "printable value", actual: displayType)
+            }
             if isSynchronizedObjectType(type, env: ctx.program.env) {
                 throw LilaCompileError.synchronizedObjectError(
                     "synchronized object '\(rootType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
@@ -1663,13 +1681,6 @@ extension LilaTypeChecker {
             calleeEffects: genEff,
             defaultContext: .forFunction(sig),
             ctx: &ctx
-        )
-        try rejectCapturingClosureInParallelLayer2(
-            canonicalName: sig.canonicalName,
-            displayName: sig.canonicalName.replacingOccurrences(of: LilaStdlibNames.parallelPrefix, with: ""),
-            params: subParams,
-            loweredArgs: loweredArgs,
-            ctx: ctx
         )
         if checkEffectsAtCallSite && allowContainedLocal && !isContainedDirectCallLocalSafe(
             params: subParams,

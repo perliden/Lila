@@ -1760,8 +1760,15 @@ struct TypeAnnotation: Parser {
 
 extension TypeAnnotation {
     /// `(T1, T2) -> R` — right-associative, so `() -> () -> Int` is a function returning a function.
-    private func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
+    static func parseFunctionSignature(
+        _ input: inout Substring,
+        contextName: String = "function type",
+        rejectLabels: Bool = false
+    ) throws -> (params: [LilaFunctionParam], returnType: LilaType) {
         let start = input
+        guard input.first == "(" else {
+            throw LilaSyntaxError("expected '(' in \(contextName)", at: start)
+        }
         input = input.dropFirst()
         var params: [LilaFunctionParam] = []
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -1789,6 +1796,12 @@ extension TypeAnnotation {
                     var afterName = afterWord
                     if LilaLexicon.skipSpacesNonThrowing(&afterName, includesLineBreaks: true),
                        afterName.first == ":" && !afterName.hasPrefix(":=") {
+                        if rejectLabels {
+                            throw LilaSyntaxError(
+                                "parameter labels are not allowed in '\(contextName)' bounds",
+                                at: nameProbe
+                            )
+                        }
                         paramName = String(word)
                         nameProbe = afterName.dropFirst()
                         try Spaces(includesLineBreaks: true).parse(&nameProbe)
@@ -1799,7 +1812,7 @@ extension TypeAnnotation {
                                 try Spaces(includesLineBreaks: true).parse(&nameProbe)
                                 _ = try? ExpressionParser(multiline: true).parse(&nameProbe)
                                 let err = LilaCompileError.disallowedDefaultParameter(
-                                    context: "function types",
+                                    context: "\(contextName)s",
                                     param: paramName
                                 )
                                 let span = recorder?.spanForIndices(from: paramStart, to: nameProbe.startIndex)
@@ -1817,7 +1830,7 @@ extension TypeAnnotation {
                     try Spaces(includesLineBreaks: true).parse(&input)
                     _ = try? ExpressionParser(multiline: true).parse(&input)
                     let err = LilaCompileError.disallowedDefaultParameter(
-                        context: "function types",
+                        context: "\(contextName)s",
                         param: paramName
                     )
                     let span = recorder?.spanForIndices(from: defaultStart, to: input.startIndex)
@@ -1829,20 +1842,25 @@ extension TypeAnnotation {
                     input = input.dropFirst()
                     break
                 } else {
-                    throw LilaSyntaxError("expected ',' or ')' in function type", at: input)
+                    throw LilaSyntaxError("expected ',' or ')' in \(contextName)", at: input)
                 }
             }
         }
         try Spaces(includesLineBreaks: false).parse(&input)
         guard input.hasPrefix("->") else {
-            throw LilaSyntaxError("expected '->' in function type", at: start)
+            throw LilaSyntaxError("expected '->' and return type in \(contextName)", at: start)
         }
         input = input.dropFirst(2)
         try Spaces(includesLineBreaks: false).parse(&input)
         let returnType = try TypeAnnotation().parse(&input)
+        return (params: params, returnType: returnType)
+    }
+
+    private func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
+        let sig = try Self.parseFunctionSignature(&input, contextName: "function type")
         return .function(
-            params: params,
-            returnType: returnType,
+            params: sig.params,
+            returnType: sig.returnType,
             effects: annotations.effectiveEffects(default: .unannotatedDefault)
         )
     }

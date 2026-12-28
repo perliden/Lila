@@ -266,6 +266,7 @@ public final class LilaIRLowerer {
         try LilaPerformanceProfiler.shared.measure(.irLower) {
             try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
             try lowerer.lowerAllPending()
+            lowerer.resolveCallableStructTargets(program.callableStructTargets)
             if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
                 lowerer.module.mainFuncID = fid
             }
@@ -279,6 +280,20 @@ public final class LilaIRLowerer {
             LilaCompilationCache.shared.storeIRModule(key: irCacheKey, module: lowerer.module)
         }
         return lowerer.module
+    }
+
+    func resolveCallableStructTargets(_ targets: [String: LoweredCallableStructTarget]) {
+        guard !targets.isEmpty else { return }
+        for sid in module.structs.indices {
+            let sName = module.structs[sid].name
+            if let target = targets[sName],
+               let fid = module.funcIDByName[target.funcName] {
+                module.structs[sid].callableTarget = IRCallableStructTarget(
+                    funcID: fid,
+                    takesSelf: target.takesSelf
+                )
+            }
+        }
     }
 
     /// Lowers a complete checked program AST into an `IRModule` (convenience wrapper over `LoweredASTBuilder`).

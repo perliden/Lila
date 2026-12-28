@@ -28,8 +28,23 @@ public enum LoweredASTBuilder {
             exprTypes: result.exprTypes,
             exprSpans: result.exprSpans,
             mainName: mainName,
-            mainReturnType: mainReturnType
+            mainReturnType: mainReturnType,
+            callableStructTargets: extractCallableStructTargets(from: typeEnv)
         )
+    }
+
+    public static func extractCallableStructTargets(from typeEnv: LilaTypeEnv?) -> [String: LoweredCallableStructTarget] {
+        guard let typeEnv else { return [:] }
+        var targets: [String: LoweredCallableStructTarget] = [:]
+        for (name, def) in typeEnv.instantiatedStructs {
+            if let info = def.callableInfo {
+                targets[name] = LoweredCallableStructTarget(
+                    funcName: info.callTargetCanonicalName,
+                    takesSelf: info.takesSelf
+                )
+            }
+        }
+        return targets
     }
 
     public static func lowerStatements(

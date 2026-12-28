@@ -910,7 +910,13 @@ extension FunctionLowerer {
                 } else {
                     isSinglePtr = false
                 }
-                if op == .pipeCallSinkGuarded, idx == 2, !isSinglePtr {
+                let isTakenMove: Bool
+                if case .take = arg.kind {
+                    isTakenMove = true
+                } else {
+                    isTakenMove = false
+                }
+                if op == .pipeCallSinkGuarded, idx == 2, !isSinglePtr, !isTakenMove {
                     recordTempIfRvalue(reg, expr: arg, irType: irType)
                 } else {
                     pushPartialTempIfRvalue(reg, expr: arg, irType: irType)

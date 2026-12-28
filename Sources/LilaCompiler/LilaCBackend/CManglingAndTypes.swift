@@ -745,6 +745,7 @@ final class CBackendContext {
                 if scannedNominals.insert(.structType(sid)).inserted, module.structs.indices.contains(sid) {
                     let st = module.structs[sid]
                     enqueue(st.deinitFunc)
+                    enqueue(st.callableTarget?.funcID)
                     for f in st.fields { scanTypeForDeinit(f.irType, visited: &visited) }
                 }
             case .objectType(let oid), .syncObjectType(let oid):

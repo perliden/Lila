@@ -110,6 +110,9 @@ extension LilaTypeChecker {
         let baseName = baseTypeName(of: type) ?? typeDisplay
 
         for ref in conformances {
+            if ref.name == "Callable" {
+                throw LilaCompileError.cannotImplementSealedTypespec(typespec: "Callable", type: typeDisplay)
+            }
             guard let specDef = ctx.program.env.lookupTypespec(ref.name) else {
                 if ctx.program.env.lookupStruct(ref.name) != nil ||
                    ctx.program.env.lookupUnion(ref.name) != nil ||
@@ -123,6 +126,11 @@ extension LilaTypeChecker {
 
             // Sealed typespec enforcement
             if specDef.isSealed && (specDef.isBuiltIn || specDef.permittedTypes?.contains(baseName) != true) {
+                throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
+            }
+
+            // Callable typespecs (and aliases containing them) are sealed
+            if let body = specDef.body, typespecContainsCallable(body, env: ctx.program.env) {
                 throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
             }
 
@@ -760,6 +768,9 @@ extension LilaTypeChecker {
                 }
             }
 
+        case .callable:
+            return
+
         case .intersection(let lhs, let rhs):
             flattenRequirements(expr: lhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
             flattenRequirements(expr: rhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
@@ -830,6 +841,18 @@ extension LilaTypeChecker {
             return .named(
                 name: name,
                 typeArgs: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) }
+            )
+        case .callable(let annotations, let params, let ret):
+            let resolvedParams = params.map {
+                LilaFunctionParam(
+                    type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                    isTake: $0.isTake
+                )
+            }
+            return .callable(
+                annotations: annotations,
+                params: resolvedParams,
+                returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
             )
         case .intersection(let lhs, let rhs):
             return .intersection(

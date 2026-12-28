@@ -71,7 +71,7 @@ final class LilaStep6Tests: LilaTestCase {
         fn add(a: Int, b: Int) -> Int { return a + b }
         fn multiply(x: Int, y: Int) -> Int { return x * y }
         fn main() {
-            var f := add
+            var f: (Int, Int) -> Int := add
             println(f(2, 3))
             f := multiply
             println(f(2, 3))

@@ -274,6 +274,11 @@ private func collectTypespecExprReferences(
         }
     case .behavioral(let members):
         collectStructuralReferences(in: members, ignoring: ignoring, into: &refs)
+    case .callable(_, let params, let returnType):
+        for p in params {
+            collectTypeReferences(p.type, ignoring: ignoring, into: &refs)
+        }
+        collectTypeReferences(returnType, ignoring: ignoring, into: &refs)
     case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
         collectTypespecExprReferences(lhs, ignoring: ignoring, into: &refs)
         collectTypespecExprReferences(rhs, ignoring: ignoring, into: &refs)

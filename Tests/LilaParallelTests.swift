@@ -373,7 +373,8 @@ final class LilaParallelTests: LilaTestCase {
             var nums: Array<Float64> := [1.0, 2.0, 3.0, 4.0, 5.0]
             {
                 var ms := nums.asMutSlice()
-                forEachChunkMutWith(mut ms, scaleChunk, ctx: 2.0, parts: 3)
+                let scale := 2.0
+                forEachChunkMut(mut ms, fn [scale] (chunk) = scaleChunk(chunk, scale), parts: 3)
             }
             println(nums)
 
@@ -474,7 +475,7 @@ final class LilaParallelTests: LilaTestCase {
             println(acc.total)
 
             let tbl: multiple const ptr BigTable := BigTable(bias: 10)
-            let biased := foldChunksWith(xs.asSlice(), initial: 0, mapChunk: sumWithBias, combine: addInt, ctx: tbl, parts: 3)
+            let biased := foldChunks(xs.asSlice(), initial: 0, mapChunk: fn [tbl] (chunk) = sumWithBias(chunk, tbl), combine: addInt, parts: 3)
             println(biased)
         }
         """
@@ -530,7 +531,8 @@ final class LilaParallelTests: LilaTestCase {
 
         fn main() {
             let nums: Array<Int> := [1, 2, 3, 4, 5]
-            println(mapWith(nums.asSlice(), applyCfg, ctx: ScaleCfg(mul: 10, add: 1)))
+            let cfg := ScaleCfg(mul: 10, add: 1)
+            println(map(nums.asSlice(), fn [cfg] (x) = applyCfg(x, cfg)))
 
             let grid: Array<Array<Int>> := [
                 [1, 2, 3],
@@ -655,9 +657,9 @@ final class LilaParallelTests: LilaTestCase {
         @sideEffects(IO.Console) fn loudMap(x: view Int) -> Int { println(x); return Int(x) }
         fn main() {
             let xs: Array<Int> := [1, 2]
-            let _ := map<Int, Int>(xs.asSlice(), loudMap)
+            let _ := map(xs.asSlice(), loudMap)
         }
-        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
+        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .constraintNotSatisfied = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
         @sideEffects(Contained) fn bump(x: mut Int) { x := x + 1 }
@@ -701,8 +703,8 @@ final class LilaParallelTests: LilaTestCase {
         @sideEffects(Contained) fn f(x: view Int, take c: single mut ptr Cfg) -> Int = x + c.x
         fn main() {
             let xs: Array<Int> := [1, 2]
-            let cfg: single mut ptr Cfg := Cfg(x: 1)
-            let _ := mapWith(xs.asSlice(), f, ctx: take cfg)
+            var cfg: single mut ptr Cfg := Cfg(x: 1)
+            let _ := map(xs.asSlice(), fn [take cfg] (x: view Int) -> Int = Int(x) + cfg.x)
         }
         """, matching: { if case .constraintNotSatisfied = $0.kind { return true }; return false })
 
@@ -725,7 +727,7 @@ final class LilaParallelTests: LilaTestCase {
             deinit {}
         }
         @sideEffects(Contained) fn m(c: local Slice<Int>) -> BadAcc = BadAcc(v: c.count())
-        @sideEffects(Contained) fn comb(a: BadAcc, b: BadAcc) -> BadAcc = BadAcc(v: a.v + b.v)
+        @sideEffects(Contained) fn comb(take a: BadAcc, take b: BadAcc) -> BadAcc = BadAcc(v: a.v + b.v)
         fn main() {
             let xs: Array<Int> := [1, 2]
             let _ := foldChunks(xs.asSlice(), initial: BadAcc(v: 0), mapChunk: m, combine: comb, parts: 2)
@@ -856,18 +858,20 @@ final class LilaParallelTests: LilaTestCase {
         fn main() {
             let k := 5
             let xs: Array<Int> := [1, 2, 3]
-            let _ := map(xs.asSlice(), fn [k] (x: view Int) -> Int = x + k)
+            let f: @sideEffects(Pure) (view Int) -> Int := @sideEffects(Pure) fn [k] (x: view Int) -> Int = Int(x) + k
+            let _ := map(xs.asSlice(), f)
         }
-        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "capturing closure")
+        """, matching: { if case .constraintNotSatisfied(_, _, let param) = $0.kind { return param == "F" }; return false })
 
         await assertCompileError(header + """
         fn main() {
             let k := 5
+            let localView: view Int := k
             let xs: Array<Int> := [1, 2, 3]
-            let f := @sideEffects(Pure) fn [k] (x: view Int) -> Int = x + k
+            let f := @sideEffects(Pure) fn [localView] (x: view Int) -> Int = Int(x) + Int(localView)
             let _ := map(xs.asSlice(), f)
         }
-        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "capturing closure")
+        """, matching: { if case .pointerError(let msg) = $0.kind { return msg.contains("escapable-only type parameter 'F'") }; return false })
     }
 
     // MARK: - Scoped Fork-Join: scopedJoin2–4 & scopedRun2–4

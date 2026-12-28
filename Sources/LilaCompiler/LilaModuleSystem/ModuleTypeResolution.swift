@@ -593,6 +593,30 @@ extension ModuleResolutionContext {
                 activeTypeParams: activeTypeParams
             ))
 
+        case .callable(let annotations, let params, let returnType):
+            let resolvedParams = try params.map { p in
+                LilaFunctionParam(
+                    type: try resolveType(
+                        p.type,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        localScopes: localScopes,
+                        activeTypeParams: activeTypeParams,
+                        assocNames: assocNames
+                    ),
+                    isTake: p.isTake
+                )
+            }
+            let resolvedRet = try resolveType(
+                returnType,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames
+            )
+            return .callable(annotations: annotations, params: resolvedParams, returnType: resolvedRet)
+
         case .intersection(let l, let r):
             return .intersection(
                 try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),

@@ -191,10 +191,10 @@ extension IRIntrinsic {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return nil
         }
     }
@@ -267,10 +267,10 @@ extension IRIntrinsic {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return nil
         }
     }
@@ -322,10 +322,10 @@ extension IRIntrinsic {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return true
         }
     }
@@ -366,10 +366,10 @@ extension IRIntrinsic {
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedMap, .parallelScopedMapWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedMapChunks,
+             .parallelScopedForEachChunkMut,
+             .parallelScopedMap,
+             .parallelScopedForEachMut:
             return true
         case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
@@ -522,8 +522,8 @@ extension IRIntrinsic {
         case .parallelOffload, .parallelRunInline:
             return IntrinsicDescriptor(result: .pendingHandle, bufferArgumentMode: nil)
         case .parallelWait, .parallelRethrow, .parallelPendingDrop,
-             .parallelScopedForEachChunkMut, .parallelScopedForEachChunkMutWith,
-             .parallelScopedForEachMut, .parallelScopedForEachMutWith:
+             .parallelScopedForEachChunkMut,
+             .parallelScopedForEachMut:
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
         case .parallelHasTrap:
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
@@ -531,8 +531,8 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
         case .parallelWorkerCount:
             return IntrinsicDescriptor(result: .int64, bufferArgumentMode: nil)
-        case .parallelScopedMapChunks, .parallelScopedMapChunksWith,
-             .parallelScopedMap, .parallelScopedMapWith:
+        case .parallelScopedMapChunks,
+             .parallelScopedMap:
             return IntrinsicDescriptor(result: .arrayOfSecondTypeArg, bufferArgumentMode: nil)
         }
     }

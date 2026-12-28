@@ -55,7 +55,7 @@ final class LilaClosureTests: LilaTestCase {
 
             // Copyable @sideEffects(Pure) closure capturing value copies (unaffected by later mutation of outer var)
             var base := 100
-            @sideEffects(Pure) fn addBase [base] (x: Int) -> Int = x + base
+            let addBase: @sideEffects(Pure) (Int) -> Int := @sideEffects(Pure) fn [base] (x: Int) -> Int = x + base
             base := 999
             let h1 := PairHolder(f: addBase)
             let h2 := h1
@@ -295,7 +295,7 @@ final class LilaClosureTests: LilaTestCase {
         }
 
         comptime fn buildAtComptime(k: Int) -> Int {
-            let mul := @sideEffects(Pure) fn [k] (n: Int) -> Int = n * k
+            let mul: @sideEffects(Pure) (Int) -> Int := @sideEffects(Pure) fn [k] (n: Int) -> Int = n * k
             return applyTwice(3, mul)
         }
 
@@ -448,7 +448,7 @@ final class LilaClosureTests: LilaTestCase {
         }
         fn main() {
             var p: single mut ptr Res := Res(x: 1)
-            let f := @sideEffects(Contained) fn [take p] () -> Int = p.x
+            let f: single const ptr @sideEffects(Contained) () -> Int := @sideEffects(Contained) fn [take p] () -> Int = p.x
         }
         """
         await assertCompileFails(deinitSrc) { err in
@@ -592,7 +592,7 @@ final class LilaClosureTests: LilaTestCase {
             let globalsSrc = """
             var g: Int := 0
             fn main() {
-                let f := @sideEffects(\(globalsEff)) fn () -> Int = 1
+                let f: @sideEffects(\(globalsEff)) () -> Int := @sideEffects(\(globalsEff)) fn () -> Int = 1
             }
             """
             await assertCompileFails(globalsSrc) { err in
@@ -626,7 +626,7 @@ final class LilaClosureTests: LilaTestCase {
         struct Box { v: Int }
         fn main() {
             let b: single mut ptr Box := Box(v: 1)
-            let f := @sideEffects(Contained) fn [take b] () -> Int {
+            let f: single const ptr @sideEffects(Contained) () -> Int := @sideEffects(Contained) fn [take b] () -> Int {
                 b.v := b.v + 1
                 return b.v
             }

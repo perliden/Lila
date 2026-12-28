@@ -421,6 +421,15 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
                 effects: effects
             )
         }
+        if case .localComposite(let inner) = unwrapped {
+            unwrapped = inner
+        }
+        if let st = lookupStructMeta(unwrapped), let info = st.callableInfo {
+            return ReflectEffectsInfo(
+                annotations: info.annotations.hasExplicitEffectAnnotation ? info.annotations : makeEffectAnnotations(effects: info.effects),
+                effects: info.effects
+            )
+        }
         if let obj = lookupObjectMeta(unwrapped) {
             let objDefault: LilaEffectSet = obj.isSynchronized ? .contained : .unannotatedDefault
             return ReflectEffectsInfo(
@@ -566,7 +575,15 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             if case .localComposite(let inner) = t { t = inner }
             if case .custom(let n) = t {
                 if reflectMetadata.lookupNewtype(n) != nil { return .string("newtype") }
-                if reflectMetadata.lookupStruct(n) != nil { return .string("struct") }
+                if let st = reflectMetadata.lookupStruct(n) {
+                    if let cInfo = st.callableInfo {
+                        switch cInfo.kind {
+                        case .closure: return .string("closure")
+                        case .functionItem: return .string("functionItem")
+                        }
+                    }
+                    return .string("struct")
+                }
                 if reflectMetadata.lookupObject(n) != nil { return .string("object") }
                 if reflectMetadata.lookupUnion(n) != nil { return .string("union") }
             }
@@ -627,7 +644,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             return .reflectType(elements[Int(rawIndex)])
 
         case "isStruct":
-            return .bool(lookupStructMeta(try resolveReflectTypeValue()) != nil)
+            guard let st = lookupStructMeta(try resolveReflectTypeValue()) else {
+                return .bool(false)
+            }
+            return .bool(st.callableInfo == nil)
+        case "isUnboxedCallable":
+            return .bool(lookupStructMeta(try resolveReflectTypeValue())?.callableInfo != nil)
         case "isObject":
             return .bool(lookupObjectMeta(try resolveReflectTypeValue()) != nil)
         case "isSynchronized":
@@ -939,6 +961,7 @@ public enum LilaVMComptimeEvaluator {
                 exprSpans: loweredEnv.exprSpans,
                 externalGlobals: externalGlobals
             )
+            lowerer.resolveCallableStructTargets(LoweredASTBuilder.extractCallableStructTargets(from: typeEnv))
             bcModule = LilaBytecodeCompiler.compile(lowerer.module)
             let vm = LilaVM(
                 module: bcModule,

@@ -5,6 +5,22 @@
 
 import Foundation
 
+public struct ReflectUnboxedCallableMeta: Equatable, Sendable {
+    public let kind: UnboxedCallableKind
+    public let effects: LilaEffectSet
+    public let annotations: LilaAnnotations
+
+    public init(
+        kind: UnboxedCallableKind,
+        effects: LilaEffectSet,
+        annotations: LilaAnnotations = .empty
+    ) {
+        self.kind = kind
+        self.effects = effects
+        self.annotations = annotations
+    }
+}
+
 public struct ReflectStructMeta: Equatable, Sendable {
     public let name: String
     public let isLocal: Bool
@@ -12,6 +28,7 @@ public struct ReflectStructMeta: Equatable, Sendable {
     public let fields: [LilaStructField]
     public let hasDeinit: Bool
     public let deinitEffects: LilaEffectSet
+    public let callableInfo: ReflectUnboxedCallableMeta?
 
     public init(
         name: String,
@@ -19,7 +36,8 @@ public struct ReflectStructMeta: Equatable, Sendable {
         typeParams: [LilaTypeParam] = [],
         fields: [LilaStructField],
         hasDeinit: Bool = false,
-        deinitEffects: LilaEffectSet = .pure
+        deinitEffects: LilaEffectSet = .pure,
+        callableInfo: ReflectUnboxedCallableMeta? = nil
     ) {
         self.name = name
         self.isLocal = isLocal
@@ -27,6 +45,7 @@ public struct ReflectStructMeta: Equatable, Sendable {
         self.fields = fields
         self.hasDeinit = hasDeinit
         self.deinitEffects = deinitEffects
+        self.callableInfo = callableInfo
     }
 }
 
@@ -294,7 +313,14 @@ extension LilaTypeEnv {
                 typeParams: s.typeParams,
                 fields: s.fields,
                 hasDeinit: s.deinitBody != nil,
-                deinitEffects: s.deinitEffects
+                deinitEffects: s.deinitEffects,
+                callableInfo: s.callableInfo.map {
+                    ReflectUnboxedCallableMeta(
+                        kind: $0.kind,
+                        effects: $0.effects,
+                        annotations: $0.annotations
+                    )
+                }
             )
         }
 

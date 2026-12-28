@@ -1455,10 +1455,9 @@ final class LilaRuntimeTests: LilaTestCase {
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                @sideEffects(Pure) fn getCaptured [captured] () -> Int {
+                let f: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn [captured] () -> Int {
                     return captured
                 }
-                let f := getCaptured
                 if j == 0 {
                     savedFn := f
                 }

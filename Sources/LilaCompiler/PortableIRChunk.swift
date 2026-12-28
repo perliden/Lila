@@ -231,6 +231,16 @@ public struct PortableIRStructField: Equatable, Sendable {
     }
 }
 
+public struct PortableIRCallableStructTarget: Equatable, Sendable {
+    public let function: String
+    public let takesSelf: Bool
+
+    public init(function: String, takesSelf: Bool) {
+        self.function = function
+        self.takesSelf = takesSelf
+    }
+}
+
 public struct PortableIRStructLayout: Equatable, Sendable {
     public let name: String
     public let fields: [PortableIRStructField]
@@ -238,6 +248,7 @@ public struct PortableIRStructLayout: Equatable, Sendable {
     public let isTuple: Bool
     public let specialKind: IRStructSpecialKind?
     public let fieldRoles: IRStructFieldRoles
+    public let callableTarget: PortableIRCallableStructTarget?
 
     public init(
         name: String,
@@ -245,7 +256,8 @@ public struct PortableIRStructLayout: Equatable, Sendable {
         deinitFunc: String?,
         isTuple: Bool,
         specialKind: IRStructSpecialKind?,
-        fieldRoles: IRStructFieldRoles
+        fieldRoles: IRStructFieldRoles,
+        callableTarget: PortableIRCallableStructTarget? = nil
     ) {
         self.name = name
         self.fields = fields
@@ -253,6 +265,7 @@ public struct PortableIRStructLayout: Equatable, Sendable {
         self.isTuple = isTuple
         self.specialKind = specialKind
         self.fieldRoles = fieldRoles
+        self.callableTarget = callableTarget
     }
 }
 
@@ -839,13 +852,23 @@ struct PortableIRSymbolizationContext {
     }
 
     func symbolizeStruct(_ layout: IRStructLayout) throws -> PortableIRStructLayout {
-        PortableIRStructLayout(
+        let portableCallable: PortableIRCallableStructTarget?
+        if let target = layout.callableTarget {
+            portableCallable = PortableIRCallableStructTarget(
+                function: try functionName(target.funcID),
+                takesSelf: target.takesSelf
+            )
+        } else {
+            portableCallable = nil
+        }
+        return PortableIRStructLayout(
             name: layout.name,
             fields: try layout.fields.map { try symbolizeStructField($0) },
             deinitFunc: try optionalFunctionName(layout.deinitFunc),
             isTuple: layout.isTuple,
             specialKind: layout.specialKind,
-            fieldRoles: layout.fieldRoles
+            fieldRoles: layout.fieldRoles,
+            callableTarget: portableCallable
         )
     }
 
@@ -1533,6 +1556,11 @@ struct PortableIRChunkLinker {
                 if let deinitName = st.deinitFunc {
                     deinitID = try ensureFunctionStub(named: deinitName)
                 }
+                var callableTarget: IRCallableStructTarget? = nil
+                if let portableTarget = st.callableTarget {
+                    let targetID = try ensureFunctionStub(named: portableTarget.function)
+                    callableTarget = IRCallableStructTarget(funcID: targetID, takesSelf: portableTarget.takesSelf)
+                }
                 module.structs[sid] = IRStructLayout(
                     id: sid,
                     name: st.name,
@@ -1540,7 +1568,8 @@ struct PortableIRChunkLinker {
                     deinitFunc: deinitID,
                     isTuple: st.isTuple,
                     specialKind: st.specialKind,
-                    fieldRoles: st.fieldRoles
+                    fieldRoles: st.fieldRoles,
+                    callableTarget: callableTarget
                 )
             }
         }

@@ -202,6 +202,11 @@ struct LilaCacheCheckedExprSpanTableDTO: Codable, Equatable, Hashable, Sendable 
     let maxID: Int
 }
 
+struct LilaCacheLoweredCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
+    let funcName: String
+    let takesSelf: Bool
+}
+
 struct LilaCacheLoweredProgramDTO: Codable, Equatable, Hashable, Sendable {
     let statements: [LilaCacheLoweredStmtDTO]
     let exprTypes: LilaCacheCheckedExprTypeTableDTO
@@ -213,6 +218,7 @@ struct LilaCacheLoweredProgramDTO: Codable, Equatable, Hashable, Sendable {
     let declarationOrigins: [LilaCacheLoweredStatementOriginDTO]
     let stdlibSnapshotID: String
     let buildKey: String
+    let callableStructTargets: [String: LilaCacheLoweredCallableStructTargetDTO]
 }
 
 struct LilaCacheCheckedProgramDTO: Codable, Equatable, Hashable, Sendable {
@@ -549,7 +555,10 @@ extension LoweredProgram {
             cacheIdentity: cacheIdentity,
             declarationOrigins: declarationOrigins.map { $0.toCacheDTO() },
             stdlibSnapshotID: stdlibSnapshotID,
-            buildKey: buildKey
+            buildKey: buildKey,
+            callableStructTargets: callableStructTargets.mapValues {
+                LilaCacheLoweredCallableStructTargetDTO(funcName: $0.funcName, takesSelf: $0.takesSelf)
+            }
         )
     }
 }
@@ -890,7 +899,10 @@ extension LilaCacheLoweredProgramDTO {
             exprSpans: exprSpans.toModel(),
             mainName: mainName,
             mainReturnType: mainReturnType.toModel(),
-            cacheKey: cacheKey
+            cacheKey: cacheKey,
+            callableStructTargets: callableStructTargets.mapValues {
+                LoweredCallableStructTarget(funcName: $0.funcName, takesSelf: $0.takesSelf)
+            }
         )
         program.cacheIdentity = cacheIdentity
         program.declarationOrigins = declarationOrigins.map { $0.toModel() }
