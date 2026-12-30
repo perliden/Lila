@@ -1244,6 +1244,24 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func constructorFieldParam(
+        name: String,
+        type: LilaType,
+        ctx: CheckContext
+    ) -> LilaParam {
+        let takesOwnership: Bool
+        if case .pointer(.single, _) = type {
+            takesOwnership = true
+        } else if !isAbstractType(type, ctx: ctx),
+                  isNonCopyable(type, ctx: ctx),
+                  !isBorrowOnlyMutableLocal(type, ctx: ctx) {
+            takesOwnership = true
+        } else {
+            takesOwnership = false
+        }
+        return LilaParam(name: name, type: type, isTake: takesOwnership)
+    }
+
     private static func checkStructConstructor(
         structDef: CheckedStructDef,
         args: [LilaCallArg],
@@ -1275,7 +1293,7 @@ extension LilaTypeChecker {
                         throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
                     }
                     seenFields.insert(label)
-                    matchedParams.append(LilaParam(name: fieldDef.name, type: fieldDef.type))
+                    matchedParams.append(constructorFieldParam(name: fieldDef.name, type: fieldDef.type, ctx: ctx))
                 }
                 for fieldDef in structDef.fields where !seenFields.contains(fieldDef.name) {
                     throw LilaCompileError.missingStructField(structName: name, fieldName: fieldDef.name)
@@ -1284,7 +1302,7 @@ extension LilaTypeChecker {
                 guard args.count == structDef.fields.count else {
                     throw LilaCompileError.argumentCountMismatch(expected: structDef.fields.count, actual: args.count)
                 }
-                matchedParams = structDef.fields.map { LilaParam(name: $0.name, type: $0.type) }
+                matchedParams = structDef.fields.map { constructorFieldParam(name: $0.name, type: $0.type, ctx: ctx) }
             }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
@@ -1542,7 +1560,7 @@ extension LilaTypeChecker {
                         }
                         seenLabels.insert(label)
                         initialized.insert(label)
-                        matchedParams.append(LilaParam(name: fieldDef.name, type: fieldDef.type))
+                        matchedParams.append(constructorFieldParam(name: fieldDef.name, type: fieldDef.type, ctx: ctx))
                     }
                 } else {
                     guard args.count <= objDef.fields.count else {
@@ -1550,7 +1568,7 @@ extension LilaTypeChecker {
                     }
                     for fieldDef in objDef.fields.prefix(args.count) {
                         initialized.insert(fieldDef.name)
-                        matchedParams.append(LilaParam(name: fieldDef.name, type: fieldDef.type))
+                        matchedParams.append(constructorFieldParam(name: fieldDef.name, type: fieldDef.type, ctx: ctx))
                     }
                 }
                 for fieldDef in objDef.fields where !initialized.contains(fieldDef.name) {

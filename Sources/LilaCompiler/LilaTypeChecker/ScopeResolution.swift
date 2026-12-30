@@ -992,6 +992,11 @@ extension LilaTypeChecker {
                 allowLifetime: true,
                 allowAdapts: !rawUnion.typeParams.isEmpty
             )
+            for param in opDecl.params where param.isTake {
+                throw LilaCompileError.pointerError(
+                    "operator '\(opDecl.op.rawValue)' on '\(unionName)' cannot declare 'take' parameter '\(param.name)'; operator application cannot express explicit consumption"
+                )
+            }
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
                 try resolveMemberParam(
@@ -1471,6 +1476,11 @@ extension LilaTypeChecker {
                 allowLifetime: !rawObj.isSynchronized,
                 allowAdapts: !rawObj.typeParams.isEmpty && !rawObj.isSynchronized
             )
+            for param in opDecl.params where param.isTake {
+                throw LilaCompileError.pointerError(
+                    "operator '\(opDecl.op.rawValue)' on '\(objectName)' cannot declare 'take' parameter '\(param.name)'; operator application cannot express explicit consumption"
+                )
+            }
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
                 try resolveMemberParam(

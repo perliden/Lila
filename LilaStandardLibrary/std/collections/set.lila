@@ -85,7 +85,7 @@ public object Set<T: Hashable & Equatable> {
             let slot := __bufGet<SetSlot<T>>(oldBuckets, i)
             match slot {
                 Occupied(v) => {
-                    let _ := self.insert(v)
+                    let _ := self.insert(take v)
                 }
                 _ => {}
             }
@@ -93,7 +93,7 @@ public object Set<T: Hashable & Equatable> {
         }
     }
 
-    public mutating fn insert(value: T) -> Bool {
+    public mutating fn insert(take value: T) -> Bool {
         if (self.len + self.tombstones + 1) * 4 >= self.cap * 3 {
             var nextCap := self.cap
             if (self.len + 1) * 2 >= self.cap {
@@ -146,7 +146,7 @@ public object Set<T: Hashable & Equatable> {
             return true
         }
         self.rehash(self.cap * 2)
-        return self.insert(value)
+        return self.insert(take value)
     }
 
     public mutating fn remove(value: T) -> Bool {
@@ -172,7 +172,7 @@ public object Set<T: Hashable & Equatable> {
         while i < self.cap {
             let slot := __bufGet<SetSlot<T>>(self.buckets, i)
             match slot {
-                Occupied(v) => { out.add(v) }
+                Occupied(v) => { out.add(take v) }
                 _ => {}
             }
             i := i + 1
@@ -204,7 +204,7 @@ public object Set<T: Hashable & Equatable> {
         while i < items.count() {
             let item := items.get(i)
             if other.contains(item) {
-                let _ := result.insert(item)
+                let _ := result.insert(take item)
             }
             i := i + 1
         }
@@ -218,7 +218,7 @@ public object Set<T: Hashable & Equatable> {
         while i < items.count() {
             let item := items.get(i)
             if not other.contains(item) {
-                let _ := result.insert(item)
+                let _ := result.insert(take item)
             }
             i := i + 1
         }

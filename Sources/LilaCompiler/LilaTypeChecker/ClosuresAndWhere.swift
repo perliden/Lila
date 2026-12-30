@@ -1692,7 +1692,7 @@ extension LilaTypeChecker {
         _ params: [LilaParam],
         isLocalArg: Bool,
         mode: ClosureLoweringMode,
-        expectedFunction: (params: [LilaType], ret: LilaType, effects: LilaEffectSet)?,
+        expectedFunction: (params: [LilaFunctionParam], ret: LilaType, effects: LilaEffectSet)?,
         unboxedHint: UnboxedCallableHint?,
         nameHint: String?,
         ctx: inout CheckContext
@@ -1714,12 +1714,23 @@ extension LilaTypeChecker {
                         throw LilaCompileError.argumentCountMismatch(expected: exp.params.count, actual: params.count)
                     }
                     let candidate = exp.params[i]
-                    if candidate == .inferred {
+                    if candidate.type == .inferred {
                         throw LilaCompileError.closureError(
                             "cannot infer type for closure parameter '\(param.name)'"
                         )
                     }
-                    pType = candidate
+                    pType = candidate.type
+                    if candidate.isTake || param.isTake {
+                        let needsOwnership = isNonCopyable(pType, ctx: ctx) || isAbstractType(pType, ctx: ctx)
+                        if candidate.isTake && !param.isTake && needsOwnership {
+                            throw LilaCompileError.closureError(
+                                "closure parameter '\(param.name)' must declare 'take' to match 'take \(pType.descriptionName)'; write 'fn (take \(param.name)) = ...'"
+                            )
+                        }
+                        if param.isTake && !needsOwnership {
+                            pIsTake = false
+                        }
+                    }
                 } else if let hint = unboxedHint {
                     guard i < hint.params.count else {
                         throw LilaCompileError.argumentCountMismatch(expected: hint.params.count, actual: params.count)
@@ -1731,9 +1742,17 @@ extension LilaTypeChecker {
                         )
                     }
                     pType = candidate.type
-                    // For generic Callable(take P), normalize to by-value when P is concretely Copyable.
-                    if candidate.isTake && !param.isTake {
-                        pIsTake = isNonCopyable(pType, ctx: ctx)
+                    if candidate.isTake {
+                        let needsOwnership = isNonCopyable(pType, ctx: ctx) || isAbstractType(pType, ctx: ctx)
+                        if param.isTake {
+                            pIsTake = needsOwnership
+                        } else if needsOwnership {
+                            throw LilaCompileError.closureError(
+                                "closure parameter '\(param.name)' must declare 'take' to match 'take \(pType.descriptionName)'; write 'fn (take \(param.name)) = ...'"
+                            )
+                        } else {
+                            pIsTake = false
+                        }
                     }
                 } else {
                     throw LilaCompileError.closureError(
@@ -2214,20 +2233,20 @@ extension LilaTypeChecker {
         nameHint: String?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType) {
-        let expFn: (params: [LilaType], ret: LilaType, effects: LilaEffectSet)?
+        let expFn: (params: [LilaFunctionParam], ret: LilaType, effects: LilaEffectSet)?
         let mode: ClosureLoweringMode
         if let exp = expectedType {
             if case .pointer(.single(isMutable: false), .erasedClosure(let p, let r, let e)) = exp {
-                expFn = (p.map(\.type), r, e)
+                expFn = (p, r, e)
                 mode = .erasedSingle
             } else if case .pointer(.local(isMutable: false), .erasedClosure(let p, let r, let e)) = exp {
-                expFn = (p.map(\.type), r, e)
+                expFn = (p, r, e)
                 mode = .erasedView
             } else if case .function(let p, let r, let e) = exp {
-                expFn = (p.map(\.type), r, e)
+                expFn = (p, r, e)
                 mode = .plainFunction
             } else if case .pointer(_, .function(let p, let r, let e)) = exp {
-                expFn = (p.map(\.type), r, e)
+                expFn = (p, r, e)
                 mode = .plainFunction
             } else {
                 expFn = nil

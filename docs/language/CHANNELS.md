@@ -23,7 +23,7 @@
 | Signature | Effects |
 | :--- | :--- |
 | `oneshot.create<T>() -> (single mut ptr OneShotSender<T>, single mut ptr OneShotReceiver<T>)` | `Channels` |
-| `oneshot.send<T>(take tx: single mut ptr OneShotSender<T>, value: T) -> SendResult<T>` | `Channels.Send` |
+| `oneshot.send<T>(take tx: single mut ptr OneShotSender<T>, take value: T) -> SendResult<T>` | `Channels.Send` |
 | `oneshot.recv<T>(take rx: single mut ptr OneShotReceiver<T>) -> RecvResult<T>` | `Channels.Recv, Blocking` |
 | `OneShotReceiver<T>.mutating fn tryRecv() -> TryRecvResult<T>` | `Channels.Recv` |
 | `OneShotSender<T>` / `OneShotReceiver<T>` `deinit` | `Channels.Send` / `Channels.Recv ∪ effectiveDeinitEffects(T)` |
@@ -97,7 +97,7 @@ All four unions live in `std.channels` with pure predicate methods:
 
 - **FIFO delivery:** Bounded channels buffer items FIFO up to `capacity`; rendezvous channels wait for direct sender-receiver handoff.
 - **No silent drops on failure:** Failed `send`/`trySend`/`oneshot.send` return the unsent payload inside `Disconnected(value)` or `Full(value)` so callers can recover or drop it cleanly.
-- **Fresh payload ownership transfer:** Passing a fresh non-copyable rvalue as the payload of `send`/`trySend`/`oneshot.send` (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once; callers must not separately drop the temporary.
+- **Fresh payload ownership transfer:** `send`/`trySend`/`oneshot.send` declare `take value: T`; passing a fresh non-copyable rvalue as the payload (directly, through a generic alias/function value, or via a wrapper helper) transfers ownership into the channel/result exactly once, and callers must not separately drop the temporary. Non-`take` parameters never consume: fresh non-copyable rvalues passed to read-only helpers stay caller-owned and drop at the end of the enclosing full expression.
 - **Closing behavior:**
   - Closing all senders lets receivers drain remaining buffered items before observing `Closed`. On `MpmcReceiver<T>`, `isClosed()` returns `true` iff `senderCount == 0` and no unread buffered items remain (while unread items remain after the last sender drops, `rx.isClosed()` stays `false`).
   - Closing or dropping a receiver on 1:1/`mpsc` (or the **last** receiver on `mpmc`) detaches unread items under the channel lock, wakes parked senders with `Disconnected(value)`, unlocks, and runs payload `deinit` in FIFO order **outside** the lock (safe even if a buffered item holds the last `MpmcSender` referencing the same channel). Dropping a non-last `MpmcReceiver` leaves the channel open and buffered items intact.

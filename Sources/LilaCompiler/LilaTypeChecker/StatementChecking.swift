@@ -2471,6 +2471,15 @@ extension LilaTypeChecker {
         loweredVal = transferredVal
         finalType = transferredType
         localOrigin = transferredOrigin
+        if finalType.pointerKind?.isLocal == true || containsLocalType(finalType, ctx: ctx) {
+            let dependsOnTemporary = valProvenance.inherited.contains { $0.path.rootScopeDepth == tempRootDepth }
+                || valProvenance.cursorLocks.contains { $0.path.rootScopeDepth == tempRootDepth }
+            if dependsOnTemporary {
+                throw LilaCompileError.pointerError(
+                    "cannot bind local view '\(name)' to a result derived from a temporary value; use the call result directly or bind the owner to a local variable first"
+                )
+            }
+        }
         if let pk = finalType.pointerKind, pk.isLocal {
             let isDirectSlot = finalType.pointeeType?.isPointer == true
             if let originPath = borrowLockPath(for: valueExpr, exprType: inferredType, isDirectSlotBorrow: isDirectSlot, ctx: ctx) ?? localOrigin {
@@ -2892,6 +2901,12 @@ extension LilaTypeChecker {
         }
         if ctx.flow.movedVariables.contains(VarKey(scopeDepth: depth, name: name)) {
             throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'")
+        }
+        if binding.isAutoBorrowedReadOnlyParam,
+           case .pointer(.single(isMutable: true), _) = binding.type {
+            throw LilaCompileError.pointerError(
+                "cannot mutate through read-only borrowed parameter '\(name)'; pass it via a 'mut' parameter or 'take' ownership"
+            )
         }
         if case .pointer(let ptrKind, let pointee) = binding.type {
             if ptrKind == .sync(isMutable: false), case .mutatingMethod(let method) = operation {

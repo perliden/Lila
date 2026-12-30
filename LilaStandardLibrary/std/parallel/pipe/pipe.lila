@@ -201,7 +201,7 @@ fileprivate fn makeRegisteredChannel<T>(
 fileprivate fn sendSingleOrBatch<Out>(
     tx: mut MpmcSender<PipeEnvelope<Out>>,
     seq: UInt64,
-    value: Out
+    take value: Out
 ) -> Bool {
     comptime if reflect.isCopyable(Out) {
         match tx.send(PipeEnvelope<Out>.Single(seq, value)) {
@@ -215,7 +215,7 @@ fileprivate fn sendSingleOrBatch<Out>(
         }
     } else {
         var outBatch: single mut ptr Array<Out> := Array<Out>()
-        outBatch.add(value)
+        outBatch.add(take value)
         match tx.send(PipeEnvelope<Out>.Batch(seq, take outBatch)) {
             SendResult.Sent => { return true }
             SendResult.Disconnected(_) => { return false }
@@ -698,7 +698,7 @@ fileprivate fn rebatchWorker<T>(
                     comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
                         acc.add(take item)
                     } else if reflect.isCopyable(T) {
-                        acc.add(item)
+                        acc.add(take item)
                     } else {
                         __trap("internal error: unexpected Single packet for non-copyable value type")
                     }
@@ -1304,7 +1304,7 @@ public fn collect<T>(
                 comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
                     result.add(take item)
                 } else if reflect.isCopyable(T) {
-                    result.add(item)
+                    result.add(take item)
                 } else {
                     __trap("internal error: unexpected Single packet for non-copyable value type")
                 }
@@ -1359,7 +1359,7 @@ public fn takeN<T>(
                 comptime if reflect.pointerAccess(T) == ReflectPointerAccess.Single {
                     result.add(take item)
                 } else if reflect.isCopyable(T) {
-                    result.add(item)
+                    result.add(take item)
                 } else {
                     __trap("internal error: unexpected Single packet for non-copyable value type")
                 }

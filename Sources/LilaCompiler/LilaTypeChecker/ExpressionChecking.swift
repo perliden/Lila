@@ -1345,6 +1345,20 @@ extension LilaTypeChecker {
         return typeArg
     }
 
+    static func isAutoBorrowedReadOnlyParamPath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
+        var current = expr
+        while true {
+            switch current {
+            case .memberAccess(let base, _):
+                current = base
+            case .variable(let name):
+                return ctx.program.env.lookupVariable(name)?.isAutoBorrowedReadOnlyParam == true
+            default:
+                return false
+            }
+        }
+    }
+
     private static func checkTakeExpr(
         inner: LilaExpr,
         expectedType: LilaType?,
@@ -1384,6 +1398,11 @@ extension LilaTypeChecker {
         }
         guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
             throw LilaCompileError.undefinedVariable(varName)
+        }
+        if binding.isAutoBorrowedReadOnlyParam {
+            throw LilaCompileError.pointerError(
+                "cannot take read-only borrowed parameter '\(varName)'; declare 'take \(varName)' in the parameter list to consume it"
+            )
         }
         if let collector = ctx.callable.adaptsCollector,
            !ctx.callable.isCheckingAdaptsDefaultExpression,

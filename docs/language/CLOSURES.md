@@ -37,6 +37,7 @@ Callable(P...) -> R   <:   CallableMut(P...) -> R   <:   CallableOnce(P...) -> R
 - `CallableMut(P...) -> R` satisfies `CallableOnce(P...) -> R` (but not `Callable`).
 - `CallableOnce(P...) -> R` does not satisfy `CallableMut` or `Callable`.
 - **`Callable*(view P)` compatibility:** A concrete by-value or auto-borrowed parameter `P` (no `take`, no `mut`) satisfies a required `view P` slot when `P: Escapable` and `P` is not sync-bearing.
+- **Explicit closure `take` inference:** When a closure literal has an omitted parameter type and is passed to `(take P...) -> R` / `Callable*(take P...) -> R` where `P` resolves non-copyable, the closure header must write `take` (`fn (take x) = ...`). Omitting `take` is accepted when the slot resolves Copyable; explicit `take` on a Copyable-resolved slot normalizes away. Non-`take` parameters always auto-borrow read-only and leave caller bindings `Live`.
 
 ```lila
 // Calling each tier:

@@ -78,11 +78,11 @@ fn clampByte(x: Int) -> UInt8 {
 ## 3. Collections (`std.collections`)
 
 ### Value Containers
-- **`Array<T>`** (`implements IndexedCollection, MutContiguous<T>`): Dynamic contiguous array (`init`, `count`, `capacity`, `isEmpty`, `get`, `set`, `add`, `remove(at:)`, `clear`, `at`, `atMut`, `tryAt`, `tryAtMut`, `swap`, `slice*`, `asSlice`, `mutSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `toArray`) + `arrayWithCapacity<T>(capacity)`.
-- **`FixedArray<T, comptime N: Int>`** (`implements IndexedCollection, MutContiguous<T>`): Fixed-size contiguous array (same borrow/slice/iter API; `tryGet`, `first`, `last`) + `filledFixedArray<T, comptime N: Int>(value)`.
-- **`Deque<T>`** (`implements IndexedCollection`, `@effects(Contained)`): Double-ended queue (`init`, `count`, `isEmpty`, `get`, `peekFront`, `peekBack`, `pushFront`, `pushBack`, `popFront`, `popBack`, `clear`).
-- **`Map<K: Hashable & Equatable, V>`** (`@effects(Contained)`): Hash map with `struct Entry<K, V>` (`init`, `count`, `isEmpty`, `containsKey`, `get`, `set`, `remove`, `clear`, `keys`, `values`, `entries`).
-- **`Set<T: Hashable & Equatable>`** (`@effects(Contained)`): Hash set (`init`, `count`, `isEmpty`, `contains`, `insert`, `remove`, `clear`, `toArray`, `unionWith`, `intersectionWith`, `differenceWith`, `isSubsetOf`).
+- **`Array<T>`** (`implements IndexedCollection, MutContiguous<T>`): Dynamic contiguous array (`init`, `count`, `capacity`, `isEmpty`, `get`, `set(index:take value:)`, `add(take value:)`, `insert(at:take value:)`, `remove(at:)`, `clear`, `at`, `atMut`, `tryAt`, `tryAtMut`, `swap`, `slice*`, `asSlice`, `mutSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice(start, end, take body)`, `withMutSlice(start, end, take body)`, `toArray`) + `arrayWithCapacity<T>(capacity)`.
+- **`FixedArray<T, comptime N: Int>`** (`implements IndexedCollection, MutContiguous<T>`): Fixed-size contiguous array (same borrow/slice/iter API; `tryGet`, `first`, `last`; `set(index:take value:)`) + `filledFixedArray<T: Copyable, comptime N: Int>(value)`.
+- **`Deque<T>`** (`implements IndexedCollection`, `@effects(Contained)`): Double-ended queue (`init`, `count`, `isEmpty`, `get`, `peekFront`, `peekBack`, `pushFront(take value:)`, `pushBack(take value:)`, `popFront`, `popBack`, `clear`).
+- **`Map<K: Hashable & Equatable, V>`** (`@effects(Contained)`): Hash map with `struct Entry<K, V>` (`init`, `count`, `isEmpty`, `containsKey`, `get`, `set(take key:take value:)`, `remove(key)`, `clear`, `keys`, `values`, `entries`).
+- **`Set<T: Hashable & Equatable>`** (`@effects(Contained)`): Hash set (`init`, `count`, `isEmpty`, `contains`, `insert(take value:)`, `remove(value)`, `clear`, `toArray`, `unionWith`, `intersectionWith`, `differenceWith`, `isSubsetOf`).
 
 ### Contiguous Typespecs, Slices & Iterators
 

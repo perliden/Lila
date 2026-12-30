@@ -32,6 +32,7 @@ struct LilaCacheLilaParamDTO: Codable, Equatable, Hashable, Sendable {
     let isComptime: Bool
     let isMutable: Bool
     let defaultValue: LilaCacheLilaExprDTO?
+    let isGenericTake: Bool
 }
 
 struct LilaCacheLilaMovedArgInfoDTO: Codable, Equatable, Hashable, Sendable {
@@ -288,7 +289,8 @@ extension LilaParam {
             isTake: self.isTake,
             isComptime: self.isComptime,
             isMutable: self.isMutable,
-            defaultValue: (self.defaultValue).map { __v29 in (__v29).toCacheDTO() }
+            defaultValue: (self.defaultValue).map { __v29 in (__v29).toCacheDTO() },
+            isGenericTake: self.isGenericTake
         )
     }
 }
@@ -301,7 +303,8 @@ extension LilaCacheLilaParamDTO {
             isTake: self.isTake,
             isComptime: self.isComptime,
             isMutable: self.isMutable,
-            defaultValue: (self.defaultValue).map { __v30 in (__v30).toModel() }
+            defaultValue: (self.defaultValue).map { __v30 in (__v30).toModel() },
+            isGenericTake: self.isGenericTake
         )
     }
 }

@@ -148,7 +148,7 @@ public fn foldChunks<
     FCombine: @effects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
 >(
     data: local Slice<T>,
-    initial: Acc,
+    take initial: Acc,
     mapChunk: FMap,
     combine: FCombine,
     parts: Int
@@ -174,7 +174,7 @@ public fn forEachMut<T, F: @effects(Contained) Callable(mut T) -> Void & Frozen>
 
 ### Key Rules & Compile-Time Validation
 
-- **Parameter name `initial` on `foldChunks`:** Because `init` is a reserved keyword in LILA, `foldChunks` names the initial accumulator parameter `initial: Acc` (matching `std.collections.fold`).
+- **Parameter name `initial` on `foldChunks`:** Because `init` is a reserved keyword in LILA, `foldChunks` names the initial accumulator parameter `take initial: Acc` (matching `std.collections.fold`, which consumes its initial accumulator with `take initial: Acc`; copyable callers still pass literals/values normally).
 - **`foldChunks` accumulator rule:** `Acc` must be `Copyable` or `single (const | mut) ptr U` (handled via `comptime if reflect.pointerAccess(Acc) == ReflectPointerAccess.Single` with `take`). Bare non-pointer `!Copyable` accumulators are rejected at compile time. For `single mut ptr` accumulators, callers bind `let initAcc: single mut ptr Acc := ...` and pass `initial: take initAcc`.
 - **Inline `Frozen` captures:** Layer 2 callbacks are constrained by `@effects(Contained) Callable(...) -> ... & Frozen`. Callers may pass named function items or inline unboxed closures capturing `Frozen` values and `multiple const ptr` handles (e.g., `fn [factor] (x) = x * factor`) with zero heap allocation and full C loop inlining.
 - **Mutable slice binding:** `forEachChunkMut` and `forEachMut` take `data: mut MutSlice<T>`, so callers bind `var ms := nums.asMutSlice()` inside a lexical scope and pass `mut ms`.

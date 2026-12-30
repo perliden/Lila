@@ -110,6 +110,7 @@ struct LilaCacheCheckedVarBindingDTO: Codable, Equatable, Hashable, Sendable {
     let derivedThroughLink: Bool
     let isAbstractComptimeInvocation: Bool
     let isTakeParam: Bool
+    let isAutoBorrowedReadOnlyParam: Bool
     let isWhereComptimeConst: Bool
     let comptimeMatchConstExpr: LilaCacheLilaExprDTO?
     let comptimeMatchReflectType: LilaCacheLilaTypeDTO?
@@ -689,6 +690,7 @@ extension CheckedVarBinding {
             derivedThroughLink: self.derivedThroughLink,
             isAbstractComptimeInvocation: self.isAbstractComptimeInvocation,
             isTakeParam: self.isTakeParam,
+            isAutoBorrowedReadOnlyParam: self.isAutoBorrowedReadOnlyParam,
             isWhereComptimeConst: self.isWhereComptimeConst,
             comptimeMatchConstExpr: (self.comptimeMatchConstExpr).map { __v462 in (__v462).toCacheDTO() },
             comptimeMatchReflectType: (self.comptimeMatchReflectType).map { __v463 in (__v463).toCacheDTO() },
@@ -710,6 +712,7 @@ extension LilaCacheCheckedVarBindingDTO {
             derivedThroughLink: self.derivedThroughLink,
             isAbstractComptimeInvocation: self.isAbstractComptimeInvocation,
             isTakeParam: self.isTakeParam,
+            isAutoBorrowedReadOnlyParam: self.isAutoBorrowedReadOnlyParam,
             isWhereComptimeConst: self.isWhereComptimeConst,
             comptimeMatchConstExpr: (self.comptimeMatchConstExpr).map { __v467 in (__v467).toModel() },
             comptimeMatchReflectType: (self.comptimeMatchReflectType).map { __v468 in (__v468).toModel() },

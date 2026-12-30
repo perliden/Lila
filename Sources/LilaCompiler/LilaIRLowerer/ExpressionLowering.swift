@@ -293,6 +293,13 @@ extension FunctionLowerer {
         let (rawLhsReg, rawLhsType) = try lowerExpr(lhsExpr)
         let (lhsReg, _) = emitAutoDerefPrimitiveIfNeeded(rawLhsReg, irType: rawLhsType)
         let resReg = allocReg(type: .bool)
+        // Conditional temporaries created while evaluating the RHS join the enclosing
+        // full-expression temp frame, guarded by a drop flag set only when the RHS
+        // actually executes this iteration.
+        let rhsTempFlag = allocReg(type: .bool)
+        // Move-flag convention for `drop_if_live`: true = skip/moved, false = live/drop.
+        emit(.loadConst(dst: rhsTempFlag, value: .bool(true)))
+        let preBranchBlock = currentBlockIndex
         let rhsBlock = newBlock(label: op == .logicalAnd ? "and_rhs" : "or_rhs")
         let shortBlock = newBlock(label: op == .logicalAnd ? "and_false" : "or_true")
         let endBlock = newBlock(label: "logic_end")
@@ -311,7 +318,10 @@ extension FunctionLowerer {
         let (rawRhsReg, rawRhsType) = try lowerExpr(rhsExpr)
         let (rhsReg, _) = emitAutoDerefPrimitiveIfNeeded(rawRhsReg, irType: rawRhsType)
         emit(.copy(dst: resReg, src: rhsReg))
-        flushCurrentTempFrame()
+        emit(.loadConst(dst: rhsTempFlag, value: .bool(false)))
+        let rhsTemps = takeCurrentTempFrame()
+        let projected = projectConditionalTemps(rhsTemps, flag: rhsTempFlag, preBlock: preBranchBlock)
+        appendConditionalTemps(projected, flag: rhsTempFlag)
         terminate(.jump(endBlock))
 
         switchToBlock(endBlock)
@@ -1398,7 +1408,13 @@ extension FunctionLowerer {
         pushPartial: Bool
     ) throws -> IRReg {
         if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
-            return try lowerPointerTypedArg(arg, paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial)
+            return try lowerPointerTypedArg(
+                arg,
+                paramKind: paramKind,
+                paramPt: paramPt,
+                passMode: passMode,
+                pushPartial: pushPartial
+            )
         }
         let (rawValReg, rawValType) = try lowerExpr(arg.expr, recordIfTemp: false)
         let valReg: IRReg
@@ -1473,6 +1489,7 @@ extension FunctionLowerer {
         rawType: IRType,
         paramKind: LilaPointerKind,
         paramPt: LilaType,
+        ownsByCallee: Bool = false,
         pushPartial: Bool
     ) -> IRReg {
         let (valReg, valType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: paramPt.isPointer)
@@ -1480,7 +1497,13 @@ extension FunctionLowerer {
         if paramKind.isLocal && !Self.isAddressableExpr(arg.expr) {
             recordArgTempOrPush(valReg, needsDrop: needsDropForIRType(valType), pushPartial: pushPartial)
         } else if !Self.isAddressableExpr(arg.expr) {
-            pushPartialTemp(convReg, needsDrop: paramKind.isSingle)
+            if ownsByCallee {
+                // Fresh single-pointer rvalue transferred into a `take` parameter:
+                // the callee owns and drops it; keep only a pre-call trap guard.
+                pushPartialTemp(convReg, needsDrop: paramKind.isSingle)
+            } else {
+                recordArgTempOrPush(convReg, needsDrop: paramKind.isSingle, pushPartial: pushPartial)
+            }
         }
         return convReg
     }
@@ -1489,8 +1512,10 @@ extension FunctionLowerer {
         _ arg: LoweredCallArg,
         paramKind: LilaPointerKind,
         paramPt: LilaType,
+        passMode: IRParamPassMode?,
         pushPartial: Bool
     ) throws -> IRReg {
+        let ownsByCallee = (passMode == .ownedTransfer) && paramKind.isSingle
         if paramKind.isLocal && paramPt.isPointer && arg.marker != .take {
             if Self.isAddressableExpr(arg.expr) {
                 if case .pointer(_, let inner) = exprLilaType(arg.expr), inner.isPointer {
@@ -1539,7 +1564,9 @@ extension FunctionLowerer {
                 let (rawReg, rawType) = try lowerExpr(arg.expr)
                 return forwardExistingPointerArg(
                     arg, rawReg: rawReg, rawType: rawType,
-                    paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial
+                    paramKind: paramKind, paramPt: paramPt,
+                    ownsByCallee: ownsByCallee,
+                    pushPartial: pushPartial
                 )
             } else if paramKind.isLocal && Self.isAddressableExpr(arg.expr) {
                 let (refReg, targetIR, _) = try resolveMutableRefTyped(arg.expr, allowShallowPointerDeref: false)
@@ -1553,17 +1580,24 @@ extension FunctionLowerer {
                 if case .pointer = rawType {
                     return forwardExistingPointerArg(
                         arg, rawReg: rawReg, rawType: rawType,
-                        paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial
+                        paramKind: paramKind, paramPt: paramPt,
+                        ownsByCallee: ownsByCallee,
+                        pushPartial: pushPartial
                     )
                 }
                 let irKind = IRPointerKind(paramKind)
                 let boxReg = allocReg(type: .pointer(irKind, rawType))
                 emit(.allocPointer(dst: boxReg, kind: irKind, src: rawReg))
                 if !Self.isAddressableExpr(arg.expr) {
-                    recordArgTempOrPush(rawReg, needsDrop: needsDropForIRType(rawType), pushPartial: pushPartial)
-                }
-                if paramKind.isSingle {
-                    pushPartialTemp(boxReg, needsDrop: true)
+                    if paramKind.isSingle {
+                        if ownsByCallee {
+                            pushPartialTemp(boxReg, needsDrop: true)
+                        } else {
+                            recordArgTempOrPush(boxReg, needsDrop: true, pushPartial: pushPartial)
+                        }
+                    } else {
+                        recordArgTempOrPush(rawReg, needsDrop: needsDropForIRType(rawType), pushPartial: pushPartial)
+                    }
                 }
                 return boxReg
             }

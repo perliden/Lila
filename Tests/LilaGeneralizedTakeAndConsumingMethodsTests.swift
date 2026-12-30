@@ -571,7 +571,7 @@ final class LilaGeneralizedTakeAndConsumingMethodsTests: LilaTestCase {
         fn readInt(x: Int) -> Int = x + 1
 
         fn consumePtr(take p: single mut ptr Val) -> Int = p.x
-        fn applyPtr(take p: single mut ptr Val, f: (single mut ptr Val) -> Int) -> Int = f(take p)
+        fn applyPtr(take p: single mut ptr Val, f: (take single mut ptr Val) -> Int) -> Int = f(take p)
 
         fn main() {
             let g := Graph(n: 55)

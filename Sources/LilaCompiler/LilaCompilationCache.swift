@@ -13,7 +13,7 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 13
+    static let schemaVersion = 14
     /// Bump whenever the on-disk envelope/encoding layout changes.
     static let diskFormatVersion = 8
 

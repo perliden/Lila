@@ -87,24 +87,6 @@ public enum LilaStdlibNames {
     public static let set = "std.collections.Set"
     public static let map = "std.collections.Map"
 
-    /// Collection mutating methods whose non-`take` parameter moves fresh rvalues into
-    /// internal `__bufSet`/`__bufSetMut` storage (kept non-`take` while collection APIs are
-    /// unchanged). Callers must reject named `!Copyable` variables and IR must pass
-    /// `.ownedTransfer`.
-    public static func legacyOwnedTransferParams(typeName: String, methodName: String) -> Set<String> {
-        switch (typeName, methodName) {
-        case (array, "add"), (array, "set"), (array, "insert"),
-             (deque, "pushFront"), (deque, "pushBack"),
-             (fixedArray, "set"),
-             (mutSlice, "set"),
-             (set, "insert"),
-             (map, "set"):
-            return ["value"]
-        default:
-            return []
-        }
-    }
-
     public static func isDirectStdParallelSymbol(_ name: String) -> Bool {
         name.hasPrefix(parallelPrefix) && !name.hasPrefix(parallelPipePrefix)
     }
@@ -914,15 +896,15 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
 }
 
 /// Parameter descriptor inside a first-class function type `(take? T, ...) -> R`.
-/// Canonicalizes `single (const | mut) ptr` parameters to `isTake = true` so
-/// `(single mut ptr U) -> Out` and `(take single mut ptr U) -> Out` are equal.
+/// Concrete `single (const | mut) ptr` parameters must be written with `take`;
+/// bare single-pointer parameters are rejected by pointer validation.
 public struct LilaFunctionParam: Equatable, Hashable, Sendable {
     public let type: LilaType
     public let isTake: Bool
 
     public init(type: LilaType, isTake: Bool = false) {
         self.type = type
-        self.isTake = isTake || (type.pointerKind?.isSingle == true)
+        self.isTake = isTake
     }
 
     public var descriptionName: String {

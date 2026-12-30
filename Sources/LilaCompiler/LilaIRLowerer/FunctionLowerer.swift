@@ -34,6 +34,7 @@ final class FunctionLowerer {
     private var blockTerminatorSpans: [SourceSpan?] = []
     var currentSourceSpan: SourceSpan? = nil
     private var currentBlockID: IRBlockID = 0
+    var currentBlockIndex: IRBlockID { currentBlockID }
     private var locals: [IRLocal] = []
     private var paramRegs: [IRReg] = []
     var selfReg: IRReg? = nil
@@ -87,7 +88,11 @@ final class FunctionLowerer {
     var scopeStack: [ScopeFrame] = []
     private var nextScopeID: Int = 1
     var loopStack: [LoopContext] = []
-    private var stmtTempStack: [[IRReg]] = []
+    struct TempRecord {
+        let reg: IRReg
+        let conditionFlag: IRReg?
+    }
+    private var stmtTempStack: [[TempRecord]] = []
     var activePartialTemps: [IRReg] = []
     var callArgTempCollector: [IRReg]? = nil
     /// Set while lowering a callee-scoped default argument expression so caller
@@ -760,14 +765,50 @@ final class FunctionLowerer {
 
     func recordTemp(_ reg: IRReg, needsDrop: Bool) {
         guard needsDrop, !stmtTempStack.isEmpty else { return }
-        stmtTempStack[stmtTempStack.count - 1].append(reg)
+        stmtTempStack[stmtTempStack.count - 1].append(TempRecord(reg: reg, conditionFlag: nil))
+    }
+
+    func takeCurrentTempFrame() -> [TempRecord] {
+        stmtTempStack.popLast() ?? []
+    }
+
+    /// Relocates conditionally evaluated temporary registers into outer registers
+    /// defined in `preBlock` (in a dominating block), so merge-block drop guards
+    /// never observe undefined SSA registers when the RHS did not execute.
+    func projectConditionalTemps(_ temps: [TempRecord], flag: IRReg, preBlock: IRBlockID) -> [TempRecord] {
+        var projected: [TempRecord] = []
+        projected.reserveCapacity(temps.count)
+        for t in temps {
+            let ty = localType(t.reg)
+            let outer = allocReg(type: ty)
+            emit(.copy(dst: outer, src: t.reg))
+            blocks[preBlock].instructions.append(.loadConst(dst: outer, value: .uninitialized))
+            blockInstructionSpans[preBlock].append(currentSourceSpan)
+            projected.append(TempRecord(reg: outer, conditionFlag: t.conditionFlag ?? flag))
+        }
+        return projected
+    }
+
+    func appendConditionalTemps(_ temps: [TempRecord], flag: IRReg) {
+        guard !stmtTempStack.isEmpty else { return }
+        for t in temps {
+            stmtTempStack[stmtTempStack.count - 1].append(TempRecord(reg: t.reg, conditionFlag: t.conditionFlag ?? flag))
+        }
+    }
+
+    private func emitTempDrop(_ record: TempRecord, excludingReg: IRReg?) {
+        if let excl = excludingReg, record.reg == excl { return }
+        if let flag = record.conditionFlag {
+            emitDropIfLive(src: record.reg, flag: flag)
+        } else {
+            emitDrop(record.reg)
+        }
     }
 
     func flushCurrentTempFrame(excludingReg: IRReg? = nil) {
         guard let temps = stmtTempStack.popLast() else { return }
-        for reg in temps.reversed() {
-            if let excl = excludingReg, reg == excl { continue }
-            emitDrop(reg)
+        for record in temps.reversed() {
+            emitTempDrop(record, excludingReg: excludingReg)
         }
     }
 
@@ -803,9 +844,8 @@ final class FunctionLowerer {
             emitDrop(reg)
         }
         for frame in stmtTempStack.reversed() {
-            for reg in frame.reversed() {
-                if let excl = excludingReg, reg == excl { continue }
-                emitDrop(reg)
+            for record in frame.reversed() {
+                emitTempDrop(record, excludingReg: excludingReg)
             }
         }
         emitCleanupAllScopes(excludingReg: excludingReg)

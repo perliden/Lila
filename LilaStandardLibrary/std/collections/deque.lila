@@ -67,7 +67,7 @@ public object Deque<T> implements IndexedCollection {
         return Some(__bufGet<T>(self.storage, self.physicalIndex(self.len - 1)))
     }
 
-    public mutating fn pushFront(value: T) {
+    public mutating fn pushFront(take value: T) {
         if self.len >= self.cap {
             self.grow()
         }
@@ -80,7 +80,7 @@ public object Deque<T> implements IndexedCollection {
         self.len := self.len + 1
     }
 
-    public mutating fn pushBack(value: T) {
+    public mutating fn pushBack(take value: T) {
         if self.len >= self.cap {
             self.grow()
         }

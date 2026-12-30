@@ -361,8 +361,8 @@ final class LilaChannelsTests: LilaTestCase {
             println(tx)
         }
         """) { err in
-            guard case .pointerError(let msg) = err.kind else { return false }
-            return msg.contains("marker mismatch")
+            guard case .typeMismatch(let expected, _) = err.kind else { return false }
+            return expected.contains("printable value")
         }
         await assertCompileError(channelsImports + """
         @effects(Contained)

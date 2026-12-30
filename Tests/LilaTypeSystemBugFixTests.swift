@@ -52,13 +52,19 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
 
     // MARK: - Operator-requirement modifiers
 
-    func testTakeOperatorRequirementMatchesTakeImplementation() async throws {
-        let source = """
+    func testTakeOperatorParameterIsRejectedInRequirementsAndObjects() async {
+        await assertCompileError("""
         typespec TakeAddable = object {
             operator +(a: Self, take b: single const ptr Self) -> Self
         }
-
-        object Totals implements TakeAddable {
+        fn main() {}
+        """) { error in
+            guard case .pointerError = error.kind else {
+                return XCTFail("expected pointerError, got \(error)")
+            }
+        }
+        await assertCompileError("""
+        object Totals {
             public let value: Int
             public fn init(value: Int) { self.value := value }
             public operator +(a: Self, take b: single const ptr Self) -> Self {
@@ -66,31 +72,10 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
             }
         }
         fn main() {}
-        """
-        try await assertEqualAsync(try await run(source), "")
-    }
-
-    func testOperatorRequirementModifierMismatchIsRejected() async {
-        let source = """
-        typespec TakeAddable = object {
-            operator +(a: Self, b: single const ptr Self) -> Self
-        }
-
-        object Totals implements TakeAddable {
-            public let value: Int
-            public fn init(value: Int) { self.value := value }
-            public operator +(a: Self, take b: single const ptr Self) -> Self {
-                return a
+        """) { error in
+            guard case .pointerError = error.kind else {
+                return XCTFail("expected pointerError, got \(error)")
             }
-        }
-        fn main() {}
-        """
-        await assertCompileError(source) { error in
-            XCTAssertEqual(error, .conformanceViolation(
-                type: "Totals",
-                typespec: "TakeAddable",
-                reason: "parameter 2 of operator '+' 'take' modifier does not match requirement"
-            ))
         }
     }
 

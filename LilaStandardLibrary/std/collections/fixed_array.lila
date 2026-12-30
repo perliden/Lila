@@ -60,7 +60,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutCo
         return Some(__bufGet<T>(self.storage, N - 1))
     }
 
-    public mutating fn set(index: Int, value: T) {
+    public mutating fn set(index: Int, take value: T) {
         if index < 0 or index >= N {
             __trap("FixedArray index out of bounds")
         }
@@ -217,11 +217,12 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutCo
 }
 
 @effects(Contained)
-public fn filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N> {
+public fn filledFixedArray<T: Copyable, comptime N: Int>(value: T) -> FixedArray<T, N> {
     var fa := FixedArray<T, N>()
     var i := 0
     while i < N {
-        fa.set(i, value)
+        let copy: T := value
+        fa.set(i, take copy)
         i := i + 1
     }
     return fa

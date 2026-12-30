@@ -113,6 +113,9 @@ public struct CheckedVarBinding: Equatable, Sendable {
     public let derivedThroughLink: Bool
     public let isAbstractComptimeInvocation: Bool
     public let isTakeParam: Bool
+    /// True for plain non-take/non-mut parameters passed by read-only borrow
+    /// (including a generic `x: T` monomorphized to an ownership-bearing type).
+    public let isAutoBorrowedReadOnlyParam: Bool
     public let isWhereComptimeConst: Bool
     public let isCapturingClosure: Bool
     public let comptimeMatchConstExpr: LilaExpr?
@@ -130,6 +133,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         derivedThroughLink: Bool = false,
         isAbstractComptimeInvocation: Bool = false,
         isTakeParam: Bool = false,
+        isAutoBorrowedReadOnlyParam: Bool = false,
         isWhereComptimeConst: Bool = false,
         isCapturingClosure: Bool = false,
         comptimeMatchConstExpr: LilaExpr? = nil,
@@ -146,6 +150,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         self.derivedThroughLink = derivedThroughLink
         self.isAbstractComptimeInvocation = isAbstractComptimeInvocation
         self.isTakeParam = isTakeParam
+        self.isAutoBorrowedReadOnlyParam = isAutoBorrowedReadOnlyParam
         self.isWhereComptimeConst = isWhereComptimeConst
         self.isCapturingClosure = isCapturingClosure
         self.comptimeMatchConstExpr = comptimeMatchConstExpr
@@ -165,6 +170,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
             derivedThroughLink: derivedThroughLink,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
             isTakeParam: isTakeParam,
+            isAutoBorrowedReadOnlyParam: isAutoBorrowedReadOnlyParam,
             isWhereComptimeConst: isWhereComptimeConst,
             isCapturingClosure: isCapturingClosure,
             comptimeMatchConstExpr: comptimeMatchConstExpr,
@@ -188,6 +194,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
             derivedThroughLink: derivedThroughLink,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
             isTakeParam: isTakeParam,
+            isAutoBorrowedReadOnlyParam: isAutoBorrowedReadOnlyParam,
             isWhereComptimeConst: isWhereComptimeConst,
             isCapturingClosure: isCapturingClosure,
             comptimeMatchConstExpr: comptimeMatchConstExpr,
@@ -198,6 +205,19 @@ public struct CheckedVarBinding: Equatable, Sendable {
 
     /// Central factory for callable parameter bindings (immutable by default,
     /// unified borrow/local provenance for `view` and `mut` borrows).
+    public static func isAutoBorrowedReadOnlyParameter(_ param: LilaParam) -> Bool {
+        guard !param.isTake, !param.isMutable else { return false }
+        if let kind = param.type.pointerKind {
+            switch kind {
+            case .local(isMutable: true), .multiple(isMutable: true), .sync:
+                return false
+            case .single, .local(isMutable: false), .multiple(isMutable: false):
+                return true
+            }
+        }
+        return true
+    }
+
     public static func parameterBinding(
         for param: LilaParam,
         invocationOrigin: InvocationOrigin? = nil,
@@ -211,7 +231,8 @@ public struct CheckedVarBinding: Equatable, Sendable {
             invocationOrigin: invocationOrigin,
             containsLocalAccess: hasLocalBorrow,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
-            isTakeParam: param.isTake
+            isTakeParam: param.isTake,
+            isAutoBorrowedReadOnlyParam: isAutoBorrowedReadOnlyParameter(param)
         )
     }
 }

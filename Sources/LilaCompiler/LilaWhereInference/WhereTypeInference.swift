@@ -928,6 +928,13 @@ extension LilaTypeChecker {
             if a == b {
                 return .concrete(a)
             }
+            // Unify a value U with a read-only view U inferred from a single-pointer call site.
+            if case .pointer(.local(isMutable: false), let viewPointee) = a, viewPointee == b {
+                return .concrete(a)
+            }
+            if case .pointer(.local(isMutable: false), let viewPointee) = b, viewPointee == a {
+                return .concrete(b)
+            }
             // Merge compatible function signatures by taking the union of effects.
             if case .function(let ap, let ar, let ae) = a,
                case .function(let bp, let br, let be) = b,
@@ -948,17 +955,48 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func isViewUnborrowableWherePointee(_ type: LilaType, ctx: CheckContext) -> Bool {
+        if containsSyncPtr(type, ctx: ctx) != nil { return true }
+        switch type {
+        case .invocation, .function, .erasedClosure:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func normalizeWhereArgSlot(
+        _ state: WhereSlotState,
+        paramIndex: Int,
+        entry: InferredWhereFunc,
+        ctx: CheckContext
+    ) throws -> WhereSlotState {
+        guard paramIndex < entry.paramTakes.count, !entry.paramTakes[paramIndex] else { return state }
+        guard case .concrete(let type) = state else { return state }
+        if case .pointer(let kind, let pointee) = type, kind.isSingle {
+            if isViewUnborrowableWherePointee(pointee, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "untyped where parameter '\(entry.paramNames[paramIndex])' cannot infer a view from '\(type.descriptionName)'; annotate the parameter explicitly (for example with 'take')"
+                )
+            }
+            return .concrete(.pointer(.local(isMutable: false), pointee))
+        }
+        return state
+    }
+
     private static func unifyFunctionParam(
         fnName: String,
         paramIndex: Int,
         with state: WhereSlotState,
         inferredFuncs: inout [String: InferredWhereFunc],
-        changed: inout Bool
+        changed: inout Bool,
+        ctx: CheckContext
     ) throws {
         guard var entry = inferredFuncs[fnName], paramIndex < entry.paramSlots.count else { return }
+        let normalized = try normalizeWhereArgSlot(state, paramIndex: paramIndex, entry: entry, ctx: ctx)
         let merged = try unifySlot(
             entry.paramSlots[paramIndex],
-            with: state,
+            with: normalized,
             funcName: entry.displayName,
             subject: "parameter '\(entry.paramNames[paramIndex])'"
         )
@@ -1554,7 +1592,7 @@ extension LilaTypeChecker {
         if let curFn = currentFnName,
            let entry = inferredFuncs[curFn],
            let pIdx = entry.paramNames.firstIndex(of: name) {
-            try unifyFunctionParam(fnName: curFn, paramIndex: pIdx, with: valSlot, inferredFuncs: &inferredFuncs, changed: &changed)
+            try unifyFunctionParam(fnName: curFn, paramIndex: pIdx, with: valSlot, inferredFuncs: &inferredFuncs, changed: &changed, ctx: ctx)
             if let updated = inferredFuncs[curFn]?.paramSlots[pIdx] {
                 localVars[name] = updated
             }
@@ -2143,7 +2181,7 @@ extension LilaTypeChecker {
            let curEntry = inferredFuncs[curFn],
            let pIdx = curEntry.paramNames.firstIndex(of: name) {
             if expected != .unknown {
-                try unifyFunctionParam(fnName: curFn, paramIndex: pIdx, with: expected, inferredFuncs: &inferredFuncs, changed: &changed)
+                try unifyFunctionParam(fnName: curFn, paramIndex: pIdx, with: expected, inferredFuncs: &inferredFuncs, changed: &changed, ctx: ctx)
             }
             return inferredFuncs[curFn]?.paramSlots[pIdx] ?? .unknown
         }
@@ -2155,7 +2193,7 @@ extension LilaTypeChecker {
                let expSig = expectedType.functionSignature,
                expSig.params.count == targetEntry.paramSlots.count {
                 for i in expSig.params.indices {
-                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expSig.params[i].type), inferredFuncs: &inferredFuncs, changed: &changed)
+                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expSig.params[i].type), inferredFuncs: &inferredFuncs, changed: &changed, ctx: ctx)
                 }
                 try unifyFunctionReturn(fnName: name, with: .concrete(expSig.returnType), inferredFuncs: &inferredFuncs, changed: &changed)
                 guard let updatedEntry = inferredFuncs[name] else { return .unknown }
@@ -2373,7 +2411,7 @@ extension LilaTypeChecker {
             }
             let argSlot = try inferWalkExpr(args[i].expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             if argSlot != .unknown {
-                try unifyFunctionParam(fnName: calleeName, paramIndex: paramIdx, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
+                try unifyFunctionParam(fnName: calleeName, paramIndex: paramIdx, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed, ctx: ctx)
             }
             if !wasConcrete, let updatedType = inferredFuncs[calleeName]?.paramSlots[paramIdx].concreteType {
                 let rewalkExpected: WhereSlotState = .concrete(updatedType.pointeeType ?? updatedType)

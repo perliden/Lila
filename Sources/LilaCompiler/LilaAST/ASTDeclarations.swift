@@ -44,6 +44,9 @@ public struct LilaParam: Equatable, Hashable, Sendable {
     public let isComptime: Bool
     public let isMutable: Bool
     public let defaultValue: LilaExpr?
+    /// True when a generic `take x: T` parameter was monomorphized to a concrete
+    /// type; reflection keeps reporting `ReflectParamAccess.Take` for it.
+    public let isGenericTake: Bool
 
     public init(
         name: String,
@@ -51,7 +54,8 @@ public struct LilaParam: Equatable, Hashable, Sendable {
         isTake: Bool = false,
         isComptime: Bool = false,
         isMutable: Bool = false,
-        defaultValue: LilaExpr? = nil
+        defaultValue: LilaExpr? = nil,
+        isGenericTake: Bool = false
     ) {
         self.name = name
         self.type = type
@@ -59,6 +63,7 @@ public struct LilaParam: Equatable, Hashable, Sendable {
         self.isComptime = isComptime
         self.isMutable = isMutable
         self.defaultValue = defaultValue
+        self.isGenericTake = isGenericTake
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -68,6 +73,7 @@ public struct LilaParam: Equatable, Hashable, Sendable {
         hasher.combine(isComptime)
         hasher.combine(isMutable)
         hasher.combine(defaultValue != nil)
+        hasher.combine(isGenericTake)
     }
 
     public func withType(_ newType: LilaType) -> LilaParam {
@@ -77,7 +83,8 @@ public struct LilaParam: Equatable, Hashable, Sendable {
             isTake: isTake,
             isComptime: isComptime,
             isMutable: isMutable,
-            defaultValue: defaultValue
+            defaultValue: defaultValue,
+            isGenericTake: isGenericTake
         )
     }
 
@@ -88,7 +95,8 @@ public struct LilaParam: Equatable, Hashable, Sendable {
             isTake: isTake,
             isComptime: isComptime,
             isMutable: isMutable,
-            defaultValue: nil
+            defaultValue: nil,
+            isGenericTake: isGenericTake
         )
     }
 }

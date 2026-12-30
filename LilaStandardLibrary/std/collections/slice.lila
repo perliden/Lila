@@ -184,7 +184,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
     }
 
     @effects(Contained)
-    public mutating fn set(index: Int, value: T) {
+    public mutating fn set(index: Int, take value: T) {
         if index < 0 or index >= self.len {
             __trap("MutSlice index out of bounds")
         }

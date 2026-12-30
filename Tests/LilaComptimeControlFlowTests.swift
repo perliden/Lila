@@ -127,7 +127,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         fn main() {
             println(choose<Int>(42))
             let p: single mut ptr Owned := Owned(id: 5)
-            println(choose<single mut ptr Owned>(take p))
+            println(choose<single mut ptr Owned>(p))
         }
         """
         try await assertEqualAsync(try await run(source), "1\n99\n")
@@ -735,7 +735,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
             }
             """
         ) { error in
-            self.assertContains(error.description, "moved")
+            self.assertContains(error.description, "expected no marker")
         }
     }
 

@@ -881,9 +881,9 @@ final class LilaSynchronizedObjectTests: LilaTestCase {
 
             public fn isFull() -> Bool = self.count() >= self.capacity
 
-            public mutating fn tryPush(item: T) -> Bool {
+            public mutating fn tryPush(take item: T) -> Bool {
                 if self.isFull() { return false }
-                self.items.add(item)
+                self.items.add(take item)
                 return true
             }
 

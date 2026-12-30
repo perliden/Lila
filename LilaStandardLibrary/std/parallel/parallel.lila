@@ -819,7 +819,7 @@ public fn foldChunks<
     FCombine: @effects(Contained) Callable(take Acc, take Acc) -> Acc & Frozen
 >(
     data: local Slice<T>,
-    initial: Acc,
+    take initial: Acc,
     mapChunk: FMap,
     combine: FCombine,
     parts: Int

@@ -901,6 +901,11 @@ extension LilaTypeChecker {
                     )
 
                 case .operatorReq(let annotations, let op, let params, let ret):
+                    for param in params where param.isTake {
+                        throw LilaCompileError.pointerError(
+                            "typespec operator '\(op.rawValue)' cannot declare 'take' parameter '\(param.name)'; operator application cannot express explicit consumption"
+                        )
+                    }
                     let opKey = OperatorKey(op: op, arity: params.count)
                     guard seenOperators.insert(opKey).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: "operator \(op.rawValue)")

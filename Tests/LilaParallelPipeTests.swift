@@ -1253,8 +1253,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         }
         """
         await assertCompileError(printPipe) { error in
-            if case .conformanceViolation = error.kind { return true }
-            if case .typeMismatch = error.kind { return true }
+            if case .pointerError = error.kind { return true }
             return false
         }
     }

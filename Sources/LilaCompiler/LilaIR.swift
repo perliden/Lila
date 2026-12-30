@@ -2529,14 +2529,13 @@ public struct IRLayoutTable: Equatable, Sendable {
     public func paramPassMode(
         for lilaType: LilaType,
         isTake: Bool = false,
-        isMutable: Bool = false,
-        forceOwnedTransfer: Bool = false
+        isMutable: Bool = false
     ) -> IRParamPassMode {
         if case .pointer(let kind, _) = lilaType {
             switch kind {
             case .local(false): return .borrowReadOnly
             case .local(true): return .borrowMutable
-            case .single: return .ownedTransfer
+            case .single: return isTake ? .ownedTransfer : .borrowReadOnly
             case .multiple, .sync: return .sharedPointer
             }
         }
@@ -2546,7 +2545,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         if case .pendingHandle = lilaType {
             return .sharedPointer
         }
-        if isTake || forceOwnedTransfer {
+        if isTake {
             return .ownedTransfer
         }
         if isMutable {
@@ -2555,8 +2554,8 @@ public struct IRLayoutTable: Equatable, Sendable {
         return isBorrowedValueType(lilaType) ? .borrowReadOnly : .byValue
     }
 
-    public func paramPassMode(for param: LilaParam, forceOwnedTransfer: Bool = false) -> IRParamPassMode {
-        paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable, forceOwnedTransfer: forceOwnedTransfer)
+    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
+        paramPassMode(for: param.type, isTake: param.isTake, isMutable: param.isMutable)
     }
 
     public func lowerType(_ lilaType: LilaType) throws -> IRType {
@@ -2790,17 +2789,16 @@ public struct IRModule: Equatable, Sendable {
         layouts.requiresReferencePass(lilaType)
     }
 
-    public func paramPassMode(for param: LilaParam, forceOwnedTransfer: Bool = false) -> IRParamPassMode {
-        layouts.paramPassMode(for: param, forceOwnedTransfer: forceOwnedTransfer)
+    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
+        layouts.paramPassMode(for: param)
     }
 
     public func paramPassMode(
         for lilaType: LilaType,
         isTake: Bool = false,
-        isMutable: Bool = false,
-        forceOwnedTransfer: Bool = false
+        isMutable: Bool = false
     ) -> IRParamPassMode {
-        layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable, forceOwnedTransfer: forceOwnedTransfer)
+        layouts.paramPassMode(for: lilaType, isTake: isTake, isMutable: isMutable)
     }
 
     public func lowerType(_ lilaType: LilaType) throws -> IRType {

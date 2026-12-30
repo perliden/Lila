@@ -102,7 +102,7 @@ public object Map<K: Hashable & Equatable, V> {
             let slot := __bufGet<MapSlot<K, V>>(oldBuckets, i)
             match slot {
                 Occupied(k, v) => {
-                    let _ := self.set(k, v)
+                    let _ := self.set(take k, take v)
                 }
                 _ => {}
             }
@@ -110,7 +110,7 @@ public object Map<K: Hashable & Equatable, V> {
         }
     }
 
-    public mutating fn set(key: K, value: V) -> Optional<V> {
+    public mutating fn set(take key: K, take value: V) -> Optional<V> {
         if (self.len + self.tombstones + 1) * 4 >= self.cap * 3 {
             var nextCap := self.cap
             if (self.len + 1) * 2 >= self.cap {
@@ -172,7 +172,7 @@ public object Map<K: Hashable & Equatable, V> {
             return None
         }
         self.rehash(self.cap * 2)
-        return self.set(key, value)
+        return self.set(take key, take value)
     }
 
     public mutating fn remove(key: K) -> Optional<V> {
@@ -202,7 +202,7 @@ public object Map<K: Hashable & Equatable, V> {
         while i < self.cap {
             let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
             match slot {
-                Occupied(k, _) => { out.add(k) }
+                Occupied(k, _) => { out.add(take k) }
                 _ => {}
             }
             i := i + 1
@@ -216,7 +216,7 @@ public object Map<K: Hashable & Equatable, V> {
         while i < self.cap {
             let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
             match slot {
-                Occupied(_, v) => { out.add(v) }
+                Occupied(_, v) => { out.add(take v) }
                 _ => {}
             }
             i := i + 1
@@ -230,7 +230,7 @@ public object Map<K: Hashable & Equatable, V> {
         while i < self.cap {
             let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
             match slot {
-                Occupied(k, v) => { out.add(Entry(key: k, value: v)) }
+                Occupied(k, v) => { out.add(Entry(key: take k, value: take v)) }
                 _ => {}
             }
             i := i + 1

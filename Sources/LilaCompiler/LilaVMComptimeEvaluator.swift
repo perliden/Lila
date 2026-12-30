@@ -105,22 +105,37 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         return nil
     }
 
-    private func makeParamInfo(name: String, type: LilaType, isMutable: Bool, isTake: Bool) -> VMReflectParamInfo {
+    private func makeParamInfo(name: String, type: LilaType, isMutable: Bool, isTake: Bool, isGenericTake: Bool = false) -> VMReflectParamInfo {
         let accessStr: String
-        switch type.pointerKind {
-        case .single?: accessStr = "single"
-        case .multiple(isMutable: false)?: accessStr = "multiple"
-        case .multiple(isMutable: true)?: accessStr = "isolated"
-        case .sync?: accessStr = "sync"
-        case .local?: accessStr = "local"
-        case nil: accessStr = "value"
+        let pointerKind = type.pointerKind
+        let isSinglePointer: Bool
+        if case .single? = pointerKind { isSinglePointer = true } else { isSinglePointer = false }
+        if isTake && (pointerKind == nil || isGenericTake) {
+            accessStr = "take"
+        } else if isSinglePointer {
+            accessStr = isTake ? "single" : "value"
+        } else {
+            switch pointerKind {
+            case .single?: accessStr = "single"
+            case .multiple(isMutable: false)?: accessStr = "multiple"
+            case .multiple(isMutable: true)?: accessStr = "isolated"
+            case .sync?: accessStr = "sync"
+            case .local?: accessStr = "local"
+            case nil: accessStr = "value"
+            }
+        }
+        let paramIsMutable: Bool
+        if isSinglePointer {
+            paramIsMutable = isTake && !isGenericTake && (pointerKind?.isMutable ?? false)
+        } else {
+            paramIsMutable = (pointerKind?.isMutable ?? false) || isMutable
         }
         return VMReflectParamInfo(
             name: name,
             typeName: type.descriptionName,
             paramType: type,
             access: accessStr,
-            isMutable: (type.pointerKind?.isMutable ?? false) || isMutable,
+            isMutable: paramIsMutable,
             isTransferred: isTake
         )
     }
@@ -137,7 +152,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             let fn = module.functions[fid]
             if let sig = reflectMetadata.lookupFunctionByCanonical(fn.name) {
                 return ReflectCallableInfo(
-                    params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isMutable: $0.isMutable, isTake: $0.isTake) },
+                    params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isMutable: $0.isMutable, isTake: $0.isTake, isGenericTake: $0.isGenericTake) },
                     returnType: sig.returnType,
                     annotations: sig.annotations,
                     effectiveEffects: sig.effectiveEffects

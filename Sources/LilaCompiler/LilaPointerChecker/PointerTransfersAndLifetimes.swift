@@ -120,6 +120,22 @@ extension LilaTypeChecker {
         }
 
         // Explicit target type given (annotated var/let, reassignment, or function return)
+        let rootsInReadOnlyParam = isAutoBorrowedReadOnlyParamPath(rawValueExpr, ctx: ctx)
+        if rootsInReadOnlyParam {
+            if case .pointer(.local(isMutable: true), _) = target {
+                throw LilaCompileError.pointerError(
+                    "cannot mutably borrow read-only borrowed parameter in \(contextDesc)"
+                )
+            }
+            if case .pointer(.local(isMutable: false), _) = target {
+                // Forming a view borrow of a borrowed parameter is permitted.
+            } else if isNonCopyable(inferredType, ctx: ctx),
+                      !isBorrowOnlyMutableLocal(inferredType, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "cannot copy or move read-only borrowed parameter of type '\(inferredType.descriptionName)' in \(contextDesc); declare it with 'take' to own it"
+                )
+            }
+        }
         if case .pointer(let targetKind, let targetPointee) = target {
             try validatePointerTarget(
                 target: target,

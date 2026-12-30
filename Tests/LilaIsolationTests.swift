@@ -201,7 +201,7 @@ final class LilaIsolationTests: LilaTestCase {
             println(a + b)
         }
         """
-        await assertPointerError(operatorNonCopyable)
+        try await assertEqualAsync(try await run(operatorNonCopyable), "3\n")
     }
 
     // MARK: - Section 3: Per-Instance Boundary, Acquisition, Multiple Ptr, Equality

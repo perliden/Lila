@@ -36,7 +36,7 @@ There is no `new` keyword. Initializing or assigning a fresh value expression `T
 
 ### Generalized Whole-Value `take`
 
-Ownership transfer uses **`take`** on any whole **`!Copyable`** local variable or `take` parameter:
+Ownership transfer uses **`take`** on any whole **`!Copyable`** local variable or `take` parameter. Plain non-`take` parameters never consume their arguments (passing `take expr` to a non-`take` parameter is a compile error; fresh `!Copyable` rvalues stay caller-owned read-only temporaries; generic `x: T` monomorphized to a unique pointer remains read-only borrowed), and concrete `single (const | mut) ptr U` parameters must declare `take` (write `view U` to borrow):
 
 - `single (const | mut) ptr T`
 - `isolated object` (stack-movable directly without wrapping in `single mut ptr`)
@@ -50,7 +50,7 @@ Valid positions include parameter prefixes (`fn consume(take g: Graph)`), call s
 - **Global whole-value `take`:** Forbidden on top-level `let`/`var` globals. Wrap movable global state in `var g: Optional<T>` for destructive extraction (requiring `@effects(Globals.Write)`).
 - **Bare borrows:** Forbidden on bare `mut T` or `view T` (pass `mut T` via `mut` reborrow).
 - **Partial moves:** `take s.field` and `take pair.0` remain compile-time errors on non-`Optional` fields.
-- **Closure captures:** `[take x]` remains scoped to `single (const | mut) ptr T` and `Optional<single (const | mut) ptr T>`.
+- **Closure captures:** `[take x]` applies to `!Copyable & Escapable` whole variables/parameters and destructive `Optional<T>` places; see [CLOSURES.md](CLOSURES.md).
 
 ```lila
 isolated object Graph {
@@ -154,6 +154,6 @@ Destructive `take optPlace` generalizes to `Optional<T>` for any `!Copyable & Es
 ### Printability (`print` / `println` / `Debug.println`)
 
 - **`multiple const ptr T`:** Prints pointed-to value (iff `T` is printable).
-- **`single (const | mut) ptr T`:** Prints pointed-to value (iff `T` is printable). Because `print`/`println` are generic `<local? T>(value: T)`, passing a `single` pointer directly consumes it via `take p`—bind a `view` borrow (`let v: view T := p; println(v)`) to print without moving.
+- **`single (const | mut) ptr T`:** Prints pointed-to value (iff `T` is printable). `print`/`println` non-`take` parameters auto-borrow the pointer read-only and leave the caller's binding `Live`; passing `take p` is rejected because the parameter does not declare `take`.
 - **`view T`, `mut T`:** Prints pointed-to value (iff `T` is printable).
 - **`sync (const | mut) ptr T`, `link T`, functions/closures, `Invocation<R>`, `LiThreadHandle<R>`, channel endpoints, `Void`:** Rejected at compile time.

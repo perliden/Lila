@@ -41,3 +41,7 @@ All three deferred `[Debt]` entries from the test-suite build-time investigation
 ### 2026-12-29 — Callables & Invocations v2 (`Reports/callables_and_invocations_v2_2026-12-29.md`)
 
 All three deferred `[Debt]` items from the initial Callables & Invocations v2 pass were resolved in the 2026-12-29 follow-up: `IRLayoutTable.typeNeedsDrop(_ lilaType:)` now returns `false` for plain 1-word `.function` pointers and `true` for `.erasedClosure`; distinct `LilaType.erasedClosure` / `IRTypeDescriptor.erasedClosure` cases preserve 1-word layout for `view ((P...) -> R)` and other plain function pointer borrows; and `CallerEffectsReflectDetector` replaces the hardcoded `std.threads.launch` check while keying monomorphization and `LilaCacheKeys.functionSpecializationKey` on `callerAllowedEffects`. See `Reports/callables_and_invocations_v2_2026-12-29.md`. No new open `[Bug]` or `[Debt]` entries remain for this feature.
+
+### 2026-12-30 — Non-take parameter auto-borrowing
+
+- `[Bug]` `Sources/LilaCompiler/LilaIRLowerer/StatementLowering.swift` (`lowerMemberAssignment`): initializing an object field without a default initializer disables `dropOld` for every store to that field during `init` (guarded only by `defaultFunc == nil`). A no-default `var` field with a `deinit` type assigned twice in `init` can leak the first value instead of dropping it before the second store. Fix sketch: thread per-path definite-initialization state (or a hidden IR initialized-field flag) from the checker into lowered member assignments so only the first store skips `dropOld`.

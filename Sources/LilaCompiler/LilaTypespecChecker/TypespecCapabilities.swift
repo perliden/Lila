@@ -731,10 +731,6 @@ extension LilaTypeChecker {
             if requiredParam.isTake && !concreteParam.isTake && reqIsCopyable {
                 return true
             }
-            // Backward-compatible bare `single (const | mut) ptr U` matches either `take` or non-`take`.
-            if requiredParam.type.pointerKind?.isSingle == true || concreteParam.type.pointerKind?.isSingle == true {
-                return true
-            }
             return false
         }
         // v2 resolved decision: `Callable*(view P)` is satisfied by a concrete by-value/auto-borrowed `P`

@@ -104,11 +104,19 @@ extension LilaTypeChecker {
             var finalOperands: [LilaExpr] = []
             finalOperands.reserveCapacity(operands.count)
             for (idx, operand) in operands.enumerated() {
+                let param = opDecl.params[idx]
+                if !param.isTake, param.type.pointerKind == nil {
+                    // Non-take value parameters auto-borrow read-only, matching
+                    // ordinary call semantics. This also permits !Copyable
+                    // operands when the operator parameter is a value type.
+                    finalOperands.append(operand.lowered)
+                    continue
+                }
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: operand.raw,
                     loweredValue: operand.lowered,
                     inferredType: operand.type,
-                    targetType: opDecl.params[idx].type,
+                    targetType: param.type,
                     isMutableBinding: false,
                     contextDesc: "operator '\(op.rawValue)'",
                     ctx: &ctx
@@ -337,8 +345,14 @@ extension LilaTypeChecker {
                 )
             }
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("set"), ctx: &ctx)
+            let valueArg: LilaCallArg
+            if case .take(let inner) = valueExpr {
+                valueArg = LilaCallArg(marker: .take, expr: inner)
+            } else {
+                valueArg = LilaCallArg(expr: valueExpr)
+            }
             let (loweredCall, _) = try checkExpr(
-                .methodCall(target: targetExpr, method: "set", args: [LilaCallArg(expr: indexExpr), LilaCallArg(expr: valueExpr)]),
+                .methodCall(target: targetExpr, method: "set", args: [LilaCallArg(expr: indexExpr), valueArg]),
                 expectedType: nil,
                 ctx: &ctx
             )

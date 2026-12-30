@@ -952,6 +952,37 @@ extension LilaTypeChecker {
         return extra
     }
 
+    /// T/K/V-dependent teardown effects for container mutators that overwrite or
+    /// discard stored elements inside the callee.
+    static func containerDropMethodExtraEffects(
+        targetType: LilaType,
+        methodName: String,
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard case .generic(let baseName, let args) = targetType else { return .pure }
+        switch baseName {
+        case LilaStdlibNames.array:
+            guard ["set", "clear"].contains(methodName), let elem = args.first else { return .pure }
+            return deinitEffects(of: elem, ctx: ctx)
+        case LilaStdlibNames.fixedArray, LilaStdlibNames.mutSlice:
+            guard methodName == "set", let elem = args.first else { return .pure }
+            return deinitEffects(of: elem, ctx: ctx)
+        case LilaStdlibNames.deque:
+            guard methodName == "clear", let elem = args.first else { return .pure }
+            return deinitEffects(of: elem, ctx: ctx)
+        case LilaStdlibNames.map:
+            guard ["set", "remove", "clear"].contains(methodName) else { return .pure }
+            var extra = LilaEffectSet.pure
+            for arg in args { extra.formUnion(deinitEffects(of: arg, ctx: ctx)) }
+            return extra
+        case LilaStdlibNames.set:
+            guard ["insert", "remove", "clear"].contains(methodName), let elem = args.first else { return .pure }
+            return deinitEffects(of: elem, ctx: ctx)
+        default:
+            return .pure
+        }
+    }
+
     static func pipeBodyExtraEffects(
         canonicalName: String,
         typeArgs: [LilaType],

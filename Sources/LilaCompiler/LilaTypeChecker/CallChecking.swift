@@ -163,7 +163,8 @@ extension LilaTypeChecker {
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
                 isMutable: $0.isMutable,
-                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) }
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) },
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(bindings.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
         let subRet = try substituteType(sig.returnType, map: bindings, selfType: nil, ctx: ctx)
@@ -1736,7 +1737,8 @@ extension LilaTypeChecker {
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
                 isMutable: $0.isMutable,
-                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) }
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: bindings, selfType: nil, ctx: ctx) },
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(bindings.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
         let subRet = try substituteType(sig.returnType, map: bindings, selfType: nil, ctx: ctx)

@@ -161,7 +161,17 @@ extension FunctionLowerer {
             emit(.refPointer(dst: pointeeRef, ptr: ptrReg))
             emit(.storeRef(ref: pointeeRef, src: valReg, dropOld: lowerer.module.typeNeedsDrop(pointeeType)))
         } else {
-            let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
+            var dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
+            if selfContext?.mode == .initializing,
+               case .selfRef = target.kind,
+               case .object(let oid) = selfContext?.target,
+               lowerer.module.objects.indices.contains(oid),
+               let fieldDef = lowerer.module.objects[oid].fields.first(where: { $0.name == member }),
+               fieldDef.defaultFunc == nil {
+                // The field was never initialized (uninitialized placeholder in the
+                // object prologue); do not run a drop on garbage/zeroed storage.
+                dropOld = false
+            }
             emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
         }
         popPartialTemps(downTo: savedPartial)

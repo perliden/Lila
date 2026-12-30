@@ -567,9 +567,9 @@ final class LilaStdlibTests: LilaTestCase {
             return n
         }
 
-        fn replaceFirst<T>(arr: Array<T>, val: T) -> Array<T> {
+        fn replaceFirst<T>(arr: Array<T>, take val: T) -> Array<T> {
             var copy := arr
-            copy[0] := val
+            copy[0] := take val
             return copy
         }
 

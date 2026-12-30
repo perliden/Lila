@@ -70,7 +70,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return Some(__bufGet<T>(self.storage, self.len - 1))
     }
 
-    public mutating fn set(index: Int, value: T) {
+    public mutating fn set(index: Int, take value: T) {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }
@@ -92,7 +92,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         self.cap := newCap
     }
 
-    public mutating fn add(value: T) {
+    public mutating fn add(take value: T) {
         if self.len >= self.cap {
             self.reserve(self.len + 1)
         }
@@ -109,7 +109,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return Some(__bufTake<T>(mut self.storage, lastIdx))
     }
 
-    public mutating fn insert(at: Int, value: T) {
+    public mutating fn insert(at: Int, take value: T) {
         if at < 0 or at > self.len {
             __trap("Array insert index out of bounds")
         }

@@ -1147,7 +1147,8 @@ extension LilaTypeChecker {
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
                 isMutable: $0.isMutable,
-                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(map.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
         let b = try initDef.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1953,7 +1954,8 @@ extension LilaTypeChecker {
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
                 isMutable: $0.isMutable,
-                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(map.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
         let ret = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
@@ -1990,7 +1992,8 @@ extension LilaTypeChecker {
                 type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
-                isMutable: $0.isMutable
+                isMutable: $0.isMutable,
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(map.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
         let ret = try substituteType(opDecl.returnType, map: map, selfType: selfType, ctx: ctx)
@@ -2015,7 +2018,8 @@ extension LilaTypeChecker {
                 name: $0.name,
                 type: env.eraseToRuntimeType($0.type),
                 isTake: $0.isTake,
-                isMutable: $0.isMutable
+                isMutable: $0.isMutable,
+                isGenericTake: $0.isGenericTake
             )
         }
     }
@@ -3455,14 +3459,28 @@ extension LilaTypeChecker {
             )
 
             let argDescs = resolvedParams.map { p in
-                let access: String = (p.type.pointerKind == nil && p.isTake)
-                    ? "take"
-                    : pointerAccessString(p.type.pointerKind)
+                let pointerKind = p.type.pointerKind
+                let isSinglePointer: Bool
+                if case .single? = pointerKind { isSinglePointer = true } else { isSinglePointer = false }
+                let access: String
+                if p.isTake && (pointerKind == nil || p.isGenericTake) {
+                    access = "take"
+                } else if isSinglePointer {
+                    access = p.isTake ? "single" : "value"
+                } else {
+                    access = pointerAccessString(pointerKind)
+                }
+                let paramIsMutable: Bool
+                if isSinglePointer {
+                    paramIsMutable = p.isTake && !p.isGenericTake && (pointerKind?.isMutable ?? false)
+                } else {
+                    paramIsMutable = (pointerKind?.isMutable ?? false) || p.isMutable
+                }
                 return InvocationArgDescriptor(
                     name: p.name,
                     type: p.type,
                     access: access,
-                    isMutable: (p.type.pointerKind?.isMutable ?? false) || p.isMutable,
+                    isMutable: paramIsMutable,
                     isTransferred: p.isTake
                 )
             }

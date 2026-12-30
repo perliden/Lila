@@ -82,11 +82,8 @@ extension LilaTypeChecker {
                 return false
             }
             for (pArg, cArg) in zip(pParams, cParams) {
-                let pIsSingle = pArg.type.pointerKind?.isSingle == true
-                let cIsSingle = cArg.type.pointerKind?.isSingle == true
                 let takeCompatible = (pArg.isTake == cArg.isTake)
-                    || (pArg.isTake && !cArg.isTake && (containsTypeParam(pArg.type, in: typeParamNames) || pIsSingle || cIsSingle))
-                    || (!pArg.isTake && cArg.isTake && (pIsSingle || cIsSingle))
+                    || (pArg.isTake && !cArg.isTake && containsTypeParam(pArg.type, in: typeParamNames))
                 guard takeCompatible else { return false }
                 if !unifyType(pattern: pArg.type, concrete: cArg.type, typeParamNames: typeParamNames, bindings: &bindings) {
                     return false
@@ -101,11 +98,8 @@ extension LilaTypeChecker {
                 return false
             }
             for (pArg, cArg) in zip(pParams, cParams) {
-                let pIsSingle = pArg.type.pointerKind?.isSingle == true
-                let cIsSingle = cArg.type.pointerKind?.isSingle == true
                 let takeCompatible = (pArg.isTake == cArg.isTake)
-                    || (pArg.isTake && !cArg.isTake && (containsTypeParam(pArg.type, in: typeParamNames) || pIsSingle || cIsSingle))
-                    || (!pArg.isTake && cArg.isTake && (pIsSingle || cIsSingle))
+                    || (pArg.isTake && !cArg.isTake && containsTypeParam(pArg.type, in: typeParamNames))
                 guard takeCompatible else { return false }
                 if !unifyType(pattern: pArg.type, concrete: cArg.type, typeParamNames: typeParamNames, bindings: &bindings) {
                     return false

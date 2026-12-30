@@ -67,6 +67,9 @@ extension LilaTypeChecker {
         }
         let targetType = unwrapPointerPointee(rawTargetType)
         let readOnlyBase: Bool = {
+            if isAutoBorrowedReadOnlyParamPath(targetExpr, ctx: ctx) {
+                return true
+            }
             if case .pointer(let pk, _) = rawTargetType, !pk.isMutable {
                 return true
             }
@@ -1169,7 +1172,12 @@ extension LilaTypeChecker {
         let syncEffect: LilaEffectSet = isExternalSyncCall
             ? LilaEffectSet(effects: [method.isMutating ? .syncWrite : .syncRead])
             : .pure
-        let callEffects = mEffects.union(syncEffect)
+        let containerExtra = containerDropMethodExtraEffects(
+            targetType: targetType,
+            methodName: methodName,
+            ctx: ctx
+        )
+        let callEffects = mEffects.union(syncEffect).union(containerExtra)
         let allowContainedLocal = ctx.callable.isPure && callEffects == .contained
         let isUnannotatedDefault = !isExternalSyncCall
             && !method.annotations.hasExplicitEffectAnnotation
@@ -1306,16 +1314,6 @@ extension LilaTypeChecker {
                 return provs[srcIdx]
             }
         }
-        let legacyBaseTypeName: String
-        if case .generic(let baseName, _) = targetType {
-            legacyBaseTypeName = baseName
-        } else {
-            legacyBaseTypeName = objDef.name
-        }
-        let legacyTransferParams = LilaStdlibNames.legacyOwnedTransferParams(
-            typeName: legacyBaseTypeName,
-            methodName: methodName
-        )
         let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
             fullArgs,
             params: method.params,
@@ -1326,7 +1324,6 @@ extension LilaTypeChecker {
             receiverIsExclusive: method.isMutating || (consumingRecv?.isExclusive ?? false),
             calleeEffects: callEffects,
             defaultContext: .forObjectMember(objDef, visibility: method.visibility),
-            legacyOwnedTransferParams: legacyTransferParams,
             ctx: &ctx,
             stripMismatchedLabels: false
         )

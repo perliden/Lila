@@ -581,7 +581,7 @@ public final class LilaIRLowerer {
 
     // MARK: - Registration Pass
 
-    func lowerParams(_ params: [LilaParam], forceOwnedTransferParams: Set<String> = []) throws -> [IRParam] {
+    func lowerParams(_ params: [LilaParam]) throws -> [IRParam] {
         try params.map {
             IRParam(
                 name: $0.name,
@@ -591,8 +591,7 @@ public final class LilaIRLowerer {
                 passMode: module.paramPassMode(
                     for: $0.type,
                     isTake: $0.isTake,
-                    isMutable: $0.isMutable,
-                    forceOwnedTransfer: forceOwnedTransferParams.contains($0.name)
+                    isMutable: $0.isMutable
                 ),
                 requiresReference: module.requiresReferencePass($0.type)
             )
@@ -1317,17 +1316,7 @@ public final class LilaIRLowerer {
             requiresReference: module.requiresReferencePass(.custom(def.name))
         )
         let canonicalMethodName = "\(def.name).\(method.name)"
-        let baseTypeName: String
-        if let monoRange = def.name.range(of: "__mono<") {
-            baseTypeName = String(def.name[..<monoRange.lowerBound])
-        } else {
-            baseTypeName = def.name
-        }
-        let legacyTransferParams = LilaStdlibNames.legacyOwnedTransferParams(
-            typeName: baseTypeName,
-            methodName: method.name
-        )
-        let loweredParams = try lowerParams(method.params, forceOwnedTransferParams: legacyTransferParams)
+        let loweredParams = try lowerParams(method.params)
         let fid = allocateFunctionStub(
             name: canonicalMethodName,
             displayName: canonicalMethodName,

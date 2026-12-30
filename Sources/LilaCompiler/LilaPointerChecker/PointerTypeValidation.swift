@@ -1702,6 +1702,11 @@ extension LilaTypeChecker {
                     "parameter '\(pName)' of '\(callable)' has type '\(type.descriptionName)' and must use 'take'"
                 )
             }
+            if case .functionTypeParam = position {
+                throw LilaCompileError.pointerError(
+                    "single-pointer parameter type '\(type.descriptionName)' in a function type or 'Callable' bound must use 'take' (or write 'view \(pointee.descriptionName)' to borrow)"
+                )
+            }
         } else if case .multiple(isMutable: false) = kind {
             try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
         }

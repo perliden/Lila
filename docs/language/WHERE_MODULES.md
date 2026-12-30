@@ -58,6 +58,7 @@ fn formatRange(lo: Int, hi: Int) -> String {
 ## 4. Type Inference & Effect Inheritance
 
 - Non-generic `where` helpers on callables may omit parameter types and return types when unambiguously determinable by monomorphic inference.
+- When an untyped non-`take` `where` helper parameter is called with a `single (const | mut) ptr U` (addressable or fresh rvalue) and `view U` is valid, inference normalizes the parameter to `view U` and unifies `single ptr U`, `U`, and `view U` call sites; unborrowable pointees (sync-bearing, `Invocation<R>`, erased-closure pointers) fail with a hint to annotate the parameter explicitly (for example with `take`). Bare `!Copyable` composite call sites infer the composite type and auto-borrow read-only. Explicit untyped `take x` parameters preserve ownership and infer the source type.
 - Typed `where` helper parameters (`x: Int := 0`) may declare default parameter values and accept labeled arguments; untyped inferred `where` parameters (`fn clamp(a, b)`) forbid defaults.
 - **Scoping of default expressions:** `where` helpers see sibling `where` items and outer module scope. A function's header parameter defaults do **not** see its own trailing `where` block. Object `where` items are in scope only for `isolated` method defaults (not `public`, `private`, or `init`).
 - `where` items inherit the enclosing declaration's effective effect bound (they may explicitly narrow via `@effects(...)`, never widen).
