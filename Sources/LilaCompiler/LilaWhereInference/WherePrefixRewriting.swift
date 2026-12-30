@@ -158,7 +158,8 @@ extension LilaTypeChecker {
                  .rangeExpr, .rangeSlice, .intrinsicCall, .constructBuffer,
                  .comptimeExpr, .compileError, .reflectCall, .take,
                  .mutBorrow, .allocPointer, .convertPointer, .invocation,
-                 .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral:
+                 .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral,
+                 .interpolatedString:
                 return expr
             }
         }

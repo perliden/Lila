@@ -12,10 +12,12 @@ public object StringBuilder {
         self.totalScalarLen := 0
     }
 
+    @effects(Pure)
     public fn count() -> Int {
         return self.totalScalarLen
     }
 
+    @effects(Pure)
     public fn isEmpty() -> Bool {
         return self.totalScalarLen == 0
     }
@@ -36,6 +38,7 @@ public object StringBuilder {
         self.totalScalarLen := self.totalScalarLen + __strLen(s) + 1
     }
 
+    @effects(Pure)
     public fn toString() -> String {
         let n := self.chunks.count()
         var out := ""

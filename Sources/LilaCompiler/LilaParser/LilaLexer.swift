@@ -12,6 +12,8 @@ public enum LilaTokenKind: Equatable, Hashable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
     case stringLiteral(String)
+    /// Raw source body (between the quotes) of an opted-in `fmt"..."` literal.
+    case interpolatedString(String)
     case docComment(String)
     case operatorSymbol(String)
     case lParen
@@ -267,9 +269,23 @@ public enum LilaLexer {
                 continue
             }
 
-            // Identifiers and keywords
+            // Identifiers and keywords (and opted-in fmt"..." literals)
             if let (word, rest) = LilaLexicon.peekWord(cursor) {
                 let wordStr = String(word)
+                if wordStr == "fmt", rest.first == "\"" {
+                    let bodyStart = rest.index(after: rest.startIndex)
+                    do {
+                        let afterLiteral = try scanInterpolatedStringLiteral(rest)
+                        let bodyEnd = rest.index(before: afterLiteral.startIndex)
+                        let body = String(source[bodyStart..<bodyEnd])
+                        appendToken(.interpolatedString(body), start: start, end: afterLiteral.startIndex)
+                        cursor = afterLiteral
+                    } catch let err as LilaSyntaxError {
+                        let errSpan = makeSpan(from: err.position, to: err.position)
+                        throw LilaParseError(message: err.message, span: errSpan)
+                    }
+                    continue
+                }
                 let kind: LilaTokenKind = LilaLexicon.keywords.contains(wordStr)
                     ? .keyword(wordStr)
                     : .identifier(wordStr)
@@ -335,6 +351,135 @@ public enum LilaLexer {
         let eofSpan = lineIndex.span(from: source.endIndex, to: source.endIndex, in: source, file: fileName)
         tokens.append(LilaToken(kind: .eof, lexeme: "", span: eofSpan, hadLeadingSpace: hadLeadingSpace))
         return tokens
+    }
+
+
+    /// Validates and skips a `fmt"..."` literal starting at its opening quote.
+    /// Returns the remaining input positioned just after the closing quote.
+    private static func scanInterpolatedStringLiteral(_ input: Substring) throws -> Substring {
+        guard input.first == "\"" else {
+            throw LilaSyntaxError("expected fmt string literal", at: input)
+        }
+        var cursor = input.dropFirst()
+        func scanExpression(_ start: Substring) throws -> Substring {
+            var exprCursor = start
+            var braceDepth = 1
+            while let ch = exprCursor.first {
+                if ch == "\"" {
+                    exprCursor = try scanPlainStringLiteral(exprCursor)
+                    continue
+                }
+                if exprCursor.hasPrefix("//") {
+                    LilaLexicon.skipLineComment(&exprCursor)
+                    continue
+                }
+                if exprCursor.hasPrefix("/*") {
+                    var sub = exprCursor
+                    let res = LilaLexicon.scanBlockComment(&sub)
+                    guard res.closed else {
+                        throw LilaSyntaxError("unterminated block comment", at: exprCursor)
+                    }
+                    exprCursor = sub
+                    continue
+                }
+                if let (word, afterWord) = LilaLexicon.peekWord(exprCursor),
+                   word == "fmt", afterWord.first == "\"" {
+                    exprCursor = try scanInterpolatedStringLiteral(afterWord)
+                    continue
+                }
+                if ch == "{" {
+                    braceDepth += 1
+                } else if ch == "}" {
+                    braceDepth -= 1
+                    if braceDepth == 0 {
+                        return exprCursor.dropFirst()
+                    }
+                }
+                exprCursor = exprCursor.dropFirst()
+            }
+            throw LilaSyntaxError("unterminated interpolation in fmt string literal", at: input)
+        }
+        while let ch = cursor.first {
+            if ch == "\"" {
+                return cursor.dropFirst()
+            }
+            if ch.isNewline {
+                throw LilaSyntaxError(
+                    "unterminated fmt string literal (strings cannot contain raw line breaks)",
+                    at: input
+                )
+            }
+            if ch == "\\" {
+                let escapeStart = cursor
+                cursor = cursor.dropFirst()
+                guard let escaped = cursor.first else {
+                    throw LilaSyntaxError("unterminated fmt string literal", at: input)
+                }
+                switch escaped {
+                case "n", "t", "r", "0", "\\", "\"":
+                    break
+                case "{", "}":
+                    throw LilaSyntaxError(
+                        "unknown escape sequence '\\(escaped)' in fmt string literal; use '{{' or '}}' to write a literal brace",
+                        at: escapeStart
+                    )
+                default:
+                    throw LilaSyntaxError("unknown escape sequence '\\(escaped)'", at: escapeStart)
+                }
+                cursor = cursor.dropFirst()
+                continue
+            }
+            if ch == "{" {
+                let bracePos = cursor
+                cursor = cursor.dropFirst()
+                if cursor.first == "{" {
+                    cursor = cursor.dropFirst()
+                    continue
+                }
+                if cursor.first == "}" {
+                    throw LilaSyntaxError(
+                        "empty interpolation '{}' is not allowed in fmt string literal",
+                        at: bracePos
+                    )
+                }
+                cursor = try scanExpression(cursor)
+                continue
+            }
+            if ch == "}" {
+                cursor = cursor.dropFirst()
+                if cursor.first == "}" {
+                    cursor = cursor.dropFirst()
+                    continue
+                }
+                throw LilaSyntaxError(
+                    "unmatched '}' in fmt string literal; use '}}' to write a literal '}'",
+                    at: cursor
+                )
+            }
+            cursor = cursor.dropFirst()
+        }
+        throw LilaSyntaxError("unterminated fmt string literal", at: input)
+    }
+
+    private static func scanPlainStringLiteral(_ input: Substring) throws -> Substring {
+        var cursor = input.dropFirst()
+        while let ch = cursor.first {
+            if ch == "\"" { return cursor.dropFirst() }
+            if ch.isNewline {
+                throw LilaSyntaxError(
+                    "unterminated string literal (strings cannot contain raw line breaks)",
+                    at: input
+                )
+            }
+            if ch == "\\" {
+                cursor = cursor.dropFirst()
+                guard cursor.first != nil else {
+                    throw LilaSyntaxError("unterminated string literal", at: input)
+                }
+            }
+            cursor = cursor.dropFirst()
+        }
+        throw LilaSyntaxError("unterminated string literal", at: input)
     }
 
     private static func singleCharDelimiterKind(_ ch: Character) -> LilaTokenKind? {

@@ -71,7 +71,7 @@ extension LilaTypeChecker {
              .constructObjectDirect, .comptimeExpr, .reflectCall,
              .take, .mutBorrow, .allocPointer, .convertPointer,
              .invocation, .createInvocation, .tryExpr, .closureExpr,
-             .loweredClosure, .optionalTake, .tupleLiteral:
+             .loweredClosure, .optionalTake, .tupleLiteral, .interpolatedString:
             return false
         }
     }

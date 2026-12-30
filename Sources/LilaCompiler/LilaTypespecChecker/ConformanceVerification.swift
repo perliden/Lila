@@ -120,6 +120,15 @@ extension LilaTypeChecker {
             if ref.name == "Callable" {
                 throw LilaCompileError.cannotImplementSealedTypespec(typespec: "Callable", type: typeDisplay)
             }
+            if (ref.name == LilaStdlibNames.formattable || ref.name == "Formattable"),
+               containsSyncPtr(type, ctx: ctx) != nil,
+               isNonCopyable(type, ctx: ctx) {
+                throw conformanceError(
+                    type: type,
+                    typespec: "Formattable",
+                    reason: "non-consuming 'format' method cannot be implemented by non-copyable sync-bearing type '\(typeDisplay)'"
+                )
+            }
             guard let specDef = ctx.program.env.lookupTypespec(ref.name) else {
                 if ctx.program.env.lookupStruct(ref.name) != nil ||
                    ctx.program.env.lookupUnion(ref.name) != nil ||

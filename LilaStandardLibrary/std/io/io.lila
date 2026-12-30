@@ -1,35 +1,35 @@
 module std.io
 
 /// Writes the formatted text representation of `value` to standard output without a trailing newline.
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn print<local? T>(value: T) -> Void {
-    __ioWrite(__formatValue<T>(value))
+    __ioWrite(__formatDisplay<T>(value))
 }
 
 /// Writes the formatted text representation of `value` to standard output followed by a newline.
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn println<local? T>(value: T) -> Void {
-    __ioWriteLine(__formatValue<T>(value))
+    __ioWriteLine(__formatDisplay<T>(value))
 }
 
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn write<local? T>(value: T) -> Void {
-    __ioWrite(__formatValue<T>(value))
+    __ioWrite(__formatDisplay<T>(value))
 }
 
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn writeLine<local? T>(value: T) -> Void {
-    __ioWriteLine(__formatValue<T>(value))
+    __ioWriteLine(__formatDisplay<T>(value))
 }
 
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn eprint<local? T>(value: T) -> Void {
-    __ioWriteErr(__formatValue<T>(value))
+    __ioWriteErr(__formatDisplay<T>(value))
 }
 
-@effects(IO.Console)
+@effects(IO.Console, Adapts)
 public fn eprintln<local? T>(value: T) -> Void {
-    __ioWriteErrLine(__formatValue<T>(value))
+    __ioWriteErrLine(__formatDisplay<T>(value))
 }
 
 @effects(IO.Console, Blocking)

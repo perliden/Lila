@@ -808,6 +808,13 @@ extension LilaExpr {
             try visitor.walk(lhs)
             try visitor.walk(rhs)
 
+        case .interpolatedString(let parts):
+            for part in parts {
+                if case .expression(let inner, _) = part {
+                    try visitor.walk(inner)
+                }
+            }
+
         case .subscriptAccess(let target, let index):
             try visitor.walk(target)
             try visitor.walk(index)
@@ -894,6 +901,15 @@ extension LilaExpr {
 
         case .binary(let op, let lhs, let rhs):
             return .binary(op: op, lhs: try rewriter.rewriteExpr(lhs), rhs: try rewriter.rewriteExpr(rhs))
+
+        case .interpolatedString(let parts):
+            return .interpolatedString(try parts.map { part in
+                switch part {
+                case .literal(let text): return .literal(text)
+                case .expression(let inner, let isDebug):
+                    return .expression(try rewriter.rewriteExpr(inner), isDebug: isDebug)
+                }
+            })
 
         case .call(let name, let args):
             return .call(name: name, args: try rewriter.rewriteCallArgs(args))

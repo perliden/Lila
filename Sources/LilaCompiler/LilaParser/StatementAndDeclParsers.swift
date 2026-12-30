@@ -2639,6 +2639,13 @@ private struct PatternParser: Parser {
         if first == "\"" {
             return .stringLiteral(try StringLiteral().parse(&input))
         }
+        if let (word, afterWord) = LilaLexicon.peekWord(input),
+           word == "fmt", afterWord.first == "\"" {
+            throw LilaSyntaxError(
+                "fmt\"...\" interpolated strings are not allowed in match patterns; use a plain \"...\" string literal",
+                at: input
+            )
+        }
         if first == "-" || LilaLexicon.isDigit(first) {
             let start = input
             let expr = try NumericLiteral().parse(&input)

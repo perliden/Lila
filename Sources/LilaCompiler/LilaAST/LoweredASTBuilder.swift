@@ -1301,7 +1301,8 @@ public enum LoweredASTBuilder {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered closure expression")
 
             case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
-                 .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
+                 .genericCall, .qualifiedVariant, .variantCandidates, .invocation,
+                 .interpolatedString:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
             }
         }

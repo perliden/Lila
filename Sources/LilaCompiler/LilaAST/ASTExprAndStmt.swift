@@ -10,6 +10,12 @@ public typealias SurfaceExpr = LilaExpr
 /// Surface statement AST produced by `LilaParser` and consumed by `LilaModuleSystem` / `LilaTypeChecker`.
 public typealias SurfaceStmt = LilaStmt
 
+/// One part of an opted-in `fmt"..."` interpolated string literal.
+public indirect enum LilaInterpolatedPart: Equatable, Sendable {
+    case literal(String)
+    case expression(LilaExpr, isDebug: Bool)
+}
+
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
@@ -25,6 +31,7 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case float64(Double)
     case numericConvert(target: LilaType, expr: LilaExpr)
     case string(String)
+    case interpolatedString([LilaInterpolatedPart])
     case boolean(Bool)
     case variable(String)
     case selfRef

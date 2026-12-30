@@ -192,7 +192,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
              .string, .boolean, .selfRef, .unary, .binary, .memberAccess,
              .callValue, .constructBuffer, .subscriptAccess,
              .comptimeExpr, .compileError, .take, .mutBorrow, .allocPointer,
-             .convertPointer, .invocation, .tryExpr, .tupleLiteral:
+             .convertPointer, .invocation, .tryExpr, .tupleLiteral, .interpolatedString:
             break
         }
         return true
@@ -462,7 +462,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
              .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
-             .invocation, .tryExpr, .optionalTake, .tupleLiteral:
+             .invocation, .tryExpr, .optionalTake, .tupleLiteral, .interpolatedString:
             break
         }
         return true
@@ -513,7 +513,8 @@ extension LilaModuleSystem {
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
-             .tryExpr, .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral:
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake, .tupleLiteral,
+             .interpolatedString:
             return nil
         }
     }

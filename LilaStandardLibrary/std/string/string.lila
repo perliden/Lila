@@ -2,6 +2,11 @@ module std.string
 
 open std.collections { Array, arrayWithCapacity }
 
+/// Behavioral typespec for values with custom fmt/println formatting.
+public typespec Formattable = object {
+    fn format(out: mut StringBuilder)
+}
+
 @effects(Pure)
 public fn length(s: String) -> Int {
     return __strLen(s)
@@ -226,8 +231,8 @@ public fn join(parts: Array<String>, sep: String) -> String {
     return sb.toString()
 }
 
-@effects(Pure)
-public local object StringSlice {
+@effects(Contained)
+public local object StringSlice implements Formattable {
     isolated let base: view String
     isolated let byteOffset: Int
     isolated let byteLength: Int
@@ -265,6 +270,11 @@ public local object StringSlice {
     public fn toString() -> String {
         return __strByteSlice(self.base, self.byteOffset, self.byteOffset + self.byteLength)
     }
+
+    @effects(Contained)
+    public fn format(out: mut StringBuilder) {
+        out.append(self.toString())
+    }
 }
 
 @lifetime(s)
@@ -284,4 +294,83 @@ public fn sliceBytes(s: view String, start: Int, end: Int) -> local StringSlice 
 @effects(Pure)
 public fn emptyStringSlice() -> local StringSlice {
     return asSlice("")
+}
+
+
+/// Formattable-backed conversion to String (see std.string.Formattable).
+@effects(Pure, Adapts)
+public fn toString<local? T: Formattable>(value: T) -> String {
+    var sb := StringBuilder()
+    value.format(mut sb)
+    return sb.toString()
+}
+
+/// Compiler-internal Formattable rendering helper for owned/value slots.
+@effects(Pure, Adapts)
+public fn __formatFormattable<local? T: Formattable>(value: T) -> String {
+    var sb := StringBuilder()
+    value.format(mut sb)
+    return sb.toString()
+}
+
+/// Compiler-internal Formattable rendering helper for read-only borrowed slots.
+@effects(Pure, Adapts)
+public fn __formatFormattableBorrow<T: Formattable>(value: view T) -> String {
+    var sb := StringBuilder()
+    value.format(mut sb)
+    return sb.toString()
+}
+
+/// Compiler-internal structural fallback helper.
+@effects(Pure)
+public fn __formatStructural<local? T>(value: T) -> String {
+    return __formatValue<T>(value)
+}
+
+/// Compiler-internal structural fallback helper for read-only borrowed slots.
+@effects(Pure)
+public fn __formatStructuralBorrow<T>(value: view T) -> String {
+    return __formatValue<view T>(value)
+}
+
+/// Compiler-internal debug string quoting helper.
+@effects(Pure)
+public fn __fmtDebugQuoted<local? T>(value: T) -> String {
+    return __fmtDebugQuoteString(__formatValue<T>(value))
+}
+
+/// Compiler-internal debug string quoting helper for borrowed slots.
+@effects(Pure)
+public fn __fmtDebugQuotedBorrow<T>(value: view T) -> String {
+    return __fmtDebugQuoteString(__formatValue<view T>(value))
+}
+
+/// Quotes and escapes a String for `{expr:?}` debug formatting.
+@effects(Pure)
+public fn __fmtDebugQuoteString(s: String) -> String {
+    var sb := StringBuilder()
+    sb.append("\"")
+    let n := __strLen(s)
+    var i := 0
+    while i < n {
+        let ch := __strCharAt(s, i)
+        if ch == "\\" {
+            sb.append("\\\\")
+        } else if ch == "\"" {
+            sb.append("\\\"")
+        } else if ch == "\n" {
+            sb.append("\\n")
+        } else if ch == "\t" {
+            sb.append("\\t")
+        } else if ch == "\r" {
+            sb.append("\\r")
+        } else if ch == "\0" {
+            sb.append("\\0")
+        } else {
+            sb.append(ch)
+        }
+        i := i + 1
+    }
+    sb.append("\"")
+    return sb.toString()
 }

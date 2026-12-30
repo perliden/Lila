@@ -265,6 +265,11 @@ private struct AtomicParser: Parser {
             return recordParsedExpr(lit, start: nodeStart, end: input.startIndex, mark: nodeMark)
         }
         if LilaLexicon.isIdentifierStart(first) {
+            if let (word, afterWord) = LilaLexicon.peekWord(input),
+               word == "fmt", afterWord.first == "\"" {
+                let fmtExpr = try parseInterpolatedStringExpr(&input)
+                return recordParsedExpr(fmtExpr, start: nodeStart, end: input.startIndex, mark: nodeMark)
+            }
             let start = input
             let word = try Word().parse(&input)
             switch word {
@@ -1025,7 +1030,7 @@ private struct PipeForwardParser: Parser {
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
              .reflectCall(_, .some, _), .take, .mutBorrow, .allocPointer,
              .convertPointer, .invocation, .createInvocation, .tryExpr,
-             .closureExpr, .loweredClosure, .optionalTake:
+             .closureExpr, .loweredClosure, .optionalTake, .interpolatedString:
             throw LilaSyntaxError(
                 "right-hand side of '|>' must be a call expression (e.g., 'x |> f()')",
                 at: rhsStart

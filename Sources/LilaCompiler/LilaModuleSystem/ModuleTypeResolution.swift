@@ -388,6 +388,12 @@ extension ModuleResolutionContext {
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .boolean, .functionRef:
             break
+        case .interpolatedString(let parts):
+            for part in parts {
+                if case .expression(let inner, _) = part {
+                    try scanDefaultExprForParamOrSelf(inner, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
+                }
+            }
         case .numericConvert(_, let inner), .unary(_, let inner), .memberAccess(let inner, _),
              .comptimeExpr(let inner), .compileError(let inner), .take(let inner),
              .mutBorrow(let inner), .allocPointer(_, let inner), .convertPointer(_, let inner),

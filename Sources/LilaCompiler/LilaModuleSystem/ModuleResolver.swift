@@ -870,12 +870,16 @@ final class ModuleResolutionContext {
             userWorklist.append(item.stmt)
         }
 
+        // Formatting/display helpers are synthesized by the type checker and
+        // never appear as source references, so seed them as roots explicitly.
+        let formatRoots = LilaStdlibNames.formatRuntimeRoots
+
         if let metadata = stdlibResolutionSnapshot?.derivedMetadata {
             // Walk user statements as usual, but traverse stdlib declarations via
             // their precomputed reference sets instead of re-walking stdlib ASTs.
             let declarations = metadata.declarationsByCanonical
-            var pendingNames: [String] = []
-            pendingNames.reserveCapacity(128)
+            var pendingNames: [String] = formatRoots
+            pendingNames.reserveCapacity(128 + formatRoots.count)
             for current in userWorklist {
                 var refs = Set<String>()
                 LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
@@ -904,7 +908,7 @@ final class ModuleResolutionContext {
                     stdlibDeclMap[canon] = (item.moduleID, refs)
                 }
             }
-            var pendingNames: [String] = []
+            var pendingNames: [String] = formatRoots
             for current in userWorklist {
                 var refs = Set<String>()
                 LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)

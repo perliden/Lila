@@ -351,6 +351,15 @@ enum LilaSyntaxSignature {
         case .float32(let v): return "numf(\(Double(v).bitPattern))"
         case .float64(let v): return "numf(\(v.bitPattern))"
         case .string(let s): return "string(\(s))"
+        case .interpolatedString(let parts):
+            let body = parts.map { part -> String in
+                switch part {
+                case .literal(let text): return "lit(\(text))"
+                case .expression(let inner, let isDebug):
+                    return "\(isDebug ? "dbg" : "expr")(\(exprSignature(inner, cache: cache)))"
+                }
+            }.joined(separator: ",")
+            return "fmt([\(body)])"
         case .boolean(let b): return "bool(\(b))"
         case .variable(let name): return "var(\(shortName(name)))"
         case .selfRef: return "self"

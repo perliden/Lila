@@ -156,6 +156,18 @@ extension ModuleResolutionContext {
                 rhs: try resolveExpr(rhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
+        case .interpolatedString(let parts):
+            return .interpolatedString(try parts.map { part in
+                switch part {
+                case .literal(let text): return .literal(text)
+                case .expression(let inner, let isDebug):
+                    return .expression(
+                        try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                        isDebug: isDebug
+                    )
+                }
+            })
+
         case .call(let name, let args):
             return try resolveCallExpr(name, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 

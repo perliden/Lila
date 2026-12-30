@@ -2166,7 +2166,7 @@ extension LilaTypeChecker {
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
              .invocation, .createInvocation, .tryExpr, .closureExpr,
-             .loweredClosure, .optionalTake:
+             .loweredClosure, .optionalTake, .interpolatedString:
             // Non-addressable expressions (e.g. `arr.atMut(0)` whose type is
             // already `mut (ptr U)`) are validated by the expression/type checks
             // that follow and by borrow-lock checking on their root path.
@@ -2808,7 +2808,7 @@ extension LilaTypeChecker {
              .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError, .reflectCall, .take,
              .mutBorrow, .allocPointer, .convertPointer, .invocation, .createInvocation, .tryExpr,
-             .closureExpr, .loweredClosure, .optionalTake:
+             .closureExpr, .loweredClosure, .optionalTake, .interpolatedString:
             return try checkMutableTemporaryLValue(target: target, operation: operation, ctx: &ctx)
         }
     }

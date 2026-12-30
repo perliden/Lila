@@ -21,6 +21,25 @@ public enum LilaStdlibNames {
     public static let range = "std.ranges.Range"
     public static let closedRange = "std.ranges.ClosedRange"
     public static let stringSlice = "std.string.StringSlice"
+    public static let formattable = "std.string.Formattable"
+    public static let stringBuilder = "std.string.StringBuilder"
+    public static let formatFormattable = "std.string.__formatFormattable"
+    public static let formatFormattableBorrow = "std.string.__formatFormattableBorrow"
+    public static let formatStructural = "std.string.__formatStructural"
+    public static let formatStructuralBorrow = "std.string.__formatStructuralBorrow"
+    public static let fmtDebugQuoted = "std.string.__fmtDebugQuoted"
+    public static let fmtDebugQuotedBorrow = "std.string.__fmtDebugQuotedBorrow"
+    public static let formatRuntimeRoots: [String] = [
+        formattable,
+        stringBuilder,
+        formatFormattable,
+        formatFormattableBorrow,
+        formatStructural,
+        formatStructuralBorrow,
+        fmtDebugQuoted,
+        fmtDebugQuotedBorrow,
+        "std.string.__fmtDebugQuoteString",
+    ]
     public static let fsError = "std.fs.FsError"
     public static let threadsPrefix = "std.threads."
     public static let threadsLaunch = "std.threads.launch"

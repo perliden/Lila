@@ -251,6 +251,9 @@ extension LilaTypeChecker {
         case .string(let s):
             return (.string(s), .string, nil)
 
+        case .interpolatedString(let parts):
+            return try checkInterpolatedStringExpr(parts: parts, ctx: &ctx)
+
         case .boolean(let b):
             return (.boolean(b), .bool, nil)
 

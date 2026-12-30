@@ -21,6 +21,7 @@ indirect enum LilaCacheLilaExprDTO: Codable, Equatable, Hashable, Sendable {
     case float64(Double)
     case numericConvert(target: LilaCacheLilaTypeDTO, expr: LilaCacheLilaExprDTO)
     case string(String)
+    case interpolatedString([LilaCacheLilaInterpolatedPartDTO])
     case boolean(Bool)
     case variable(String)
     case selfRef
@@ -57,6 +58,11 @@ indirect enum LilaCacheLilaExprDTO: Codable, Equatable, Hashable, Sendable {
     case closureExpr(annotations: LilaCacheLilaAnnotationsDTO, captures: [LilaCacheLilaCaptureSpecDTO], params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO?, isSingleExprBody: Bool, body: [LilaCacheLilaStmtDTO])
     case loweredClosure(name: String, annotations: LilaCacheLilaAnnotationsDTO, captures: [LilaCacheLilaLoweredCaptureDTO], params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, body: [LilaCacheLilaStmtDTO])
     case optionalTake(target: LilaCacheLilaExprDTO, unionType: LilaCacheLilaTypeDTO)
+}
+
+indirect enum LilaCacheLilaInterpolatedPartDTO: Codable, Equatable, Hashable, Sendable {
+    case literal(String)
+    case expression(expr: LilaCacheLilaExprDTO, isDebug: Bool)
 }
 
 struct LilaCacheComptimeIfBranchDTO: Codable, Equatable, Hashable, Sendable {
@@ -344,6 +350,13 @@ extension LilaExpr {
             return .numericConvert(target: (__p0).toCacheDTO(), expr: (__p1).toCacheDTO())
         case .string(let __p0):
             return .string(__p0)
+        case .interpolatedString(let parts):
+            return .interpolatedString(parts.map { part in
+                switch part {
+                case .literal(let text): return .literal(text)
+                case .expression(let expr, let isDebug): return .expression(expr: expr.toCacheDTO(), isDebug: isDebug)
+                }
+            })
         case .boolean(let __p0):
             return .boolean(__p0)
         case .variable(let __p0):
@@ -451,6 +464,13 @@ extension LilaCacheLilaExprDTO {
             return .numericConvert(target: (__p0).toModel(), expr: (__p1).toModel())
         case .string(let __p0):
             return .string(__p0)
+        case .interpolatedString(let parts):
+            return .interpolatedString(parts.map { part in
+                switch part {
+                case .literal(let text): return .literal(text)
+                case .expression(let expr, let isDebug): return .expression(expr.toModel(), isDebug: isDebug)
+                }
+            })
         case .boolean(let __p0):
             return .boolean(__p0)
         case .variable(let __p0):

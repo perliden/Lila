@@ -899,6 +899,10 @@ extension LilaTypeChecker {
         var results: [[LilaType]] = []
 
         // Built-in numeric sealed category memberships and built-in value/capability conformances
+        if (typespecName == LilaStdlibNames.formattable || typespecName == "Formattable"),
+           type.isBuiltInValueType {
+            results.append([])
+        }
         switch typespecName {
         case "SignedInt" where type.isSignedInteger:
             results.append([])
@@ -941,6 +945,20 @@ extension LilaTypeChecker {
             break
         }
 
+        // Formattable dispatch auto-dereferences read-only/borrow/unique/shared
+        // const pointers (leaving single-pointer bindings Live). Forwarding is
+        // deliberately limited to Formattable so pointer types do not acquire
+        // unrelated behavioral conformances.
+        if typespecName == LilaStdlibNames.formattable || typespecName == "Formattable" {
+            if case .pointer(let kind, let inner) = type {
+                switch kind {
+                case .local, .single, .multiple(isMutable: false):
+                    return findConformanceTypeArgs(of: inner, to: typespecName, ctx: ctx)
+                case .multiple(isMutable: true), .sync:
+                    break
+                }
+            }
+        }
         if case .pointer(.sync(let isMutable), let inner) = type,
            !LilaType.builtInTypespecNames.contains(typespecName) {
             if !isMutable && typespecHasMutatingRequirement(typespecName, ctx: ctx) {

@@ -45,3 +45,7 @@ All three deferred `[Debt]` items from the initial Callables & Invocations v2 pa
 ### 2026-12-30 — Non-take parameter auto-borrowing
 
 - `[Bug]` `Sources/LilaCompiler/LilaIRLowerer/StatementLowering.swift` (`lowerMemberAssignment`): initializing an object field without a default initializer disables `dropOld` for every store to that field during `init` (guarded only by `defaultFunc == nil`). A no-default `var` field with a `deinit` type assigned twice in `init` can leak the first value instead of dropping it before the second store. Fix sketch: thread per-path definite-initialization state (or a hidden IR initialized-field flag) from the checker into lowered member assignments so only the first store skips `dropOld`.
+
+### 2026-12-30 — String formatting, `Formattable` & `fmt"..."`
+
+- **[Debt]** `Sources/LilaCompiler/LilaTypeChecker/TypeDeclChecking.swift` (`checkObjectDeclStmt` / `checkUnionDeclStmt`): non-generic local object/union definitions are inserted into `instantiatedObjects`/`instantiatedUnions` so monomorphized stdlib formatting helpers can resolve local nominal methods after their declaring lexical scope has been truncated. This relies on local nominal canonical names being globally unique; a dedicated persistent local-nominal table (or capturing the declaring scope in specialization) would avoid any future name-collision/visibility ambiguity.

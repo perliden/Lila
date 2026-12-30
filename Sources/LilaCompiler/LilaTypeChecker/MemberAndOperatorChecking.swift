@@ -608,6 +608,16 @@ extension LilaTypeChecker {
                 )
                 _ = try checkCallArguments(hashSlots.map(\.arg), params: [], ctx: &ctx)
                 return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64, nil)
+            case "format":
+                return try checkBuiltinFormattableMethodCall(
+                    targetExpr: targetExpr,
+                    rawTargetType: rawTargetType,
+                    targetType: targetType,
+                    loweredTarget: loweredTarget,
+                    receiverProvenance: receiverProvenance,
+                    args: args,
+                    ctx: &ctx
+                )
             default:
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
             }
@@ -623,6 +633,83 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
         }
         throw LilaCompileError.typeMismatch(expected: "object", actual: targetType.descriptionName)
+    }
+
+    private static func checkBuiltinFormattableMethodCall(
+        targetExpr: LilaExpr,
+        rawTargetType: LilaType,
+        targetType: LilaType,
+        loweredTarget: LilaExpr,
+        receiverProvenance: TwoComponentProvenance,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let sbType = LilaType.custom(LilaStdlibNames.stringBuilder)
+        try ensureTypeReady(sbType, ctx: &ctx)
+        let outParam = LilaParam(
+            name: "out",
+            type: .pointer(.local(isMutable: true), sbType)
+        )
+        let slots = try resolveCallArguments(
+            args: args,
+            params: [outParam],
+            callableName: "\(targetType.descriptionName).format",
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
+        let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
+            fullArgs,
+            params: [outParam],
+            receiverProvenance: receiverProvenance,
+            calleeEffects: .contained,
+            ctx: &ctx
+        )
+        let operation = "method '\(targetType.descriptionName).format'"
+        let allowContainedLocal = ctx.callable.isPure
+        let adaptsPureLocal = ctx.callable.isAdaptsScope && ctx.callable.adaptsBaseEffects.isPure
+        if (allowContainedLocal || adaptsPureLocal)
+            && !isContainedDirectCallLocalSafe(
+                params: [outParam],
+                args: fullArgs,
+                argProvenances: argProvenances,
+                receiverExpr: targetExpr,
+                receiverProvenance: receiverProvenance,
+                receiverIsMutating: false,
+                ctx: ctx
+            ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '\(operation)' on external mutable state"
+            )
+        }
+        try requireEffects(
+            .contained,
+            operation: operation,
+            allowContainedLocalCallInPure: allowContainedLocal,
+            ctx: &ctx
+        )
+        if !allowContainedLocal {
+            try requirePureCall(calleeIsPure: false, operation: "'\(operation)'", ctx: &ctx)
+        }
+        recordAdaptsCallMutationTargets(
+            params: [outParam],
+            args: fullArgs,
+            argProvenances: argProvenances,
+            receiverExpr: targetExpr,
+            receiverProvenance: receiverProvenance,
+            receiverIsMutating: false,
+            ctx: ctx
+        )
+        let formatted = LilaExpr.intrinsicCall(
+            name: IRIntrinsic.formatValue.rawValue,
+            typeArgs: [rawTargetType],
+            args: [loweredTarget]
+        )
+        let appendCall = LilaExpr.methodCall(
+            target: loweredArgs[0].expr,
+            method: "append",
+            args: [LilaCallArg(expr: formatted)]
+        )
+        return (appendCall, .void, nil)
     }
 
     private static func checkDebugBuiltinMethodCall(

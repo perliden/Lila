@@ -105,6 +105,15 @@ private struct AdaptingSyntaxDetector: LilaASTVisitor {
         case .methodCall, .call, .genericCall, .callValue, .take, .optionalTake, .binary, .unary:
             found = true
             return false
+        case .interpolatedString(let parts):
+            if parts.contains(where: {
+                if case .expression = $0 { return true }
+                return false
+            }) {
+                found = true
+                return false
+            }
+            return true
         default:
             return true
         }

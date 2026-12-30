@@ -604,7 +604,8 @@ extension LilaTypeChecker {
              .arrayLiteral, .unopenedArrayLiteral, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .invocation,
-             .createInvocation, .tryExpr, .closureExpr, .loweredClosure:
+             .createInvocation, .tryExpr, .closureExpr, .loweredClosure,
+             .interpolatedString:
             return false
         }
     }

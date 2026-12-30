@@ -145,6 +145,7 @@ indirect enum LilaCacheLilaTokenKindDTO: Codable, Equatable, Hashable, Sendable 
     case intLiteral(String)
     case floatLiteral(String)
     case stringLiteral(String)
+    case interpolatedString(String)
     case docComment(String)
     case operatorSymbol(String)
     case lParen
@@ -581,6 +582,8 @@ extension LilaTokenKind {
             return .floatLiteral(__p0)
         case .stringLiteral(let __p0):
             return .stringLiteral(__p0)
+        case .interpolatedString(let __p0):
+            return .interpolatedString(__p0)
         case .docComment(let __p0):
             return .docComment(__p0)
         case .operatorSymbol(let __p0):
@@ -630,6 +633,8 @@ extension LilaCacheLilaTokenKindDTO {
             return .floatLiteral(__p0)
         case .stringLiteral(let __p0):
             return .stringLiteral(__p0)
+        case .interpolatedString(let __p0):
+            return .interpolatedString(__p0)
         case .docComment(let __p0):
             return .docComment(__p0)
         case .operatorSymbol(let __p0):

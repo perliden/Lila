@@ -2847,7 +2847,8 @@ extension LilaTypeChecker {
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .memberAccess, .compileError, .reflectCall,
              .take, .mutBorrow, .allocPointer, .convertPointer, .invocation,
-             .createInvocation, .tryExpr, .loweredClosure, .optionalTake, .comptimeExpr:
+             .createInvocation, .tryExpr, .loweredClosure, .optionalTake, .comptimeExpr,
+             .interpolatedString:
             return false
         }
     }
@@ -3022,7 +3023,7 @@ extension LilaTypeChecker {
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .memberAccess, .compileError, .reflectCall, .take, .mutBorrow, .allocPointer,
              .convertPointer, .invocation, .createInvocation, .tryExpr, .loweredClosure,
-             .optionalTake, .comptimeExpr:
+             .optionalTake, .comptimeExpr, .interpolatedString:
             throw LilaCompileError.invalidInvocation("expected a callable target expression after 'invocation'")
         }
 

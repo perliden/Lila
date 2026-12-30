@@ -8,7 +8,7 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 
 - **`std.prelude`** *(implicitly open in every file and module)*:
   - `std.collections`: `Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`
-  - `std.string`: `StringSlice`, `emptyStringSlice`
+  - `std.string`: `StringSlice`, `emptyStringSlice`, `Formattable`, `StringBuilder`
   - `std.ranges`: `Range`, `ClosedRange`
   - `std.assert`: `assert`, `assertEq`, `panic`
   - `std.io`: `print`, `println`
@@ -122,8 +122,10 @@ fn clampByte(x: Int) -> UInt8 {
 ### `std.string`
 - **`@effects(Pure)`:** `length`, `byteLength`, `isEmpty`, `charAt`, `slice`, `indexOf`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `trimStart`, `trimEnd`, `toLower`, `toUpper`.
 - **`@effects(Contained)`:** `replace`, `repeat`, `chars`, `split`, `lines`, `join`.
-- **`local object StringSlice`** (`@effects(Pure)`): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`. VM formatting prints the logical substring text, and `==`/`!=` compare the sliced UTF-8 bytes across different backing strings and offsets.
-- **`object StringBuilder`** (`@effects(Contained)`): `init`, `count`, `isEmpty`, `append`, `appendLine`, `toString`, `clear`.
+- **`public typespec Formattable`** (re-exported by `std.prelude`): `object { fn format(out: mut StringBuilder) }` (unannotated effect-agnostic requirement). Built-in scalars (`Int*`, `UInt*`, `Float*`, `Bool`, `String`) and `local StringSlice` conform automatically; objects/unions may declare `implements Formattable`. `@effects(Pure, Adapts) toString<local? T: Formattable>(value: T) -> String` renders through a local `StringBuilder`.
+- **`local object StringSlice`** (`@effects(Contained)` header; Pure methods): Zero-copy UTF-8 byte window (`byteCount`, `isEmpty`, `@lifetime(copy self) subslice(startByte, endByte)`, `toString`, `@effects(Contained) format(out: mut StringBuilder)` implementing `Formattable`), plus `asSlice(s)`, `sliceBytes(s, start, end)`, and `@lifetime(immortal) emptyStringSlice()`. VM formatting prints the logical substring text, and `==`/`!=` compare the sliced UTF-8 bytes across different backing strings and offsets.
+- **`object StringBuilder`** (`@effects(Contained)`): `init`, `@effects(Pure)` `count`/`isEmpty`/`toString`, and `@effects(Contained)` `append(String)`, `appendLine(String)`, `clear`. (There is no `appendSlice` or `withCapacity` method in the current API.)
+- **`fmt"..."` interpolation:** Opt-in `fmt` prefix immediately before `"`; plain strings stay literal. Supports `{{`/`}}` brace escaping, full expressions `{expr}`, debug `{expr:?}` (structural, with quoted/escaped strings/slices), static `Formattable`-first dispatch with structural fallback, left-to-right segment checks, and comptime/VM/C parity. `std.io.{print,println,write,writeLine,eprint,eprintln}` use the same default dispatch and are `@effects(IO.Console, Adapts)`; `Debug.println` remains strictly structural.
 
 ### `std.path`
 - `@effects(Pure)`: `isAbsolute`, `join`, `dirname`, `basename`, `extension`, `stem`.
@@ -134,7 +136,8 @@ fn clampByte(x: Int) -> UInt8 {
 ## 5. System & Concurrency Modules
 
 ### `std.io`
-- **`@effects(IO.Console)`** (non-blocking): `print<local? T>`, `println<local? T>`, `write<local? T>`, `writeLine<local? T>`, `eprint<local? T>`, `eprintln<local? T>`, `flush()`.
+- **`@effects(IO.Console)`** (non-blocking): `flush()`.
+- **`@effects(IO.Console, Adapts)`** (non-blocking; dispatches `Formattable` then structural printable fallback and propagates custom formatter effects): `print<local? T>`, `println<local? T>`, `write<local? T>`, `writeLine<local? T>`, `eprint<local? T>`, `eprintln<local? T>`.
 - **`@effects(IO.Console, Blocking)`**: `readLine() -> Optional<String>`.
 
 ### `std.fs`

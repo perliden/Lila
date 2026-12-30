@@ -1971,6 +1971,13 @@ extension LilaTypeChecker {
         case .float32: return .concrete(.float32)
         case .float64: return .concrete(.float64)
         case .string: return .concrete(.string)
+        case .interpolatedString(let parts):
+            for part in parts {
+                if case .expression(let inner, _) = part {
+                    _ = try inferWalkExpr(inner, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                }
+            }
+            return .concrete(.string)
         case .boolean: return .concrete(.bool)
 
         case .numericConvert(let target, let inner):

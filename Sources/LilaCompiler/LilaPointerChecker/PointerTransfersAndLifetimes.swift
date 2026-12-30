@@ -742,7 +742,7 @@ extension LilaTypeChecker {
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
-             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake, .interpolatedString:
             return false
         }
     }
@@ -1132,7 +1132,7 @@ extension LilaTypeChecker {
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
              .allocPointer, .convertPointer, .invocation, .createInvocation,
-             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake, .interpolatedString:
             return false
         }
     }
@@ -1180,7 +1180,7 @@ extension LilaTypeChecker {
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .comptimeExpr, .compileError, .reflectCall, .allocPointer,
              .convertPointer, .invocation, .createInvocation, .tryExpr,
-             .closureExpr, .loweredClosure, .optionalTake:
+             .closureExpr, .loweredClosure, .optionalTake, .interpolatedString:
             return nil
         }
     }

@@ -284,6 +284,15 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedFunction(name)
         }
 
+        if name == "__formatDisplay" {
+            return try checkFormatDisplayCall(
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedType: expectedType,
+                ctx: &ctx
+            )
+        }
+
         if isStdlibIntrinsicName(name) {
             return try checkIntrinsicCall(name: name, explicitTypeArgs: explicitTypeArgs, args: args, ctx: &ctx)
         }

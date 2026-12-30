@@ -118,6 +118,9 @@ extension LilaTypeChecker {
             if !def.typeParams.isEmpty {
                 return nil
             }
+            if scopeIdx > 0 {
+                ctx.program.env.instantiatedUnions[name] = def
+            }
             let erasedVariants = def.variants.map { variant in
                 LilaUnionVariant(
                     name: variant.name,
@@ -334,6 +337,9 @@ extension LilaTypeChecker {
 
             if !def.typeParams.isEmpty {
                 return nil
+            }
+            if scopeIdx > 0 {
+                ctx.program.env.instantiatedObjects[name] = def
             }
             let loweredDecl: LilaStmt = .objectDecl(
                 visibility: vis,

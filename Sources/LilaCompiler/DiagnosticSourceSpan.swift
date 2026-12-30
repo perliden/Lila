@@ -406,6 +406,15 @@ final class DiagnosticSourceIndex: Sendable {
         case .float64(let v): return numericAnchors(String(v))
         case .string(let s):
             return [DiagnosticAnchor(.string(s))]
+        case .interpolatedString(let parts):
+            var result = [DiagnosticAnchor(.word("fmt"))]
+            for part in parts {
+                switch part {
+                case .literal(let text): result.append(DiagnosticAnchor(.string(text)))
+                case .expression(let inner, _): result.append(contentsOf: anchors(for: inner))
+                }
+            }
+            return result
         case .boolean(let b):
             return [DiagnosticAnchor(.word(b ? "true" : "false"))]
         case .selfRef:

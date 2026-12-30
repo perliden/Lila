@@ -131,6 +131,16 @@ Built-in value types carry compiler-registered `@effects(Pure)` conformances (so
 
 Built-in value types expose `.compare(other: Self) -> Int` (returning `-1`, `0`, or `1`, with `false < true` for `Bool`) and `.hash() -> UInt64`. This central compiler registration is built-in only and is not available as a user extension mechanism.
 
+The standard library additionally defines the behavioral typespec `std.string.Formattable` (re-exported by `std.prelude`):
+
+```lila
+typespec Formattable = object {
+    fn format(out: mut StringBuilder)
+}
+```
+
+Its requirement is unannotated and therefore effect-agnostic. Compiler-registered conformances exist for `Int8..Int64`, `UInt8..UInt64`, `Float32`, `Float64`, `Bool`, and `String`; `local StringSlice` declares `implements Formattable` in `std.string`. User `object`/`local object`/`isolated object`/`synchronized object`/`union` types may implement it, while `struct`/`newtype` have no methods and use structural formatting. For formatting dispatch, pointer/borrow types (`view`, `mut`, `single`, `multiple const`) forward `Formattable` conformance to their pointee (read-only auto-deref; single-pointer bindings stay `Live`); `sync` pointer forwarding is inherited from the existing general rule (non-mutating requirements only). Constrained `<local? T: Formattable>` calls adapt effects at monomorphization via `@effects(<Base>, Adapts)`, and unconstrained `<local? T>` formatting defers formatter/printability resolution to monomorphization.
+
 ---
 
 ## 4. Behavioral, Marker & Sealed Typespecs
@@ -247,7 +257,7 @@ A `sealed typespec` with no `for` list permits no user conformances.
 
 ### Adaptive Generic Effects (`@effects(<Base>, Adapts)`)
 
-Generic functions/methods that wrap effect-agnostic `Callable` bounds or behavioral typespec requirements can state the exact base effects of their own body and propagate the concrete effects of adapting operations to callers at monomorphization:
+Generic functions/methods that wrap effect-agnostic `Callable` bounds or behavioral typespec requirements (including `Formattable.format`, used by `fmt"..."`, `std.string.toString`, and `std.io.{print, println, ...}`) can state the exact base effects of their own body and propagate the concrete effects of adapting operations to callers at monomorphization:
 
 ```lila
 @effects(Pure, Adapts)
