@@ -15,6 +15,7 @@ final class CBackendContext {
     let nonComptimeSyncObjectIDs: Set<IRTypeID>
     let nonComptimeUnionIDs: Set<IRTypeID>
     let orderedNominalDecls: [NominalRef]
+    let boxedUnionFields: Set<BoxedUnionFieldKey>
 
     // On-demand wrapper types discovered while scanning layouts and emitting bodies.
     var boxTypes: [String: IRType] = [:]
@@ -50,6 +51,95 @@ final class CBackendContext {
         case unionType(IRTypeID)
     }
 
+    struct BoxedUnionFieldKey: Hashable {
+        let unionID: IRTypeID
+        let variantIndex: Int
+        let fieldIndex: Int
+    }
+
+    func isBoxedUnionField(unionID: IRTypeID, variantIndex: Int, fieldIndex: Int) -> Bool {
+        boxedUnionFields.contains(BoxedUnionFieldKey(unionID: unionID, variantIndex: variantIndex, fieldIndex: fieldIndex))
+    }
+
+    func recBoxTypeName(for irType: IRType) -> String {
+        "LilaRecBox_\(typeKey(for: irType))"
+    }
+    func recBoxFieldTypes() -> [String: IRType] {
+        var out: [String: IRType] = [:]
+        for key in boxedUnionFields {
+            guard module.unions.indices.contains(key.unionID),
+                  module.unions[key.unionID].variants.indices.contains(key.variantIndex),
+                  module.unions[key.unionID].variants[key.variantIndex].fields.indices.contains(key.fieldIndex) else { continue }
+            let t = module.unions[key.unionID].variants[key.variantIndex].fields[key.fieldIndex].irType
+            out[typeKey(for: t)] = t
+        }
+        return out
+    }
+
+    /// Union fields that close a value-layout cycle back to their owning union are
+    /// represented through refcounted heap boxes in the C backend. Special/built-in
+    /// unions (Optional/Result/channel/reflect) are never boxed internally because
+    /// intrinsic emitters access their payload slots directly; their user-union side
+    /// of any cycle is boxed instead.
+    private static func computeBoxedUnionFields(
+        module: IRModule,
+        unionIDs: Set<IRTypeID>
+    ) -> Set<BoxedUnionFieldKey> {
+        func reaches(_ start: IRType, targetUnion: IRTypeID, visited: inout Set<NominalRef>) -> Bool {
+            let ref: NominalRef
+            switch start {
+            case .structType(let sid): ref = .structType(sid)
+            case .objectType(let oid): ref = .objectType(oid)
+            case .unionType(let uid):
+                if uid == targetUnion { return true }
+                ref = .unionType(uid)
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+                 .function, .erasedClosure, .invocation, .threadHandle,
+                 .reflectDescriptor, .invocationInfo, .ref, .captureCell:
+                return false
+            }
+            guard visited.insert(ref).inserted else { return false }
+            switch ref {
+            case .structType(let sid):
+                guard module.structs.indices.contains(sid) else { return false }
+                return module.structs[sid].fields.contains {
+                    reaches($0.irType, targetUnion: targetUnion, visited: &visited)
+                }
+            case .objectType(let oid):
+                guard module.objects.indices.contains(oid) else { return false }
+                return module.objects[oid].fields.contains {
+                    reaches($0.irType, targetUnion: targetUnion, visited: &visited)
+                }
+            case .unionType(let uid):
+                guard module.unions.indices.contains(uid) else { return false }
+                return module.unions[uid].variants.contains { variant in
+                    variant.fields.contains {
+                        reaches($0.irType, targetUnion: targetUnion, visited: &visited)
+                    }
+                }
+            }
+        }
+
+        var result = Set<BoxedUnionFieldKey>()
+        for uid in unionIDs.sorted() {
+            guard module.unions.indices.contains(uid),
+                  module.unions[uid].specialKind == nil else { continue }
+            let u = module.unions[uid]
+            for (vIdx, variant) in u.variants.enumerated() {
+                for (fIdx, field) in variant.fields.enumerated() {
+                    var visited = Set<NominalRef>()
+                    if reaches(field.irType, targetUnion: uid, visited: &visited) {
+                        result.insert(BoxedUnionFieldKey(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx))
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     init(module: IRModule) throws {
         self.module = module
 
@@ -77,11 +167,14 @@ final class CBackendContext {
         self.nonComptimeSyncObjectIDs = syncObjectIDs
         self.nonComptimeUnionIDs = unionIDs
 
+        let boxedFields = Self.computeBoxedUnionFields(module: module, unionIDs: unionIDs)
+        self.boxedUnionFields = boxedFields
         self.orderedNominalDecls = Self.topologicallyOrderNominals(
             module: module,
             structIDs: structIDs,
             objectIDs: objectIDs,
-            unionIDs: unionIDs
+            unionIDs: unionIDs,
+            boxedUnionFields: boxedFields
         )
 
         let reachable = Self.collectReachableFunctions(module: module)
@@ -618,7 +711,16 @@ final class CBackendContext {
                 return module.objects[oid].fields.contains { visit($0.irType) }
             case .unionType(let uid):
                 guard module.unions.indices.contains(uid) else { return false }
-                return module.unions[uid].variants.contains { v in v.fields.contains { visit($0.irType) } }
+                let u = module.unions[uid]
+                for (vIdx, v) in u.variants.enumerated() {
+                    for (fIdx, f) in v.fields.enumerated() {
+                        if boxedUnionFields.contains(BoxedUnionFieldKey(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)) {
+                            return true
+                        }
+                        if visit(f.irType) { return true }
+                    }
+                }
+                return false
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .bool, .void,
@@ -713,7 +815,16 @@ final class CBackendContext {
                 return module.structs[sid].fields.contains { visit($0.irType) }
             case .unionType(let uid):
                 guard module.unions.indices.contains(uid) else { return false }
-                return module.unions[uid].variants.contains { v in v.fields.contains { visit($0.irType) } }
+                let u = module.unions[uid]
+                for (vIdx, v) in u.variants.enumerated() {
+                    for (fIdx, f) in v.fields.enumerated() {
+                        if boxedUnionFields.contains(BoxedUnionFieldKey(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)) {
+                            return true
+                        }
+                        if visit(f.irType) { return true }
+                    }
+                }
+                return false
             case .buffer(let elem), .ref(let elem), .captureCell(let elem):
                 return visit(elem)
             case .erasedClosure(let sig):
@@ -860,7 +971,8 @@ final class CBackendContext {
         module: IRModule,
         structIDs: Set<IRTypeID>,
         objectIDs: Set<IRTypeID>,
-        unionIDs: Set<IRTypeID>
+        unionIDs: Set<IRTypeID>,
+        boxedUnionFields: Set<BoxedUnionFieldKey>
     ) -> [NominalRef] {
         var allRefs: [NominalRef] = []
         for sid in structIDs.sorted() { allRefs.append(.structType(sid)) }
@@ -898,8 +1010,11 @@ final class CBackendContext {
                     if let dep = embeddedRef(f.irType) { visit(dep) }
                 }
             case .unionType(let uid):
-                for v in module.unions[uid].variants {
-                    for f in v.fields {
+                for (vIdx, v) in module.unions[uid].variants.enumerated() {
+                    for (fIdx, f) in v.fields.enumerated() {
+                        if boxedUnionFields.contains(BoxedUnionFieldKey(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)) {
+                            continue
+                        }
                         if let dep = embeddedRef(f.irType) { visit(dep) }
                     }
                 }

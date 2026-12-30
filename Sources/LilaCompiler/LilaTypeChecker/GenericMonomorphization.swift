@@ -310,15 +310,6 @@ extension LilaTypeChecker {
                     ? .localField(owner: displayName, name: f.name)
                     : .field(owner: displayName, name: f.name)
                 try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                if let syncHit = containsSyncPtr(f.type, ctx: ctx) {
-                    throw DiagnosticBuilder.cannotStoreSyncPtr(
-                        kind: "struct",
-                        typeName: displayName,
-                        memberKind: "field",
-                        memberName: f.name,
-                        syncHit: syncHit
-                    )
-                }
                 try ensureTypeReady(f.type, ctx: &ctx)
             }
             if let rawDeinit = subDeinit {
@@ -609,18 +600,6 @@ extension LilaTypeChecker {
                     ? .localField(owner: "\(type.descriptionName).\(v.name)", name: f.name)
                     : .field(owner: "\(type.descriptionName).\(v.name)", name: f.name)
                 try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                let permitsSyncPayload = uDef.isBuiltIn
-                    || LilaStdlibNames.channelsResultUnionNames.contains(uDef.name)
-                if !permitsSyncPayload,
-                   let syncHit = containsSyncPtr(f.type, ctx: ctx) {
-                    throw DiagnosticBuilder.cannotStoreSyncPtr(
-                        kind: "union",
-                        typeName: type.descriptionName,
-                        memberKind: "variant",
-                        memberName: "\(v.name).\(f.name)",
-                        syncHit: syncHit
-                    )
-                }
                 try ensureTypeReady(f.type, ctx: &ctx)
             }
         }
@@ -1835,10 +1814,7 @@ extension LilaTypeChecker {
             skipped.formUnion(["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"])
         }
         if containsSyncPtr(elemType, ctx: ctx) != nil {
-            skipped.formUnion([
-                "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
-                "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
-            ])
+            skipped.formUnion(syncGatedContainerBorrowMethods)
         }
         return skipped
     }
@@ -2194,10 +2170,6 @@ extension LilaTypeChecker {
         return sig.params.allSatisfy { allowsVoidInParam($0.type) } && allowsVoidInReturnOrContainer(sig.returnType)
     }
 
-    private static func isNominalTypeDecl(_ name: String, env: LilaTypeEnv) -> Bool {
-        env.lookupStruct(name) != nil || env.lookupUnion(name) != nil || env.lookupObject(name) != nil
-    }
-
     static func verifyTypeArgsAgainstParams(
         name: String,
         typeParams: [LilaTypeParam],
@@ -2238,7 +2210,7 @@ extension LilaTypeChecker {
                     "local type '\(args[i].descriptionName)' cannot be passed to escapable-only type parameter '\(tp.name)' of '\(name)'"
                 )
             }
-            if tp.allowsLocal && !builtInSyncContainers.contains(name) && isNominalTypeDecl(name, env: ctx.program.env),
+            if tp.allowsLocal && !builtInSyncContainers.contains(name) && ctx.program.env.lookupObject(name) != nil,
                let syncHit = containsSyncPtr(args[i], ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "user-defined generic '\(name)' cannot instantiate '<local? \(tp.name)>' with '\(syncHit)'"

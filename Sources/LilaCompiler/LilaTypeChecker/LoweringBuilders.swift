@@ -106,6 +106,15 @@ extension LilaTypeChecker {
             for (idx, operand) in operands.enumerated() {
                 let param = opDecl.params[idx]
                 if !param.isTake, param.type.pointerKind == nil {
+                    if containsSyncPtr(operand.type, ctx: ctx) != nil {
+                        if isNonCopyable(operand.type, ctx: ctx) {
+                            throw LilaCompileError.pointerError(
+                                "operator '\(op.rawValue)' cannot accept non-copyable operand '\(operand.type.descriptionName)' containing a sync pointer; operators cannot declare 'take' or auto-borrow sync-bearing values"
+                            )
+                        }
+                        finalOperands.append(operand.lowered)
+                        continue
+                    }
                     // Non-take value parameters auto-borrow read-only, matching
                     // ordinary call semantics. This also permits !Copyable
                     // operands when the operator parameter is a value type.

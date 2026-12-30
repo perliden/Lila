@@ -18,7 +18,7 @@ This document specifies LILA's static, zero-overhead isolation model: `isolated`
 ### Allowed Types, Acquisition & Non-Escape
 
 - Everything reachable from an `isolated` field must be exclusively owned, internally region-confined (`link T` inside `isolated object` only), or deeply immutable (`multiple const ptr T` where `T: Frozen` is permitted across all object kinds and carries no isolation provenance).
-- `sync (const | mut) ptr` is forbidden anywhere reachable inside user composites and `isolated` fields.
+- `sync (const | mut) ptr` is forbidden anywhere reachable inside `isolated` fields and any object (`object`/`local object`/`isolated object`/`synchronized object`) fields, as well as inside `newtype` underlying types. It is **allowed** as stored fields/payloads of `struct`, `local struct`, and `union` (including in this object's `where` clause, except mixing `link T` with sync in the same `where`-declared type is rejected); such values may be held as method locals or passed as copyable/`take` parameters subject to normal containment/unborrowability rules, but cannot be stored in `isolated`/object fields.
 - Pointer-bearing data enters an `isolated` field only via fresh construction or `take`. Pointer-free copyable values carry no isolation provenance and copy freely.
 - **Scoped use & non-escape whitelist:** Isolated pointer-bearing access may only be used in place along `self.<field>`, passed to `view`/`mut` parameters, bound to `let alias: view T := self.<field>`, inspected via read-only borrow `match`, passed to `print`/`println` (when printable), or borrowed by `for..in`/`for view`/`for mut`. It cannot escape via return, globals, field assignment, closures (except read-only `link T` in non-escaping `view (...) -> R` callbacks inside `isolated object`), `invocation`, `newtype`, or custom operators.
 - Destructive `take self.slot` is allowed on `isolated var slot: Optional<T>` for any `!Copyable & Escapable` `T` (including inside `deinit`), leaving `None` behind.
@@ -42,7 +42,7 @@ This document specifies LILA's static, zero-overhead isolation model: `isolated`
 
 ### Where `link T` Is Permitted & Forbidden
 
-- **Permitted:** `isolated object` bodies, `isolated` methods, `init`, `deinit`, and `struct` / `union` / `alias` declarations inside an `isolated object`'s `where` clause (no nested `isolated object`, `synchronized object`, or `sync` ptr reachable; requires `T: Escapable & NoDeinit`).
+- **Permitted:** `isolated object` bodies, `isolated` methods, `init`, `deinit`, and `struct` / `union` / `alias` declarations inside an `isolated object`'s `where` clause (no nested `isolated object` or `synchronized object`; requires `T: Escapable & NoDeinit`). `where`-declared structs/unions follow normal structural rules and may hold `sync (const | mut) ptr` fields, but a `where` type that mixes `link T` with sync anywhere reachable is rejected, and a containsSync `where` type still cannot be stored in any object field.
 - **Forbidden:** Outside `isolated object`, in `public` fields/methods, `init`, `operator`, and `type Assoc = ...` signatures, and in `where` free-function signatures.
 - **`where` free functions inside `isolated object`:** Cannot accept or return `link T`, **but can accept `view Node` and `mut Node`** (called from `mutating fn` with `helper(mut linkVar)`).
 

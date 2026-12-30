@@ -1563,11 +1563,8 @@ final class LilaSynchronizedObjectTests: LilaTestCase {
 
         // Structural bans: user-defined composites
         for compositeDecl in [
-            "struct S { c: sync const ptr Counter }",
-            "union U = | A(c: sync const ptr Counter) | B",
             "object O { public var c: sync const ptr Counter }",
             "isolated object IO { var c: sync const ptr Counter }",
-            "local struct LS { c: sync const ptr Counter }",
             "local object LO { public var c: sync const ptr Counter }",
             "@effects(Contained) synchronized object SO { isolated var c: sync const ptr Counter }",
         ] {

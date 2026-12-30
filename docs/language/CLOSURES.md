@@ -36,7 +36,7 @@ Callable(P...) -> R   <:   CallableMut(P...) -> R   <:   CallableOnce(P...) -> R
 - `Callable(P...) -> R` satisfies `CallableMut(P...) -> R` and `CallableOnce(P...) -> R`.
 - `CallableMut(P...) -> R` satisfies `CallableOnce(P...) -> R` (but not `Callable`).
 - `CallableOnce(P...) -> R` does not satisfy `CallableMut` or `Callable`.
-- **`Callable*(view P)` compatibility:** A concrete by-value or auto-borrowed parameter `P` (no `take`, no `mut`) satisfies a required `view P` slot when `P: Escapable` and `P` is not sync-bearing.
+- **`Callable*(view P)` compatibility:** A concrete by-value or auto-borrowed parameter `P` (no `take`, no `mut`) satisfies a required `view P` slot when `P: Escapable` and `P` is not sync-bearing (`!containsSync(P)`). Passing a by-value `AppContext` parameter (or any containsSync struct/union/container) to a required `view AppContext` slot is rejected because `view` targets containing sync handles are unborrowable.
 - **Explicit closure `take` inference:** When a closure literal has an omitted parameter type and is passed to `(take P...) -> R` / `Callable*(take P...) -> R` where `P` resolves non-copyable, the closure header must write `take` (`fn (take x) = ...`). Omitting `take` is accepted when the slot resolves Copyable; explicit `take` on a Copyable-resolved slot normalizes away. Non-`take` parameters always auto-borrow read-only and leave caller bindings `Live`.
 
 ```lila
@@ -71,10 +71,10 @@ When an anonymous closure (`fn [captures...] (params...) -> R = expr` / `{ ... }
 
 | Capture Syntax | Storage & Mutability | Required Source Capability |
 | :--- | :--- | :--- |
-| `[x]`, `[cfg.scale]`, `[alias := expr]` | Immutable `private let` copy | `Copyable` (or `sync (const \| mut) ptr` in unboxed closures) |
-| `[var x]`, `[var alias := expr]` | Mutable `private var` copy (local state inside closure) | `Copyable` |
-| `[mut path]` | Mutable local borrow (`mut T`) — yields `!Escapable` closure | Addressable mutable place; exclusive lexical lock |
-| `[take x]` | Owned move (mutable if `x` is a mutable value / `single mut ptr`) | `!Copyable & Escapable` (or destructive `Optional<T>` place) |
+| `[x]`, `[cfg.scale]`, `[alias := expr]` | Immutable `private let` copy | `Copyable` — includes `sync (const \| mut) ptr` and Copyable containsSync structs/unions in unboxed closures; Copyable composites copy by value (field copies, handle refcounts incremented) |
+| `[var x]`, `[var alias := expr]` | Mutable `private var` copy (local state inside closure) | `Copyable`, but combining `[var]`/`[mut]` captures with any sync-bearing capture is rejected (no uncallable/mutating-sync tier) |
+| `[mut path]` | Mutable local borrow (`mut T`) — yields `!Escapable` closure | Addressable mutable place; exclusive lexical lock; rejected if the path/result `containsSync` (unborrowable) |
+| `[take x]` | Owned move (mutable if `x` is a mutable value / `single mut ptr`) | `!Copyable & Escapable` (including `!Copyable` containsSync structs/unions; or destructive `Optional<T>` place) |
 
 ### Automatic `__call` Receiver Selection
 
@@ -98,11 +98,14 @@ fn main() {
 }
 ```
 
-### Sync-Bearing Capture Exemptions & Boundaries
+### Sync-Bearing Captures, Tiers & Boundaries
 
-- Unboxed closures may capture `sync (const | mut) ptr C` handles (`!Frozen` if mutable or sync-bearing at boundaries that reject sync).
-- Sync-capturing closures **cannot** be borrowed via `view F`/`mut F`, stored behind `single const ptr` / `multiple const ptr` / `single const ptr Invocation<R>`, passed to `std.parallel.offload`, `std.parallel.pipe`, `scopedJoin*`/`scopedRun*`, or used in Pure-Read Conditions.
-- Erased closures (`single const ptr (P...) -> R` and `view (P...) -> R`) unconditionally reject `sync (const | mut) ptr` captures.
+- **Copyable containsSync captures:** Capturing `[ctx]` where `ctx: AppContext` is a Copyable containsSync struct/union produces a Copyable containsSync closure. Its non-mutating `fn __call` receiver copies captured fields by value (each sync handle refcount-incremented), and monitor calls inside the body (e.g. `ctx.metrics.increment()`) record `Sync.Write` in `__call`'s effects. Calling the closure multiple times works because each invocation copies the captured handle. `Frozen` is false whenever any capture is sync-bearing.
+- **`!Copyable` containsSync captures:** Capturing `[take mixed]` where `MixedCtx` is `!Copyable` containsSync produces a `!Copyable` containsSync closure. Because a non-consuming `Callable` receiver cannot be called (neither copied nor borrowed), such closures are forced consuming (`CallableOnce`), invoked as `(take f)(...)` or as a fresh rvalue; no uncallable non-consuming sync-capturing tier is produced. `[var ...]` / `[mut path]` combined with sync captures are rejected.
+- **Unborrowability of sync-capturing callables:** Any closure whose captured fields are containsSync (including `view F` / `mut F` of it) is unborrowable and cannot be boxed, stored behind `single const ptr` / `multiple const ptr`, or passed where `Callable*(view P)` borrows it. It cannot be used in Pure-Read Conditions when a containsSync argument/capture is required, and is rejected by `std.parallel` (including Layer 2 `Frozen` bounds, `offload`, `pipe`).
+- **Pure-Read capture rules:** Unboxed closure captures of permitted non-sync projections (`[ctx.env]`, `[ctx.metrics.limit]`) produce non-sync closures and are permitted inside Pure-Read Conditions. Direct containsSync captures (`[ctx]`, `[ctx.metrics]`) are rejected.
+- **Erased & boxed captures:** Erased closures (`single const ptr (P...) -> R` and `view (P...) -> R`) reject captures of stored containsSync values. Boxed `single const ptr Invocation<R>` rejects a containsSync captured target/arguments; unboxed `__LilaInvocation_N` structs allow them and consume/drop captures in order. Function parameter/return signatures, `Invocation<R>` / `LiThreadHandle<R>` result payloads, `Pending<R>`, and channel-handle type arguments are not stored sync state and do not trigger capture rejection.
+- **Invocations:** Unboxed invocation structs (`__LilaInvocation_N`) may capture containsSync values subject to the same copy/`take` rules (Copyable by value copy, `!Copyable` via `take`); dropping an unexecuted invocation drops captures in reverse order and enforces `effectiveDeinitEffects`.
 
 ---
 

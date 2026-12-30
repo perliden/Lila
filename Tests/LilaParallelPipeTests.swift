@@ -771,9 +771,12 @@ final class LilaParallelPipeTests: LilaTestCase {
         """
         await assertCompileError(syncElem) { error in
             if case .pointerError(let msg) = error.kind {
-                return msg.contains("cannot store") && msg.contains("sync")
+                return msg.contains("sync")
             }
             if case .comptimeError(let msg) = error.kind {
+                return msg.contains("sync")
+            }
+            if case .closureError(let msg) = error.kind {
                 return msg.contains("sync")
             }
             return false

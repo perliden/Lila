@@ -476,7 +476,7 @@ final class LilaTupleTests: LilaTestCase {
         await assertCompileError("""
         @effects(Contained)
         synchronized object C { isolated var v: Int := 0 }
-        struct Holder { t: (sync mut ptr C, Int) }
+        object Holder { public var t: (sync mut ptr C, Int) }
         fn main() {}
         """) {
             if case .pointerError(let msg) = $0.kind { return msg.contains("sync mut ptr C") }

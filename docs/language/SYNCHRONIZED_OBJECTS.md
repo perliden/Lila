@@ -59,9 +59,31 @@ synchronized object Counter {
 
 ## 4. Containers, Borrowing & Operations
 
-- **User composites:** Forbidden directly or transitively inside any user `struct`, `union`, `object`, `local struct`, `local object`, `isolated object`, or `synchronized object`.
-- **Built-in containers:** Allowed in `Array<T>`, `FixedArray<T, N>`, `Optional<T>`, `Result<T, E>`, and tuples (atomic refcount handle semantics; containers are invariant so `Array<sync mut ptr C>` does not convert to `Array<sync const ptr C>`). Passing such containers to value parameters copies in $O(N)$.
-- **Unborrowable:** Any `view`/`mut` targeting `sync (const | mut) ptr T` (or containers holding it) and all container borrow APIs (`at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`) are rejected.
-- **No equality / printing:** Built-in `==`/`!=` and `print`/`println` are rejected on `sync (const | mut) ptr T` and containers/tuples holding it.
-- **Capabilities:** `Escapable & Copyable & NoDeinit` (`!Frozen`).
-- **Pure-Read Conditions:** External monitor-locking calls, passing `sync (const | mut) ptr` (or containers holding it) as an argument/capture, calling higher-order callbacks on sync-bearing containers, and calling consuming `take fn` methods on `Optional<sync (const | mut) ptr C>` or `Result<sync (const | mut) ptr C, E>` are forbidden in Pure-Read Conditions. Lock-free `public let` reads and non-callback metadata (`count()`, `isEmpty()`, `isSome()`, etc.) remain allowed.
+```lila
+struct AppContext {
+    metrics: sync mut ptr Metrics
+    cache: sync const ptr Cache
+    env: String
+}
+
+@effects(Sync.Write)
+fn recordHit(ctx: AppContext) {              // Copyable: passes by value copy
+    ctx.metrics.increment()                  // Monitor call requires Sync.Write
+}
+
+@effects(Pure)
+fn isProd(ctx: AppContext, arr: Array<AppContext>) -> Bool {
+    if ctx.env == "prod" and ctx.metrics.limit > 0 {   // Field-projection carve-out
+        return arr[0].env == "prod"                    // Non-sync field read permitted
+    }
+    return false
+}
+```
+
+- **User composites:** Forbidden directly or transitively inside any `object`, `local object`, `isolated object`, or `synchronized object` field (including `isolated` fields), and rejected as a `newtype` underlying type (directly, via alias, or generic instantiation). **Allowed** as fields/payloads of `struct`, `local struct`, and `union` declarations (concrete, generic `<T>`, conditionally local `<local? T>`, recursive/mutually recursive unions), including `where`-declared structs/unions (which still cannot be stored in object fields or mix `link T` with sync).
+- **Built-in containers:** Allowed in `Array<T>`, `FixedArray<T, N>`, `Optional<T>`, `Result<T, E>`, and tuples (atomic refcount handle semantics; containers are invariant so `Array<sync mut ptr C>` does not convert to `Array<sync const ptr C>`). Passing such containers or Copyable sync-bearing structs/unions to value parameters copies in $O(N)$/field-wise. `Deque`, `Map`, and `Set` remain objects and reject sync-bearing type arguments at monomorphization.
+- **Unborrowable:** Any `view`/`mut` whose target `containsSync`—including `view (single mut ptr AppContext)`, generic `view T`/`mut T` instantiated with a sync-bearing type, and all built-in container/composite borrow APIs (`at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`, `Contiguous`/`MutContiguous` conformance and helpers, bracket slicing, `MoveSlice.consumeEachView`) are rejected. `Callable*(view P)` requires `P` not sync-bearing.
+- **Value operations:** `count`, `isEmpty`, `get`/`a[i]`, `set`/`a[i] := v`, `add`, `insert`, `remove`, `clear`, and structural `for ctx in arr` for Copyable containsSync elements remain available (element copies). `!Copyable` containsSync elements follow existing non-copyable element rules (specify/reject rather than implicitly borrow).
+- **No equality / printing:** Built-in `==`/`!=` and `print`/`println`/`Debug.println` are rejected on `sync (const | mut) ptr T` and any composite, container, or tuple transitively holding it; a Copyable sync-bearing union may define custom `operator ==`/`!=`.
+- **Capabilities:** Sync handles and composites/containers containing them are structurally `Frozen` = false (never `Frozen`), even when `Escapable & Copyable & NoDeinit`. Copying/dropping a sync handle (or Copyable composite holding it) is internal atomic refcount/ARC work classified as effect-free (`Pure`); lock-free `public let` reads emit no `Sync` effect. Only monitor method calls and `Sync`-deinit drops contribute `Sync` effects.
+- **Pure-Read Conditions (Snapshot-First):** External monitor-locking calls, passing a containsSync struct/union or sync handle (or container holding it) as a call argument or closure capture initializer, using one as a method receiver (user `fn`/`take fn`/custom operator), calling higher-order callbacks on sync-bearing containers (`optCounter.filter(...)`), `take`, and dropping a temporary with `Sync` deinit effects are forbidden. **Permitted:** reading a non-sync field (`if ctx.env == "prod"`, `if arr[0].env == "prod"`), lock-free `public let` (`Frozen`) field reads through a sync field (`if ctx.metrics.limit > 0`, `if arr[0].metrics.limit > 0`), non-callback metadata and tag predicates (`count()`, `isEmpty()`, `isSome()`, `isNone()`, `isOk()`, `isErr()`, channel result `isSent()`/`isDisconnected()`/`isFull()`/`isValue()`/`isClosed()`/`isEmpty()`), and unboxed closure captures of permitted non-sync projections (`[ctx.env]`, `[ctx.metrics.limit]`). `ctx.metrics` itself is not a valid capture/pass. `Optional.filter`, any Optional/Result helper/callback slot forming `view T`/`mut T` of a containsSync payload, and free `std.optional.isSome`/`isNone` (which take `view Optional<T>`) are rejected for containsSync payloads—use the built-in `isSome()`/`isNone()` methods.

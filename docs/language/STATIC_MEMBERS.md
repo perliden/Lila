@@ -31,7 +31,9 @@ fn main() {
 
 ## Static constants
 
-`static let name: Type := expr` requires an explicit type and initializer. The accepted initializer forms are literals, constant operator trees, constructors, and union values composed from those forms. Static constants may be read in runtime expressions and compile-time contexts.
+`static let name: Type := expr` requires an explicit type and initializer. The accepted initializer forms are literals, constant operator trees, constructors, and union values composed from those forms. `static let` does **not** require `Frozen`; it requires only the existing compile-time literal/constructor/variant initializer forms. Static constants may be read in runtime expressions and compile-time contexts (`Pure` reads).
+
+A containsSync union may declare non-sync literal/variant constants (for example `union MetricsSink = | Disabled | Enabled(sync mut ptr Metrics)` with `static let fallback: MetricsSink := MetricsSink.Disabled`). A live sync handle cannot be created in a static/comptime initializer, so constants that store an actual sync handle are impossible; reads of non-sync variants remain `Pure` and never store a live handle. `comptime` expressions may likewise construct/pass/match/copy/drop non-sync variants of containsSync unions, while constructing/matching sync variants or synchronized objects remains rejected.
 
 Static constants are stored in a single shared instance per declaring type (or per concrete generic instantiation). The initializer runs once during program startup rather than being re-evaluated at each read site, so constructor effects are validated once at declaration and reads remain pure:
 
@@ -53,7 +55,7 @@ fn value() -> Int {
 
 ## Static functions
 
-A `static fn` has no `self` and cannot be `mutating` or `take fn`. Its parameters and return type otherwise follow ordinary free-function ownership and effects rules. It may declare standalone generic parameters:
+A `static fn` has no `self` and cannot be `mutating` or `take fn`. Its parameters and return type otherwise follow ordinary free-function ownership and effects rules: Copyable containsSync `Self` parameters pass by value copy, `!Copyable` containsSync `Self` parameters require `take`, and static functions cannot be `take fn` or `mutating`. It may declare standalone generic parameters:
 
 ```lila
 object Util {

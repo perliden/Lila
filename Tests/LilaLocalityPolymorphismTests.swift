@@ -126,9 +126,9 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
         """, matching: { if case .pointerError = $0.kind { return true }; return false })
 
         await assertCompileError("""
-        struct Pair<local? A, local? B> {
-            first: A
-            second: B
+        object Pair<local? A> {
+            public let first: A
+            public fn init(first: A) { self.first := first }
         }
         @effects(Contained)
         synchronized object Counter {
@@ -137,7 +137,7 @@ final class LilaLocalityPolymorphismTests: LilaTestCase {
             public fn get() -> Int = self.n
         }
         fn main() {
-            let p := Pair<sync mut ptr Counter, Int>(Counter(), 1)
+            let p := Pair<sync mut ptr Counter>(first: Counter())
         }
         """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "sync mut ptr")
     }

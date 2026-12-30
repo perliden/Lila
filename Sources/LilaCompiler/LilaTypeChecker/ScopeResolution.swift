@@ -1828,6 +1828,11 @@ extension LilaTypeChecker {
                             "newtype '\(ntName)' cannot wrap link-bearing type '\(nt.immediateUnderlying.descriptionName)' (contains '\(linkHit)')"
                         )
                     }
+                    if let syncHit = containsSyncPtr(nt.immediateUnderlying, ctx: ctx) {
+                        throw LilaCompileError.pointerError(
+                            "newtype '\(ntName)' cannot wrap type containing '\(syncHit)' ('\(nt.immediateUnderlying.descriptionName)')"
+                        )
+                    }
                     try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
                 }
             }
@@ -1845,15 +1850,6 @@ extension LilaTypeChecker {
                                 ? .localField(owner: structName, name: f.name)
                                 : .field(owner: structName, name: f.name)
                             try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                            if let syncHit = containsSyncPtr(f.type, ctx: ctx) {
-                                throw DiagnosticBuilder.cannotStoreSyncPtr(
-                                    kind: "struct",
-                                    typeName: structName,
-                                    memberKind: "field",
-                                    memberName: f.name,
-                                    syncHit: syncHit
-                                )
-                            }
                             try ensureTypeReady(f.type, ctx: &ctx)
                         }
                     }
@@ -1895,9 +1891,11 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws {
         ctx.bindTypeParams(u.typeParams)
-        ctx.callable.selfType = u.typeParams.isEmpty
+        let unionSelfType: LilaType = u.typeParams.isEmpty
             ? .custom(unionName)
             : .generic(name: unionName, args: u.typeParams.map { .custom($0.name) })
+        ctx.callable.selfType = unionSelfType
+        let unionContainsSync = containsSyncPtr(unionSelfType, ctx: ctx) != nil
         try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
         try validateTypeParamBounds(u.typeParams, ctx: &ctx)
         for (_, assocT) in u.associatedTypes.sorted(by: { $0.key < $1.key }) {
@@ -1909,20 +1907,26 @@ extension LilaTypeChecker {
             defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
             for f in v.fields {
                 try validatePointerType(f.type, position: .field(owner: "\(unionName).\(v.name)", name: f.name), isTake: false, ctx: ctx)
-                if !u.isBuiltIn,
-                   let syncHit = containsSyncPtr(f.type, ctx: ctx) {
-                    throw DiagnosticBuilder.cannotStoreSyncPtr(
-                        kind: "union",
-                        typeName: unionName,
-                        memberKind: "variant",
-                        memberName: "\(v.name).\(f.name)",
-                        syncHit: syncHit
-                    )
-                }
                 try ensureTypeReady(f.type, ctx: &ctx)
             }
         }
         for m in u.rawMethods {
+            if unionContainsSync {
+                let sources = effectiveLifetimeSources(
+                    explicit: m.annotations.lifetime,
+                    isMethod: true,
+                    isMutatingMethod: m.isMutating,
+                    returnType: m.returnType,
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
+                )
+                if sources?.contains(where: { $0.paramName == "self" }) == true {
+                    throw LilaCompileError.pointerError(
+                        "union method '\(unionName).\(m.name)' with sync-bearing union cannot declare or derive '@lifetime(self)'"
+                    )
+                }
+            }
             for p in m.params {
                 try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
                 try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)

@@ -1291,11 +1291,7 @@ extension LilaTypeChecker {
         if case .generic(let colBase, let colArgs) = targetType,
            [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(colBase),
            let elemType = colArgs.first {
-            let borrowMethodsForSync: Set<String> = [
-                "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
-                "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
-            ]
-            if borrowMethodsForSync.contains(methodName),
+            if syncGatedContainerBorrowMethods.contains(methodName),
                let syncHit = containsSyncPtr(elemType, ctx: ctx) {
                 throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                     type: targetType,
@@ -1695,6 +1691,21 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if method.visibility == .private && ctx.callable.objectType != unionDef.name {
             throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
+        }
+        let unionBaseName = baseNominalDisplayName(unionDef.name)
+        let isMetadataUnionMethod = unionDef.isBuiltIn
+            || LilaStdlibNames.channelsResultUnionNames.contains(unionBaseName)
+        let targetContainsSync = containsSyncPtr(targetType, ctx: ctx) != nil
+        if targetContainsSync && !method.isConsuming && !isMetadataUnionMethod
+            && isNonCopyable(targetType, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "cannot call non-consuming method '\(methodName)' on non-copyable '\(targetType.descriptionName)' containing a sync pointer; use a 'take fn' method or consuming 'match take'"
+            )
+        }
+        if targetContainsSync && !isMetadataUnionMethod, let cond = ctx.readOnlyConditionContext {
+            throw LilaCompileError.pureReadConditionViolation(
+                "cannot call method '\(methodName)' on '\(targetType.descriptionName)' containing a sync pointer inside \(cond.description); evaluate the method before the condition"
+            )
         }
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)

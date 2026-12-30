@@ -1116,7 +1116,13 @@ public final class LilaIRLowerer {
     private func registerUnionMethod(_ method: LoweredObjectMethod, on def: PendingUnionDef) throws {
         let uid = def.id
         let selfIRType: IRType = method.isMutating ? .ref(.unionType(uid)) : .unionType(uid)
-        let selfPassMode: IRParamPassMode = method.isConsuming ? .ownedTransfer : (method.isMutating ? .borrowMutable : .borrowReadOnly)
+        let unionIRType = IRType.unionType(uid)
+        let copyableSyncReceiver = !method.isConsuming && !method.isMutating
+            && module.layouts.irTypeContainsSyncPointer(unionIRType)
+            && module.layouts.irTypeIsCopyable(unionIRType)
+        let selfPassMode: IRParamPassMode = method.isConsuming
+            ? .ownedTransfer
+            : (method.isMutating ? .borrowMutable : (copyableSyncReceiver ? .byValue : .borrowReadOnly))
         let selfMode: LilaSelfMode = method.isConsuming ? .consuming : (method.isMutating ? .mutating : .readOnly)
         let selfParam = IRParam(
             name: "self",

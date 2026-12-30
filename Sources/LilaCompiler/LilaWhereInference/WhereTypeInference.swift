@@ -981,6 +981,11 @@ extension LilaTypeChecker {
             }
             return .concrete(.pointer(.local(isMutable: false), pointee))
         }
+        if containsSyncPtr(type, ctx: ctx) != nil, isNonCopyable(type, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "untyped where parameter '\(entry.paramNames[paramIndex])' cannot pass non-copyable sync-bearing '\(type.descriptionName)' by value copy or auto-borrow; annotate the parameter explicitly (for example with 'take')"
+            )
+        }
         return state
     }
 

@@ -313,27 +313,17 @@ final class LilaPointerModelV2Tests: LilaTestCase {
         // c1 starts 10 -> arr[0].increment (11) -> getFirst(arr).increment (12) -> bumpAllByCopy (13); c2 = 21
         try await assertEqualAsync(try await run(validSync), "13\n21\n2\n2\n")
 
-        // Bare synchronized object, wrong pointee on sync mut ptr, and user composites containing sync mut ptr rejected
+        // Bare synchronized object, wrong pointee on sync mut ptr, and object fields containing sync mut ptr rejected
         for badSync in [
             "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn f(c: C) {}\nfn main() {}",
             "struct S { v: Int }\nfn f(p: sync mut ptr S) {}\nfn main() {}",
-            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Wrap { c: sync mut ptr C }\nfn main() {}",
-            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nstruct Box<T> { item: T }\nfn main() { let _ := Box<sync mut ptr C>(item: C()) }",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nobject Wrap { public var c: sync mut ptr C }\nfn main() {}",
+            "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nobject Box<T> { public var item: T }\nfn main() { let _ := Box<sync mut ptr C>(item: C()) }",
             "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: single const ptr Array<sync mut ptr C> := [C()] }",
             "@effects(Contained) synchronized object C { isolated var v: Int := 0 }\nfn main() { let _: multiple const ptr Array<sync mut ptr C> := [C()] }",
         ] {
             await assertCompileError(badSync)
         }
-
-        // Generic Box<sync mut ptr C> diagnostic names concrete instantiation
-        await assertCompileError("""
-        @effects(Contained)
-        synchronized object Counter { isolated var v: Int := 0 }
-        struct Box<T> { item: T }
-        fn main() {
-            let _ := Box<sync mut ptr Counter>(item: Counter())
-        }
-        """, containing: "Box<sync mut ptr Counter>")
 
         // == / != and borrow-returning APIs gated on Array<sync mut ptr Counter>
         for gated in [

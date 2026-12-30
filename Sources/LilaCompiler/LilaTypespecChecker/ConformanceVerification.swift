@@ -110,6 +110,13 @@ extension LilaTypeChecker {
         let baseName = baseTypeName(of: type) ?? typeDisplay
 
         for ref in conformances {
+            if (ref.name == "Contiguous" || ref.name == "MutContiguous"
+                || ref.name == LilaStdlibNames.contiguous || ref.name == LilaStdlibNames.mutContiguous),
+               let syncHit = containsSyncPtr(type, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "type '\(typeDisplay)' cannot implement '\(ref.name)' because it contains '\(syncHit)'; sync-bearing values are unborrowable and cannot provide contiguous element views"
+                )
+            }
             if ref.name == "Callable" {
                 throw LilaCompileError.cannotImplementSealedTypespec(typespec: "Callable", type: typeDisplay)
             }

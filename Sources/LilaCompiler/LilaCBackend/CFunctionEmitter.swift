@@ -902,7 +902,19 @@ final class CFunctionEmitter {
         lines.append("    \(tmp).tag = \(variantIndex)u;")
         for (idx, fReg) in fields.enumerated() where idx < variant.fields.count {
             let fType = variant.fields[idx].irType
-            if ctx.isCManagedRC(fType) {
+            if ctx.isBoxedUnionField(unionID: typeID, variantIndex: variantIndex, fieldIndex: idx) {
+                let box = ctx.recBoxTypeName(for: fType)
+                let fKey = ctx.typeKey(for: fType)
+                let boxTmp = freshTmp()
+                lines.append("    \(box)* \(boxTmp) = (\(box)*)calloc(1, sizeof(\(box)));")
+                lines.append("    \(boxTmp)->rc = 1;")
+                if ctx.isCManagedRC(fType) {
+                    lines.append("    \(boxTmp)->value = lila_retain_\(fKey)(\(ctx.regName(fReg)));")
+                } else {
+                    lines.append("    \(boxTmp)->value = \(ctx.regName(fReg));")
+                }
+                lines.append("    \(tmp).payload.v\(variantIndex).f\(idx) = \(boxTmp);")
+            } else if ctx.isCManagedRC(fType) {
                 lines.append("    \(tmp).payload.v\(variantIndex).f\(idx) = lila_retain_\(ctx.typeKey(for: fType))(\(ctx.regName(fReg)));")
             } else {
                 lines.append("    \(tmp).payload.v\(variantIndex).f\(idx) = \(ctx.regName(fReg));")
@@ -950,15 +962,21 @@ final class CFunctionEmitter {
         let matches = u.variants.enumerated().filter { _, v in
             v.fields.indices.contains(fieldIndex) && v.fields[fieldIndex].irType == dstType
         }
+        func fieldExpr(_ vIdx: Int) -> String {
+            let base = "\(ctx.regName(target)).payload.v\(vIdx).f\(fieldIndex)"
+            return ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fieldIndex)
+                ? "\(base)->value"
+                : base
+        }
         if matches.count == 1 {
             let vIdx = matches[0].offset
-            emitAssign(dst: dst, expr: "\(ctx.regName(target)).payload.v\(vIdx).f\(fieldIndex)", type: dstType, retainNew: true, into: &lines)
+            emitAssign(dst: dst, expr: fieldExpr(vIdx), type: dstType, retainNew: true, into: &lines)
             return
         }
         lines.append("    switch (\(ctx.regName(target)).tag) {")
         for (vIdx, _) in matches {
             lines.append("    case \(vIdx)u:")
-            emitAssign(dst: dst, expr: "\(ctx.regName(target)).payload.v\(vIdx).f\(fieldIndex)", type: dstType, retainNew: true, into: &lines)
+            emitAssign(dst: dst, expr: fieldExpr(vIdx), type: dstType, retainNew: true, into: &lines)
             lines.append("        break;")
         }
         lines.append("    default: lila_panic(\"invalid union variant tag\");")
@@ -1032,7 +1050,13 @@ final class CFunctionEmitter {
             lines.append("    switch (\(b)->tag) {")
             for (vIdx, v) in matches {
                 lines.append("    case \(vIdx)u:")
-                emitDirectFieldAddr(fieldType: v.fields[fieldIndex].irType, addrExpr: "&(\(b)->payload.v\(vIdx).f\(fieldIndex))")
+                let addrExpr: String
+                if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fieldIndex) {
+                    addrExpr = "&(\(b)->payload.v\(vIdx).f\(fieldIndex)->value)"
+                } else {
+                    addrExpr = "&(\(b)->payload.v\(vIdx).f\(fieldIndex))"
+                }
+                emitDirectFieldAddr(fieldType: v.fields[fieldIndex].irType, addrExpr: addrExpr)
                 lines.append("        break;")
             }
             lines.append("    default: lila_panic(\"invalid union variant tag in refField\");")

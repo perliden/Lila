@@ -643,6 +643,7 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType)? {
         let baseType = calleeType.pointeeType ?? calleeType
         let site = callSite ?? .rvalue(displayName: calleeName)
+        try PureReadConditionValidator.forbidSyncPtrArgument(type: baseType, ctx: ctx)
 
         // Type-erased `single const ptr Invocation<R>` satisfies `CallableOnce() -> R`.
         if case .pointer(.single(isMutable: false), .invocation(let invRet, let invEff)) = calleeType {
@@ -2077,7 +2078,7 @@ extension LilaTypeChecker {
                 containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             }
 
-        let inferredTier: CallableTier
+        var inferredTier: CallableTier
         if !bodyResult.consumedCaptureNames.isEmpty {
             inferredTier = .once
         } else if captureState.capturesMutBorrow
@@ -2086,6 +2087,27 @@ extension LilaTypeChecker {
             inferredTier = .mut
         } else {
             inferredTier = .call
+        }
+        let capturesContainSync = captureState.capturedBindings.contains {
+            containsSyncPtr($0.type, ctx: ctx) != nil
+        }
+        if capturesContainSync {
+            if inferredTier == .mut {
+                throw LilaCompileError.closureError(
+                    "unboxed closure capturing a sync-bearing value cannot be mutable ('CallableMut'); containsSync closures cannot be mutably borrowed"
+                )
+            }
+            let capturesAreCopyable = captureState.capturedBindings.allSatisfy {
+                satisfiesCopyable(
+                    $0.type,
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
+                )
+            }
+            if inferredTier == .call && !capturesAreCopyable {
+                inferredTier = .once
+            }
         }
 
         let finalEffects: LilaEffectSet

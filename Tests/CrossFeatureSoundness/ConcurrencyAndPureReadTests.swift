@@ -190,7 +190,7 @@ final class ConcurrencyAndPureReadTests: LilaTestCase {
         // Storing sync ptr in user struct rejected
         SoundnessTestSupport.assertCompileError("""
         synchronized object Counter { public fn get() -> Int = 1 }
-        struct Bad { c: sync mut ptr Counter }
+        object Bad { public var c: sync mut ptr Counter }
         fn main() {}
         """) { err in
             switch err.kind {

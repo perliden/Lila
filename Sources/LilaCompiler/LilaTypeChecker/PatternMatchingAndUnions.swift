@@ -912,6 +912,21 @@ extension LilaTypeChecker {
             )
         }
         let subjectIsOwnedOrConsumed = !isAddressablePath(subjectExpr, ctx: ctx)
+        let isMetadataUnionTagMatch: Bool = {
+            guard let uInfo = matchUnionInfo,
+                  case .selfRef = subjectExpr,
+                  ctx.callable.selfMode == .readOnly else { return false }
+            return uInfo.def.isBuiltIn
+                || LilaStdlibNames.channelsResultUnionNames.contains(baseNominalDisplayName(uInfo.def.name))
+        }()
+        if !subjectIsOwnedOrConsumed,
+           !isMetadataUnionTagMatch,
+           containsSyncPtr(effectiveSubjectType, ctx: ctx) != nil,
+           isNonCopyable(effectiveSubjectType, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "cannot borrow-match non-copyable '\(effectiveSubjectType.descriptionName)' containing a sync pointer; use 'match take <place>' or match a fresh rvalue"
+            )
+        }
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []

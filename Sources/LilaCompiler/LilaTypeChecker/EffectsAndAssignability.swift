@@ -1365,63 +1365,15 @@ extension LilaTypeChecker {
     }
 
     static func containsSyncPointerHandle(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        containsSynchronizedMatch(type, env: env, matchSyncPointer: true, matchBareObject: false)
+        containsSyncWitness(type, env: env, matchSyncPointers: true, matchBareSynchronizedObject: false) != nil
     }
 
     static func containsBareSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        containsSynchronizedMatch(type, env: env, matchSyncPointer: false, matchBareObject: true)
+        containsSyncWitness(type, env: env, matchSyncPointers: false, matchBareSynchronizedObject: true) != nil
     }
 
     static func containsSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        containsSynchronizedMatch(type, env: env, matchSyncPointer: true, matchBareObject: true)
-    }
-
-    private static func containsSynchronizedMatch(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        matchSyncPointer: Bool,
-        matchBareObject: Bool
-    ) -> Bool {
-        var walker = NominalCycleWalker(env: env)
-        return walker.search(type) { current, info in
-            switch current {
-            case .custom, .generic:
-                var children: [LilaType] = []
-                if case .generic(let baseName, let args) = current,
-                   (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
-                   let elem = args.first {
-                    children.append(elem)
-                }
-                switch info {
-                case .alias(let aliasT):
-                    children.append(aliasT)
-                case .newtype(_, let baseRuntimeType):
-                    children.append(baseRuntimeType)
-                case .nominal(let flags, let fieldTypes):
-                    if matchBareObject && flags.isSynchronized { return .stop(true) }
-                    children.append(contentsOf: fieldTypes)
-                case .activeTypeParam, .none:
-                    break
-                }
-                return .descend(children)
-            case .buffer(let elem):
-                return .descend([elem])
-            case .pointer(let kind, let pointee):
-                if case .sync = kind {
-                    return matchSyncPointer ? .stop(true) : .skip
-                }
-                return .descend([pointee])
-            case .invocation(let ret, _), .threadHandle(let ret):
-                return .descend([ret])
-            case .tuple(let elements):
-                return .descend(elements)
-            case .int8, .int16, .int32, .int64,
-                 .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .erasedClosure, .associated, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
-                return .skip
-            }
-        } ?? false
+        containsSyncWitness(type, env: env, matchSyncPointers: true, matchBareSynchronizedObject: true) != nil
     }
 
     static func privateWhereTypeNames(in ws: LilaTypeScope) -> Set<String> {

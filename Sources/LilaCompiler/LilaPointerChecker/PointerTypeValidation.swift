@@ -1180,7 +1180,8 @@ extension LilaTypeChecker {
     }
 
     static func isBorrowOnlyMutableLocal(_ type: LilaType, ctx: CheckContext) -> Bool {
-        containsMutableLocal(type, ctx: ctx) && !hasOwnershipOrDeinit(type, ctx: ctx)
+        guard containsSyncPtr(type, ctx: ctx) == nil else { return false }
+        return containsMutableLocal(type, ctx: ctx) && !hasOwnershipOrDeinit(type, ctx: ctx)
     }
 
     static func validateLocalTypeParamConstraints(_ typeParams: [LilaTypeParam], env: LilaTypeEnv) throws {
@@ -1450,10 +1451,20 @@ extension LilaTypeChecker {
         }
     }
 
-    static func containsSyncPtr(
+    /// Container borrow/iterator APIs gated when the element type contains sync state.
+    static let syncGatedContainerBorrowMethods: Set<String> = [
+        "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
+        "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
+    ]
+
+    /// Single storage-only structural containment walker shared by sync-handle
+    /// diagnostics, closure capture classification, and synchronized-object checks.
+    static func containsSyncWitness(
         _ type: LilaType,
         env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        matchSyncPointers: Bool = true,
+        matchBareSynchronizedObject: Bool = false
     ) -> String? {
         // Sync-pointer containment describes stored/shareable value structure.
         // Invocation/thread-handle result payloads, function signatures, and
@@ -1465,11 +1476,33 @@ extension LilaTypeChecker {
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
-                return kind.isSync ? .stop(current.descriptionName) : .descend([inner])
+                if kind.isSync {
+                    return matchSyncPointers ? .stop(current.descriptionName) : .skip
+                }
+                return .descend([inner])
             case .tuple(let elements):
                 return .descend(elements)
             case .custom, .generic:
-                return .descend(nominalLookupChildTypes(current, info: info) { !$0.isSynchronized })
+                switch info {
+                case .activeTypeParam:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    if flags.isSynchronized {
+                        return matchBareSynchronizedObject ? .stop(current.descriptionName) : .skip
+                    }
+                    return .descend(fieldTypes)
+                case .none:
+                    // Unknown generic nominals keep a conservative argument fallback;
+                    // resolved nominals use their substituted stored fields only.
+                    if case .generic(_, let args) = current {
+                        return .descend(args)
+                    }
+                    return .skip
+                }
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
@@ -1478,6 +1511,14 @@ extension LilaTypeChecker {
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         }
+    }
+
+    static func containsSyncPtr(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> String? {
+        containsSyncWitness(type, env: env, activeTypeParams: activeTypeParams)
     }
 
     static func containsSyncPtr(

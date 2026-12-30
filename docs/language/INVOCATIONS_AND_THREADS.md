@@ -33,7 +33,7 @@ fn main() {
 - Calling a `comptime fn` or a nested local function captured by another nested function is rejected.
 - Passing `isolated` fields/state or standalone `link T` is rejected (bare transferable `isolated object` values move via `take`).
 - **Local captures (`view`, `mut`, local composites):** `invocation` permits `view`, `mut`, and local composite arguments, synthesizing a local struct (`!Escapable`, `!Frozen`) that inherits lexical borrow locks so it cannot escape local scope or cross threads.
-- **Deterministic drop:** Dropping an unexecuted invocation runs `deinit` on captured owned arguments in reverse declaration order.
+- **Deterministic drop:** Dropping an unexecuted invocation runs `deinit` on captured owned arguments in reverse declaration order. ContainsSync captures follow normal copy/`take` rules (Copyable containsSync structs/unions copy by value with handle refcounts; `!Copyable` containsSync values require `take`), and their `effectiveDeinitEffects` (including `Sync` deinit drops) check against the enclosing bound at drop sites.
 - **`std.prelude.execute`:** Declared directly in `std.prelude` as:
   ```lila
   @effects(Contained, Adapts)
@@ -54,6 +54,7 @@ When an `invocation` expression appears directly in one of the five expected-typ
 5. Explicit boxing via `take job` from an already-bound unboxed `CallableOnce` invocation variable into an expected `single const ptr Invocation<R>` slot.
 
 - **Deinit ceiling:** Every captured owned argument's `effectiveDeinitEffects` must fit within the erased `Invocation<R>`'s `E_allowed` effect set.
+- **Boxed captures vs. result payloads:** Boxed `single const ptr Invocation<R>` rejects containsSync captured targets/arguments (stored capture state), while `Invocation<R>` / `LiThreadHandle<R>` result payloads (`R` itself) are not stored sync state and remain exempt: a thread or erased invocation returning `AppContext` works when the other transferability/deinit checks pass. Unboxed `__LilaInvocation_N` structs may capture containsSync values and consume/drop captures in order.
 - `single const ptr [@effects(...)] Invocation<R>` conforms to `CallableOnce() -> R` (`!Copyable`, `!Frozen`, `!NoDeinit`).
 - Unannotated `Invocation<R>` defaults to `@banEffects(Globals)` (`Outside, Concurrency, Blocking`).
 - `multiple const ptr Invocation<R>`, `==`/`!=`, and `print`/`println` are rejected.
@@ -101,9 +102,9 @@ public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R
 1. **`Globals` ban:** The `@banEffects(Globals)` bound rejects any job permitting `Globals`, `Globals.Read`, or `Globals.Write` (`Outside`, `Concurrency`, and `Blocking` remain allowed).
 2. **Caller effect coverage:** Using `reflect.callerPermitsSideEffect`, `launch` verifies the caller permits `Threads` **and** every side effect required by `F`.
 3. **Compile-time transferability (`std.internal.checkTypeTransferable`):** Structurally inspects `F` (via `reflect.fields(F)`) and `R`:
-   - **Accepted:** `Frozen` values, bare transferable `isolated object`s (and composites/unions holding them), `single (const | mut) ptr` (including to a sealed `isolated object`), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, plain non-capturing function pointers forbidding `Globals`, unboxed callables (`Callable`/`CallableMut`/`CallableOnce`, including `invocation` structs) whose captured fields are transferable, and containers/composites/tuples of transferable elements.
-   - **Rejected:** `!Escapable` (`view`, `mut`, local composites), `Invocation<R>` handles, `LiThreadHandle<R>`, standalone `link T`, boxed/local erased closures (`single const ptr (...) -> R`, `view (...) -> R`), functions permitting `Globals`, and types whose `deinit` uses `Globals`.
-   - Dropping an unexecuted job runs `deinit` on captured `!Copyable` fields in reverse declaration order and enforces their `effectiveDeinitEffects`.
+   - **Accepted:** `Frozen` values, bare transferable `isolated object`s (and composites/unions holding them), `single (const | mut) ptr` (including to a sealed `isolated object`), `multiple const ptr` of `Frozen`, `sync (const | mut) ptr`, **`Escapable` containsSync `struct`/`local struct`/`union` values** (the check recursively inspects `reflect.fields`/`reflect.variants` and allows `ReflectPointerAccess.Sync`), plain non-capturing function pointers forbidding `Globals`, unboxed callables (`Callable`/`CallableMut`/`CallableOnce`, including `invocation` structs) whose captured fields are transferable, and containers/composites/tuples of transferable elements. Result payloads `Invocation<R>` / `LiThreadHandle<R>` and channel-handle type arguments are not treated as stored sync state.
+   - **Rejected:** `!Escapable` (`view`, `mut`, local composites), `Invocation<R>` handles, `LiThreadHandle<R>`, standalone `link T`, boxed/local erased closures (`single const ptr (...) -> R`, `view (...) -> R`) and boxed invocation captures storing containsSync values, functions permitting `Globals`, and types whose `deinit`/`effectiveDeinitEffects` uses `Globals` (including containsSync structs/unions with such deinit).
+   - Dropping an unexecuted job runs `deinit` on captured `!Copyable` fields in reverse declaration order and enforces their `effectiveDeinitEffects` (including `Sync` deinit effects against the caller's bound / ceiling).
 
 ### Joining, Detachment & Errors
 

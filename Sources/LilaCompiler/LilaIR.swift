@@ -2406,7 +2406,7 @@ public struct IRLayoutTable: Equatable, Sendable {
 
     /// Exact-type version of `isBorrowedValueType(_ lilaType:)`.
     public func isBorrowedValueType(_ irType: IRType) -> Bool {
-        if Self.irTypeContainsSyncPointer(irType) {
+        if irTypeContainsSyncPointer(irType) {
             return false
         }
         switch irType {
@@ -2429,37 +2429,121 @@ public struct IRLayoutTable: Equatable, Sendable {
         }
     }
 
-    private static func irTypeContainsSyncPointer(_ irType: IRType) -> Bool {
+    public func irTypeContainsSyncPointer(_ irType: IRType) -> Bool {
+        var visited = Set<IRType>()
+        return irTypeContainsSyncPointer(irType, visited: &visited)
+    }
+
+    private func irTypeContainsSyncPointer(_ irType: IRType, visited: inout Set<IRType>) -> Bool {
+        guard visited.insert(irType).inserted else { return false }
         switch irType {
+        case .syncObjectType:
+            return true
         case .pointer(let kind, let inner):
-            return kind.isSync || irTypeContainsSyncPointer(inner)
-        case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
-            return irTypeContainsSyncPointer(elem)
-        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
-            return sig.params.contains(where: irTypeContainsSyncPointer) || irTypeContainsSyncPointer(sig.returnType)
+            return kind.isSync || irTypeContainsSyncPointer(inner, visited: &visited)
+        case .buffer(let elem), .ref(let elem), .captureCell(let elem):
+            return irTypeContainsSyncPointer(elem, visited: &visited)
+        case .channelHandle:
+            return false
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return false }
+            return structs[sid].fields.contains { irTypeContainsSyncPointer($0.irType, visited: &visited) }
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return false }
+            return objects[oid].fields.contains { irTypeContainsSyncPointer($0.irType, visited: &visited) }
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return false }
+            return unions[uid].variants.contains { variant in
+                variant.fields.contains { irTypeContainsSyncPointer($0.irType, visited: &visited) }
+            }
+        case .function, .erasedClosure, .invocation, .threadHandle:
+            return false
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType,
              .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             return false
         }
     }
 
-    private static func lilaTypeContainsSyncPtr(_ type: LilaType) -> Bool {
-        switch type {
-        case .pointer(let kind, let inner):
-            return kind.isSync || lilaTypeContainsSyncPtr(inner)
-        case .buffer(let elem), .localComposite(let elem):
-            return lilaTypeContainsSyncPtr(elem)
-        case .tuple(let elements):
-            return elements.contains(where: lilaTypeContainsSyncPtr)
-        case .generic(_, let args):
-            return args.contains(where: lilaTypeContainsSyncPtr)
+    /// Structural Copyable approximation used by lowering for receiver passing and ABI decisions.
+    public func irTypeIsCopyable(_ irType: IRType) -> Bool {
+        var visited = Set<IRType>()
+        return irTypeIsCopyable(irType, visited: &visited)
+    }
+
+    private func irTypeIsCopyable(_ irType: IRType, visited: inout Set<IRType>) -> Bool {
+        guard visited.insert(irType).inserted else { return true }
+        switch irType {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .associated, .function, .erasedClosure,
+             .function, .reflectDescriptor, .invocationInfo:
+            return true
+        case .syncObjectType:
+            return true
+        case .pointer(let kind, _):
+            switch kind {
+            case .single, .local(isMutable: true):
+                return false
+            case .local(isMutable: false), .multiple, .sync:
+                return true
+            }
+        case .buffer(let elem):
+            return irTypeIsCopyable(elem, visited: &visited)
+        case .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .ref, .captureCell:
+            return false
+        case .structType(let sid):
+            guard structs.indices.contains(sid) else { return false }
+            let layout = structs[sid]
+            if layout.deinitFunc != nil { return false }
+            return layout.fields.allSatisfy { irTypeIsCopyable($0.irType, visited: &visited) }
+        case .objectType(let oid):
+            guard objects.indices.contains(oid) else { return false }
+            let layout = objects[oid]
+            if layout.isIsolated || layout.deinitFunc != nil { return false }
+            return layout.fields.allSatisfy { irTypeIsCopyable($0.irType, visited: &visited) }
+        case .unionType(let uid):
+            guard unions.indices.contains(uid) else { return false }
+            return unions[uid].variants.allSatisfy { variant in
+                variant.fields.allSatisfy { irTypeIsCopyable($0.irType, visited: &visited) }
+            }
+        }
+    }
+
+    private func lilaTypeContainsSyncPtr(_ type: LilaType) -> Bool {
+        var visited = Set<LilaType>()
+        return lilaTypeContainsSyncPtr(type, visited: &visited)
+    }
+
+    private func lilaTypeContainsSyncPtr(_ type: LilaType, visited: inout Set<LilaType>) -> Bool {
+        guard visited.insert(type).inserted else { return false }
+        switch type {
+        case .pointer(let kind, let inner):
+            return kind.isSync || lilaTypeContainsSyncPtr(inner, visited: &visited)
+        case .buffer(let elem), .localComposite(let elem):
+            return lilaTypeContainsSyncPtr(elem, visited: &visited)
+        case .tuple(let elements):
+            return elements.contains { lilaTypeContainsSyncPtr($0, visited: &visited) }
+        case .custom, .generic:
+            switch resolveNominal(type) {
+            case .structType(let sid):
+                return irTypeContainsSyncPointer(.structType(sid))
+            case .objectType(let oid):
+                return irTypeContainsSyncPointer(.objectType(oid))
+            case .unionType(let uid):
+                return irTypeContainsSyncPointer(.unionType(uid))
+            case nil:
+                if case .generic(_, let args) = type {
+                    return args.contains { lilaTypeContainsSyncPtr($0, visited: &visited) }
+                }
+                return false
+            }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .function, .erasedClosure,
              .invocation, .threadHandle, .constant, .channelHandle, .pipeControlHandle, .pendingHandle,
              .reflectDescriptor, .inferred:
             return false
@@ -2493,7 +2577,7 @@ public struct IRLayoutTable: Equatable, Sendable {
     }
 
     public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
-        if Self.lilaTypeContainsSyncPtr(lilaType) {
+        if lilaTypeContainsSyncPtr(lilaType) {
             return false
         }
         if !lilaType.isPointer

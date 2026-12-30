@@ -26,6 +26,7 @@ final class CTypeAndHelperEmitter {
         emitHelperForwardDecls(into: &lines)
         emitRetainReleaseHelpers(into: &lines)
         emitDropHelpers(into: &lines)
+        emitRecBoxHelpers(into: &lines)
         emitSyncDropHelpers(into: &lines)
         emitTraceHelpers(into: &lines)
         emitEqHelpers(into: &lines)
@@ -49,6 +50,9 @@ final class CTypeAndHelperEmitter {
         }
         for uid in ctx.nonComptimeUnionIDs.sorted() {
             lines.append("typedef struct lila_union_\(uid) lila_union_\(uid);")
+        }
+        for key in ctx.recBoxFieldTypes().keys.sorted() {
+            lines.append("typedef struct LilaRecBox_\(key) LilaRecBox_\(key);")
         }
         for key in ctx.boxTypes.keys.sorted() {
             lines.append("typedef struct LilaBox_\(key) LilaBox_\(key);")
@@ -111,7 +115,11 @@ final class CTypeAndHelperEmitter {
                     hasPayloadField = true
                     lines.append("        struct {")
                     for (fIdx, field) in variant.fields.enumerated() {
-                        lines.append("            \(ctx.cTypeName(for: field.irType)) f\(fIdx); /* \(field.name) */")
+                        if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                            lines.append("            \(ctx.recBoxTypeName(for: field.irType))* f\(fIdx); /* \(field.name) */")
+                        } else {
+                            lines.append("            \(ctx.cTypeName(for: field.irType)) f\(fIdx); /* \(field.name) */")
+                        }
                     }
                     lines.append("        } v\(vIdx); /* \(variant.name) */")
                 }
@@ -132,7 +140,18 @@ final class CTypeAndHelperEmitter {
             }
             lines.append("};")
         }
+        emitRecBoxTypeDefs(into: &lines)
         lines.append("")
+    }
+
+    private func emitRecBoxTypeDefs(into lines: inout [String]) {
+        let boxes = ctx.recBoxFieldTypes()
+        guard !boxes.isEmpty else { return }
+        lines.append("/* Recursive union heap indirection boxes */")
+        for key in boxes.keys.sorted() {
+            guard let inner = boxes[key] else { continue }
+            lines.append("struct LilaRecBox_\(key) { atomic_uint rc; \(ctx.cTypeName(for: inner)) value; };")
+        }
     }
 
     private func emitWrapperTypeDefs(into lines: inout [String]) {
@@ -225,6 +244,10 @@ final class CTypeAndHelperEmitter {
 
     private func emitHelperForwardDecls(into lines: inout [String]) {
         lines.append("/* Synthesized lifecycle, trace, equality, and formatting helper declarations */")
+        for key in ctx.recBoxFieldTypes().keys.sorted() {
+            lines.append("static LilaRecBox_\(key)* lila_recbox_retain_\(key)(LilaRecBox_\(key)* b);")
+            lines.append("static void lila_recbox_release_\(key)(LilaRecBox_\(key)** bp);")
+        }
         for key in ctx.retainReleaseTypes.keys.sorted() {
             guard let ty = ctx.retainReleaseTypes[key] else { continue }
             let ct = ctx.cTypeName(for: ty)
@@ -325,11 +348,18 @@ final class CTypeAndHelperEmitter {
             let u = ctx.module.unions[uid]
             lines.append("    switch (v.tag) {")
             for (vIdx, variant) in u.variants.enumerated() {
-                let relFields = variant.fields.enumerated().filter { ctx.needsCRelease($0.element.irType) }
+                let relFields = variant.fields.enumerated().filter { fIdx, field in
+                    ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)
+                        || ctx.needsCRelease(field.irType)
+                }
                 guard !relFields.isEmpty else { continue }
                 lines.append("    case \(vIdx)u:")
                 for (fIdx, field) in relFields {
-                    lines.append("        v.payload.v\(vIdx).f\(fIdx) = lila_retain_\(ctx.typeKey(for: field.irType))(v.payload.v\(vIdx).f\(fIdx));")
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        lines.append("        v.payload.v\(vIdx).f\(fIdx) = lila_recbox_retain_\(ctx.typeKey(for: field.irType))(v.payload.v\(vIdx).f\(fIdx));")
+                    } else {
+                        lines.append("        v.payload.v\(vIdx).f\(fIdx) = lila_retain_\(ctx.typeKey(for: field.irType))(v.payload.v\(vIdx).f\(fIdx));")
+                    }
                 }
                 lines.append("        break;")
             }
@@ -385,11 +415,18 @@ final class CTypeAndHelperEmitter {
             let u = ctx.module.unions[uid]
             lines.append("    switch (v->tag) {")
             for (vIdx, variant) in u.variants.enumerated() {
-                let relFields = variant.fields.enumerated().reversed().filter { ctx.needsCRelease($0.element.irType) }
+                let relFields = variant.fields.enumerated().reversed().filter { fIdx, field in
+                    ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)
+                        || ctx.needsCRelease(field.irType)
+                }
                 guard !relFields.isEmpty else { continue }
                 lines.append("    case \(vIdx)u:")
                 for (fIdx, field) in relFields {
-                    lines.append("        lila_release_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx));")
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        lines.append("        lila_recbox_release_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx));")
+                    } else {
+                        lines.append("        lila_release_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx));")
+                    }
                 }
                 lines.append("        break;")
             }
@@ -402,6 +439,35 @@ final class CTypeAndHelperEmitter {
              .reflectDescriptor, .invocationInfo, .ref:
             break
         }
+    }
+
+    // MARK: - Recursive Union Box Helpers
+
+    private func emitRecBoxHelpers(into lines: inout [String]) {
+        let boxes = ctx.recBoxFieldTypes()
+        guard !boxes.isEmpty else { return }
+        lines.append("/* Recursive union box retain/release helpers */")
+        for key in boxes.keys.sorted() {
+            guard let inner = boxes[key] else { continue }
+            let box = "LilaRecBox_\(key)"
+            lines.append("static \(box)* lila_recbox_retain_\(key)(\(box)* b) {")
+            lines.append("    if (b) atomic_fetch_add_explicit(&b->rc, 1u, memory_order_relaxed);")
+            lines.append("    return b;")
+            lines.append("}")
+            lines.append("static void lila_recbox_release_\(key)(\(box)** bp) {")
+            lines.append("    if (!bp || !*bp) return;")
+            lines.append("    \(box)* _b = *bp; *bp = NULL;")
+            lines.append("    if (atomic_fetch_sub_explicit(&_b->rc, 1u, memory_order_acq_rel) == 1u) {")
+            if ctx.module.typeNeedsDrop(inner) {
+                lines.append("        lila_drop_\(key)(&_b->value);")
+            } else if ctx.needsCRelease(inner) {
+                lines.append("        lila_release_\(key)(&_b->value);")
+            }
+            lines.append("        free(_b);")
+            lines.append("    }")
+            lines.append("}")
+        }
+        lines.append("")
     }
 
     // MARK: - Drop Helpers (Deinit + Reverse Fields + Region Dispose)
@@ -460,7 +526,10 @@ final class CTypeAndHelperEmitter {
             }
             lines.append("    switch (v->tag) {")
             for (vIdx, variant) in u.variants.enumerated() {
-                let targetFields = variant.fields.enumerated().reversed().filter { _, field in
+                let targetFields = variant.fields.enumerated().reversed().filter { fIdx, field in
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        return true
+                    }
                     if hasSynthesizedDrop {
                         return ctx.isRCOnlyManaged(field.irType)
                     }
@@ -469,7 +538,11 @@ final class CTypeAndHelperEmitter {
                 guard !targetFields.isEmpty else { continue }
                 lines.append("    case \(vIdx)u:")
                 for (fIdx, field) in targetFields {
-                    emitFieldDropOrRelease(field.irType, expr: "&v->payload.v\(vIdx).f\(fIdx)", into: &lines)
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        lines.append("        lila_recbox_release_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx));")
+                    } else {
+                        emitFieldDropOrRelease(field.irType, expr: "&v->payload.v\(vIdx).f\(fIdx)", into: &lines)
+                    }
                 }
                 lines.append("        break;")
             }
@@ -605,11 +678,18 @@ final class CTypeAndHelperEmitter {
             let u = ctx.module.unions[uid]
             lines.append("    switch (v->tag) {")
             for (vIdx, variant) in u.variants.enumerated() {
-                let fields = variant.fields.enumerated().filter { ctx.mayReachRegionSlot($0.element.irType) }
+                let fields = variant.fields.enumerated().filter { fIdx, field in
+                    ctx.mayReachRegionSlot(field.irType)
+                        || ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx)
+                }
                 guard !fields.isEmpty else { continue }
                 lines.append("    case \(vIdx)u:")
                 for (fIdx, field) in fields {
-                    lines.append("        lila_trace_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx), target, epoch);")
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        lines.append("        if (v->payload.v\(vIdx).f\(fIdx)) lila_trace_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx)->value, target, epoch);")
+                    } else {
+                        lines.append("        lila_trace_\(ctx.typeKey(for: field.irType))(&v->payload.v\(vIdx).f\(fIdx), target, epoch);")
+                    }
                 }
                 lines.append("        break;")
             }
@@ -719,7 +799,12 @@ final class CTypeAndHelperEmitter {
             for (vIdx, variant) in u.variants.enumerated() {
                 lines.append("    case \(vIdx)u:")
                 for (fIdx, field) in variant.fields.enumerated() {
-                    lines.append("        if (!lila_eq_\(ctx.typeKey(for: field.irType))(a.payload.v\(vIdx).f\(fIdx), b.payload.v\(vIdx).f\(fIdx))) return false;")
+                    if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                        let fk = ctx.typeKey(for: field.irType)
+                        lines.append("        if (!a.payload.v\(vIdx).f\(fIdx) || !b.payload.v\(vIdx).f\(fIdx)) { if (a.payload.v\(vIdx).f\(fIdx) != b.payload.v\(vIdx).f\(fIdx)) return false; } else if (!lila_eq_\(fk)(a.payload.v\(vIdx).f\(fIdx)->value, b.payload.v\(vIdx).f\(fIdx)->value)) return false;")
+                    } else {
+                        lines.append("        if (!lila_eq_\(ctx.typeKey(for: field.irType))(a.payload.v\(vIdx).f\(fIdx), b.payload.v\(vIdx).f\(fIdx))) return false;")
+                    }
                 }
                 lines.append("        return true;")
             }
@@ -898,7 +983,13 @@ final class CTypeAndHelperEmitter {
                         if fIdx > 0 { lines.append("        lila_sb_append_cstr(&sb, \", \");") }
                         let fName = Self.escapeCString(field.name)
                         lines.append("        lila_sb_append_cstr(&sb, \"\(fName): \");")
-                        lines.append("        lila_sb_append_str_owned(&sb, lila_fmt_\(ctx.typeKey(for: field.irType))(v.payload.v\(vIdx).f\(fIdx)));")
+                        if ctx.isBoxedUnionField(unionID: uid, variantIndex: vIdx, fieldIndex: fIdx) {
+                            let fk = ctx.typeKey(for: field.irType)
+                            let ct = ctx.cTypeName(for: field.irType)
+                            lines.append("        lila_sb_append_str_owned(&sb, lila_fmt_\(fk)(v.payload.v\(vIdx).f\(fIdx) ? v.payload.v\(vIdx).f\(fIdx)->value : (\(ct)){0}));")
+                        } else {
+                            lines.append("        lila_sb_append_str_owned(&sb, lila_fmt_\(ctx.typeKey(for: field.irType))(v.payload.v\(vIdx).f\(fIdx)));")
+                        }
                     }
                     lines.append("        lila_sb_append_cstr(&sb, \")\");")
                     lines.append("        return lila_sb_finish(&sb);")
