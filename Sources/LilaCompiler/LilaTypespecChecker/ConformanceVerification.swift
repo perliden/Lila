@@ -256,6 +256,177 @@ extension LilaTypeChecker {
             typespecDisplay: typespecDisplay,
             ctx: ctx
         )
+
+        // 5. Verify layout static constants and static functions
+        try verifyStaticConstantRequirements(
+            reqs.staticConstants,
+            on: type,
+            typespecDisplay: typespecDisplay,
+            ctx: ctx
+        )
+        try verifyStaticMethodRequirements(
+            reqs.staticMethods,
+            on: type,
+            typespecDisplay: typespecDisplay,
+            ctx: ctx
+        )
+    }
+
+    private static func lookupStaticMemberForConformance(
+        name: String,
+        on type: LilaType,
+        ctx: CheckContext
+    ) -> LilaObjectMethod? {
+        guard let baseName = baseTypeName(of: type) else { return nil }
+        if let object = ctx.program.env.lookupObject(baseName) {
+            return object.staticMethods[name]
+        }
+        if let union = ctx.program.env.lookupUnion(baseName) {
+            return union.staticMethods[name]
+        }
+        return nil
+    }
+
+    private static func verifyStaticConstantRequirements(
+        _ requirements: [(name: String, type: LilaType)],
+        on type: LilaType,
+        typespecDisplay: String,
+        ctx: CheckContext
+    ) throws {
+        for req in requirements {
+            guard let impl = lookupStaticMemberForConformance(name: req.name, on: type, ctx: ctx),
+                  impl.isStaticConstant else {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "missing static constant '\(req.name)'"
+                )
+            }
+            if impl.visibility != .public {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static constant '\(req.name)' must be 'public'"
+                )
+            }
+            if impl.returnType != req.type {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static constant '\(req.name)' has type '\(impl.returnType.descriptionName)', expected '\(req.type.descriptionName)'"
+                )
+            }
+        }
+    }
+
+    private static func verifyStaticMethodRequirements(
+        _ requirements: [(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)],
+        on type: LilaType,
+        typespecDisplay: String,
+        ctx: CheckContext
+    ) throws {
+        for req in requirements {
+            guard let impl = lookupStaticMemberForConformance(name: req.name, on: type, ctx: ctx),
+                  !impl.isStaticConstant else {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "missing static function '\(req.name)'"
+                )
+            }
+            if !impl.isStatic {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static function '\(req.name)' must be declared 'static'"
+                )
+            }
+            if impl.visibility != .public {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static function '\(req.name)' must be 'public'"
+                )
+            }
+            if impl.params.count != req.params.count {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static function '\(req.name)' expects \(req.params.count) parameter(s), found \(impl.params.count)"
+                )
+            }
+            for (i, reqParam) in req.params.enumerated() {
+                let implParam = impl.params[i]
+                if implParam.isTake != reqParam.isTake {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of static function '\(req.name)' 'take' modifier does not match requirement"
+                    )
+                }
+                if implParam.isMutable != reqParam.isMutable {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of static function '\(req.name)' 'var' modifier does not match requirement"
+                    )
+                }
+                if implParam.isComptime != reqParam.isComptime {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of static function '\(req.name)' 'comptime' modifier does not match requirement"
+                    )
+                }
+                if !LilaTypeChecker.isTypeAssignable(reqParam.type, to: implParam.type) && implParam.type != reqParam.type {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of static function '\(req.name)' has type '\(implParam.type.descriptionName)', expected '\(reqParam.type.descriptionName)'"
+                    )
+                }
+            }
+            if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: req.returnType) {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "static function '\(req.name)' returns '\(impl.returnType.descriptionName)', expected '\(req.returnType.descriptionName)'"
+                )
+            }
+            try verifyCallableLifetime(
+                requirementAnnotations: req.annotations,
+                requirementIsMutating: false,
+                requirementParams: req.params,
+                requirementReturnType: req.returnType,
+                requirementName: req.name,
+                requirementKind: "static function",
+                implementationAnnotations: impl.annotations,
+                implementationIsMutating: false,
+                implementationParams: impl.params,
+                implementationReturnType: impl.returnType,
+                implementationIsMethod: false,
+                on: type,
+                typespecDisplay: typespecDisplay,
+                ctx: ctx
+            )
+            if let reqConstraint = req.annotations.typespecEffectConstraint {
+                let implEffects = impl.annotations.effectiveEffects(default: .unannotatedDefault)
+                if reqConstraint.isPure && !implEffects.isPure {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "static function '\(req.name)' must be '@effects(Pure)'"
+                    )
+                }
+                if !implEffects.isSubset(of: reqConstraint.effects) {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "static function '\(req.name)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqConstraint.effects.description)'"
+                    )
+                }
+            }
+        }
     }
 
     private static func verifyAssociatedTypeRequirements(
@@ -765,6 +936,19 @@ extension LilaTypeChecker {
                     }
                     let resolvedRet = resolveReqType(ret)
                     reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
+                case .staticConstant(let name, let type):
+                    reqs.staticConstants.append((name, resolveReqType(type)))
+                case .staticMethod(let annotations, let name, let params, let ret):
+                    let resolvedParams = params.map {
+                        LilaParam(
+                            name: $0.name,
+                            type: resolveReqType($0.type),
+                            isTake: $0.isTake,
+                            isComptime: $0.isComptime,
+                            isMutable: $0.isMutable
+                        )
+                    }
+                    reqs.staticMethods.append((annotations, name, resolvedParams, resolveReqType(ret)))
                 }
             }
 
@@ -902,6 +1086,26 @@ extension LilaTypeChecker {
                     return .operatorReq(
                         annotations: annotations,
                         op: op,
+                        params: params.map {
+                            LilaParam(
+                                name: $0.name,
+                                type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                                isTake: $0.isTake,
+                                isComptime: $0.isComptime,
+                                isMutable: $0.isMutable
+                            )
+                        },
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                    )
+                case .staticConstant(let name, let type):
+                    return .staticConstant(
+                        name: name,
+                        type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
+                    )
+                case .staticMethod(let annotations, let name, let params, let ret):
+                    return .staticMethod(
+                        annotations: annotations,
+                        name: name,
                         params: params.map {
                             LilaParam(
                                 name: $0.name,

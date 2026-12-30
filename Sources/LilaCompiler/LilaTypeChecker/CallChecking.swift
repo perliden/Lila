@@ -237,6 +237,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType? = nil,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if let rawTypeArgs = explicitTypeArgs {
@@ -249,6 +250,7 @@ extension LilaTypeChecker {
                 args: args,
                 expectedType: expectedType,
                 tryErrorHint: tryErrorHint,
+                preboundTypeArgs: preboundTypeArgs,
                 ctx: &ctx
             )
         }
@@ -258,6 +260,7 @@ extension LilaTypeChecker {
             args: args,
             expectedType: expectedType,
             tryErrorHint: tryErrorHint,
+            preboundTypeArgs: preboundTypeArgs,
             ctx: &ctx
         )
     }
@@ -268,6 +271,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType? = nil,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if ctx.callable.activeTypeParams.keys.contains(name), comptimeParamType(name, ctx: ctx) == nil {
@@ -408,6 +412,7 @@ extension LilaTypeChecker {
             args: args,
             expectedType: expectedType,
             tryErrorHint: tryErrorHint,
+            preboundTypeArgs: preboundTypeArgs,
             ctx: &ctx
         ) {
             return resolved
@@ -564,6 +569,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType?,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
         for scope in ctx.program.env.scopes.reversed() {
@@ -629,6 +635,7 @@ extension LilaTypeChecker {
                     args: args,
                     expectedType: expectedType,
                     tryErrorHint: tryErrorHint,
+                    preboundTypeArgs: preboundTypeArgs,
                     ctx: &ctx
                 )
             }
@@ -640,6 +647,7 @@ extension LilaTypeChecker {
                     args: args,
                     expectedType: expectedType,
                     tryErrorHint: tryErrorHint,
+                    preboundTypeArgs: preboundTypeArgs,
                     ctx: &ctx
                 )
             }
@@ -1256,6 +1264,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType? = nil,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if sig.definingScopeDepth > 0,
@@ -1265,7 +1274,15 @@ extension LilaTypeChecker {
             ctx.program.capturedNestedFunctionCanonicals.insert(sig.canonicalName)
         }
         if !sig.typeParams.isEmpty {
-            return try checkGenericFunctionCall(sig: sig, explicitTypeArgs: explicitTypeArgs, args: args, expectedType: expectedType, tryErrorHint: tryErrorHint, ctx: &ctx)
+            return try checkGenericFunctionCall(
+                sig: sig,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedType: expectedType,
+                tryErrorHint: tryErrorHint,
+                preboundTypeArgs: preboundTypeArgs,
+                ctx: &ctx
+            )
         }
         if let typeArgs = explicitTypeArgs {
             throw LilaCompileError.genericArgumentCountMismatch(name: callName, expected: 0, actual: typeArgs.count)
@@ -1289,6 +1306,7 @@ extension LilaTypeChecker {
             args: args,
             params: sig.params,
             callableName: callName,
+            bypassRulesForTypespec: !args.isEmpty && args.allSatisfy(\.isTypespecResolved),
             ctx: ctx
         )
         let fullArgs = slots.map(\.arg)
@@ -1449,6 +1467,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType? = nil,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         let (expr, retType, _, _) = try checkGenericFunctionCallInternal(
@@ -1459,6 +1478,7 @@ extension LilaTypeChecker {
             tryErrorHint: tryErrorHint,
             checkEffectsAtCallSite: true,
             rejectAllIsolation: false,
+            preboundTypeArgs: preboundTypeArgs,
             ctx: &ctx
         )
         return (expr, retType)
@@ -1584,6 +1604,7 @@ extension LilaTypeChecker {
             preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?],
             invMeta: [ArgInvocationMeta]
         )? = nil,
+        preboundTypeArgs: [String: LilaType] = [:],
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, returnType: LilaType, params: [LilaParam], invMeta: [ArgInvocationMeta]) {
         if sig.isComptime && !ctx.callable.isInComptimeContext {
@@ -1619,6 +1640,7 @@ extension LilaTypeChecker {
             args: args,
             params: sig.params,
             callableName: sig.canonicalName,
+            bypassRulesForTypespec: !args.isEmpty && args.allSatisfy(\.isTypespecResolved),
             ctx: ctx
         )
         let explicitSlots = slots.filter { $0.sourceArgIndex != nil }
@@ -1639,12 +1661,15 @@ extension LilaTypeChecker {
             preChecked = pre.preChecked
             invMeta = pre.invMeta
         } else {
-            let initialBindings = initialTypeBindingsFromTryHint(
+            var initialBindings = initialTypeBindingsFromTryHint(
                 typeParams: sig.typeParams,
                 returnType: sig.returnType,
                 expectedType: expectedType,
                 tryErrorHint: tryErrorHint
             )
+            for (name, type) in preboundTypeArgs {
+                initialBindings[name] = type
+            }
             let (inferredBindings, explicitPreChecked, explicitInvMeta) = try inferTypeArgumentsWithMeta(
                 targetName: sig.canonicalName,
                 typeParams: sig.typeParams,
@@ -2050,6 +2075,9 @@ extension LilaTypeChecker {
         }
         let cacheJournal = cacheKey != nil ? LilaCheckStateJournal.begin(on: ctx) : nil
 
+        let concreteStaticOwnerType: LilaType? = try sig.staticOwnerType.map {
+            try substituteType($0, map: bindings, selfType: nil, ctx: ctx)
+        }
         ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
             annotations: sig.annotations,
             isComptime: sig.isComptime,
@@ -2058,7 +2086,9 @@ extension LilaTypeChecker {
             params: subParams,
             returnType: subRet,
             rawBody: nil,
-            definingScopeDepth: sig.definingScopeDepth
+            definingScopeDepth: sig.definingScopeDepth,
+            staticOwnerName: sig.staticOwnerName,
+            staticOwnerType: concreteStaticOwnerType
         )
         if !comptimeParamDescriptors.isEmpty {
             ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
@@ -2099,8 +2129,8 @@ extension LilaTypeChecker {
             ctx.callable.isInsideSyncContext = false
             ctx.bindTypeParams([], clearExisting: true)
             ctx.callable.returnType = subRet
-            ctx.callable.objectType = nil
-            ctx.callable.selfType = nil
+            ctx.callable.objectType = sig.staticOwnerName
+            ctx.callable.selfType = concreteStaticOwnerType
             ctx.callable.selfMode = nil
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = effectiveLifetimeSources(
@@ -2173,13 +2203,17 @@ extension LilaTypeChecker {
             }
 
             let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
-            let subBodyRaw = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
+            let subBodyRaw = try rawBody.map {
+                try substituteStmt($0, map: bodyMap, selfType: concreteStaticOwnerType, ctx: ctx)
+            }
             let oldWherePrefix = "\(sig.canonicalName).where"
             let newWherePrefix = "\(monoName).where"
             var subWhere: [LilaStmt]
             var subBody: [LilaStmt]
             if !rawWhere.isEmpty {
-                let subWhereRaw = try rawWhere.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
+                let subWhereRaw = try rawWhere.map {
+                    try substituteStmt($0, map: bodyMap, selfType: concreteStaticOwnerType, ctx: ctx)
+                }
                 subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
                 subBody = rewriteWherePrefix(in: subBodyRaw, from: oldWherePrefix, to: newWherePrefix)
             } else {
@@ -2256,7 +2290,9 @@ extension LilaTypeChecker {
                 returnType: subRet,
                 rawBody: nil,
                 comptimeBody: loweredBody,
-                definingScopeDepth: sig.definingScopeDepth
+                definingScopeDepth: sig.definingScopeDepth,
+                staticOwnerName: sig.staticOwnerName,
+                staticOwnerType: concreteStaticOwnerType
             )
             ctx.program.env.comptimeFunctions[monoName] = fullSig
             ctx.program.env.instantiatedFunctions[monoName] = fullSig

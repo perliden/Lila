@@ -17,6 +17,56 @@ extension LilaTypeChecker {
         if let captured = try checkCapturedMemberPath(fullExpr: fullExpr, expectedType: expectedType, ctx: &ctx) {
             return captured
         }
+        if case .variable(let numericTypeName) = targetExpr,
+           ctx.program.env.lookupVariable(numericTypeName) == nil {
+            if let numeric = builtInNumericConstant(typeName: numericTypeName, member: member)
+                ?? abstractNumericConstant(typeName: numericTypeName, member: member, ctx: ctx) {
+                return (numeric.expr, numeric.type, nil)
+            }
+            if ctx.callable.activeTypeParams[numericTypeName] != nil,
+               let abstractMember = abstractStaticMember(
+                   typeName: numericTypeName,
+                   member: member,
+                   ctx: ctx
+               ) {
+                if abstractMember.isStaticConstant {
+                    return (
+                        .memberAccess(target: targetExpr, member: member),
+                        abstractMember.returnType,
+                        nil
+                    )
+                }
+                let fnType = LilaType.function(
+                    params: abstractMember.params.map {
+                        LilaFunctionParam(type: $0.type, isTake: $0.isTake)
+                    },
+                    returnType: abstractMember.returnType,
+                    effects: abstractMember.annotations.effectiveEffects(default: .unannotatedDefault)
+                )
+                return (.memberAccess(target: targetExpr, member: member), fnType, nil)
+            }
+            if let staticOwner = try resolveStaticOwner(targetExpr, ctx: &ctx),
+               let memberRes = try staticMember(member, in: staticOwner, ctx: ctx) {
+                try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+                if memberRes.method.isStaticConstant {
+                    try requireStaticConstantOwnerResolved(owner: staticOwner, ctx: ctx)
+                    return (
+                        .variable(memberRes.constantCanonical),
+                        memberRes.method.returnType,
+                        nil
+                    )
+                }
+                return try checkResolvedStaticFunctionValue(
+                    member: memberRes,
+                    owner: staticOwner,
+                    expectedType: expectedType,
+                    ctx: &ctx
+                )
+            }
+            if ctx.callable.activeTypeParams[numericTypeName] != nil {
+                throw LilaCompileError.undefinedMember(type: numericTypeName, member: member)
+            }
+        }
         if case .variable(let typeName) = targetExpr,
            ctx.program.env.lookupVariable(typeName) == nil,
            ctx.program.env.lookupFunctionOrAlias(typeName) == nil,
@@ -271,6 +321,43 @@ extension LilaTypeChecker {
            ctx.program.env.lookupFunctionOrAlias(targetName) == nil,
            resolveUnionReference(targetName, ctx: ctx) == nil {
             return try checkDebugBuiltinMethodCall(methodName: methodName, args: args, ctx: &ctx)
+        }
+        if preCheckedTarget == nil,
+           case .variable(let typeName) = targetExpr,
+           ctx.program.env.lookupVariable(typeName) == nil {
+            if ctx.callable.activeTypeParams[typeName] != nil,
+               let abstractMember = abstractStaticMember(
+                   typeName: typeName,
+                   member: methodName,
+                   ctx: ctx
+               ) {
+                if abstractMember.isStaticConstant {
+                    throw LilaCompileError.undefinedMember(type: typeName, member: methodName)
+                }
+                return try checkAbstractStaticMethodCall(
+                    targetName: typeName,
+                    method: abstractMember,
+                    methodName: methodName,
+                    args: args,
+                    ctx: &ctx
+                )
+            }
+            if let staticOwner = try resolveStaticOwner(targetExpr, ctx: &ctx),
+               let memberRes = try staticMember(methodName, in: staticOwner, ctx: ctx),
+               !memberRes.method.isStaticConstant {
+                try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+                return try checkResolvedStaticFunctionCall(
+                    member: memberRes,
+                    owner: staticOwner,
+                    args: args,
+                    expectedType: expectedType,
+                    tryErrorHint: tryErrHint,
+                    ctx: &ctx
+                )
+            }
+            if ctx.callable.activeTypeParams[typeName] != nil {
+                throw LilaCompileError.undefinedMember(type: typeName, member: methodName)
+            }
         }
         if preCheckedTarget == nil,
            case .variable(let typeName) = targetExpr,
@@ -939,6 +1026,84 @@ extension LilaTypeChecker {
             receiverPath: resolveAccessPath(for: targetExpr, ctx: ctx),
             moveKey: nil,
             isExclusive: false
+        )
+    }
+
+    private static func checkAbstractStaticMethodCall(
+        targetName: String,
+        method: LilaObjectMethod,
+        methodName: String,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let display = "\(targetName).\(methodName)"
+        let adaptsScope = ctx.callable.isAdaptsScope
+        if adaptsScope { ctx.callable.sawAdaptingOperation = true }
+        let reqEffects: LilaEffectSet
+        if let constraint = method.annotations.typespecEffectConstraint {
+            reqEffects = constraint.effects
+            if adaptsScope {
+                try ctx.withAdaptingOperation { inner in
+                    try requireEffects(
+                        constraint.effects,
+                        operation: "static function '\(display)'",
+                        ctx: &inner
+                    )
+                    try requirePureCall(
+                        calleeIsPure: constraint.isPure,
+                        operation: "static function '\(display)'",
+                        ctx: &inner
+                    )
+                }
+            } else {
+                try requireEffects(
+                    constraint.effects,
+                    operation: "static function '\(display)'",
+                    ctx: &ctx
+                )
+                try requirePureCall(
+                    calleeIsPure: constraint.isPure,
+                    operation: "static function '\(display)'",
+                    ctx: &ctx
+                )
+            }
+        } else {
+            reqEffects = .pure
+            if !adaptsScope {
+                ctx.callable.invokedEffectAgnosticRequirement = true
+            }
+        }
+        let slots = try resolveCallArguments(
+            args: args,
+            params: method.params,
+            callableName: display,
+            ctx: ctx
+        )
+        let fullArgs = slots.map(\.arg)
+        if let cur = ctx.currentExpression, case .methodCall = cur {
+            ctx.callable.abstractTypespecMethodCalls.append(cur)
+        }
+        let (loweredArgs, _) = try checkPointerAwareCallArgumentsWithProvenance(
+            fullArgs,
+            params: method.params,
+            calleeEffects: reqEffects,
+            ctx: &ctx
+        )
+        let lifetimeSources = effectiveLifetimeSources(
+            explicit: method.annotations.lifetime,
+            isMethod: false,
+            isMutatingMethod: false,
+            returnType: method.returnType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+        _ = lifetimeSources
+        ctx.lastExprProvenance = .empty
+        return (
+            .methodCall(target: .variable(targetName), method: methodName, args: loweredArgs),
+            method.returnType,
+            nil
         )
     }
 

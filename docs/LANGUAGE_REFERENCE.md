@@ -841,6 +841,7 @@ object Ticket {
     }
 }
 ```
+* **Static Members (`static let`, `static fn`):** Objects and unions (including generic owners) may declare receiverless functions and shared compile-time constants. Static members use type-qualified access (`Port.parse(80)`, `Port.maxPort`, `Box<Int>.make(1)`), default to `private`, and are never accessible through an instance value. Static functions may declare their own generic parameters and participate in normal call inference, first-class function values, forward pipe, and generic specialization; they lower to ordinary functions. Static constants accept literal/operator trees, constructors, and values composed from them, are initialized once at startup per concrete owner/instantiation, and reads are `Pure`; initializer effects are validated once at declaration. Behavioral `typespec`s may declare `static let`/`static fn` requirements that conforming objects/unions satisfy and generic bodies dispatch through type-parameter qualification (`T.make(...)`, `T.tag`). See [docs/language/STATIC_MEMBERS.md](language/STATIC_MEMBERS.md).
 * **Associated Type Bindings (`type Assoc = Type`):** Bind typespec associated types; `Assoc` and `Self.Assoc` resolve to the bound type inside signatures.
 * **Custom Operators (`operator <op>(...) -> Ret`):**
   * Binary: `+`, `-`, `*`, `/`, `div`, `mod`, `++`, `shl`, `shr`, `bitAnd`, `bitXor`, `bitOr`, `==`, `!=`, `<`, `<=`, `>`, `>=` (2 params, at least one `Self`, non-`Void` return).
@@ -1208,6 +1209,18 @@ LILA pre-defines nine **sealed, compiler-derived** typespecs: four orthogonal ca
 | `Frozen` | Satisfied by deeply immutable, copyable, escapable, thread-safe types (`Frozen => Escapable & Copyable & NoDeinit`). Permits primitives, `String`, `Range`/`ClosedRange`, `Array`/`FixedArray`/`Optional`/`Result`/tuples of `Frozen` (`Void` in `Result<Void, E>` acts as `Frozen`), `multiple const ptr U`, non-ambient **plain 1-word function pointers** `(P...) -> R` (and `multiple const ptr ((P...) -> R)`), non-ambient **unboxed** `Callable` values (`__LilaFnItem_*` and `__LilaClosure_N` with all-`Frozen` captured fields and `Pure`/`Contained` body), and deeply immutable copyable value composites; excludes erased closure types (`single const ptr (P...) -> R`, `view (P...) -> R`), `CallableMut`/`CallableOnce` closures, `single (const \| mut) ptr`, `link T`, `sync (const \| mut) ptr`, local types, `isolated object`, `synchronized object`, `Invocation`, `LiThreadHandle`, channel endpoints, and ambient-effectful/non-`Frozen`-capturing closures. |
 | `SignedInt` / `UnsignedInt` / `Integer` / `FloatingPoint` / `Number` | `Int8..Int64` / `UInt8..UInt64` / `SignedInt \| UnsignedInt` / `Float32 \| Float64` / `Integer \| FloatingPoint` |
 
+Concrete numeric types provide `zero`, `one`, `min`, `max`, and `bitWidth: Int`; `Float32`/`Float64` additionally provide `infinity` and `nan`. `bitWidth` is the storage width (8/16/32/64), including sign and exponent bits for floats. `min` is the most negative finite value for signed integers and floats, and zero for unsigned integers. The same constants are available through constrained type parameters (`T: Number`, `Integer`, `SignedInt`, `UnsignedInt`, `FloatingPoint`, or aliases/compositions); `infinity`/`nan` require a floating-point-guaranteeing bound. For example:
+
+```lila
+println(Int.max)          // 9223372036854775807
+println(UInt8.min)        // 0
+println(Float.infinity)   // inf
+println(Float.nan != Float.nan) // true
+
+fn zero<T: Number>() -> T = T.zero
+fn bits<T: Number>() -> Int = T.bitWidth
+```
+
 ### Built-In `Callable`, `CallableMut` & `CallableOnce` Typespecs
 
 LILA provides a three-tier sealed, compiler-derived callable hierarchy (orthogonal to `Escapable`) for zero-allocation generic callable bounds, `&` intersection aliases, and associated type constraints:
@@ -1289,7 +1302,7 @@ object UserId implements Comparable, Hashable {
 ```
 
 * **Built-In Behavioral Typespecs (Effect-Agnostic):** `Equatable` (`operator ==`, `operator !=`), `Comparable` (`fn compare(other: Self) -> Int`), and `Hashable` (`fn hash() -> UInt64`) are pre-defined with **unannotated (effect-agnostic)** requirements and cannot be redefined. Built-in scalars carry compiler-registered `@effects(Pure)` conformances (`Int*` → `Equatable, Comparable, Hashable, SignedInt, Integer, Number`; `UInt*` → `... UnsignedInt, Integer, Number`; `Float*` → `... FloatingPoint, Number`; `String`, `Bool` → `Equatable, Comparable, Hashable`), exposing `.compare(other) -> Int` (`-1`/`0`/`1`, `false < true`) and `.hash() -> UInt64`.
-* **Behavioral Requirements:** Specified via `= object { ... }` (associated types, `public` `let`/`var` fields without defaults, `[mutating] fn` methods, and `operator` signatures; no `private` or bodies). A `let` field requirement accepts `let` or `var`; a `mutating fn` requirement accepts `mutating` or non-mutating.
+* **Behavioral Requirements:** Specified via `= object { ... }` (associated types, `public` `let`/`var` fields without defaults, `[mutating] fn` methods, `static let`/`static fn` requirements, and `operator` signatures; no `private` or bodies). A `let` field requirement accepts `let` or `var`; a `mutating fn` requirement accepts `mutating` or non-mutating; `static` functions cannot be `mutating` or `take`. Static requirement dispatch through a constrained type parameter uses `T.member(...)`/`T.member` and matches the concrete owner's public static member during monomorphization.
 * **Composition (`&`, `|`) & Transitivity:** Intersection `A & B` (higher precedence) requires both (explicit effect contracts override effect-agnostic ones; two explicit contracts intersect `reqA ∩ reqB`); union `A | B` (lower precedence, cannot appear in `implements`) requires either (effect-agnostic if either branch is; otherwise union `reqA ∪ reqB`). Transitive conformances are automatic (`Sequence = Container & Iterable` implies `Container`).
 * **Complete Type Declarations & Explicit `implements`:** Every type defines all fields, methods, operators, and conformances in one declaration—no external extensions, no retroactive conformances, and no structural duck typing (structural `for..in` over `count()` + `get(Int)` is the sole legacy exception). Duplicate or redundant transitive conformances are compile errors; diamond refinement (`A = Base & X`, `B = Base & Y`) is permitted.
 
@@ -1827,4 +1840,4 @@ The following features remain outside the current language version:
 
 1. **Future `isolated object` Extensions:** Returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
 2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, partial field moves, `@allocator(arena)`, and `@threadlocal`.
-3. **Additional Standard Library & Language Features:** `std.parallel.batch` (chained non-ambient pure parallel pipelines), top-level conditional compilation (`#if` / `#match` for gating `[public] open` directives and module declarations — separate from body-level `comptime if` / `comptime match`; `@` annotations remain strictly non-transforming), `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, value-constrained newtypes, and static type members.
+3. **Additional Standard Library & Language Features:** `std.parallel.batch` (chained non-ambient pure parallel pipelines), top-level conditional compilation (`#if` / `#match` for gating `[public] open` directives and module declarations — separate from body-level `comptime if` / `comptime match`; `@` annotations remain strictly non-transforming), `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, and value-constrained newtypes.

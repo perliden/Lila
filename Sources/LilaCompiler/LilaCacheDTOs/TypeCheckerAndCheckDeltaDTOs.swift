@@ -131,6 +131,8 @@ struct LilaCacheCheckedFunctionSigDTO: Codable, Equatable, Hashable, Sendable {
     let rawWhereDecls: [LilaCacheLilaStmtDTO]?
     let comptimeBody: [LilaCacheLilaStmtDTO]?
     let definingScopeDepth: Int
+    let staticOwnerName: String?
+    let staticOwnerType: LilaCacheLilaTypeDTO?
 }
 
 enum LilaCacheUnboxedCallableKindDTO: String, Codable, Equatable, Hashable, Sendable {
@@ -172,6 +174,7 @@ struct LilaCacheCheckedUnionDefDTO: Codable, Equatable, Hashable, Sendable {
     let associatedTypes: [String: LilaCacheLilaTypeDTO]
     let variants: [LilaCacheLilaUnionVariantDTO]
     let methods: [String: LilaCacheLilaObjectMethodDTO]
+    let staticMethods: [String: LilaCacheLilaObjectMethodDTO]
     let operators: [LilaCacheOperatorKeyDTO: LilaCacheLilaOperatorDeclDTO]
     let rawMethods: [LilaCacheLilaObjectMethodDTO]
     let rawOperators: [LilaCacheLilaOperatorDeclDTO]
@@ -194,6 +197,7 @@ struct LilaCacheCheckedObjectDefDTO: Codable, Equatable, Hashable, Sendable {
     let initializer: LilaCacheLilaObjectInitDTO?
     let deinitDecl: LilaCacheLilaObjectDeinitDTO?
     let methods: [String: LilaCacheLilaObjectMethodDTO]
+    let staticMethods: [String: LilaCacheLilaObjectMethodDTO]
     let operators: [LilaCacheOperatorKeyDTO: LilaCacheLilaOperatorDeclDTO]
     let rawMethods: [LilaCacheLilaObjectMethodDTO]
     let rawOperators: [LilaCacheLilaOperatorDeclDTO]
@@ -736,7 +740,9 @@ extension CheckedFunctionSig {
             rawBody: (self.rawBody).map { __v471 in (__v471).map { __v472 in (__v472).toCacheDTO() } },
             rawWhereDecls: (self.rawWhereDecls).map { __v473 in (__v473).map { __v474 in (__v474).toCacheDTO() } },
             comptimeBody: (self.comptimeBody).map { __v475 in (__v475).map { __v476 in (__v476).toCacheDTO() } },
-            definingScopeDepth: self.definingScopeDepth
+            definingScopeDepth: self.definingScopeDepth,
+            staticOwnerName: self.staticOwnerName,
+            staticOwnerType: (self.staticOwnerType).map { __v476 in (__v476).toCacheDTO() }
         )
     }
 }
@@ -756,7 +762,9 @@ extension LilaCacheCheckedFunctionSigDTO {
             rawBody: (self.rawBody).map { __v479 in (__v479).map { __v480 in (__v480).toModel() } },
             rawWhereDecls: (self.rawWhereDecls).map { __v481 in (__v481).map { __v482 in (__v482).toModel() } },
             comptimeBody: (self.comptimeBody).map { __v483 in (__v483).map { __v484 in (__v484).toModel() } },
-            definingScopeDepth: self.definingScopeDepth
+            definingScopeDepth: self.definingScopeDepth,
+            staticOwnerName: self.staticOwnerName,
+            staticOwnerType: (self.staticOwnerType).map { __v484 in (__v484).toModel() }
         )
     }
 }
@@ -856,6 +864,7 @@ extension CheckedUnionDef {
             associatedTypes: Dictionary(uniqueKeysWithValues: (self.associatedTypes).map { (__v497, __v498) in (__v497, (__v498).toCacheDTO()) }),
             variants: (self.variants).map { __v499 in (__v499).toCacheDTO() },
             methods: Dictionary(uniqueKeysWithValues: (self.methods).map { (__v500, __v501) in (__v500, (__v501).toCacheDTO()) }),
+            staticMethods: Dictionary(uniqueKeysWithValues: (self.staticMethods).map { (__v500, __v501) in (__v500, (__v501).toCacheDTO()) }),
             operators: Dictionary(uniqueKeysWithValues: (self.operators).map { (__v502, __v503) in ((__v502).toCacheDTO(), (__v503).toCacheDTO()) }),
             rawMethods: (self.rawMethods).map { __v504 in (__v504).toCacheDTO() },
             rawOperators: (self.rawOperators).map { __v505 in (__v505).toCacheDTO() },
@@ -877,6 +886,7 @@ extension LilaCacheCheckedUnionDefDTO {
             associatedTypes: Dictionary(uniqueKeysWithValues: (self.associatedTypes).map { (__v508, __v509) in (__v508, (__v509).toModel()) }),
             variants: (self.variants).map { __v510 in (__v510).toModel() },
             methods: Dictionary(uniqueKeysWithValues: (self.methods).map { (__v511, __v512) in (__v511, (__v512).toModel()) }),
+            staticMethods: Dictionary(uniqueKeysWithValues: (self.staticMethods).map { (__v511, __v512) in (__v511, (__v512).toModel()) }),
             operators: Dictionary(uniqueKeysWithValues: (self.operators).map { (__v513, __v514) in ((__v513).toModel(), (__v514).toModel()) }),
             rawMethods: (self.rawMethods).map { __v515 in (__v515).toModel() },
             rawOperators: (self.rawOperators).map { __v516 in (__v516).toModel() },
@@ -903,6 +913,7 @@ extension CheckedObjectDef {
             initializer: (self.initializer).map { __v522 in (__v522).toCacheDTO() },
             deinitDecl: (self.deinitDecl).map { __v523 in (__v523).toCacheDTO() },
             methods: Dictionary(uniqueKeysWithValues: (self.methods).map { (__v524, __v525) in (__v524, (__v525).toCacheDTO()) }),
+            staticMethods: Dictionary(uniqueKeysWithValues: (self.staticMethods).map { (__v524, __v525) in (__v524, (__v525).toCacheDTO()) }),
             operators: Dictionary(uniqueKeysWithValues: (self.operators).map { (__v526, __v527) in ((__v526).toCacheDTO(), (__v527).toCacheDTO()) }),
             rawMethods: (self.rawMethods).map { __v528 in (__v528).toCacheDTO() },
             rawOperators: (self.rawOperators).map { __v529 in (__v529).toCacheDTO() },
@@ -928,6 +939,7 @@ extension LilaCacheCheckedObjectDefDTO {
             initializer: (self.initializer).map { __v536 in (__v536).toModel() },
             deinitDecl: (self.deinitDecl).map { __v537 in (__v537).toModel() },
             methods: Dictionary(uniqueKeysWithValues: (self.methods).map { (__v538, __v539) in (__v538, (__v539).toModel()) }),
+            staticMethods: Dictionary(uniqueKeysWithValues: (self.staticMethods).map { (__v538, __v539) in (__v538, (__v539).toModel()) }),
             operators: Dictionary(uniqueKeysWithValues: (self.operators).map { (__v540, __v541) in ((__v540).toModel(), (__v541).toModel()) }),
             rawMethods: (self.rawMethods).map { __v542 in (__v542).toModel() },
             rawOperators: (self.rawOperators).map { __v543 in (__v543).toModel() },

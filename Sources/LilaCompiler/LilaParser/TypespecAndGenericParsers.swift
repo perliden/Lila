@@ -186,9 +186,25 @@ private struct TypespecBodyParser: Parser {
 
             try parseRequirementVisibility(&input)
 
+            var isStaticRequirement = false
+            if let (word, rest) = LilaLexicon.peekWord(input), word == "static" {
+                let staticPos = input
+                let afterStatic = rest.drop(while: { $0 == " " || $0 == "\t" })
+                guard let (nextWord, _) = LilaLexicon.peekWord(afterStatic),
+                      nextWord == "let" || nextWord == "fn" else {
+                    throw LilaSyntaxError(
+                        "typespec 'static' requirements support only 'let' and 'fn'",
+                        at: staticPos
+                    )
+                }
+                input = rest
+                try Spaces().parse(&input)
+                isStaticRequirement = true
+            }
+
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
                 throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', or 'operator')",
+                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', 'static let', 'static fn', or 'operator')",
                     at: input
                 )
             }
@@ -196,33 +212,51 @@ private struct TypespecBodyParser: Parser {
             let kw = try Word().parse(&kwProbe)
 
             let member: LilaTypespecMember
-            switch kw {
-            case "type":
-                member = try parseAssociatedTypeRequirement(
-                    &input, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
-                )
-            case "let", "var":
-                member = try parseFieldRequirement(
-                    &input,
-                    keyword: kw,
-                    kwProbe: kwProbe,
-                    annotations: memberAnnotations,
-                    memberIndex: members.count,
-                    seenNames: &seenNames
-                )
-            case "mutating", "take", "fn":
-                member = try parseMethodRequirement(
-                    &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
-                )
-            case "operator":
-                member = try parseOperatorRequirement(
-                    &input, kwProbe: kwProbe, annotations: memberAnnotations, seenOperators: &seenOperators
-                )
-            default:
-                throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', or 'operator'), found '\(kw)'",
-                    at: input
-                )
+            if isStaticRequirement {
+                switch kw {
+                case "let":
+                    member = try parseStaticConstantRequirement(
+                        &input, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                    )
+                case "fn":
+                    member = try parseStaticMethodRequirement(
+                        &input, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                    )
+                default:
+                    throw LilaSyntaxError(
+                        "typespec 'static' requirements support only 'let' and 'fn', found '\(kw)'",
+                        at: input
+                    )
+                }
+            } else {
+                switch kw {
+                case "type":
+                    member = try parseAssociatedTypeRequirement(
+                        &input, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                    )
+                case "let", "var":
+                    member = try parseFieldRequirement(
+                        &input,
+                        keyword: kw,
+                        kwProbe: kwProbe,
+                        annotations: memberAnnotations,
+                        memberIndex: members.count,
+                        seenNames: &seenNames
+                    )
+                case "mutating", "take", "fn":
+                    member = try parseMethodRequirement(
+                        &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                    )
+                case "operator":
+                    member = try parseOperatorRequirement(
+                        &input, kwProbe: kwProbe, annotations: memberAnnotations, seenOperators: &seenOperators
+                    )
+                default:
+                    throw LilaSyntaxError(
+                        "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', 'take fn', 'static let', 'static fn', or 'operator'), found '\(kw)'",
+                        at: input
+                    )
+                }
             }
             members.append(member)
 
@@ -348,6 +382,86 @@ private struct TypespecBodyParser: Parser {
             throw LilaSyntaxError("typespec field requirement cannot have a default value", at: defaultProbe)
         }
         return .field(isMutable: isMutable, name: fieldName, type: fieldType)
+    }
+
+    private func parseStaticConstantRequirement(
+        _ input: inout Substring,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenNames: inout Set<String>
+    ) throws -> LilaTypespecMember {
+        if annotations.hasNonAllowAnnotations {
+            throw LilaSyntaxError("annotations cannot be applied to static constant requirements", at: input)
+        }
+        input = kwProbe
+        try Spaces().parse(&input)
+        let nameStart = input.startIndex
+        let name = try parseUniqueRequirementName(
+            &input, role: "static constant name", seenNames: &seenNames
+        )
+        ParserSyntaxRecording.current?.recordDeclarationName(
+            kind: "member",
+            name: name,
+            from: nameStart,
+            to: input.startIndex
+        )
+        try Spaces().parse(&input)
+        try Symbol(":").parse(&input)
+        try Spaces().parse(&input)
+        let type = try TypeAnnotation().parse(&input)
+        var defaultProbe = input
+        try Spaces(includesLineBreaks: false).parse(&defaultProbe)
+        if defaultProbe.hasPrefix(":=") {
+            throw LilaSyntaxError("typespec static constant requirement cannot have a value", at: defaultProbe)
+        }
+        return .staticConstant(name: name, type: type)
+    }
+
+    private func parseStaticMethodRequirement(
+        _ input: inout Substring,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenNames: inout Set<String>
+    ) throws -> LilaTypespecMember {
+        input = kwProbe
+        try Spaces().parse(&input)
+        let pos = input
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
+            throw LilaSyntaxError("'init' cannot be declared in a typespec", at: pos)
+        }
+        let nameStart = input.startIndex
+        let name = try parseUniqueRequirementName(
+            &input, role: "method name", seenNames: &seenNames
+        )
+        let recorder = ParserSyntaxRecording.current
+        recorder?.recordDeclarationName(
+            kind: "method",
+            name: name,
+            from: nameStart,
+            to: input.startIndex
+        )
+        let headerStart = kwProbe.startIndex
+        let headerMark = recorder?.mark() ?? 0
+        let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
+        let returnType = try parseOptionalReturnType(&input)
+        recorder?.recordDeclarationHeader(
+            kind: "method",
+            name: name,
+            from: headerStart,
+            to: input.startIndex,
+            childrenFrom: headerMark
+        )
+        var bodyProbe = input
+        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+        if bodyProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
+        }
+        return .staticMethod(
+            annotations: annotations,
+            name: name,
+            params: params,
+            returnType: returnType
+        )
     }
 
     private func parseMethodRequirement(

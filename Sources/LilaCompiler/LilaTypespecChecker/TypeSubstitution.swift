@@ -274,6 +274,20 @@ extension LilaTypeChecker {
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
             return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)
+        case .staticConstant(let name, let type):
+            return .staticConstant(name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
+        case .staticMethod(let annotations, let name, let params, let ret):
+            let subParams = params.map {
+                LilaParam(
+                    name: $0.name,
+                    type: substituteTypeRaw($0.type, map: map, selfType: selfType),
+                    isTake: $0.isTake,
+                    isComptime: $0.isComptime,
+                    isMutable: $0.isMutable
+                )
+            }
+            let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
+            return .staticMethod(annotations: annotations, name: name, params: subParams, returnType: subRet)
         }
     }
 
@@ -342,7 +356,7 @@ extension LilaTypeChecker {
         return normalizeFunctionParamTake(resolved, ctx: ctx)
     }
 
-    private static func substituteTypeParams(
+    static func substituteTypeParams(
         _ typeParams: [LilaTypeParam],
         map: [String: LilaType],
         selfType: LilaType?,
@@ -396,10 +410,16 @@ extension LilaTypeChecker {
         selfType: LilaType?,
         ctx: CheckContext
     ) throws -> LilaObjectMethod {
-        let subParams = try substituteParams(method.params, map: map, selfType: selfType, ctx: ctx)
-        let subRet = try substituteType(method.returnType, map: map, selfType: selfType, ctx: ctx)
-        let subBody = try substituteStmts(method.body, map: map, selfType: selfType, ctx: ctx)
-        let subWhere = try substituteStmts(method.whereDecls, map: map, selfType: selfType, ctx: ctx)
+        let (subTypeParams, innerMap) = try substituteTypeParams(
+            method.typeParams,
+            map: map,
+            selfType: selfType,
+            ctx: ctx
+        )
+        let subParams = try substituteParams(method.params, map: innerMap, selfType: selfType, ctx: ctx)
+        let subRet = try substituteType(method.returnType, map: innerMap, selfType: selfType, ctx: ctx)
+        let subBody = try substituteStmts(method.body, map: innerMap, selfType: selfType, ctx: ctx)
+        let subWhere = try substituteStmts(method.whereDecls, map: innerMap, selfType: selfType, ctx: ctx)
         return LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
@@ -410,7 +430,10 @@ extension LilaTypeChecker {
             returnType: subRet,
             isSingleExprBody: method.isSingleExprBody,
             body: subBody,
-            whereDecls: subWhere
+            whereDecls: subWhere,
+            isStatic: method.isStatic,
+            isStaticConstant: method.isStaticConstant,
+            typeParams: subTypeParams
         )
     }
 
@@ -562,6 +585,61 @@ extension LilaTypeChecker {
                 }
                 return expr
             }
+            if case .memberAccess(.variable(let name), let member) = expr {
+                if name == "Self", let selfType {
+                    if let rewritten = LilaTypeChecker.concreteStaticAccessSyntax(
+                        concreteType: selfType,
+                        member: member,
+                        isCall: false,
+                        callArgs: nil,
+                        ctx: ctx
+                    ) {
+                        return rewritten
+                    }
+                }
+                if let substituted = map[name] {
+                    if let constant = LilaTypeChecker.substitutedNumericConstant(type: substituted, member: member) {
+                        return constant
+                    }
+                    if let rewritten = LilaTypeChecker.concreteStaticAccessSyntax(
+                        concreteType: substituted,
+                        member: member,
+                        isCall: false,
+                        callArgs: nil,
+                        ctx: ctx
+                    ) {
+                        return rewritten
+                    }
+                    if case .custom(let newName) = substituted,
+                       newName != name,
+                       ctx.callable.activeTypeParams[newName] != nil {
+                        return .memberAccess(target: .variable(newName), member: member)
+                    }
+                }
+            }
+            if case .intrinsicCall(let name, let typeArgs, let args) = expr,
+               name == "__lilaNumericConstant",
+               typeArgs.count == 1,
+               args.count == 1,
+               case .string(let member) = args[0] {
+                let subType = try rewriteType(typeArgs[0])
+                if let constant = LilaTypeChecker.substitutedNumericConstant(type: subType, member: member) {
+                    return constant
+                }
+                if case .custom(let newName) = subType,
+                   ctx.callable.activeTypeParams[newName] != nil {
+                    return .intrinsicCall(
+                        name: "__lilaNumericConstant",
+                        typeArgs: [.custom(newName)],
+                        args: [.string(member)]
+                    )
+                }
+                return .intrinsicCall(
+                    name: "__lilaNumericConstant",
+                    typeArgs: [subType],
+                    args: [.string(member)]
+                )
+            }
             if case .call(let name, let args) = expr {
                 let subArgs = try args.map { try rewriteCallArg($0) }
                 if case .constant(.function(let functionName))? = map[name] {
@@ -579,6 +657,38 @@ extension LilaTypeChecker {
             }
             if case .methodCall(let target, let method, let args) = expr {
                 let subArgs = try args.map { try rewriteCallArg($0) }
+                if case .variable(let name) = target {
+                    if name == "Self", let selfType,
+                       let rewritten = LilaTypeChecker.concreteStaticAccessSyntax(
+                           concreteType: selfType,
+                           member: method,
+                           isCall: true,
+                           callArgs: subArgs,
+                           ctx: ctx
+                       ) {
+                        return rewritten
+                    }
+                    if let substituted = map[name] {
+                        if let rewritten = LilaTypeChecker.concreteStaticAccessSyntax(
+                            concreteType: substituted,
+                            member: method,
+                            isCall: true,
+                            callArgs: subArgs,
+                            ctx: ctx
+                        ) {
+                            return rewritten
+                        }
+                        if case .custom(let newName) = substituted,
+                           newName != name,
+                           ctx.callable.activeTypeParams[newName] != nil {
+                            return .methodCall(
+                                target: .variable(newName),
+                                method: method,
+                                args: subArgs
+                            )
+                        }
+                    }
+                }
                 return .methodCall(
                     target: try rewriteExpr(target),
                     method: method,

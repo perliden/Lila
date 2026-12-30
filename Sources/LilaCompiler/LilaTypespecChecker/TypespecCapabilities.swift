@@ -31,6 +31,7 @@ extension LilaTypeChecker {
         var fields: [String: (isMutable: Bool, type: LilaType)] = [:]
         var operators: [OperatorKey: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)]] = [:]
         var associatedTypes: [String: LilaTypespecExpr?] = [:]
+        var staticMembers: [String: LilaObjectMethod] = [:]
         var callable: CallableCapability? = nil
     }
 
@@ -39,6 +40,8 @@ extension LilaTypeChecker {
         var methods: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
         var fields: [(isMutable: Bool, name: String, type: LilaType)] = []
         var operators: [(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)] = []
+        var staticMethods: [(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)] = []
+        var staticConstants: [(name: String, type: LilaType)] = []
         var unions: [LilaTypespecExpr] = []
     }
 
@@ -991,7 +994,7 @@ extension LilaTypeChecker {
                     return true
                 case .field(let isMutable, _, _) where isMutable:
                     return true
-                case .method, .field, .associatedType, .operatorReq:
+                case .method, .field, .associatedType, .operatorReq, .staticMethod, .staticConstant:
                     continue
                 }
             }
@@ -1263,6 +1266,37 @@ extension LilaTypeChecker {
                 let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                 let key = OperatorKey(op: op, arity: params.count)
                 caps.operators[key, default: []].append((subParams, subRet, annotations))
+            case .staticConstant(let name, let type):
+                caps.staticMembers[name] = LilaObjectMethod(
+                    annotations: .empty,
+                    visibility: .public,
+                    name: name,
+                    params: [],
+                    returnType: substituteTypeRaw(type, map: [:], selfType: selfType),
+                    body: [],
+                    isStatic: true,
+                    isStaticConstant: true
+                )
+            case .staticMethod(let annotations, let name, let params, let ret):
+                let subParams = params.map {
+                    LilaParam(
+                        name: $0.name,
+                        type: substituteTypeRaw($0.type, map: [:], selfType: selfType),
+                        isTake: $0.isTake,
+                        isComptime: $0.isComptime,
+                        isMutable: $0.isMutable
+                    )
+                }
+                let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
+                caps.staticMembers[name] = LilaObjectMethod(
+                    annotations: annotations,
+                    visibility: .public,
+                    name: name,
+                    params: subParams,
+                    returnType: subRet,
+                    body: [],
+                    isStatic: true
+                )
             }
         }
         return caps
@@ -1368,6 +1402,26 @@ extension LilaTypeChecker {
             res.methods[name] = mergedList
         }
         res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .join)
+        for (name, incoming) in b.staticMembers {
+            if let existing = res.staticMembers[name] {
+                if existing.isStaticConstant == incoming.isStaticConstant
+                    && existing.params.map(\.type) == incoming.params.map(\.type)
+                    && existing.returnType == incoming.returnType {
+                    res.staticMembers[name] = LilaObjectMethod(
+                        annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
+                        visibility: existing.visibility,
+                        name: existing.name,
+                        params: existing.params,
+                        returnType: existing.returnType,
+                        body: existing.body,
+                        isStatic: true,
+                        isStaticConstant: existing.isStaticConstant
+                    )
+                }
+            } else {
+                res.staticMembers[name] = incoming
+            }
+        }
         for (key, sigs) in b.operators {
             var mergedList = res.operators[key] ?? []
             for incoming in sigs {
@@ -1471,6 +1525,23 @@ extension LilaTypeChecker {
             }
         }
         res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .meet)
+        for (name, aMember) in a.staticMembers {
+            if let bMember = b.staticMembers[name],
+               aMember.isStaticConstant == bMember.isStaticConstant,
+               aMember.params.map(\.type) == bMember.params.map(\.type),
+               aMember.returnType == bMember.returnType {
+                res.staticMembers[name] = LilaObjectMethod(
+                    annotations: unionRequirementAnnotations(aMember.annotations, bMember.annotations),
+                    visibility: aMember.visibility,
+                    name: aMember.name,
+                    params: aMember.params,
+                    returnType: aMember.returnType,
+                    body: aMember.body,
+                    isStatic: true,
+                    isStaticConstant: aMember.isStaticConstant
+                )
+            }
+        }
         for (key, aSigs) in a.operators {
             if let bSigs = b.operators[key] {
                 var common: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)] = []

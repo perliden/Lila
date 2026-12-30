@@ -684,6 +684,15 @@ extension ModuleResolutionContext {
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR)
+            case .staticConstant(let name, let type):
+                return .staticConstant(
+                    name: name,
+                    type: try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                )
+            case .staticMethod(let ann, let name, let params, let ret):
+                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                return .staticMethod(annotations: ann, name: name, params: resP, returnType: resR)
             }
         }
     }

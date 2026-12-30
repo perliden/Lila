@@ -950,6 +950,59 @@ extension LilaTypeChecker {
                     }
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resRet, contextDesc: contextDesc)
                     return .operatorReq(annotations: annotations, op: op, params: resParams, returnType: resRet)
+
+                case .staticConstant(let name, let type):
+                    guard seenMembers.insert(name).inserted else {
+                        throw LilaCompileError.duplicateMember(type: "typespec", member: name)
+                    }
+                    let resType = try resolveType(
+                        type, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
+                    )
+                    if resType == .void {
+                        throw LilaCompileError.voidVariable(name)
+                    }
+                    try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resType, contextDesc: "static constant '\(name)'")
+                    return .staticConstant(name: name, type: resType)
+
+                case .staticMethod(let annotations, let name, let params, let ret):
+                    guard seenMembers.insert(name).inserted else {
+                        throw LilaCompileError.duplicateMember(type: "typespec", member: name)
+                    }
+                    try LilaTypeChecker.validateAnnotations(
+                        annotations,
+                        context: "typespec static method '\(name)'",
+                        allowLifetime: true,
+                        allowForbidSideEffects: true
+                    )
+                    let contextDesc = "typespec static method '\(name)'"
+                    var seenP = Set<String>()
+                    let resParams = try params.map { p in
+                        let pt = try resolveTypespecMemberParam(
+                            p,
+                            typeParamNames: typeParamNames,
+                            assocNames: assocNames,
+                            contextDesc: contextDesc,
+                            seen: &seenP,
+                            ctx: ctx
+                        )
+                        return LilaParam(
+                            name: p.name,
+                            type: pt,
+                            isTake: p.isTake,
+                            isComptime: p.isComptime,
+                            isMutable: p.isMutable
+                        )
+                    }
+                    let resRet = try resolveType(
+                        ret, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
+                    )
+                    try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resRet, contextDesc: contextDesc)
+                    return .staticMethod(
+                        annotations: annotations,
+                        name: name,
+                        params: resParams,
+                        returnType: resRet
+                    )
                 }
             }
             return resolvedMembers

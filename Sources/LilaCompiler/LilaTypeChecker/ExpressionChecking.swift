@@ -290,6 +290,38 @@ extension LilaTypeChecker {
             return try maybeBoxForExpectedErasedInvocation((e, t, nil), expectedType: expectedType, isAddressableWithoutTake: false, ctx: &ctx)
 
         case .genericCall(let name, let typeArgs, let args):
+            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+            if parts.count >= 2 {
+                let ownerName = parts.dropLast().joined(separator: ".")
+                let memberName = String(parts.last ?? "")
+                if let owner = try resolveStaticOwner(.variable(ownerName), ctx: &ctx),
+                   let memberRes = try staticMember(memberName, in: owner, ctx: ctx),
+                   !memberRes.method.isStaticConstant {
+                    try requireStaticMemberAccess(memberRes.method, owner: owner, ctx: ctx)
+                    let (e, t): (LilaExpr, LilaType)
+                    if owner.baseTypeParams.isEmpty {
+                        (e, t) = try checkCall(
+                            name: memberRes.functionCanonical,
+                            explicitTypeArgs: typeArgs,
+                            args: args,
+                            expectedType: expectedType,
+                            tryErrorHint: tryErrHint,
+                            ctx: &ctx
+                        )
+                    } else {
+                        let (expr, ret, _) = try checkResolvedStaticFunctionCall(
+                            member: memberRes,
+                            owner: owner,
+                            args: args,
+                            expectedType: expectedType,
+                            tryErrorHint: tryErrHint,
+                            ctx: &ctx
+                        )
+                        (e, t) = (expr, ret)
+                    }
+                    return try maybeBoxForExpectedErasedInvocation((e, t, nil), expectedType: expectedType, isAddressableWithoutTake: false, ctx: &ctx)
+                }
+            }
             let (e, t) = try checkCall(name: name, explicitTypeArgs: typeArgs, args: args, expectedType: expectedType, tryErrorHint: tryErrHint, ctx: &ctx)
             return try maybeBoxForExpectedErasedInvocation((e, t, nil), expectedType: expectedType, isAddressableWithoutTake: false, ctx: &ctx)
 
@@ -1075,6 +1107,36 @@ extension LilaTypeChecker {
             let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
             return try resolveAssociatedType(selfResolved, ctx: ctx)
         }
+        if let staticOwner = try resolveStaticOwner(
+            .variable(typeName),
+            rawTypeArgs: rawTypeArgs,
+            ctx: &ctx
+        ), let memberRes = try staticMember(variantName, in: staticOwner, ctx: ctx) {
+            try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+            if memberRes.method.isStaticConstant {
+                guard rawArgs == nil else {
+                    throw LilaCompileError.undefinedMember(type: typeName, member: variantName)
+                }
+                try requireStaticConstantOwnerResolved(owner: staticOwner, ctx: ctx)
+                return (.variable(memberRes.constantCanonical), memberRes.method.returnType, nil)
+            }
+            if let args = rawArgs {
+                return try checkResolvedStaticFunctionCall(
+                    member: memberRes,
+                    owner: staticOwner,
+                    args: args,
+                    expectedType: expectedType,
+                    tryErrorHint: tryErrHint,
+                    ctx: &ctx
+                )
+            }
+            return try checkResolvedStaticFunctionValue(
+                member: memberRes,
+                owner: staticOwner,
+                expectedType: expectedType,
+                ctx: &ctx
+            )
+        }
         let unionDef: CheckedUnionDef
         let finalTypeArgs: [LilaType]
         if let ga = ctx.program.env.lookupGenericAlias(typeName) {
@@ -1300,6 +1362,34 @@ extension LilaTypeChecker {
             return (expr, .int64, nil)
         case "__builtinHash":
             return (expr, .uint64, nil)
+        case "__lilaNumericConstant":
+            guard typeArgs.count == 1,
+                  args.count == 1,
+                  case .string(let member) = args[0] else {
+                throw LilaCompileError.typeMismatch(
+                    expected: "numeric constant intrinsic with one type and one member name",
+                    actual: name
+                )
+            }
+            let targetType = typeArgs[0]
+            if ctx.callable.activeTypeParams.isEmpty {
+                guard LilaTypeChecker.substitutedNumericConstant(type: targetType, member: member) != nil else {
+                    throw LilaCompileError.undefinedMember(
+                        type: targetType.descriptionName,
+                        member: member
+                    )
+                }
+            } else if LilaTypeChecker.abstractNumericConstant(
+                typeName: targetType.descriptionName,
+                member: member,
+                ctx: ctx
+            ) == nil {
+                throw LilaCompileError.undefinedMember(
+                    type: targetType.descriptionName,
+                    member: member
+                )
+            }
+            return (expr, member == "bitWidth" ? .int64 : targetType, nil)
         case "__executeInvocation", "__joinThread":
             return (expr, try requireIntrinsicTypeArg(typeArgs, intrinsic: name), nil)
         case "__spawnUnchecked":

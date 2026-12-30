@@ -1407,6 +1407,96 @@ private enum ObjectCallableMember {
     case method(LilaObjectMethod)
 }
 
+/// `static let name: Type := expr` inside a type body.
+private func parseStaticObjectConstant(
+    ownerName: String,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenMembers: inout Set<String>,
+    docComment: String?,
+    input: inout Substring
+) throws -> LilaObjectMethod {
+    if annotations.hasNonAllowAnnotations {
+        throw LilaSyntaxError("only '@allow(...)' annotations may be applied to a static constant", at: input)
+    }
+    input = input.dropFirst(3) // "let"
+    try Spaces().parse(&input)
+    let memberPos = input
+    let name = try Name(role: "static constant name").parse(&input)
+    guard !seenMembers.contains(name) else {
+        throw LilaSyntaxError("duplicate member name '\(name)' in '\(ownerName)'", at: memberPos, end: input.startIndex)
+    }
+    guard name != "init" && name != "deinit" && name != "Self" else {
+        throw LilaSyntaxError("static constant cannot be named '\(name)'", at: memberPos, end: input.startIndex)
+    }
+    seenMembers.insert(name)
+    try Spaces().parse(&input)
+    try Symbol(":").parse(&input)
+    try Spaces().parse(&input)
+    let type = try TypeAnnotation().parse(&input)
+    try Spaces().parse(&input)
+    guard input.hasPrefix(":=") else {
+        throw LilaSyntaxError("a static constant requires an explicit ':=' initializer", at: input)
+    }
+    input = input.dropFirst(2)
+    let value = try ExpressionParser().parse(&input)
+    return LilaObjectMethod(
+        annotations: annotations,
+        visibility: explicitVisibility ?? .private,
+        name: name,
+        params: [],
+        returnType: type,
+        isSingleExprBody: true,
+        body: [.returnStmt(value)],
+        docComment: docComment,
+        isStatic: true,
+        isStaticConstant: true
+    )
+}
+
+/// `static fn name [<...>](...) -> Ret { ... }` inside a type body.
+private func parseStaticObjectFunction(
+    ownerName: String,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenMembers: inout Set<String>,
+    docComment: String?,
+    input: inout Substring
+) throws -> LilaObjectMethod {
+    let header = input
+    let parsed = try FuncDeclarationParser(
+        visibility: explicitVisibility ?? .private,
+        annotations: annotations,
+        allowClosure: false
+    ).parse(&input)
+    guard case .funcDecl(_, let parsedAnnotations, let isComptime, let name, let typeParams, let params, let returnType, let isSingleExprBody, let body, let whereDecls) = parsed else {
+        throw LilaSyntaxError("expected a static function declaration", at: header)
+    }
+    if isComptime {
+        throw LilaSyntaxError("'static comptime fn' is not supported; an ordinary static fn is already evaluable during comptime", at: header)
+    }
+    guard !seenMembers.contains(name) else {
+        throw LilaSyntaxError("duplicate member name '\(name)' in '\(ownerName)'", at: header)
+    }
+    guard name != "init" && name != "deinit" && name != "Self" else {
+        throw LilaSyntaxError("static function cannot be named '\(name)'", at: header)
+    }
+    seenMembers.insert(name)
+    return LilaObjectMethod(
+        annotations: parsedAnnotations,
+        visibility: explicitVisibility ?? .private,
+        name: name,
+        params: params,
+        returnType: returnType,
+        isSingleExprBody: isSingleExprBody,
+        body: body,
+        whereDecls: whereDecls,
+        docComment: docComment,
+        isStatic: true,
+        typeParams: typeParams
+    )
+}
+
 private func parseObjectCallableMember(
     keyword: String,
     keywordProbe kwProbe: Substring,
@@ -1668,6 +1758,46 @@ private struct ObjectDeclarationParser: Parser {
                 if input.first == "@" {
                     throw LilaSyntaxError("annotations must appear before '\(firstWord)' (e.g. '@allow(...) \(firstWord) ...')", at: input)
                 }
+            }
+
+            var isStaticMember = false
+            if let (word, rest) = LilaLexicon.peekWord(input), word == "static" {
+                if explicitVisibility == .isolated {
+                    throw LilaSyntaxError("'static' cannot be combined with 'isolated'", at: input)
+                }
+                isStaticMember = true
+                input = rest
+                try Spaces().parse(&input)
+            }
+            if isStaticMember {
+                let staticPos = input
+                guard let (staticKind, _) = LilaLexicon.peekWord(input) else {
+                    throw LilaSyntaxError("expected 'let' or 'fn' after 'static'", at: input)
+                }
+                switch staticKind {
+                case "let":
+                    methods.append(try parseStaticObjectConstant(
+                        ownerName: name,
+                        annotations: memberAnnotations,
+                        explicitVisibility: explicitVisibility,
+                        seenMembers: &seenMembers,
+                        docComment: memberDoc,
+                        input: &input
+                    ))
+                case "fn":
+                    methods.append(try parseStaticObjectFunction(
+                        ownerName: name,
+                        annotations: memberAnnotations,
+                        explicitVisibility: explicitVisibility,
+                        seenMembers: &seenMembers,
+                        docComment: memberDoc,
+                        input: &input
+                    ))
+                default:
+                    throw LilaSyntaxError("'static' supports only 'let' and 'fn', found '\(staticKind)'", at: staticPos)
+                }
+                pendingDoc = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true).docComment
+                continue
             }
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
@@ -2326,6 +2456,42 @@ private struct UnionDeclarationParser: Parser {
                 if input.first == "@" {
                     throw LilaSyntaxError("annotations must appear before '\(firstWord)' (e.g. '@allow(...) \(firstWord) ...')", at: input)
                 }
+            }
+
+            if let (word, rest) = LilaLexicon.peekWord(input), word == "static" {
+                input = rest
+                try Spaces().parse(&input)
+                guard let (staticKind, _) = LilaLexicon.peekWord(input) else {
+                    throw LilaSyntaxError("expected 'let' or 'fn' after 'static'", at: input)
+                }
+                switch staticKind {
+                case "let":
+                    methods.append(try parseStaticObjectConstant(
+                        ownerName: unionName,
+                        annotations: memberAnnotations,
+                        explicitVisibility: explicitVisibility,
+                        seenMembers: &seenMembers,
+                        docComment: memberDoc,
+                        input: &input
+                    ))
+                case "fn":
+                    let method = try parseStaticObjectFunction(
+                        ownerName: unionName,
+                        annotations: memberAnnotations,
+                        explicitVisibility: explicitVisibility,
+                        seenMembers: &seenMembers,
+                        docComment: memberDoc,
+                        input: &input
+                    )
+                    guard !variantNames.contains(method.name) else {
+                        throw LilaSyntaxError("static member '\(method.name)' conflicts with union variant", at: input)
+                    }
+                    methods.append(method)
+                default:
+                    throw LilaSyntaxError("'static' supports only 'let' and 'fn', found '\(staticKind)'", at: input)
+                }
+                pendingDoc = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true).docComment
+                continue
             }
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {

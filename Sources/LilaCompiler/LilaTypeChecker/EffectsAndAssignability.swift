@@ -148,6 +148,13 @@ private struct PublicSignatureVisibilityChecker {
                         try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                     }
                     try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                case .staticConstant(_, let type):
+                    try checkType(type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                case .staticMethod(_, _, let params, let returnType):
+                    for param in params {
+                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    }
+                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
             }
         case .callable(_, _, let params, let returnType):

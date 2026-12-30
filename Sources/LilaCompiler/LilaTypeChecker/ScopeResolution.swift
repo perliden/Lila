@@ -844,11 +844,20 @@ extension LilaTypeChecker {
                 associatedTypes: assocMap,
                 variants: resolvedVariants,
                 methods: resolvedMethods.byName,
+                staticMethods: resolvedMethods.staticByName,
                 operators: resolvedOperators.byKey,
                 rawMethods: resolvedMethods.rawMethods,
                 rawOperators: resolvedOperators.rawOperators,
                 definingScopeDepth: scopeIdx,
                 isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+            )
+            registerStaticFunctionSignatures(
+                ownerCallGraphID: unionName,
+                ownerName: unionName,
+                ownerTypeParams: resolvedTypeParams,
+                methods: resolvedMethods.staticByName,
+                scopeIndex: scopeIdx,
+                ctx: &ctx
             )
         }
     }
@@ -909,9 +918,10 @@ extension LilaTypeChecker {
         selfType: LilaType,
         variantNames: Set<String>,
         ctx: inout CheckContext
-    ) throws -> (byName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
+    ) throws -> (byName: [String: LilaObjectMethod], staticByName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
         var seenMethods = Set<String>()
         var methodMap: [String: LilaObjectMethod] = [:]
+        var staticMap: [String: LilaObjectMethod] = [:]
         var resolvedRawMethods: [LilaObjectMethod] = []
         for method in rawUnion.methods {
             if variantNames.contains(method.name) || seenMethods.contains(method.name) {
@@ -921,6 +931,9 @@ extension LilaTypeChecker {
             if method.isMutating {
                 throw LilaCompileError.invalidOperatorDeclaration("mutating methods are not supported on union '\(unionName)'")
             }
+            if method.isStatic && method.isConsuming {
+                throw LilaCompileError.invalidOperatorDeclaration("static function '\(unionName).\(method.name)' cannot be consuming")
+            }
             _ = try validateAndResolveObjectMemberEffects(
                 annotations: method.annotations,
                 objectName: unionName,
@@ -929,8 +942,11 @@ extension LilaTypeChecker {
                 objectIsPure: rawUnion.annotations.isPure,
                 isMutating: false,
                 allowLifetime: true,
-                allowAdapts: !rawUnion.typeParams.isEmpty
+                allowAdapts: !rawUnion.typeParams.isEmpty || !method.typeParams.isEmpty
             )
+            let savedStaticTypeParams = ctx.callable.activeTypeParams
+            if !method.typeParams.isEmpty { ctx.bindTypeParams(method.typeParams) }
+            defer { ctx.callable.activeTypeParams = savedStaticTypeParams }
             var seenParams = Set<String>()
             let resolvedParams = try method.params.map { param in
                 try resolveMemberParam(
@@ -960,12 +976,16 @@ extension LilaTypeChecker {
                 returnType: resolvedRet,
                 isSingleExprBody: method.isSingleExprBody,
                 body: method.body,
-                whereDecls: method.whereDecls
+                whereDecls: method.whereDecls,
+                docComment: method.docComment,
+                isStatic: method.isStatic,
+                isStaticConstant: method.isStaticConstant,
+                typeParams: method.typeParams
             )
-            methodMap[method.name] = m
+            if method.isStatic { staticMap[method.name] = m } else { methodMap[method.name] = m }
             resolvedRawMethods.append(m)
         }
-        return (byName: methodMap, rawMethods: resolvedRawMethods)
+        return (byName: methodMap, staticByName: staticMap, rawMethods: resolvedRawMethods)
     }
 
     private static func resolveUnionOperators(
@@ -1222,11 +1242,20 @@ extension LilaTypeChecker {
                 initializer: resolvedInit,
                 deinitDecl: rawObj.deinitDecl,
                 methods: resolvedMethods.byName,
+                staticMethods: resolvedMethods.staticByName,
                 operators: resolvedOperators.byKey,
                 rawMethods: resolvedMethods.rawMethods,
                 rawOperators: resolvedOperators.rawOperators,
                 whereDecls: rawObj.whereDecls,
                 definingScopeDepth: scopeIdx
+            )
+            registerStaticFunctionSignatures(
+                ownerCallGraphID: objectName,
+                ownerName: objectName,
+                ownerTypeParams: resolvedTypeParams,
+                methods: resolvedMethods.staticByName,
+                scopeIndex: scopeIdx,
+                ctx: &ctx
             )
         }
     }
@@ -1363,38 +1392,48 @@ extension LilaTypeChecker {
         selfType: LilaType,
         seenMembers: inout Set<String>,
         ctx: inout CheckContext
-    ) throws -> (byName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
+    ) throws -> (byName: [String: LilaObjectMethod], staticByName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
         var methodMap: [String: LilaObjectMethod] = [:]
+        var staticMap: [String: LilaObjectMethod] = [:]
         var resolvedRawMethods: [LilaObjectMethod] = []
         for method in rawObj.methods {
             if seenMembers.contains(method.name) {
                 throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
             }
             seenMembers.insert(method.name)
-            try validateRestrictedObjectMemberVisibility(
-                objectName: objectName,
-                isIsolated: rawObj.isIsolated,
-                isSynchronized: rawObj.isSynchronized,
-                memberDesc: "method '\(method.name)'",
-                visibility: method.visibility,
-                allowedVisibilities: [.isolated, .public],
-                reason: "methods must be 'isolated' or 'public'"
-            )
-            if rawObj.isSynchronized && method.annotations.isPure {
-                throw LilaCompileError.synchronizedObjectError(
-                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@effects(Pure)'"
+            if method.isStatic {
+                if method.isMutating || method.isConsuming {
+                    throw LilaCompileError.invalidOperatorDeclaration("static function '\(objectName).\(method.name)' cannot be mutating or consuming")
+                }
+                if method.visibility == .isolated || method.visibility == .fileprivate {
+                    throw LilaCompileError.invalidOperatorDeclaration("static member '\(objectName).\(method.name)' must be 'public' or 'private'")
+                }
+            } else {
+                try validateRestrictedObjectMemberVisibility(
+                    objectName: objectName,
+                    isIsolated: rawObj.isIsolated,
+                    isSynchronized: rawObj.isSynchronized,
+                    memberDesc: "method '\(method.name)'",
+                    visibility: method.visibility,
+                    allowedVisibilities: [.isolated, .public],
+                    reason: "methods must be 'isolated' or 'public'"
                 )
-            }
-            if rawObj.isSynchronized {
-                try validateSynchronizedObjectEffects(
-                    annotations: method.annotations,
-                    subject: "method '\(objectName).\(method.name)' of synchronized object"
-                )
-            }
-            if rawObj.isSynchronized && method.annotations.lifetime != nil {
-                throw LilaCompileError.synchronizedObjectError(
-                    "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
-                )
+                if rawObj.isSynchronized && method.annotations.isPure {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@effects(Pure)'"
+                    )
+                }
+                if rawObj.isSynchronized {
+                    try validateSynchronizedObjectEffects(
+                        annotations: method.annotations,
+                        subject: "method '\(objectName).\(method.name)' of synchronized object"
+                    )
+                }
+                if rawObj.isSynchronized && method.annotations.lifetime != nil {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
+                    )
+                }
             }
             _ = try validateAndResolveObjectMemberEffects(
                 annotations: method.annotations,
@@ -1403,9 +1442,12 @@ extension LilaTypeChecker {
                 objectDefault: objDefault,
                 objectIsPure: rawObj.annotations.isPure,
                 isMutating: method.isMutating,
-                allowLifetime: !rawObj.isSynchronized,
-                allowAdapts: !rawObj.typeParams.isEmpty && !rawObj.isSynchronized
+                allowLifetime: true,
+                allowAdapts: !rawObj.typeParams.isEmpty || !method.typeParams.isEmpty
             )
+            let savedStaticTypeParams = ctx.callable.activeTypeParams
+            if !method.typeParams.isEmpty { ctx.bindTypeParams(method.typeParams) }
+            defer { ctx.callable.activeTypeParams = savedStaticTypeParams }
             var seenParams = Set<String>()
             let resolvedParams = try method.params.map { param in
                 try resolveMemberParam(
@@ -1435,12 +1477,16 @@ extension LilaTypeChecker {
                 returnType: resolvedRet,
                 isSingleExprBody: method.isSingleExprBody,
                 body: method.body,
-                whereDecls: method.whereDecls
+                whereDecls: method.whereDecls,
+                docComment: method.docComment,
+                isStatic: method.isStatic,
+                isStaticConstant: method.isStaticConstant,
+                typeParams: method.typeParams
             )
-            methodMap[method.name] = m
+            if method.isStatic { staticMap[method.name] = m } else { methodMap[method.name] = m }
             resolvedRawMethods.append(m)
         }
-        return (byName: methodMap, rawMethods: resolvedRawMethods)
+        return (byName: methodMap, staticByName: staticMap, rawMethods: resolvedRawMethods)
     }
 
     private static func resolveObjectOperators(
@@ -1693,14 +1739,14 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let annotations, _, _, _, _, _), .operatorReq(let annotations, _, _, _):
+                case .method(let annotations, _, _, _, _, _), .operatorReq(let annotations, _, _, _), .staticMethod(let annotations, _, _, _):
                     ctx.program.strictness.checkRedundantSideEffects(
                         annotations: annotations,
                         level: level,
                         suppress: ctx.callable.isInsideStdlib,
                         allowedWarnings: ownerAllowedWarnings.union(annotations.allowedWarnings)
                     )
-                case .associatedType, .field:
+                case .associatedType, .field, .staticConstant:
                     break
                 }
             }
@@ -2832,6 +2878,11 @@ extension LilaTypeChecker {
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     case .operatorReq(_, _, let params, let ret):
+                        for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(ret, ctx: &ctx)
+                    case .staticConstant(_, let type):
+                        try ensureTypeReady(type, ctx: &ctx)
+                    case .staticMethod(_, _, let params, let ret):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     }

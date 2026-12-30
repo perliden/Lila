@@ -184,6 +184,8 @@ Built-in debug-only helper available without imports:
 
 ---
 
+Static function declarations use the same effect rules as free functions; they do not acquire a receiver's effects. Static constants are initialized once at program startup (per concrete generic instantiation) and their initializer effects are validated once at declaration (a `@effects(Pure)` owner requires a pure initializer); reading a static constant is `Pure` and does not charge constructor or initialization effects to the read site. See [STATIC_MEMBERS.md](STATIC_MEMBERS.md).
+
 ## 8. Adaptive Generic Side Effects (`@effects(<Base>, Adapts)`)
 
 Generic wrappers around effect-agnostic `Callable` bounds or behavioral typespec requirements (`Comparable`, `Iterator`, `Equatable`, user typespecs) can declare an explicit base effect set plus the contextual `Adapts` modifier:

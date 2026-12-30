@@ -68,6 +68,19 @@ extension LilaTypeChecker {
                 }
             }
 
+            for rawMethod in originalMethods where rawMethod.isStatic {
+                if let lowered = try checkStaticMember(
+                    rawMethod,
+                    owner: def,
+                    name: name,
+                    defaultEffects: unionDefault,
+                    typeIsPure: unionIsPure,
+                    ctx: &ctx
+                ) {
+                    loweredMethods.append(lowered)
+                }
+            }
+
             var loweredOpMethods: [LilaObjectMethod] = []
             for rawOp in originalOperators {
                 if let lowered = try checkUnionOperator(
@@ -263,6 +276,19 @@ extension LilaTypeChecker {
                     combinedUsedEffects: &combinedUsedEffects,
                     combinedViolatesPurity: &combinedViolatesPurity,
                     combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
+                    ctx: &ctx
+                ) {
+                    loweredMethods.append(lowered)
+                }
+            }
+
+            for rawMethod in originalMethods where rawMethod.isStatic {
+                if let lowered = try checkStaticMember(
+                    rawMethod,
+                    owner: def,
+                    name: name,
+                    defaultEffects: objDefault,
+                    typeIsPure: objIsPure,
                     ctx: &ctx
                 ) {
                     loweredMethods.append(lowered)
@@ -988,6 +1014,76 @@ extension LilaTypeChecker {
             params: eraseParams(methodDef.params, env: ctx.program.env),
             returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
             body: loweredBody
+        )
+    }
+
+    private static func checkStaticMember(
+        _ rawMethod: LilaObjectMethod,
+        owner: Any,
+        name: String,
+        defaultEffects: LilaEffectSet,
+        typeIsPure: Bool,
+        ctx: inout CheckContext
+    ) throws -> LilaObjectMethod? {
+        let ownerCallGraphID: String
+        let staticMethod: LilaObjectMethod?
+        if let def = owner as? CheckedObjectDef {
+            ownerCallGraphID = name
+            staticMethod = def.staticMethods[rawMethod.name]
+        } else if let def = owner as? CheckedUnionDef {
+            ownerCallGraphID = name
+            staticMethod = def.staticMethods[rawMethod.name]
+        } else {
+            return nil
+        }
+        guard let method = staticMethod else { return nil }
+        if method.isStaticConstant {
+            let value = try checkStaticConstant(
+                method: method,
+                ownerName: ownerCallGraphID,
+                typeIsPure: typeIsPure,
+                ctx: &ctx
+            )
+            return LilaObjectMethod(
+                annotations: method.annotations,
+                visibility: method.visibility,
+                name: method.name,
+                params: [],
+                returnType: ctx.program.env.eraseToRuntimeType(method.returnType),
+                isSingleExprBody: true,
+                body: [.returnStmt(value)],
+                docComment: method.docComment,
+                isStatic: true,
+                isStaticConstant: true
+            )
+        }
+        let canonical = staticFunctionCanonicalName(ownerCallGraphID: ownerCallGraphID, member: method.name)
+        if let sig = ctx.program.env.lookupFunctionByCanonical(canonical) {
+            ctx.program.env.scopes[ctx.program.env.scopes.count - 1].functions[canonical] = sig
+        }
+        let lowered = try checkFuncDeclStmt(
+            visibility: .private,
+            isComptime: false,
+            name: canonical,
+            body: method.body,
+            whereDecls: method.whereDecls,
+            ctx: &ctx
+        )
+        guard case .funcDecl(_, let annotations, _, _, _, let params, let returnType, _, let body, _)? = lowered else {
+            return nil
+        }
+        _ = (name, defaultEffects, typeIsPure)
+        return LilaObjectMethod(
+            annotations: annotations,
+            visibility: method.visibility,
+            name: method.name,
+            params: params,
+            returnType: returnType,
+            isSingleExprBody: method.isSingleExprBody,
+            body: body,
+            docComment: method.docComment,
+            isStatic: true,
+            typeParams: method.typeParams
         )
     }
 

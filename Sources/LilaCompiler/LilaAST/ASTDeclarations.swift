@@ -265,6 +265,11 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
     public let docComment: String?
+    /// A type-scoped, receiverless member (`static fn` or a synthetic `static let`).
+    public let isStatic: Bool
+    /// A `static let` represented internally as a zero-argument static method.
+    public let isStaticConstant: Bool
+    public let typeParams: [LilaTypeParam]
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -277,7 +282,10 @@ public struct LilaObjectMethod: Equatable, Sendable {
         isSingleExprBody: Bool = false,
         body: [LilaStmt],
         whereDecls: [LilaStmt] = [],
-        docComment: String? = nil
+        docComment: String? = nil,
+        isStatic: Bool = false,
+        isStaticConstant: Bool = false,
+        typeParams: [LilaTypeParam] = []
     ) {
         self.annotations = annotations
         self.visibility = visibility
@@ -290,6 +298,9 @@ public struct LilaObjectMethod: Equatable, Sendable {
         self.body = body
         self.whereDecls = whereDecls
         self.docComment = docComment
+        self.isStatic = isStatic
+        self.isStaticConstant = isStaticConstant
+        self.typeParams = typeParams
     }
 }
 
@@ -319,6 +330,8 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable {
     case field(isMutable: Bool, name: String, type: LilaType)
     case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
     case associatedType(name: String, constraint: LilaTypespecExpr?)
+    case staticMethod(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)
+    case staticConstant(name: String, type: LilaType)
 
     public static func method(
         isMutating: Bool,

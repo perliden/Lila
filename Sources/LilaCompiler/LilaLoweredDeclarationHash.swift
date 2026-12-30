@@ -76,6 +76,8 @@ private struct LilaLoweredDeclarationHasher {
         writeStable(method.visibility)
         writeBool(method.isMutating)
         writeBool(method.isConsuming)
+        writeBool(method.isStatic)
+        writeBool(method.isStaticConstant)
         writeInt(method.params.count)
         for param in method.params { writeParam(param) }
         writeType(method.returnType)

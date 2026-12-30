@@ -251,6 +251,10 @@ public struct CheckedFunctionSig: Equatable, Sendable {
     public var rawWhereDecls: [LilaStmt]?
     public let comptimeBody: [LilaStmt]?
     public let definingScopeDepth: Int
+    /// Owning type name for synthetic static-function signatures.
+    public let staticOwnerName: String?
+    /// Owning `Self` type (possibly generic/abstract) for static-function signatures.
+    public let staticOwnerType: LilaType?
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -265,7 +269,9 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         rawBody: [LilaStmt]? = nil,
         rawWhereDecls: [LilaStmt]? = nil,
         comptimeBody: [LilaStmt]? = nil,
-        definingScopeDepth: Int = 0
+        definingScopeDepth: Int = 0,
+        staticOwnerName: String? = nil,
+        staticOwnerType: LilaType? = nil
     ) {
         self.annotations = annotations
         self.isComptime = isComptime
@@ -280,6 +286,8 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         self.rawWhereDecls = rawWhereDecls
         self.comptimeBody = comptimeBody
         self.definingScopeDepth = definingScopeDepth
+        self.staticOwnerName = staticOwnerName
+        self.staticOwnerType = staticOwnerType
     }
 }
 
@@ -373,6 +381,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
     public let associatedTypes: [String: LilaType]
     public let variants: [LilaUnionVariant]
     public var methods: [String: LilaObjectMethod]
+    public var staticMethods: [String: LilaObjectMethod]
     public let operators: [OperatorKey: LilaOperatorDecl]
     public var rawMethods: [LilaObjectMethod]
     public let rawOperators: [LilaOperatorDecl]
@@ -389,6 +398,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
         associatedTypes: [String: LilaType] = [:],
         variants: [LilaUnionVariant],
         methods: [String: LilaObjectMethod] = [:],
+        staticMethods: [String: LilaObjectMethod] = [:],
         operators: [OperatorKey: LilaOperatorDecl] = [:],
         rawMethods: [LilaObjectMethod] = [],
         rawOperators: [LilaOperatorDecl] = [],
@@ -404,6 +414,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
         self.associatedTypes = associatedTypes
         self.variants = variants
         self.methods = methods
+        self.staticMethods = staticMethods
         self.operators = operators
         self.rawMethods = rawMethods
         self.rawOperators = rawOperators
@@ -427,6 +438,7 @@ public struct CheckedObjectDef: Equatable, Sendable {
     public var initializer: LilaObjectInit?
     public let deinitDecl: LilaObjectDeinit?
     public var methods: [String: LilaObjectMethod]
+    public var staticMethods: [String: LilaObjectMethod]
     public let operators: [OperatorKey: LilaOperatorDecl]
     public var rawMethods: [LilaObjectMethod]
     public let rawOperators: [LilaOperatorDecl]
@@ -447,6 +459,7 @@ public struct CheckedObjectDef: Equatable, Sendable {
         initializer: LilaObjectInit?,
         deinitDecl: LilaObjectDeinit? = nil,
         methods: [String: LilaObjectMethod],
+        staticMethods: [String: LilaObjectMethod] = [:],
         operators: [OperatorKey: LilaOperatorDecl] = [:],
         rawMethods: [LilaObjectMethod] = [],
         rawOperators: [LilaOperatorDecl] = [],
@@ -466,6 +479,7 @@ public struct CheckedObjectDef: Equatable, Sendable {
         self.initializer = initializer
         self.deinitDecl = deinitDecl
         self.methods = methods
+        self.staticMethods = staticMethods
         self.operators = operators
         self.rawMethods = rawMethods
         self.rawOperators = rawOperators

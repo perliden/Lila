@@ -1083,7 +1083,30 @@ public final class LilaIRLowerer {
             }
             module.unions[uid].variants = loweredVariants
             IRLayoutSpecialClassifier.classify(union: &module.unions[uid])
-            for method in def.methods where module.unions[uid].methodEntry(named: method.name) == nil {
+            for method in def.methods where method.isStatic {
+                if method.isStaticConstant {
+                    guard case .returnStmt(let value?)? = method.body.first else { continue }
+                    let canonical = LilaTypeChecker.staticConstantCanonicalName(
+                        ownerCallGraphID: def.name,
+                        member: method.name
+                    )
+                    try registerGlobal(name: canonical, type: method.returnType, valueExpr: value, isMutable: false)
+                } else {
+                    let canonical = LilaTypeChecker.staticFunctionCanonicalName(
+                        ownerCallGraphID: def.name,
+                        member: method.name
+                    )
+                    try registerTopLevelFunction(
+                        name: canonical,
+                        annotations: method.annotations,
+                        isComptime: false,
+                        params: method.params,
+                        returnType: method.returnType,
+                        body: method.body
+                    )
+                }
+            }
+            for method in def.methods where !method.isStatic && module.unions[uid].methodEntry(named: method.name) == nil {
                 try registerUnionMethod(method, on: def)
             }
         }
@@ -1182,7 +1205,30 @@ public final class LilaIRLowerer {
                 )
             }
 
-            for method in def.methods where module.objects[oid].methodEntry(named: method.name) == nil {
+            for method in def.methods where method.isStatic {
+                if method.isStaticConstant {
+                    guard case .returnStmt(let value?)? = method.body.first else { continue }
+                    let canonical = LilaTypeChecker.staticConstantCanonicalName(
+                        ownerCallGraphID: def.name,
+                        member: method.name
+                    )
+                    try registerGlobal(name: canonical, type: method.returnType, valueExpr: value, isMutable: false)
+                } else {
+                    let canonical = LilaTypeChecker.staticFunctionCanonicalName(
+                        ownerCallGraphID: def.name,
+                        member: method.name
+                    )
+                    try registerTopLevelFunction(
+                        name: canonical,
+                        annotations: method.annotations,
+                        isComptime: false,
+                        params: method.params,
+                        returnType: method.returnType,
+                        body: method.body
+                    )
+                }
+            }
+            for method in def.methods where !method.isStatic && module.objects[oid].methodEntry(named: method.name) == nil {
                 try registerObjectMethod(
                     method,
                     on: def,

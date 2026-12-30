@@ -936,12 +936,96 @@ extension FunctionLowerer {
         return (dst, retIR)
     }
 
+    private func lowerNumericTypeConstant(
+        typeArgs: [LilaType],
+        args: [LoweredExpr]
+    ) throws -> (reg: IRReg, irType: IRType) {
+        guard let rawType = typeArgs.first,
+              args.count == 1,
+              case .string(let member) = args[0].kind else {
+            throw LilaIRLowererError.unsupportedConstruct("malformed numeric type constant")
+        }
+        let irType = try lowerer.module.lowerType(rawType)
+        func signedValue(_ min: Int64, _ max: Int64) -> Int64? { member == "min" ? min : (member == "max" ? max : nil) }
+        switch irType {
+        case .int8:
+            if member == "zero" { return (emitConst(.int8(0), type: .int8), .int8) }
+            if member == "one" { return (emitConst(.int8(1), type: .int8), .int8) }
+            if member == "bitWidth" { return (emitConst(.int64(8), type: .int64), .int64) }
+            if let v = signedValue(Int64(Int8.min), Int64(Int8.max)) { return (emitConst(.int8(Int8(v)), type: .int8), .int8) }
+        case .int16:
+            if member == "zero" { return (emitConst(.int16(0), type: .int16), .int16) }
+            if member == "one" { return (emitConst(.int16(1), type: .int16), .int16) }
+            if member == "bitWidth" { return (emitConst(.int64(16), type: .int64), .int64) }
+            if let v = signedValue(Int64(Int16.min), Int64(Int16.max)) { return (emitConst(.int16(Int16(v)), type: .int16), .int16) }
+        case .int32:
+            if member == "zero" { return (emitConst(.int32(0), type: .int32), .int32) }
+            if member == "one" { return (emitConst(.int32(1), type: .int32), .int32) }
+            if member == "bitWidth" { return (emitConst(.int64(32), type: .int64), .int64) }
+            if let v = signedValue(Int64(Int32.min), Int64(Int32.max)) { return (emitConst(.int32(Int32(v)), type: .int32), .int32) }
+        case .int64:
+            if member == "zero" { return (emitConst(.int64(0), type: .int64), .int64) }
+            if member == "one" { return (emitConst(.int64(1), type: .int64), .int64) }
+            if member == "min" { return (emitConst(.int64(Int64.min), type: .int64), .int64) }
+            if member == "max" { return (emitConst(.int64(Int64.max), type: .int64), .int64) }
+            if member == "bitWidth" { return (emitConst(.int64(64), type: .int64), .int64) }
+        case .uint8:
+            if member == "zero" || member == "min" { return (emitConst(.uint8(0), type: .uint8), .uint8) }
+            if member == "one" { return (emitConst(.uint8(1), type: .uint8), .uint8) }
+            if member == "max" { return (emitConst(.uint8(UInt8.max), type: .uint8), .uint8) }
+            if member == "bitWidth" { return (emitConst(.int64(8), type: .int64), .int64) }
+        case .uint16:
+            if member == "zero" || member == "min" { return (emitConst(.uint16(0), type: .uint16), .uint16) }
+            if member == "one" { return (emitConst(.uint16(1), type: .uint16), .uint16) }
+            if member == "max" { return (emitConst(.uint16(UInt16.max), type: .uint16), .uint16) }
+            if member == "bitWidth" { return (emitConst(.int64(16), type: .int64), .int64) }
+        case .uint32:
+            if member == "zero" || member == "min" { return (emitConst(.uint32(0), type: .uint32), .uint32) }
+            if member == "one" { return (emitConst(.uint32(1), type: .uint32), .uint32) }
+            if member == "max" { return (emitConst(.uint32(UInt32.max), type: .uint32), .uint32) }
+            if member == "bitWidth" { return (emitConst(.int64(32), type: .int64), .int64) }
+        case .uint64:
+            if member == "zero" || member == "min" { return (emitConst(.uint64(0), type: .uint64), .uint64) }
+            if member == "one" { return (emitConst(.uint64(1), type: .uint64), .uint64) }
+            if member == "max" { return (emitConst(.uint64(UInt64.max), type: .uint64), .uint64) }
+            if member == "bitWidth" { return (emitConst(.int64(64), type: .int64), .int64) }
+        case .float32:
+            switch member {
+            case "zero": return (emitConst(.float32(0), type: .float32), .float32)
+            case "one": return (emitConst(.float32(1), type: .float32), .float32)
+            case "min": return (emitConst(.float32(-Float32.greatestFiniteMagnitude), type: .float32), .float32)
+            case "max": return (emitConst(.float32(Float32.greatestFiniteMagnitude), type: .float32), .float32)
+            case "infinity": return (emitConst(.float32(.infinity), type: .float32), .float32)
+            case "nan": return (emitConst(.float32(.nan), type: .float32), .float32)
+            case "bitWidth": return (emitConst(.int64(32), type: .int64), .int64)
+            default: break
+            }
+        case .float64:
+            switch member {
+            case "zero": return (emitConst(.float64(0), type: .float64), .float64)
+            case "one": return (emitConst(.float64(1), type: .float64), .float64)
+            case "min": return (emitConst(.float64(-Double.greatestFiniteMagnitude), type: .float64), .float64)
+            case "max": return (emitConst(.float64(Double.greatestFiniteMagnitude), type: .float64), .float64)
+            case "infinity": return (emitConst(.float64(.infinity), type: .float64), .float64)
+            case "nan": return (emitConst(.float64(.nan), type: .float64), .float64)
+            case "bitWidth": return (emitConst(.int64(64), type: .int64), .int64)
+            default: break
+            }
+        default:
+            break
+        }
+        throw LilaIRLowererError.unsupportedConstruct("unsupported numeric type constant '\(member)' for \(rawType.descriptionName)")
+    }
+
     private func lowerIntrinsicCall(
         name: String,
         typeArgs: [LilaType],
         args: [LoweredExpr],
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
+        if name == "__lilaNumericConstant" {
+            return try lowerNumericTypeConstant(typeArgs: typeArgs, args: args)
+        }
         guard let op = IRIntrinsic(rawValue: name) else {
             throw LilaIRLowererError.unsupportedConstruct("unknown intrinsic '\(name)'")
         }

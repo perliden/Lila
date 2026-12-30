@@ -184,10 +184,20 @@ public enum LoweredASTBuilder {
                     objectFields[name] = Dictionary(uniqueKeysWithValues: obj.fields.map { ($0.name, $0.type) })
                     objectIsSynchronized[name] = obj.isSynchronized
                     objectMethods[name] = obj.methods.mapValues(\.returnType)
+                    bindStaticConstantVars(
+                        obj.staticMethods,
+                        ownerCallGraphID: obj.callGraphID,
+                        env: env
+                    )
                 }
                 for (name, u) in env.instantiatedUnions {
                     unionVariants[name] = Dictionary(uniqueKeysWithValues: u.variants.map { ($0.name, $0.fields) })
                     unionMethods[name] = u.methods.mapValues(\.returnType)
+                    bindStaticConstantVars(
+                        u.staticMethods,
+                        ownerCallGraphID: u.callGraphID,
+                        env: env
+                    )
                 }
                 for (name, sig) in env.instantiatedFunctions {
                     functions[name] = .function(
@@ -211,10 +221,20 @@ public enum LoweredASTBuilder {
                         objectFields[name] = Dictionary(uniqueKeysWithValues: obj.fields.map { ($0.name, $0.type) })
                         objectIsSynchronized[name] = obj.isSynchronized
                         objectMethods[name] = obj.methods.mapValues(\.returnType)
+                        bindStaticConstantVars(
+                            obj.staticMethods,
+                            ownerCallGraphID: obj.callGraphID,
+                            env: env
+                        )
                     }
                     for (name, u) in top.unions where u.typeParams.isEmpty {
                         unionVariants[name] = Dictionary(uniqueKeysWithValues: u.variants.map { ($0.name, $0.fields) })
                         unionMethods[name] = u.methods.mapValues(\.returnType)
+                        bindStaticConstantVars(
+                            u.staticMethods,
+                            ownerCallGraphID: u.callGraphID,
+                            env: env
+                        )
                     }
                     for (_, sig) in top.functions where sig.typeParams.isEmpty {
                         functions[sig.canonicalName] = .function(
@@ -338,6 +358,27 @@ public enum LoweredASTBuilder {
             beginDeclare(name)
             unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
             unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+            for method in methods where method.isStatic {
+                if method.isStaticConstant {
+                    let canonical = LilaTypeChecker.staticConstantCanonicalName(
+                        ownerCallGraphID: name,
+                        member: method.name
+                    )
+                    scopes[scopes.count - 1][canonical] = method.returnType
+                } else {
+                    let canonical = LilaTypeChecker.staticFunctionCanonicalName(
+                        ownerCallGraphID: name,
+                        member: method.name
+                    )
+                    functions[canonical] = .function(
+                        params: method.params.map {
+                            LilaFunctionParam(type: $0.type, isTake: $0.isTake)
+                        },
+                        returnType: method.returnType,
+                        effects: method.annotations.effectiveEffects(default: .unannotatedDefault)
+                    )
+                }
+            }
         }
 
         private mutating func declareObject(
@@ -350,6 +391,41 @@ public enum LoweredASTBuilder {
             objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
             objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
             objectIsSynchronized[name] = isSynchronized
+            for method in methods where method.isStatic {
+                if method.isStaticConstant {
+                    let canonical = LilaTypeChecker.staticConstantCanonicalName(
+                        ownerCallGraphID: name,
+                        member: method.name
+                    )
+                    scopes[scopes.count - 1][canonical] = method.returnType
+                } else {
+                    let canonical = LilaTypeChecker.staticFunctionCanonicalName(
+                        ownerCallGraphID: name,
+                        member: method.name
+                    )
+                    functions[canonical] = .function(
+                        params: method.params.map {
+                            LilaFunctionParam(type: $0.type, isTake: $0.isTake)
+                        },
+                        returnType: method.returnType,
+                        effects: method.annotations.effectiveEffects(default: .unannotatedDefault)
+                    )
+                }
+            }
+        }
+
+        private mutating func bindStaticConstantVars(
+            _ methods: [String: LilaObjectMethod],
+            ownerCallGraphID: String,
+            env: LilaTypeEnv
+        ) {
+            for (_, method) in methods where method.isStaticConstant {
+                let canonical = LilaTypeChecker.staticConstantCanonicalName(
+                    ownerCallGraphID: ownerCallGraphID,
+                    member: method.name
+                )
+                scopes[0][canonical] = env.eraseToRuntimeType(method.returnType)
+            }
         }
 
         private mutating func allocExpr(_ kind: LoweredExprKind, type: LilaType) -> LoweredExpr {
@@ -921,6 +997,8 @@ public enum LoweredASTBuilder {
                 visibility: method.visibility,
                 isMutating: method.isMutating,
                 isConsuming: method.isConsuming,
+                isStatic: method.isStatic,
+                isStaticConstant: method.isStaticConstant,
                 name: method.name,
                 params: method.params,
                 returnType: method.returnType,

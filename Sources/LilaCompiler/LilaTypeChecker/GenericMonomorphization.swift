@@ -10,6 +10,7 @@ import Foundation
 private struct MonomorphizedUnionMembers {
     var methods: [LilaObjectMethod]
     var operatorMethods: [LilaObjectMethod]
+    var staticConstantMethods: [LilaObjectMethod]
 }
 
 private struct MonomorphizedObjectMembers {
@@ -18,6 +19,7 @@ private struct MonomorphizedObjectMembers {
     var deinitDecl: LilaObjectDeinit?
     var methods: [LilaObjectMethod]
     var operatorMethods: [LilaObjectMethod]
+    var staticConstantMethods: [LilaObjectMethod]
 }
 
 private struct ResolvedInvocationCall {
@@ -442,7 +444,9 @@ extension LilaTypeChecker {
                 "recursive union '\(displayName)' cannot be instantiated with a local type"
             )
         }
-        let hasMembers = !uDef.rawMethods.isEmpty || !uDef.rawOperators.isEmpty
+        let hasMembers = uDef.rawMethods.contains { !$0.isStatic || $0.isStaticConstant }
+            || !uDef.rawOperators.isEmpty
+            || uDef.staticMethods.values.contains(where: \.isStaticConstant)
         if ctx.program.deferFunctionConstants && hasMembers {
             ctx.program.didDeferInstantiation = true
             return
@@ -479,7 +483,7 @@ extension LilaTypeChecker {
 
         var subMethodMap: [String: LilaObjectMethod] = [:]
         var subMethodList: [LilaObjectMethod] = []
-        for m in uDef.rawMethods {
+        for m in uDef.rawMethods where !m.isStatic {
             if shouldSkipBuiltInUnionMethod(m.name, uDef: uDef, baseName: baseName, args: args, isResultVoidT: isResultVoidT, ctx: ctx) {
                 continue
             }
@@ -494,6 +498,19 @@ extension LilaTypeChecker {
             )
             subMethodMap[m.name] = sm
             subMethodList.append(sm)
+        }
+        var subStaticMethods: [String: LilaObjectMethod] = [:]
+        for (name, m) in uDef.staticMethods.sorted(by: { $0.key < $1.key }) {
+            let sm = try substituteMonomorphizedMethod(
+                m,
+                ownerName: uDef.name,
+                mangled: mangled,
+                forceNonMutating: true,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+            subStaticMethods[name] = sm
         }
         var subOperatorMap: [OperatorKey: LilaOperatorDecl] = [:]
         var subOperatorList: [LilaOperatorDecl] = []
@@ -519,6 +536,7 @@ extension LilaTypeChecker {
             associatedTypes: subAssoc,
             variants: monoVariants,
             methods: subMethodMap,
+            staticMethods: subStaticMethods,
             operators: subOperatorMap,
             definingScopeDepth: uDef.definingScopeDepth,
             isBuiltIn: uDef.isBuiltIn,
@@ -535,6 +553,7 @@ extension LilaTypeChecker {
                 subAssoc: subAssoc,
                 methods: subMethodList,
                 operators: subOperatorList,
+                staticMethods: subStaticMethods,
                 baseName: baseName,
                 type: type,
                 mangled: mangled,
@@ -560,7 +579,7 @@ extension LilaTypeChecker {
             conformances: [],
             variants: erasedVariants,
             associatedTypes: [],
-            methods: loweredMembers.methods + loweredMembers.operatorMethods,
+            methods: loweredMembers.methods + loweredMembers.operatorMethods + loweredMembers.staticConstantMethods,
             operators: []
         )
         ctx.program.env.cachedMonoDecls[mangled] = monoDecl
@@ -612,14 +631,15 @@ extension LilaTypeChecker {
         subAssoc: [String: LilaType],
         methods: [LilaObjectMethod],
         operators: [LilaOperatorDecl],
+        staticMethods: [String: LilaObjectMethod],
         baseName: String,
         type: LilaType,
         mangled: String,
         args: [LilaType],
         ctx: inout CheckContext
     ) throws -> MonomorphizedUnionMembers {
-        if methods.isEmpty && operators.isEmpty {
-            return MonomorphizedUnionMembers(methods: [], operatorMethods: [])
+        if methods.isEmpty && operators.isEmpty && !staticMethods.values.contains(where: \.isStaticConstant) {
+            return MonomorphizedUnionMembers(methods: [], operatorMethods: [], staticConstantMethods: [])
         }
         let uDefault = uDef.annotations.effectiveEffects(default: .unannotatedDefault)
         let uIsPure = uDef.annotations.isPure
@@ -672,7 +692,18 @@ extension LilaTypeChecker {
                     isPureType: uIsPure,
                     ctx: &ctx
                 )
-                return MonomorphizedUnionMembers(methods: loweredMethods, operatorMethods: loweredOpMethods)
+                let loweredStatics = try lowerMonomorphizedStaticConstants(
+                    staticMethods,
+                    ownerDisplayName: uDef.name,
+                    ownerLocalName: mangled,
+                    typeIsPure: uIsPure,
+                    ctx: &ctx
+                )
+                return MonomorphizedUnionMembers(
+                    methods: loweredMethods,
+                    operatorMethods: loweredOpMethods,
+                    staticConstantMethods: loweredStatics
+                )
             }
         }
     }
@@ -1036,7 +1067,7 @@ extension LilaTypeChecker {
         let subDeinit = try substituteMonomorphizedDeinit(objDef.deinitDecl, ownerName: objDef.name, mangled: mangled, map: map, selfType: type, ctx: ctx)
         var subMethodMap: [String: LilaObjectMethod] = [:]
         var subMethodList: [LilaObjectMethod] = []
-        for m in objDef.rawMethods {
+        for m in objDef.rawMethods where !m.isStatic {
             let sm = try substituteMonomorphizedMethod(
                 m,
                 ownerName: objDef.name,
@@ -1048,6 +1079,19 @@ extension LilaTypeChecker {
             )
             subMethodMap[m.name] = sm
             subMethodList.append(sm)
+        }
+        var subStaticMethods: [String: LilaObjectMethod] = [:]
+        for (name, m) in objDef.staticMethods.sorted(by: { $0.key < $1.key }) {
+            let sm = try substituteMonomorphizedMethod(
+                m,
+                ownerName: objDef.name,
+                mangled: mangled,
+                forceNonMutating: false,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+            subStaticMethods[name] = sm
         }
         var subOperatorMap: [OperatorKey: LilaOperatorDecl] = [:]
         var subOperatorList: [LilaOperatorDecl] = []
@@ -1079,6 +1123,7 @@ extension LilaTypeChecker {
             initializer: subInit,
             deinitDecl: subDeinit,
             methods: subMethodMap,
+            staticMethods: subStaticMethods,
             operators: subOperatorMap,
             definingScopeDepth: objDef.definingScopeDepth
         )
@@ -1091,6 +1136,7 @@ extension LilaTypeChecker {
                 subDeinit: subDeinit,
                 subMethodList: subMethodList,
                 subOperatorList: subOperatorList,
+                subStaticMethods: subStaticMethods,
                 subAssoc: subAssoc,
                 objDef: objDef,
                 baseName: baseName,
@@ -1117,7 +1163,7 @@ extension LilaTypeChecker {
             fields: members.fields,
             initializer: members.initializer,
             deinitDecl: members.deinitDecl,
-            methods: members.methods + members.operatorMethods,
+            methods: members.methods + members.operatorMethods + members.staticConstantMethods,
             operators: [],
             whereDecls: []
         )
@@ -1189,6 +1235,7 @@ extension LilaTypeChecker {
         subDeinit: LilaObjectDeinit?,
         subMethodList: [LilaObjectMethod],
         subOperatorList: [LilaOperatorDecl],
+        subStaticMethods: [String: LilaObjectMethod],
         subAssoc: [String: LilaType],
         objDef: CheckedObjectDef,
         baseName: String,
@@ -1295,15 +1342,54 @@ extension LilaTypeChecker {
                     isLinkBearingContainer: isLinkBearingContainer,
                     ctx: &ctx
                 )
+                let staticConstantsOut = try lowerMonomorphizedStaticConstants(
+                    subStaticMethods,
+                    ownerDisplayName: objDef.name,
+                    ownerLocalName: mangled,
+                    typeIsPure: objIsPure,
+                    ctx: &ctx
+                )
                 return MonomorphizedObjectMembers(
                     fields: fieldsOut,
                     initializer: initOut,
                     deinitDecl: deinitOut,
                     methods: methodsOut,
-                    operatorMethods: opMethodsOut
+                    operatorMethods: opMethodsOut,
+                    staticConstantMethods: staticConstantsOut
                 )
             }
         }
+    }
+
+    private static func lowerMonomorphizedStaticConstants(
+        _ staticMethods: [String: LilaObjectMethod],
+        ownerDisplayName: String,
+        ownerLocalName: String,
+        typeIsPure: Bool,
+        ctx: inout CheckContext
+    ) throws -> [LilaObjectMethod] {
+        var result: [LilaObjectMethod] = []
+        for (_, method) in staticMethods.sorted(by: { $0.key < $1.key }) where method.isStaticConstant {
+            let value = try checkStaticConstant(
+                method: method,
+                ownerName: ownerDisplayName,
+                typeIsPure: typeIsPure,
+                ctx: &ctx
+            )
+            result.append(LilaObjectMethod(
+                annotations: method.annotations,
+                visibility: method.visibility,
+                name: method.name,
+                params: [],
+                returnType: ctx.program.env.eraseToRuntimeType(method.returnType),
+                isSingleExprBody: true,
+                body: [.returnStmt(value)],
+                docComment: method.docComment,
+                isStatic: true,
+                isStaticConstant: true
+            ))
+        }
+        return result
     }
 
     private static func lowerMonomorphizedObjectFields(
@@ -1947,20 +2033,26 @@ extension LilaTypeChecker {
     ) throws -> LilaObjectMethod {
         let oldPrefix = "\(ownerName).\(m.name).where"
         let newPrefix = "\(mangled).\(m.name).where"
+        let (subTypeParams, innerMap) = try substituteTypeParams(
+            m.typeParams,
+            map: map,
+            selfType: selfType,
+            ctx: ctx
+        )
         let p = try m.params.map {
             LilaParam(
                 name: $0.name,
-                type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
+                type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx),
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
                 isMutable: $0.isMutable,
-                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(map.keys)) || isAbstractType($0.type, ctx: ctx))
+                defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: innerMap, selfType: selfType, ctx: ctx) },
+                isGenericTake: $0.isTake && (containsAnyTypeParam($0.type, Set(innerMap.keys)) || isAbstractType($0.type, ctx: ctx))
             )
         }
-        let ret = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
-        let b = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
-        let w = try m.whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+        let ret = try substituteType(m.returnType, map: innerMap, selfType: selfType, ctx: ctx)
+        let b = try m.body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
+        let w = try m.whereDecls.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
         return LilaObjectMethod(
             annotations: m.annotations,
             visibility: m.visibility,
@@ -1972,7 +2064,10 @@ extension LilaTypeChecker {
             isSingleExprBody: m.isSingleExprBody,
             body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix),
             whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix),
-            docComment: m.docComment
+            docComment: m.docComment,
+            isStatic: m.isStatic,
+            isStaticConstant: m.isStaticConstant,
+            typeParams: subTypeParams
         )
     }
 
@@ -2422,7 +2517,7 @@ extension LilaTypeChecker {
         let methodsToSubstitute = objDef.rawMethods.isEmpty
             ? objDef.methods.sorted(by: { $0.key < $1.key }).map(\.value)
             : objDef.rawMethods
-        for m in methodsToSubstitute {
+        for m in methodsToSubstitute where !m.isStatic {
             let sm = try substituteMonomorphizedMethod(
                 m,
                 ownerName: objDef.name,
@@ -2433,6 +2528,19 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             subMethods[sm.name] = sm
+        }
+        var subStaticMethods: [String: LilaObjectMethod] = [:]
+        for (name, m) in objDef.staticMethods.sorted(by: { $0.key < $1.key }) {
+            let sm = try substituteMonomorphizedMethod(
+                m,
+                ownerName: objDef.name,
+                mangled: objDef.name,
+                forceNonMutating: false,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+            subStaticMethods[name] = sm
         }
         var subOps: [OperatorKey: LilaOperatorDecl] = [:]
         let operatorsToSubstitute = objDef.rawOperators.isEmpty
@@ -2468,6 +2576,7 @@ extension LilaTypeChecker {
             initializer: subInit,
             deinitDecl: subDeinit,
             methods: subMethods,
+            staticMethods: subStaticMethods,
             operators: subOps,
             definingScopeDepth: objDef.definingScopeDepth
         )
@@ -2529,6 +2638,18 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
         }
+        var subStaticMethods: [String: LilaObjectMethod] = [:]
+        for (name, m) in uDef.staticMethods.sorted(by: { $0.key < $1.key }) {
+            subStaticMethods[name] = try substituteMonomorphizedMethod(
+                m,
+                ownerName: uDef.name,
+                mangled: uDef.name,
+                forceNonMutating: true,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+        }
         var subOpMap: [OperatorKey: LilaOperatorDecl] = [:]
         let operatorsToSubstitute = uDef.rawOperators.isEmpty
             ? uDef.operators.sorted { lhs, rhs in
@@ -2558,6 +2679,7 @@ extension LilaTypeChecker {
             associatedTypes: subAssoc,
             variants: subVariants,
             methods: subMethodMap,
+            staticMethods: subStaticMethods,
             operators: subOpMap,
             definingScopeDepth: uDef.definingScopeDepth,
             isBuiltIn: uDef.isBuiltIn,

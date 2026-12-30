@@ -60,6 +60,8 @@ LILA pre-defines nine **sealed**, compiler-derived typespecs:
 | `FloatingPoint` | `Float32 \| Float64` |
 | `Number` | `Integer \| FloatingPoint` |
 
+Numeric category constraints also expose static constants on constrained type parameters: `T.zero`, `T.one`, `T.min`, `T.max`, and `T.bitWidth: Int` for any numeric-guaranteeing bound, plus `T.infinity` and `T.nan` when the bound guarantees `FloatingPoint` (`Number` alone does not). Composition follows capability intersection: `T: Number & FloatingPoint` exposes `T.infinity`, while `T: SignedInt | FloatingPoint` exposes only constants guaranteed by both branches. Specialization lowers these constants to concrete literals/monomorphization-aware numeric lowering.
+
 ### 2.1 The Built-In `Callable`, `CallableMut`, and `CallableOnce` Typespecs
 
 `Callable`, `CallableMut`, and `CallableOnce` are sealed, compiler-derived behavioral typespecs (orthogonal to `Escapable`) that reuse LILA's function-signature grammar inside generic bounds, typespec intersection aliases, and associated type constraints. They form a strict subtype chain:
@@ -147,7 +149,26 @@ typespec Addable = object {
 ```
 
 - Inside `= object { ... }`, `Self` denotes the conforming type.
-- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies, no `:=` default parameter values), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies, no `:=` default parameter values), `static let`/`static fn` signatures (no defaults/bodies; `static` functions cannot be `mutating` or `take`), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- Static requirements are satisfied by matching `public` static members on objects and unions (a `static let` requirement requires a `static let`; a `static fn` requirement requires a static function with matching parameter modes/types, return covariance, lifetime contract, and explicit effect contract where present). Static functions follow free-function effect and ownership rules rather than inheriting the owner's receiver effects. Generic code dispatches through type-parameter qualification (`T.make(value: v)`, `T.tag`) and resolves to the concrete owner's static member during monomorphization:
+
+  ```lila
+  typespec Factory<T> = object {
+      static fn make(value: T) -> Self
+      static let tag: Int
+      fn get() -> T
+  }
+
+  object Box<U> implements Factory<U> {
+      public let value: U
+      public static let tag: Int := 5
+      public static fn make(n: U) -> Box<U> { return Box<U>(n) }
+      public fn get() -> U { return self.value }
+  }
+
+  fn build<V, F: Factory<V>>(v: V) -> F = F.make(value: v)
+  fn tagOf<F: Factory<Int>>() -> Int = F.tag
+  ```
 - **Conformance arity & requirement labels:** Conforming methods must match exact parameter arity (extra defaulted parameters do **not** satisfy a shorter requirement), though matching-arity conforming methods may declare defaults on requirement-matching parameters. Generic calls through a typespec-constrained type parameter (`fn run<P: Parser>(p: P)`) resolve argument labels against the **typespec requirement's** parameter names, while concrete calls resolve against the concrete method's parameter names and defaults.
 - A `let` field requirement is satisfied by either `let` or `var`; a `var` requirement requires `var`.
 - A `mutating fn` requirement is satisfied by either `mutating fn` or non-mutating `fn`; a non-mutating requirement requires a non-mutating `fn`.

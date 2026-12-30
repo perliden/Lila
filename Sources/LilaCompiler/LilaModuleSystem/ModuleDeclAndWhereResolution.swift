@@ -209,7 +209,10 @@ extension ModuleResolutionContext {
             isSingleExprBody: m.isSingleExprBody,
             body: resolved.body,
             whereDecls: resolved.whereDecls,
-            docComment: m.docComment
+            docComment: m.docComment,
+            isStatic: m.isStatic,
+            isStaticConstant: m.isStaticConstant,
+            typeParams: m.typeParams
         )
     }
 

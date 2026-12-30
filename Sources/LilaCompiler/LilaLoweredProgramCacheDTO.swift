@@ -60,6 +60,8 @@ struct LilaCacheLoweredObjectMethodDTO: Codable, Equatable, Hashable, Sendable {
     let visibility: LilaCacheLilaVisibilityDTO
     let isMutating: Bool
     let isConsuming: Bool
+    let isStatic: Bool
+    let isStaticConstant: Bool
     let name: String
     let params: [LilaCacheLilaParamDTO]
     let returnType: LilaCacheLilaTypeDTO
@@ -314,6 +316,8 @@ extension LoweredObjectMethod {
             visibility: visibility.toCacheDTO(),
             isMutating: isMutating,
             isConsuming: isConsuming,
+            isStatic: isStatic,
+            isStaticConstant: isStaticConstant,
             name: name,
             params: params.map { $0.toCacheDTO() },
             returnType: returnType.toCacheDTO(),
@@ -661,6 +665,8 @@ extension LilaCacheLoweredObjectMethodDTO {
             visibility: visibility.toModel(),
             isMutating: isMutating,
             isConsuming: isConsuming,
+            isStatic: isStatic,
+            isStaticConstant: isStaticConstant,
             name: name,
             params: params.map { $0.toModel() },
             returnType: returnType.toModel(),

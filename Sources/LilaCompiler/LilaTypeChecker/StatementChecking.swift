@@ -1711,7 +1711,9 @@ extension LilaTypeChecker {
                 rawBody: sig.rawBody,
                 rawWhereDecls: sig.rawWhereDecls,
                 comptimeBody: sig.comptimeBody,
-                definingScopeDepth: sig.definingScopeDepth
+                definingScopeDepth: sig.definingScopeDepth,
+                staticOwnerName: sig.staticOwnerName,
+                staticOwnerType: sig.staticOwnerType
             )
             ctx.program.env.scopes[scopeIdx].functions[name] = sig
         }
@@ -1737,9 +1739,14 @@ extension LilaTypeChecker {
             let hadLocalSelf = (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing || ctx.callable.enclosingLocalSelfContext)
             ctx.callable.returnType = sig.returnType
             if ctx.whereCaptureGuard == nil {
-                ctx.callable.objectType = nil
-                ctx.callable.selfType = nil
-                ctx.callable.associatedTypes = [:]
+                if let owner = sig.staticOwnerName, let ownerType = sig.staticOwnerType {
+                    ctx.callable.objectType = owner
+                    ctx.callable.selfType = ownerType
+                } else {
+                    ctx.callable.objectType = nil
+                    ctx.callable.selfType = nil
+                    ctx.callable.associatedTypes = [:]
+                }
             }
             ctx.callable.selfMode = nil
             ctx.callable.enclosingLocalSelfContext = hadLocalSelf

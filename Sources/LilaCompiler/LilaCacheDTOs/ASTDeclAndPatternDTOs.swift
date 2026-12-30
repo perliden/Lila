@@ -113,6 +113,9 @@ struct LilaCacheLilaObjectMethodDTO: Codable, Equatable, Hashable, Sendable {
     let body: [LilaCacheLilaStmtDTO]
     let whereDecls: [LilaCacheLilaStmtDTO]
     let docComment: String?
+    let isStatic: Bool
+    let isStaticConstant: Bool
+    let typeParams: [LilaCacheLilaTypeParamDTO]
 }
 
 struct LilaCacheLilaTypespecRefDTO: Codable, Equatable, Hashable, Sendable {
@@ -125,6 +128,8 @@ indirect enum LilaCacheLilaTypespecMemberDTO: Codable, Equatable, Hashable, Send
     case field(isMutable: Bool, name: String, type: LilaCacheLilaTypeDTO)
     case operatorReq(annotations: LilaCacheLilaAnnotationsDTO, op: LilaCacheLilaOperatorSymbolDTO, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
     case associatedType(name: String, constraint: LilaCacheLilaTypespecExprDTO?)
+    case staticMethod(annotations: LilaCacheLilaAnnotationsDTO, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
+    case staticConstant(name: String, type: LilaCacheLilaTypeDTO)
 }
 
 indirect enum LilaCacheLilaTypespecExprDTO: Codable, Equatable, Hashable, Sendable {
@@ -552,7 +557,10 @@ extension LilaObjectMethod {
             isSingleExprBody: self.isSingleExprBody,
             body: (self.body).map { __v58 in (__v58).toCacheDTO() },
             whereDecls: (self.whereDecls).map { __v59 in (__v59).toCacheDTO() },
-            docComment: self.docComment
+            docComment: self.docComment,
+            isStatic: self.isStatic,
+            isStaticConstant: self.isStaticConstant,
+            typeParams: self.typeParams.map { $0.toCacheDTO() }
         )
     }
 }
@@ -570,7 +578,10 @@ extension LilaCacheLilaObjectMethodDTO {
             isSingleExprBody: self.isSingleExprBody,
             body: (self.body).map { __v61 in (__v61).toModel() },
             whereDecls: (self.whereDecls).map { __v62 in (__v62).toModel() },
-            docComment: self.docComment
+            docComment: self.docComment,
+            isStatic: self.isStatic,
+            isStaticConstant: self.isStaticConstant,
+            typeParams: self.typeParams.map { $0.toModel() }
         )
     }
 }
@@ -604,6 +615,10 @@ extension LilaTypespecMember {
             return .operatorReq(annotations: (__p0).toCacheDTO(), op: (__p1).toCacheDTO(), params: (__p2).map { __v66 in (__v66).toCacheDTO() }, returnType: (__p3).toCacheDTO())
         case .associatedType(name: let __p0, constraint: let __p1):
             return .associatedType(name: __p0, constraint: (__p1).map { __v67 in (__v67).toCacheDTO() })
+        case .staticMethod(annotations: let __p0, name: let __p1, params: let __p2, returnType: let __p3):
+            return .staticMethod(annotations: (__p0).toCacheDTO(), name: __p1, params: (__p2).map { __v67 in (__v67).toCacheDTO() }, returnType: (__p3).toCacheDTO())
+        case .staticConstant(name: let __p0, type: let __p1):
+            return .staticConstant(name: __p0, type: (__p1).toCacheDTO())
         }
     }
 }
@@ -619,6 +634,10 @@ extension LilaCacheLilaTypespecMemberDTO {
             return .operatorReq(annotations: (__p0).toModel(), op: (__p1).toModel(), params: (__p2).map { __v69 in (__v69).toModel() }, returnType: (__p3).toModel())
         case .associatedType(name: let __p0, constraint: let __p1):
             return .associatedType(name: __p0, constraint: (__p1).map { __v70 in (__v70).toModel() })
+        case .staticMethod(annotations: let __p0, name: let __p1, params: let __p2, returnType: let __p3):
+            return .staticMethod(annotations: (__p0).toModel(), name: __p1, params: (__p2).map { __v70 in (__v70).toModel() }, returnType: (__p3).toModel())
+        case .staticConstant(name: let __p0, type: let __p1):
+            return .staticConstant(name: __p0, type: (__p1).toModel())
         }
     }
 }

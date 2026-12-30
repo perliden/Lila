@@ -166,7 +166,10 @@ extension LilaASTRewriter {
             isSingleExprBody: method.isSingleExprBody,
             body: try rewriteStmts(method.body),
             whereDecls: try rewriteStmts(method.whereDecls),
-            docComment: method.docComment
+            docComment: method.docComment,
+            isStatic: method.isStatic,
+            isStaticConstant: method.isStaticConstant,
+            typeParams: try method.typeParams.map { try rewriteTypeParam($0) }
         )
     }
 
@@ -276,6 +279,15 @@ extension LilaASTRewriter {
                 name: name,
                 constraint: try constraint.map { try rewriteTypespecExpr($0) }
             )
+        case .staticMethod(let annotations, let name, let params, let returnType):
+            return .staticMethod(
+                annotations: annotations,
+                name: name,
+                params: try rewriteParams(params),
+                returnType: try rewriteType(returnType)
+            )
+        case .staticConstant(let name, let type):
+            return .staticConstant(name: name, type: try rewriteType(type))
         }
     }
 }

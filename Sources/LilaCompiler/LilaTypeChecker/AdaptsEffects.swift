@@ -443,9 +443,9 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for m in members {
                 switch m {
-                case .method(let ann, _, _, _, _, _), .operatorReq(let ann, _, _, _):
+                case .method(let ann, _, _, _, _, _), .operatorReq(let ann, _, _, _), .staticMethod(let ann, _, _, _):
                     if ann.hasExplicitEffectAnnotation { return true }
-                case .field, .associatedType:
+                case .field, .associatedType, .staticConstant:
                     break
                 }
             }
@@ -504,7 +504,7 @@ extension LilaTypeChecker {
                         displayName: displayName,
                         memberDescription: "operator '\(op.rawValue)'"
                     )
-                case .field, .associatedType:
+                case .staticMethod, .staticConstant, .field, .associatedType:
                     continue
                 }
             }
@@ -541,7 +541,9 @@ extension LilaTypeChecker {
             return params
         case .operatorReq(_, _, let params, _):
             return params
-        case .field, .associatedType:
+        case .staticMethod(_, _, let params, _):
+            return params
+        case .field, .associatedType, .staticConstant:
             return []
         }
     }
@@ -589,6 +591,15 @@ extension LilaTypeChecker {
                     return .operatorReq(
                         annotations: ann,
                         op: op,
+                        params: params.map { LilaParam(name: $0.name, type: transform($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) },
+                        returnType: transform(ret)
+                    )
+                case .staticConstant(let name, let type):
+                    return .staticConstant(name: name, type: transform(type))
+                case .staticMethod(let ann, let name, let params, let ret):
+                    return .staticMethod(
+                        annotations: ann,
+                        name: name,
                         params: params.map { LilaParam(name: $0.name, type: transform($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) },
                         returnType: transform(ret)
                     )
