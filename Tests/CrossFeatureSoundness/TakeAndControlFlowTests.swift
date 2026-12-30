@@ -216,10 +216,13 @@ final class TakeAndControlFlowTests: LilaTestCase {
             }
         }
 
-        // Passing closure to `invocation` / `std.threads.launch`
+        // Passing a named `CallableMut` variable to `invocation` without `take` is rejected in v2
         SoundnessTestSupport.assertCompileError("""
         fn main() {
-            let f := fn () -> Int = 1
+            var f := fn [var c := 0] () -> Int {
+                c := c + 1
+                return c
+            }
             let _inv := invocation f()
         }
         """) { err in

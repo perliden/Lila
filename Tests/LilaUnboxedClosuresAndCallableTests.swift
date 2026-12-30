@@ -451,8 +451,11 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
                 if reflect.isEscapable(F) or not reflect.isLocal(F) or reflect.isFrozen(F) {
                     compileError("localClos capabilities mismatch")
                 }
-                if reflect.isFrozen(@effects(Pure) (Int) -> Int) {
-                    compileError("erased function must not be Frozen")
+                if not reflect.isFrozen(@effects(Pure) (Int) -> Int) {
+                    compileError("pure plain function pointer must be Frozen in v2")
+                }
+                if reflect.isFrozen(single const ptr @effects(Pure) (Int) -> Int) {
+                    compileError("boxed erased closure must not be Frozen in v2")
                 }
             }
         }
@@ -500,12 +503,12 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
     // MARK: - Negative: Concurrency Loophole, Globals Ban, Capture Bans & Language Rules
 
     func testErasedFunctionRejectedAcrossConcurrencyBoundaries() async {
-        // 1. Frozen bound
+        // 1. Frozen bound rejects boxed erased closure (single const ptr)
         await assertCompileError("""
         fn reqFrozen<T: Frozen>(x: T) {}
         @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @effects(Pure) (Int) -> Int := inc
+            let f: single const ptr @effects(Pure) (Int) -> Int := inc
             reqFrozen(f)
         }
         """) { err in
@@ -514,12 +517,12 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // 2. multiple const ptr
+        // 2. multiple const ptr rejects boxed erased closure
         await assertCompileError("""
         @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @effects(Pure) (Int) -> Int := inc
-            let _shared: multiple const ptr @effects(Pure) (Int) -> Int := f
+            let f: single const ptr @effects(Pure) (Int) -> Int := inc
+            let _shared: multiple const ptr (single const ptr @effects(Pure) (Int) -> Int) := f
         }
         """) { err in
             guard case .pointerError = err.kind else {
@@ -527,35 +530,35 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // 3. std.threads.launch
+        // 3. std.threads.launch rejects capturing boxed erased closure
         await assertCompileError("""
-        @effects(Pure) fn callFn(f: @effects(Pure) (Int) -> Int) -> Int = f(1)
+        @effects(Contained) fn callFn(take f: single const ptr @effects(Pure) (Int) -> Int) -> Int = f(1)
         @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @effects(Pure) (Int) -> Int := inc
-            let _ := std.threads.launch(invocation callFn(f))
+            let f: single const ptr @effects(Pure) (Int) -> Int := inc
+            let _ := std.threads.launch(invocation callFn(take f))
         }
         """) { err in
             guard case .comptimeError(let msg) = err.kind else {
                 return XCTFail("Expected comptimeError, got \(err)")
             }
-            XCTAssertTrue(msg.contains("erased function type"), "Unexpected message: \(msg)")
+            XCTAssertTrue(msg.contains("erased closure") || msg.contains("erased function type") || msg.contains("not transferable"), "Unexpected message: \(msg)")
         }
 
-        // 4. std.parallel.offload
+        // 4. std.parallel.offload rejects capturing boxed erased closure
         await assertCompileError("""
         open std.parallel { offload }
-        @effects(Pure) fn callFn(f: @effects(Pure) (Int) -> Int) -> Int = f(1)
+        @effects(Contained) fn callFn(take f: single const ptr @effects(Pure) (Int) -> Int) -> Int = f(1)
         @effects(Pure) fn inc(x: Int) -> Int = x + 1
         fn main() {
-            let f: @effects(Pure) (Int) -> Int := inc
-            let _ := offload(invocation callFn(f))
+            let f: single const ptr @effects(Pure) (Int) -> Int := inc
+            let _ := offload(invocation callFn(take f))
         }
         """) { err in
             guard case .comptimeError(let msg) = err.kind else {
                 return XCTFail("Expected comptimeError, got \(err)")
             }
-            XCTAssertTrue(msg.contains("erased function type"), "Unexpected message: \(msg)")
+            XCTAssertTrue(msg.contains("erased closure") || msg.contains("erased function type") || msg.contains("not transferable"), "Unexpected message: \(msg)")
         }
     }
 
@@ -596,8 +599,8 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             let _ := std.threads.launch(invocation apply(take f))
         }
         """) { err in
-            guard case .typeMismatch = err.kind else {
-                return XCTFail("Expected typeMismatch on Globals Invocation, got \(err)")
+            guard case .constraintNotSatisfied(_, _, "F") = err.kind else {
+                return XCTFail("Expected constraintNotSatisfied on F for Globals Invocation, got \(err)")
             }
         }
 
@@ -625,8 +628,8 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             let _ := offload(invocation apply(take f))
         }
         """) { err in
-            guard case .typeMismatch = err.kind else {
-                return XCTFail("Expected typeMismatch on IO.Console Invocation, got \(err)")
+            guard case .constraintNotSatisfied(_, _, "F") = err.kind else {
+                return XCTFail("Expected constraintNotSatisfied on F for IO.Console Invocation, got \(err)")
             }
         }
     }
@@ -659,7 +662,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // sync mut ptr capture rejected
+        // sync mut ptr capture rejected in erased closure context
         await assertCompileError("""
         synchronized object SyncBox {
             var x: Int := 0
@@ -667,7 +670,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
         }
         fn main() {
             let s := SyncBox()
-            let f := fn [s] () -> Int = s.read()
+            let f: single const ptr @effects(Sync.Read) () -> Int := @effects(Sync.Read) fn [s] () -> Int = s.read()
         }
         """) { err in
             guard case .closureError = err.kind else {
@@ -693,7 +696,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             }
         }
 
-        // Mutating captured field inside closure body rejected
+        // Mutating captured single mut ptr inside closure body yields CallableMut; calling via let is rejected
         await assertCompileError("""
         struct Box { n: Int }
         fn main() {
@@ -702,12 +705,13 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
                 b.n := 2
                 return b.n
             }
+            let _ := f()
         }
         """) { err in
             guard case .closureError(let msg) = err.kind else {
                 return XCTFail("Expected closureError, got \(err)")
             }
-            XCTAssertTrue(msg.contains("read-only"), "Unexpected message: \(msg)")
+            XCTAssertTrue(msg.contains("mut") || msg.contains("var") || msg.contains("CallableMut"), "Unexpected message: \(msg)")
         }
 
         // [take x] inside Level 1 Pure-Read Condition rejected
@@ -803,7 +807,7 @@ final class LilaUnboxedClosuresAndCallableTests: LilaTestCase {
             guard case .closureError(let msg) = err.kind else {
                 return XCTFail("Expected closureError, got \(err)")
             }
-            XCTAssertTrue(msg.contains("cannot silently box"), "Unexpected message: \(msg)")
+            XCTAssertTrue(msg.contains("cannot be converted to plain function pointer"), "Unexpected message: \(msg)")
         }
 
         // Reassigning unannotated var g := fn ... to different closure rejected

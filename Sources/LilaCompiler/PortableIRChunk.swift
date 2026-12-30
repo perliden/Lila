@@ -34,6 +34,7 @@ public indirect enum PortableIRType: Equatable, Hashable, Sendable {
     case pendingHandle
     case pointer(IRPointerKind, PortableIRType)
     case function(PortableIRFunctionSignature)
+    case erasedClosure(PortableIRFunctionSignature)
     case invocation(PortableIRFunctionSignature)
     case threadHandle(PortableIRFunctionSignature)
     case reflectDescriptor(IRReflectType)
@@ -234,10 +235,12 @@ public struct PortableIRStructField: Equatable, Sendable {
 public struct PortableIRCallableStructTarget: Equatable, Sendable {
     public let function: String
     public let takesSelf: Bool
+    public let tier: CallableTier
 
-    public init(function: String, takesSelf: Bool) {
+    public init(function: String, takesSelf: Bool, tier: CallableTier = .call) {
         self.function = function
         self.takesSelf = takesSelf
+        self.tier = tier
     }
 }
 
@@ -644,6 +647,7 @@ struct PortableIRSymbolizationContext {
         case .pendingHandle: return .pendingHandle
         case .pointer(let kind, let pointee): return .pointer(kind, try symbolizeType(pointee))
         case .function(let sig): return .function(try symbolizeSignature(sig))
+        case .erasedClosure(let sig): return .erasedClosure(try symbolizeSignature(sig))
         case .invocation(let sig): return .invocation(try symbolizeSignature(sig))
         case .threadHandle(let sig): return .threadHandle(try symbolizeSignature(sig))
         case .reflectDescriptor(let r): return .reflectDescriptor(r)
@@ -856,7 +860,8 @@ struct PortableIRSymbolizationContext {
         if let target = layout.callableTarget {
             portableCallable = PortableIRCallableStructTarget(
                 function: try functionName(target.funcID),
-                takesSelf: target.takesSelf
+                takesSelf: target.takesSelf,
+                tier: target.tier
             )
         } else {
             portableCallable = nil
@@ -1139,6 +1144,7 @@ struct PortableIRResolutionContext {
         case .pendingHandle: return .pendingHandle
         case .pointer(let kind, let pointee): return .pointer(kind, try resolveType(pointee))
         case .function(let sig): return .function(try resolveSignature(sig))
+        case .erasedClosure(let sig): return .erasedClosure(try resolveSignature(sig))
         case .invocation(let sig): return .invocation(try resolveSignature(sig))
         case .threadHandle(let sig): return .threadHandle(try resolveSignature(sig))
         case .reflectDescriptor(let r): return .reflectDescriptor(r)
@@ -1559,7 +1565,7 @@ struct PortableIRChunkLinker {
                 var callableTarget: IRCallableStructTarget? = nil
                 if let portableTarget = st.callableTarget {
                     let targetID = try ensureFunctionStub(named: portableTarget.function)
-                    callableTarget = IRCallableStructTarget(funcID: targetID, takesSelf: portableTarget.takesSelf)
+                    callableTarget = IRCallableStructTarget(funcID: targetID, takesSelf: portableTarget.takesSelf, tier: portableTarget.tier)
                 }
                 module.structs[sid] = IRStructLayout(
                     id: sid,

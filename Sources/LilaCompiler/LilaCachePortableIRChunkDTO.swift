@@ -35,6 +35,7 @@ indirect enum LilaCachePortableIRTypeDTO: Codable, Equatable, Hashable, Sendable
     case pendingHandle
     case pointer(LilaCacheIRPointerKindDTO, LilaCachePortableIRTypeDTO)
     case function(LilaCachePortableIRFunctionSignatureDTO)
+    case erasedClosure(LilaCachePortableIRFunctionSignatureDTO)
     case invocation(LilaCachePortableIRFunctionSignatureDTO)
     case threadHandle(LilaCachePortableIRFunctionSignatureDTO)
     case reflectDescriptor(LilaCacheIRReflectTypeDTO)
@@ -152,6 +153,7 @@ struct LilaCachePortableIRStructFieldDTO: Codable, Equatable, Hashable, Sendable
 struct LilaCachePortableIRCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
     let function: String
     let takesSelf: Bool
+    let tier: CallableTier
 }
 
 struct LilaCachePortableIRStructLayoutDTO: Codable, Equatable, Hashable, Sendable {
@@ -321,6 +323,8 @@ extension PortableIRType {
             return .pointer(kind.toCacheDTO(), pointee.toCacheDTO())
         case .function(let signature):
             return .function(signature.toCacheDTO())
+        case .erasedClosure(let signature):
+            return .erasedClosure(signature.toCacheDTO())
         case .invocation(let signature):
             return .invocation(signature.toCacheDTO())
         case .threadHandle(let signature):
@@ -529,7 +533,7 @@ extension PortableIRStructField {
 
 extension PortableIRCallableStructTarget {
     func toCacheDTO() -> LilaCachePortableIRCallableStructTargetDTO {
-        LilaCachePortableIRCallableStructTargetDTO(function: function, takesSelf: takesSelf)
+        LilaCachePortableIRCallableStructTargetDTO(function: function, takesSelf: takesSelf, tier: tier)
     }
 }
 
@@ -753,6 +757,8 @@ extension LilaCachePortableIRTypeDTO {
             return .pointer(kind.toModel(), pointee.toModel())
         case .function(let signature):
             return .function(signature.toModel())
+        case .erasedClosure(let signature):
+            return .erasedClosure(signature.toModel())
         case .invocation(let signature):
             return .invocation(signature.toModel())
         case .threadHandle(let signature):
@@ -961,7 +967,7 @@ extension LilaCachePortableIRStructFieldDTO {
 
 extension LilaCachePortableIRCallableStructTargetDTO {
     func toModel() -> PortableIRCallableStructTarget {
-        PortableIRCallableStructTarget(function: function, takesSelf: takesSelf)
+        PortableIRCallableStructTarget(function: function, takesSelf: takesSelf, tier: tier)
     }
 }
 

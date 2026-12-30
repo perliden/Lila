@@ -593,7 +593,7 @@ final class LilaExternalIteratorsTests: LilaTestCase {
             var it := nums.iter()
             let h := launch(invocation worker(it))
         }
-        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "cannot cross threads")
+        """, matching: { if case .pointerError = $0.kind { return true }; return false }, containing: "escapable-only type parameter 'F' of 'std.threads.launch'")
     }
 
     func testRejectGlobalStateAndLevel1PureReadConditions() async {

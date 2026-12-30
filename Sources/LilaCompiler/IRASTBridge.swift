@@ -304,6 +304,12 @@ public extension IRTypeDescriptor {
                 returnType: IRTypeDescriptor(returnType),
                 effects: IREffectSet(effects)
             )
+        case .erasedClosure(let params, let returnType, let effects):
+            self = .erasedClosure(
+                params: params.map { IRFunctionParamDescriptor(type: IRTypeDescriptor($0.type), isTake: $0.isTake) },
+                returnType: IRTypeDescriptor(returnType),
+                effects: IREffectSet(effects)
+            )
         case .invocation(let returnType, let effects):
             self = .invocation(returnType: IRTypeDescriptor(returnType), effects: IREffectSet(effects))
         case .threadHandle(let returnType):
@@ -343,6 +349,12 @@ public extension IRTypeDescriptor {
         case .tuple(let elements): return .tuple(elements.map { $0.toLilaType() })
         case .function(let params, let returnType, let effects):
             return .function(
+                params: params.map { LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake) },
+                returnType: returnType.toLilaType(),
+                effects: effects.lilaEffectSet
+            )
+        case .erasedClosure(let params, let returnType, let effects):
+            return .erasedClosure(
                 params: params.map { LilaFunctionParam(type: $0.type.toLilaType(), isTake: $0.isTake) },
                 returnType: returnType.toLilaType(),
                 effects: effects.lilaEffectSet

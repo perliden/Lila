@@ -48,11 +48,12 @@ struct ConformanceListParser: Parser {
         var refs: [LilaTypespecRef] = []
         while true {
             try Spaces().parse(&input)
-            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" {
+            if let (word, afterWord) = LilaLexicon.peekWord(input),
+               word == "Callable" || word == "CallableMut" || word == "CallableOnce" {
                 var probe = afterWord
                 try Spaces(includesLineBreaks: false).parse(&probe)
                 if probe.first == "(" {
-                    throw LilaCompileError.cannotImplementSealedTypespec(typespec: "Callable", type: "<declaration>")
+                    throw LilaCompileError.cannotImplementSealedTypespec(typespec: String(word), type: "<declaration>")
                 }
             }
             let ref = try TypespecRefParser().parse(&input)
@@ -548,33 +549,35 @@ struct TypespecExprParser: Parser {
         if input.first == "@" {
             let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
             try Spaces(includesLineBreaks: false).parse(&input)
-            guard let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" else {
+            guard let (word, afterWord) = LilaLexicon.peekWord(input),
+                  let tier = Self.callableTier(for: word) else {
                 throw LilaSyntaxError(
-                    "annotations in typespec bounds can only be applied to 'Callable(...) -> R'",
+                    "annotations in typespec bounds can only be applied to 'Callable(...) -> R', 'CallableMut(...) -> R', or 'CallableOnce(...) -> R'",
                     at: input
                 )
             }
             if annotations.adaptsEffects {
                 throw LilaCompileError.invalidAnnotation(
-                    "'Adapts' is not allowed on 'Callable' bounds"
+                    "'Adapts' is not allowed on '\(tier.displayName)' bounds"
                 )
             }
             if let badAnnotation = annotations.rawNames.first(where: { $0 != "effects" && $0 != "banEffects" }) {
                 throw LilaSyntaxError(
-                    "unsupported annotation '@\(badAnnotation)' on 'Callable'; only '@effects(...)' and '@banEffects(...)' are allowed",
+                    "unsupported annotation '@\(badAnnotation)' on '\(tier.displayName)'; only '@effects(...)' and '@banEffects(...)' are allowed",
                     at: input
                 )
             }
             input = afterWord
             try Spaces(includesLineBreaks: false).parse(&input)
-            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: "Callable", rejectLabels: true)
-            return .callable(annotations: annotations, params: sig.params, returnType: sig.returnType)
+            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: tier.displayName, rejectLabels: true)
+            return .callable(tier: tier, annotations: annotations, params: sig.params, returnType: sig.returnType)
         }
-        if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Callable" {
+        if let (word, afterWord) = LilaLexicon.peekWord(input),
+           let tier = Self.callableTier(for: word) {
             input = afterWord
             try Spaces(includesLineBreaks: false).parse(&input)
-            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: "Callable", rejectLabels: true)
-            return .callable(annotations: .empty, params: sig.params, returnType: sig.returnType)
+            let sig = try TypeAnnotation.parseFunctionSignature(&input, contextName: tier.displayName, rejectLabels: true)
+            return .callable(tier: tier, annotations: .empty, params: sig.params, returnType: sig.returnType)
         }
         if input.first == "(" {
             input = input.dropFirst()
@@ -589,5 +592,14 @@ struct TypespecExprParser: Parser {
         }
         let ref = try TypespecRefParser().parse(&input)
         return .named(name: ref.name, typeArgs: ref.typeArgs)
+    }
+
+    private static func callableTier(for word: Substring) -> CallableTier? {
+        switch word {
+        case "Callable": return .call
+        case "CallableMut": return .mut
+        case "CallableOnce": return .once
+        default: return nil
+        }
     }
 }

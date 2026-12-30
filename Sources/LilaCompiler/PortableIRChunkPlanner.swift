@@ -25,7 +25,7 @@ enum LilaIRChunkPlanner {
         stdlibSnapshotID: String,
         buildKey: String
     ) -> String {
-        "plan|v2|\(stdlibSnapshotID)|\(buildKey)|\(kind)|\(name)"
+        "plan|v4|\(stdlibSnapshotID)|\(buildKey)|\(kind)|\(name)"
     }
 
     static func mergePlan(
@@ -458,7 +458,8 @@ private enum LilaDeclarationReferenceCollector {
             collectType(elem, into: &refs)
         case .associated(let base, _):
             collectType(base, into: &refs)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             for p in params { collectType(p.type, into: &refs) }
             collectType(returnType, into: &refs)
         case .invocation(let returnType, _), .threadHandle(let returnType):

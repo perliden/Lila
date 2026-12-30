@@ -149,9 +149,9 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             checkCaps<LiThreadHandle<Int>>("LiThreadHandle<Int>", true, false, false, false)
 
             // Closures / function types
-            checkCaps<@effects(Pure) (Int) -> Int>("pure fn", true, true, true, false)
+            checkCaps<@effects(Pure) (Int) -> Int>("pure fn", true, true, true, true)
             checkCaps<@effects(IO.Console) (Int) -> Int>("io fn", true, true, true, false)
-            checkCaps<single const ptr (Int) -> Int>("owned closure", true, false, true, false)
+            checkCaps<single const ptr (Int) -> Int>("owned closure", true, false, false, false)
             checkCaps<view (Int) -> Int>("local closure", false, true, true, false)
         }
 
@@ -416,7 +416,7 @@ final class LilaCapabilityLatticeTests: LilaTestCase {
             let p: single const ptr Box := Box(v: 2)
             let _ := callLocal(fn [v, take p] () -> Int = v.v + p.v)
         }
-        """, matching: { if case .closureError = $0.kind { return true }; return false }, containing: "Copyable")
+        """, matching: { if case .closureError = $0.kind { return true }; return false }, containing: "local erased closures ('view (...) -> R') cannot use '[take")
     }
 
     func testOptionalAndResultMethodGatingWithLattice() async throws {

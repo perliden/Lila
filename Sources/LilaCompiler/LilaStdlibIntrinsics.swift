@@ -835,7 +835,9 @@ public enum LilaStdlibIntrinsics {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return nil
         }
     }
@@ -960,7 +962,9 @@ public enum LilaStdlibIntrinsics {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return nil
         }
     }

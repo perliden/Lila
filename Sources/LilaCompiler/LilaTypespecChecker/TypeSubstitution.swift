@@ -94,6 +94,25 @@ extension LilaTypeChecker {
             }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .erasedClosure(let pParams, let pRet, let pEffects):
+            guard case .erasedClosure(let cParams, let cRet, let cEffects) = concrete,
+                  pParams.count == cParams.count,
+                  cEffects.isSubset(of: pEffects) else {
+                return false
+            }
+            for (pArg, cArg) in zip(pParams, cParams) {
+                let pIsSingle = pArg.type.pointerKind?.isSingle == true
+                let cIsSingle = cArg.type.pointerKind?.isSingle == true
+                let takeCompatible = (pArg.isTake == cArg.isTake)
+                    || (pArg.isTake && !cArg.isTake && (containsTypeParam(pArg.type, in: typeParamNames) || pIsSingle || cIsSingle))
+                    || (!pArg.isTake && cArg.isTake && (pIsSingle || cIsSingle))
+                guard takeCompatible else { return false }
+                if !unifyType(pattern: pArg.type, concrete: cArg.type, typeParamNames: typeParamNames, bindings: &bindings) {
+                    return false
+                }
+            }
+            return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
+
         case .invocation(let pRet, let pEffects):
             guard case .invocation(let cRet, let cEffects) = concrete else {
                 return false
@@ -149,7 +168,7 @@ extension LilaTypeChecker {
              .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
         case .generic, .tuple, .buffer, .channelHandle, .pointer, .associated,
-             .function, .invocation, .threadHandle, .localComposite:
+             .function, .erasedClosure, .invocation, .threadHandle, .localComposite:
             return type.mapChildren { substituteTypeRaw($0, map: map, selfType: selfType) }
         }
     }
@@ -169,6 +188,20 @@ extension LilaTypeChecker {
                 return LilaFunctionParam(type: normType, isTake: shouldClearTake ? false : param.isTake)
             }
             return .function(
+                params: normalizedParams,
+                returnType: normalizeFunctionParamTake(returnType, ctx: ctx),
+                effects: effects
+            )
+        case .erasedClosure(let params, let returnType, let effects):
+            let normalizedParams = params.map { param -> LilaFunctionParam in
+                let normType = normalizeFunctionParamTake(param.type, ctx: ctx)
+                let shouldClearTake = param.isTake
+                    && !normType.isPointer
+                    && !isAbstractType(normType, ctx: ctx)
+                    && !isNonCopyable(normType, ctx: ctx)
+                return LilaFunctionParam(type: normType, isTake: shouldClearTake ? false : param.isTake)
+            }
+            return .erasedClosure(
                 params: normalizedParams,
                 returnType: normalizeFunctionParamTake(returnType, ctx: ctx),
                 effects: effects
@@ -196,7 +229,7 @@ extension LilaTypeChecker {
             return .behavioral(members: members.map {
                 substituteTypespecMemberRaw($0, map: map, selfType: selfType)
             })
-        case .callable(let annotations, let params, let returnType):
+        case .callable(let tier, let annotations, let params, let returnType):
             let subParams = params.map {
                 LilaFunctionParam(
                     type: substituteTypeRaw($0.type, map: map, selfType: selfType),
@@ -204,7 +237,7 @@ extension LilaTypeChecker {
                 )
             }
             let subRet = substituteTypeRaw(returnType, map: map, selfType: selfType)
-            return .callable(annotations: annotations, params: subParams, returnType: subRet)
+            return .callable(tier: tier, annotations: annotations, params: subParams, returnType: subRet)
         case .intersection(let l, let r):
             return .intersection(
                 substituteTypespecExprRaw(l, map: map, selfType: selfType),
@@ -267,7 +300,7 @@ extension LilaTypeChecker {
              .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
 
-        case .generic, .tuple, .buffer, .channelHandle, .pointer, .function,
+        case .generic, .tuple, .buffer, .channelHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle:
             return try type.mapChildren { try resolveAssociatedType($0, ctx: ctx) }
         }
@@ -569,6 +602,12 @@ extension LilaTypeChecker {
                 let isSingleExprBody,
                 let body
             ) = expr {
+                let subCaptures = try captures.map { cap -> LilaCaptureSpec in
+                    if case .aliasExpr(let alias, let initExpr, let isMut) = cap {
+                        return .aliasExpr(alias: alias, expr: try rewriteExpr(initExpr), isMutable: isMut)
+                    }
+                    return cap
+                }
                 let subParams = try LilaTypeChecker.substituteClosureParams(
                     params, map: map, selfType: selfType, ctx: ctx
                 )
@@ -580,7 +619,7 @@ extension LilaTypeChecker {
                 )
                 return .closureExpr(
                     annotations: annotations,
-                    captures: captures,
+                    captures: subCaptures,
                     params: subParams,
                     returnType: subReturn,
                     isSingleExprBody: isSingleExprBody,
@@ -1016,7 +1055,7 @@ extension LilaTypeChecker {
             )
         }
 
-        private func rewriteClosureDecl(
+        private mutating func rewriteClosureDecl(
             annotations: LilaAnnotations,
             name: String,
             captures: [LilaCaptureSpec],
@@ -1026,6 +1065,12 @@ extension LilaTypeChecker {
             body: [LilaStmt],
             whereDecls: [LilaStmt]
         ) throws -> LilaStmt {
+            let subCaptures = try captures.map { cap -> LilaCaptureSpec in
+                if case .aliasExpr(let alias, let initExpr, let isMut) = cap {
+                    return .aliasExpr(alias: alias, expr: try rewriteExpr(initExpr), isMutable: isMut)
+                }
+                return cap
+            }
             let subParams = try LilaTypeChecker.substituteClosureParams(
                 params, map: map, selfType: selfType, ctx: ctx
             )
@@ -1041,7 +1086,7 @@ extension LilaTypeChecker {
             return .closureDecl(
                 annotations: annotations,
                 name: name,
-                captures: captures,
+                captures: subCaptures,
                 params: subParams,
                 returnType: subReturn,
                 isSingleExprBody: isSingleExprBody,

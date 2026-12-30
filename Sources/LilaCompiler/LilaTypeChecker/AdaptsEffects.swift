@@ -438,7 +438,7 @@ extension LilaTypeChecker {
         visited: inout Set<String>
     ) -> Bool {
         switch expr {
-        case .callable(let ann, _, _):
+        case .callable(_, let ann, _, _):
             return ann.hasExplicitEffectAnnotation
         case .behavioral(let members):
             for m in members {
@@ -594,8 +594,9 @@ extension LilaTypeChecker {
                     )
                 }
             })
-        case .callable(let ann, let params, let ret):
+        case .callable(let tier, let ann, let params, let ret):
             return .callable(
+                tier: tier,
                 annotations: ann,
                 params: params.map { LilaFunctionParam(type: transform($0.type), isTake: $0.isTake) },
                 returnType: transform(ret)

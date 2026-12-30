@@ -992,10 +992,16 @@ extension LilaTypeChecker {
             body: [LilaStmt],
             capturesLocalPtr: Bool,
             capturesSinglePtr: Bool,
+            explicitPointerKind: LilaPointerKind? = nil,
             env: LilaTypeEnv
         ) -> (expr: LilaExpr, type: LilaType) {
             let closureAnnotations = LilaAnnotations(sideEffects: effects)
             let fnType = LilaType.function(
+                params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                returnType: returnType,
+                effects: effects
+            )
+            let erasedClosureType = LilaType.erasedClosure(
                 params: params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: returnType,
                 effects: effects
@@ -1019,15 +1025,18 @@ extension LilaTypeChecker {
                 body: body
             )
 
-            // Closure value type follows CLOSURES.md Section 5 pointer matrix:
-            // - captures local ptr -> local ptr FnType
-            // - captures single [mut] ptr, OR (!isPure && !captures.isEmpty) -> single ptr FnType
-            // - otherwise -> copyable FnType
+            if let explicitKind = explicitPointerKind {
+                let pointeeType = (explicitKind == .single(isMutable: false) || explicitKind == .local(isMutable: false))
+                    ? erasedClosureType
+                    : fnType
+                let ptrType = LilaType.pointer(explicitKind, pointeeType)
+                return (.allocPointer(kind: explicitKind, value: rawClosureExpr), ptrType)
+            }
             if capturesLocalPtr {
-                let localPtrType = LilaType.pointer(.local(isMutable: false), fnType)
+                let localPtrType = LilaType.pointer(.local(isMutable: false), erasedClosureType)
                 return (.allocPointer(kind: .local(isMutable: false), value: rawClosureExpr), localPtrType)
             } else if capturesSinglePtr || (!effects.isPure && !captures.isEmpty) {
-                let singlePtrType = LilaType.pointer(.single(isMutable: false), fnType)
+                let singlePtrType = LilaType.pointer(.single(isMutable: false), erasedClosureType)
                 return (.allocPointer(kind: .single(isMutable: false), value: rawClosureExpr), singlePtrType)
             } else {
                 return (rawClosureExpr, fnType)

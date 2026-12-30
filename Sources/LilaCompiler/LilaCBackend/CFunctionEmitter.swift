@@ -8,6 +8,7 @@ import Foundation
 final class CFunctionEmitter {
     private let ctx: CBackendContext
     private(set) var usedClosureThunkFuncIDs = Set<IRFuncID>()
+    private(set) var usedRawFnThunkFuncIDs = Set<IRFuncID>()
     private(set) var usedInvocationFuncIDs = Set<IRFuncID>()
     private var tmpCounter = 0
     private lazy var intrinsicEmitter = CIntrinsicEmitter(
@@ -38,6 +39,9 @@ final class CFunctionEmitter {
         }
         for fid in usedClosureThunkFuncIDs.sorted() {
             emitClosureThunk(ctx.module.functions[fid], into: &fnBodyLines)
+        }
+        for fid in usedRawFnThunkFuncIDs.sorted() {
+            emitRawFnThunk(ctx.module.functions[fid], into: &fnBodyLines)
         }
         lines.append(contentsOf: intrinsicEmitter.helperDecls)
         lines.append(contentsOf: fnBodyLines)
@@ -109,7 +113,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("unsupported main() return type '\(mainFn.returnIRType.displayName)'")
@@ -141,6 +145,30 @@ final class CFunctionEmitter {
             lines.append("    \(callExpr);")
         } else {
             lines.append("    (void)_env;")
+            lines.append("    return \(callExpr);")
+        }
+        lines.append("}")
+        lines.append("")
+    }
+
+    private func emitRawFnThunk(_ fn: IRFunction, into lines: inout [String]) {
+        let ret = ctx.cTypeName(for: fn.returnIRType, isReturn: true)
+        var params: [String] = []
+        var callArgs: [String] = []
+        for (idx, param) in fn.params.enumerated() {
+            params.append("\(ctx.cTypeName(for: param.irType)) p\(idx)")
+            if ctx.isPassedByConstPtr(param) {
+                callArgs.append("&p\(idx)")
+            } else {
+                callArgs.append("p\(idx)")
+            }
+        }
+        let paramList = params.isEmpty ? "void" : params.joined(separator: ", ")
+        lines.append("static \(ret) \(ctx.rawThunkName(fn.id))(\(paramList)) {")
+        let callExpr = "\(ctx.funcName(fn.id))(\(callArgs.joined(separator: ", ")))"
+        if fn.returnIRType == .void {
+            lines.append("    \(callExpr);")
+        } else {
             lines.append("    return \(callExpr);")
         }
         lines.append("}")
@@ -188,7 +216,7 @@ final class CFunctionEmitter {
                 pExpr = "p\(idx)"
             }
             let shouldRetain: Bool
-            if pType.isFunctionType {
+            if case .erasedClosure = pType {
                 shouldRetain = param.passMode != .ownedTransfer
             } else {
                 shouldRetain = ctx.isCManagedRC(pType)
@@ -278,7 +306,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .pointer, .function, .invocation, .threadHandle,
+             .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref:
             return nil
         case .captureCell:
@@ -746,16 +774,22 @@ final class CFunctionEmitter {
         state: FunctionEmitState,
         into lines: inout [String]
     ) {
+        let dstType = state.localType(dst)
+        if case .function = dstType {
+            usedRawFnThunkFuncIDs.insert(funcID)
+            emitAssign(dst: dst, expr: ctx.rawThunkName(funcID), type: dstType, retainNew: false, into: &lines)
+            return
+        }
         usedClosureThunkFuncIDs.insert(funcID)
         let tmp = freshTmp()
         if captures.isEmpty {
-            emitAssign(dst: dst, expr: "(LilaClosure){ (void*)\(ctx.thunkName(funcID)), NULL }", type: state.localType(dst), retainNew: false, into: &lines)
+            emitAssign(dst: dst, expr: "(LilaClosure){ (void*)\(ctx.thunkName(funcID)), NULL }", type: dstType, retainNew: false, into: &lines)
         } else {
             lines.append("    LilaClosureEnv* \(tmp) = lila_closure_env_alloc(\(captures.count));")
             for (idx, capReg) in captures.enumerated() {
                 lines.append("    \(tmp)->cells[\(idx)] = lila_cell_retain(&\(ctx.regName(capReg))->header);")
             }
-            emitAssign(dst: dst, expr: "(LilaClosure){ (void*)\(ctx.thunkName(funcID)), \(tmp) }", type: state.localType(dst), retainNew: false, into: &lines)
+            emitAssign(dst: dst, expr: "(LilaClosure){ (void*)\(ctx.thunkName(funcID)), \(tmp) }", type: dstType, retainNew: false, into: &lines)
         }
     }
 
@@ -1007,7 +1041,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .function, .invocation, .threadHandle,
+             .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("refField on unsupported base type '\(baseType.displayName)'")
         }
@@ -1188,26 +1222,34 @@ final class CFunctionEmitter {
         state: FunctionEmitState,
         into lines: inout [String]
     ) {
-        let calleeType = state.localType(callee)
+        var calleeType = state.localType(callee)
+        var calleeExpr = ctx.regName(callee)
+        while case .pointer(let kind, let pointee) = calleeType {
+            switch kind {
+            case .local, .sync:
+                calleeExpr = "(*(\(calleeExpr)))"
+            case .single, .multiple(isMutable: false):
+                calleeExpr = "((\(calleeExpr))->value)"
+            case .multiple(isMutable: true):
+                lines.append("    lila_region_check_alive(&(\(calleeExpr))->header);")
+                calleeExpr = "((\(calleeExpr))->value)"
+            }
+            calleeType = pointee
+        }
         let closureExpr: String
         let sig: IRFunctionSignature
         switch calleeType {
-        case .function(let s):
-            closureExpr = ctx.regName(callee)
-            sig = s
-        case .pointer(let kind, .function(let s)):
-            sig = s
-            switch kind {
-            case .local:
-                closureExpr = "*\(ctx.regName(callee))"
-            case .single, .multiple(isMutable: false):
-                closureExpr = "\(ctx.regName(callee))->value"
-            case .multiple(isMutable: true):
-                lines.append("    lila_region_check_alive(&\(ctx.regName(callee))->header);")
-                closureExpr = "\(ctx.regName(callee))->value"
-            case .sync:
-                closureExpr = "*\(ctx.regName(callee))"
+        case .function(let fnSig):
+            let callExpr = "(\(calleeExpr))(\(args.map { ctx.regName($0) }.joined(separator: ", ")))"
+            if fnSig.returnType == .void {
+                lines.append("    \(callExpr);")
+            } else {
+                emitAssign(dst: dst, expr: callExpr, type: state.localType(dst), retainNew: false, into: &lines)
             }
+            return
+        case .erasedClosure(let s):
+            closureExpr = calleeExpr
+            sig = s
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -1235,6 +1277,7 @@ final class CFunctionEmitter {
 private extension IRType {
     var isFunctionType: Bool {
         if case .function = self { return true }
+        if case .erasedClosure = self { return true }
         return false
     }
 }

@@ -328,7 +328,7 @@ final class LilaVMTests: LilaTestCase {
         }
 
         @effects(Pure)
-        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
+        fn makeAdder(base: Int) -> single const ptr @effects(Pure) (Int) -> Int {
             return @effects(Pure) fn [base] (x: Int) -> Int {
                 return base + x
             }

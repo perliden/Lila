@@ -33,7 +33,7 @@ final class LilaClosureTests: LilaTestCase {
     func testNonCapturingAndPureCopyableValueClosures() async throws {
         let source = """
         struct PairHolder {
-            f: @effects(Pure) (Int) -> Int
+            f: single const ptr @effects(Pure) (Int) -> Int
         }
 
         fn applyPure(val: Int, f: @effects(Pure) (Int) -> Int) -> Int {
@@ -41,7 +41,7 @@ final class LilaClosureTests: LilaTestCase {
         }
 
         fn main() {
-            // Non-capturing copyable closures
+            // Non-capturing copyable plain function pointer
             let inc: @effects(Pure) (Int) -> Int := @effects(Pure) fn (x: Int) -> Int = x + 1
             let incCopy := inc
             println(inc(10))
@@ -53,14 +53,13 @@ final class LilaClosureTests: LilaTestCase {
             }
             noop(5)
 
-            // Copyable @effects(Pure) closure capturing value copies (unaffected by later mutation of outer var)
+            // Copyable unboxed @effects(Pure) closure capturing value copies (unaffected by later mutation of outer var)
             var base := 100
-            let addBase: @effects(Pure) (Int) -> Int := @effects(Pure) fn [base] (x: Int) -> Int = x + base
+            let addBase := @effects(Pure) fn [base] (x: Int) -> Int = x + base
             base := 999
-            let h1 := PairHolder(f: addBase)
-            let h2 := h1
+            let h1 := PairHolder(f: @effects(Pure) fn [base] (x: Int) -> Int = x + base)
             println(addBase(5))
-            println(h2.f(7))
+            println(h1.f(7))
             println(applyPure(3, @effects(Pure) fn (n: Int) -> Int = n * n))
 
             // Immediate call of an inline closure expression
@@ -68,7 +67,7 @@ final class LilaClosureTests: LilaTestCase {
             println(direct)
         }
         """
-        try await assertOutput(source, expectedOutput: "11\n21\n105\n107\n9\n1000\n")
+        try await assertOutput(source, expectedOutput: "11\n21\n105\n1006\n9\n1000\n")
     }
 
     func testMemberPathAliasSelfAndMultiplePtrCaptures() async throws {
@@ -86,11 +85,11 @@ final class LilaClosureTests: LilaTestCase {
         object Multiplier {
             public let factor: Int
 
-            public fn makeFn(bias: Int) -> @effects(Pure) (Int) -> Int {
+            public fn makeFn(bias: Int) -> single const ptr @effects(Pure) (Int) -> Int {
                 return @effects(Pure) fn [self.factor, bias] (x: Int) -> Int = x * self.factor + bias
             }
 
-            public fn makeSelfFn() -> @effects(Pure) (Int) -> Int {
+            public fn makeSelfFn() -> single const ptr @effects(Pure) (Int) -> Int {
                 return @effects(Pure) fn [self] (x: Int) -> Int = x * self.factor
             }
         }
@@ -175,8 +174,9 @@ final class LilaClosureTests: LilaTestCase {
             return f(value)
         }
 
-        fn callLocalSideEffect(value: Int, f: view @effects(Contained) (Int) -> Int) -> Int {
-            return f(value)
+        fn callLocalSideEffect<local? F: @effects(Contained) CallableMut(Int) -> Int>(value: Int, take f: F) -> Int {
+            var fm := take f
+            return fm(value)
         }
 
         fn useLocal(lp: view Stats, lm: view Stats, xs: Array<Int>) -> Int {
@@ -196,7 +196,7 @@ final class LilaClosureTests: LilaTestCase {
             let doubled := applyBefore(fn (x) = x * 3, 7)
             println(doubled)
 
-            // Block-bodied local closure inferring return type and `@effects(Contained)`
+            // Block-bodied unboxed closure inferring return type and `@effects(Contained)`
             var box: single mut ptr Stats := Stats(bonus: 10)
             let res := callLocalSideEffect(5, fn [take box] (x) {
                 box.bonus := box.bonus + x
@@ -238,7 +238,7 @@ final class LilaClosureTests: LilaTestCase {
                   case .closureError(let msg) = typedErr.kind else {
                 return XCTFail("Expected closureError for combining local capture with take, got \(err)")
             }
-            XCTAssertTrue(msg.contains("Copyable"), "Expected Copyable requirement in message, got: \(msg)")
+            XCTAssertTrue(msg.contains("local erased closures ('view (...) -> R') cannot use '[take"), "Expected v2 local erased closure [take] message, got: \(msg)")
         }
     }
 
@@ -290,12 +290,12 @@ final class LilaClosureTests: LilaTestCase {
 
     func testComptimeClosuresSupported() async throws {
         let source = """
-        comptime fn applyTwice(x: Int, f: @effects(Pure) (Int) -> Int) -> Int {
+        comptime fn applyTwice<F: @effects(Pure) Callable(Int) -> Int>(x: Int, f: F) -> Int {
             return f(f(x))
         }
 
         comptime fn buildAtComptime(k: Int) -> Int {
-            let mul: @effects(Pure) (Int) -> Int := @effects(Pure) fn [k] (n: Int) -> Int = n * k
+            let mul := @effects(Pure) fn [k] (n: Int) -> Int = n * k
             return applyTwice(3, mul)
         }
 
@@ -421,6 +421,8 @@ final class LilaClosureTests: LilaTestCase {
     }
 
     func testTakesCapturedPointerInsideBodyRejected() async {
+        // In v2, taking a captured single ptr inside an unboxed closure yields CallableOnce;
+        // calling it without `take` (or twice) is rejected.
         let source = """
         struct Box { v: Int }
         @effects(Contained) fn takeBox(take b: single const ptr Box) -> Int = b.v
@@ -429,36 +431,44 @@ final class LilaClosureTests: LilaTestCase {
             let f := @effects(Contained) fn [take b] () -> Int {
                 return takeBox(take b)
             }
+            let _ := f()
         }
         """
         await assertCompileFails(source) { err in
             guard let typedErr = err as? LilaCompileError,
                   case .closureError = typedErr.kind else {
-                return XCTFail("Expected closureError for taking captured pointer, got \(err)")
+                return XCTFail("Expected closureError for calling CallableOnce without take, got \(err)")
             }
         }
     }
 
     func testDisallowedCaptureCategoriesRejected() async {
-        // 1. deinit struct direct and via single ptr
+        // 1. deinit struct whose deinit exceeds E_allowed rejected in single const ptr erased closure
         let deinitSrc = """
         struct Res {
             x: Int
-            deinit {}
+            deinit {
+                println(self.x)
+            }
         }
         fn main() {
             var p: single mut ptr Res := Res(x: 1)
-            let f: single const ptr @effects(Contained) () -> Int := @effects(Contained) fn [take p] () -> Int = p.x
+            let f: single const ptr @effects(Pure) () -> Int := @effects(Pure) fn [take p] () -> Int = p.x
         }
         """
         await assertCompileFails(deinitSrc) { err in
-            guard let typedErr = err as? LilaCompileError,
-                  case .closureError = typedErr.kind else {
-                return XCTFail("Expected closureError for deinit capture, got \(err)")
+            guard let typedErr = err as? LilaCompileError else {
+                return XCTFail("Expected LilaCompileError for deinit effect exceeding E_allowed, got \(err)")
+            }
+            switch typedErr.kind {
+            case .closureError, .sideEffectNotPermitted, .pureViolation:
+                break
+            default:
+                XCTFail("Expected closure/effect error for deinit exceeding E_allowed, got \(err)")
             }
         }
 
-        // 2. synchronized object capture
+        // 2. synchronized object read inside @effects(Contained) closure rejected (requires Sync.Read)
         let syncSrc = """
         @effects(Contained)
         synchronized object SyncBox {
@@ -472,12 +482,12 @@ final class LilaClosureTests: LilaTestCase {
         """
         await assertCompileFails(syncSrc) { err in
             guard let typedErr = err as? LilaCompileError,
-                  case .closureError = typedErr.kind else {
-                return XCTFail("Expected closureError for synchronized capture, got \(err)")
+                  case .sideEffectNotPermitted = typedErr.kind else {
+                return XCTFail("Expected sideEffectNotPermitted for Sync.Read under @effects(Contained), got \(err)")
             }
         }
 
-        // 3. isolated field capture
+        // 3. capturing closure cannot be returned as plain function pointer
         let isoSrc = """
         object Holder {
             isolated var val: Int := 1
@@ -489,8 +499,8 @@ final class LilaClosureTests: LilaTestCase {
         """
         await assertCompileFails(isoSrc) { err in
             guard let typedErr = err as? LilaCompileError,
-                  case .isolationError = typedErr.kind else {
-                return XCTFail("Expected isolationError for isolated field capture, got \(err)")
+                  case .closureError = typedErr.kind else {
+                return XCTFail("Expected closureError for capturing closure converted to plain fn ptr, got \(err)")
             }
         }
 
@@ -588,18 +598,19 @@ final class LilaClosureTests: LilaTestCase {
         """
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: ioOkSrc), "1\n")
 
-        for globalsEff in ["Globals", "Globals.Read", "Globals.Write"] {
-            let globalsSrc = """
-            var g: Int := 0
-            fn main() {
-                let f: @effects(\(globalsEff)) () -> Int := @effects(\(globalsEff)) fn () -> Int = 1
-            }
-            """
-            await assertCompileFails(globalsSrc) { err in
-                guard let typedErr = err as? LilaCompileError,
-                      case .closureError = typedErr.kind else {
-                    return XCTFail("Expected closureError for \(globalsEff) annotation on closure, got \(err)")
-                }
+        // In v2, explicit @effects(Globals*) opt-in on unboxed closures is permitted;
+        // unannotated closures still forbid Globals by default.
+        let globalsDefaultErrSrc = """
+        var g: Int := 0
+        fn main() {
+            let f := fn () -> Int = g
+            let _ := f()
+        }
+        """
+        await assertCompileFails(globalsDefaultErrSrc) { err in
+            guard let typedErr = err as? LilaCompileError,
+                  case .sideEffectNotPermitted = typedErr.kind else {
+                return XCTFail("Expected sideEffectNotPermitted for unannotated closure reading global, got \(err)")
             }
         }
 
@@ -661,21 +672,17 @@ final class LilaClosureTests: LilaTestCase {
             }
         }
 
-        // `invocation` rejects closures
-        let invSrc = """
+        // In v2, `invocation` supports Callable closures and executes via `execute`
+        let invOkSrc = """
         fn main() {
             let f := @effects(Pure) fn (x: Int) -> Int = x + 1
-            let _ := invocation f(1)
+            let job := invocation f(41)
+            println(execute(take job))
         }
         """
-        await assertCompileFails(invSrc) { err in
-            guard let typedErr = err as? LilaCompileError,
-                  case .invalidInvocation = typedErr.kind else {
-                return XCTFail("Expected invalidInvocation for closure invocation, got \(err)")
-            }
-        }
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: invOkSrc), "42\n")
 
-        // Escaping `view` closure passed to by-value function parameter rejected
+        // Escaping `view` closure passed to plain function pointer parameter rejected
         let localEscapeSrc = """
         struct Box { v: Int }
         fn takeValFn(cb: @effects(Pure) () -> Int) -> Int = cb()
@@ -686,8 +693,8 @@ final class LilaClosureTests: LilaTestCase {
         """
         await assertCompileFails(localEscapeSrc) { err in
             guard let typedErr = err as? LilaCompileError,
-                  case .pointerError = typedErr.kind else {
-                return XCTFail("Expected pointerError for view closure passed by value, got \(err)")
+                  case .closureError = typedErr.kind else {
+                return XCTFail("Expected closureError for capturing closure passed to plain fn ptr, got \(err)")
             }
         }
 

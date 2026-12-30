@@ -29,8 +29,8 @@ public object Pending<R> {
 }
 
 @effects(Contained)
-public fn offload<R>(
-    take comptime task: single const ptr @effects(Contained) Invocation<R>
+public fn offload<R, F: @effects(Contained) CallableOnce() -> R>(
+    take task: F
 ) -> single const ptr Pending<R>
 
 @effects(Contained)
@@ -39,7 +39,7 @@ public fn collect<R>(
 ) -> R
 ```
 
-- `offload` validates `task` at compile time via recursive `reflect.*` checks, submits it to the worker pool (executing inline if the bounded queue is full), and returns `single const ptr Pending<R>`.
+- `offload` validates `task` at compile time via recursive `reflect.*` checks (accepting unboxed invocations, `CallableOnce` closures, or boxed `single const ptr Invocation<R>`), submits it to the worker pool (executing inline if the bounded queue is full), and returns `single const ptr Pending<R>`.
 - `collect` waits for completion (atomically claiming the task inline if it is still `Queued`), re-raises any captured trap on the calling thread, or returns `R`.
 - Dropping an uncollected `Pending<R>` cancels it if `Queued`, waits for completion if `Running`, runs `deinit` on any produced value, and discards any captured trap.
 - `Invocation<R>` satisfies pure-`deinit` requirements when its effect set is a subset of `@effects(Contained)` and all captured argument types satisfy pure-`deinit`.
@@ -50,25 +50,12 @@ public fn collect<R>(
 
 ```lila
 @effects(Contained)
-public fn join2<R1, R2>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>
+public fn join2<R1, R2, F1: @effects(Contained) CallableOnce() -> R1, F2: @effects(Contained) CallableOnce() -> R2>(
+    take a: F1,
+    take b: F2
 ) -> (R1, R2)
 
-@effects(Contained)
-public fn join3<R1, R2, R3>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>
-) -> (R1, R2, R3)
-
-@effects(Contained)
-public fn join4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @effects(Contained) Invocation<R4>
-) -> (R1, R2, R3, R4)
+// join3/join4 follow the same generic CallableOnce pattern for 3–4 branches.
 
 @effects(Contained)
 public fn collectAll<R>(
@@ -76,7 +63,7 @@ public fn collectAll<R>(
 ) -> Array<R>
 ```
 
-- **`join2`–`join4`:** Submit the first `k - 1` invocations to the worker pool and run the final invocation inline under trap capture. Results and traps resolve strictly left-to-right; if branch `i` traps, already-collected results `0 ..< i` and remaining handles `i + 1 ..< k` are dropped/cancelled cleanly before re-raising branch `i`'s trap.
+- **`join2`–`join4`:** Submit the first `k - 1` tasks to the worker pool and run the final task inline under trap capture. Results and traps resolve strictly left-to-right; if branch `i` traps, already-collected results `0 ..< i` and remaining handles `i + 1 ..< k` are dropped/cancelled cleanly before re-raising branch `i`'s trap.
 - **`collectAll`:** Drains `pending` in FIFO order using an $O(1)$-per-element non-copyable move-drain. Works with both `take handles` and fresh array literals `[offload(...), offload(...)]`, returns `[]` on empty input, and on trap cancels/drops remaining handles, drops already-collected outputs in reverse order, and re-raises the lowest-index failing task's trap.
 - Because `join2`–`join4` and `collectAll` take ownership parameters, they are rejected inside Pure-Read Conditions.
 
@@ -84,31 +71,31 @@ public fn collectAll<R>(
 
 ## 4. Scoped Fork-Join (`scopedJoin2`–`scopedJoin4` & `scopedRun2`–`scopedRun4`)
 
-`join2`–`join4` reject local captures because a `Pending<R>` handle can outlive the caller's frame. Scoped fork-join permits `!Escapable` captures by guaranteeing that every worker joins before the call returns:
+`join2`–`join4` reject local captures because a `Pending<R>` handle can outlive the caller's frame. Scoped fork-join permits `!Escapable` captures (`<local? F>`) by guaranteeing that every worker joins before the call returns:
 
 ```lila
 @effects(Contained)
-public fn scopedJoin2<R1, R2>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>
+public fn scopedJoin2<R1, R2, local? F1: @effects(Contained) CallableOnce() -> R1, local? F2: @effects(Contained) CallableOnce() -> R2>(
+    take a: F1,
+    take b: F2
 ) -> (R1, R2)
 
 @effects(Contained)
-public fn scopedRun2(
-    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @effects(Contained) Invocation<Void>
+public fn scopedRun2<local? F1: @effects(Contained) CallableOnce() -> Void, local? F2: @effects(Contained) CallableOnce() -> Void>(
+    take a: F1,
+    take b: F2
 ) -> Void
 
 // scopedJoin3/4 and scopedRun3/4 follow the same pattern for 3–4 branches.
 ```
 
 - **Two families:** `scopedJoin*` returns a heterogeneous tuple and therefore requires every `Ri` to be non-`Void` and `Escapable`. `scopedRun*` handles in-place `Void` work such as disjoint `MutSlice` partitions. LILA tuples cannot contain `Void`, and the language has no function overloading.
-- **Scoped captures:** `view T`, `mut T`, local slices, and local composites containing these are accepted recursively. Captured local borrows keep their lexical locks until the call joins. Overlapping sibling borrows are rejected, while shared reads and field-disjoint borrows (including pre-bound invocations over `splitAtMut` halves) are permitted.
-- **Still rejected:** `sync` pointers, nested `Invocation`/LiThreadHandle/`Pending`/channel handles, capturing closures, ambient invocation effects, and types whose transitive `deinit` has ambient effects. A distinct isolated object may be captured through `view`/`mut` as one sealed lock root; standalone/exposed `link` captures are rejected.
+- **Scoped captures:** `view T`, `mut T`, local slices, local unboxed closures, and local composites containing these are accepted recursively. Captured local borrows keep their lexical locks until the call joins. Overlapping sibling borrows are rejected, while shared reads and field-disjoint borrows (including pre-bound invocations over `splitAtMut` halves) are permitted.
+- **Still rejected:** `sync` pointers, nested `Invocation`/LiThreadHandle/`Pending`/channel handles, erased closure pointers (`reflect.kind(pointee) == "erasedClosure"`), ambient-effectful callables, types whose transitive `deinit` has ambient effects, and exposed `link` captures. A distinct isolated object may be captured through `view`/`mut` as one sealed lock root.
 - **Execution:** Branches `0 ..< k - 1` go to the bounded pool and branch `k - 1` runs inline under trap capture, matching `join2`–`join4`. Every running worker is joined before return or trap propagation. Traps resolve left-to-right; successful results are dropped in reverse order on failure.
 - **Trap effects:** All branches before the first trapped branch complete. Branches after it may complete or be cancelled depending on scheduling, so their effects are unspecified; safety, cleanup, and first-trap priority are deterministic.
 - **Allocation boundary:** No public scoped handle or result allocation is introduced. Worker-pool bookkeeping still allocates task records internally.
-- **Contexts:** Usable in `@effects(Pure)` when `mut`/`take` targets are purely local, in `synchronized object` methods, and in `comptime` (synchronous left-to-right fallback). Because the parameters are `take comptime`, calls are rejected in Pure-Read Conditions.
+- **Contexts:** Usable in `@effects(Pure)` when `mut`/`take` targets are purely local, in `synchronized object` methods, and in `comptime` (synchronous left-to-right fallback). Because they take ownership (`take`), calls are rejected in Pure-Read Conditions.
 
 ```lila
 @effects(Contained)

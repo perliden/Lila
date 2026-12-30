@@ -69,8 +69,8 @@ fileprivate comptime fn validateParallelValueType(
     if reflect.isPointer(t) {
         let acc := reflect.pointerAccess(t)
         let pointee := reflect.pointee(t)
-        if reflect.isFunction(pointee) {
-            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased function type cannot cross task boundaries")
+        if reflect.kind(pointee) == "erasedClosure" {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased closure type cannot cross task boundaries")
         }
         var nextAllowBareIso := allowBareIsolated
         var nextSealedIso := sealedIsolated
@@ -106,7 +106,10 @@ fileprivate comptime fn validateParallelValueType(
         return
     }
     if reflect.isFunction(t) {
-        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased function type cannot cross task boundaries")
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": function pointer permitting ambient effects cannot cross task boundaries")
+        }
+        return
     }
     if reflect.isUnboxedCallable(t) {
         if hasAmbientEffect(reflect.sideEffects(t)) {
@@ -201,8 +204,8 @@ fileprivate comptime fn validateScopedParallelType(
     if reflect.isPointer(t) {
         let acc := reflect.pointerAccess(t)
         let pointee := reflect.pointee(t)
-        if reflect.isFunction(pointee) {
-            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased function type cannot cross task boundaries")
+        if reflect.kind(pointee) == "erasedClosure" {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased closure type cannot cross task boundaries")
         }
         var nextAllowBareIso := allowBareIsolated
         var nextSealedIso := sealedIsolated
@@ -243,7 +246,10 @@ fileprivate comptime fn validateScopedParallelType(
         return
     }
     if reflect.isFunction(t) {
-        compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": erased function type cannot cross task boundaries")
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel " ++ context ++ ": function pointer permitting ambient effects cannot cross task boundaries")
+        }
+        return
     }
     if reflect.isUnboxedCallable(t) {
         if hasAmbientEffect(reflect.sideEffects(t)) {
@@ -366,23 +372,18 @@ public object Pending<R> {
     }
 }
 
-/// Submits a non-ambient deferred invocation to the fixed core-sized worker pool.
+/// Submits a non-ambient deferred callable or invocation to the fixed core-sized worker pool.
 /// Falls back to inline execution if the bounded pool queue is saturated.
 @effects(Contained)
-public fn offload<R>(
-    take comptime task: single const ptr @effects(Contained) Invocation<R>
+public fn offload<R, F: @effects(Contained) CallableOnce() -> R>(
+    take task: F
 ) -> single const ptr Pending<R> {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(task), "offload")
-        let invArgs := reflect.args(task)
-        var i := 0
-        while i < invArgs.count() {
-            validateParallelValueType(invArgs[i].type(), false, false, Array<String>(), "offload")
-            i := i + 1
-        }
-        validateParallelValueType(reflect.returnType(task), false, false, Array<String>(), "offload")
+        validateInvocationEffects(reflect.sideEffects(F), "offload")
+        validateParallelValueType(reflect.typeOf(F), false, false, Array<String>(), "offload")
+        validateParallelValueType(reflect.typeOf(R), false, false, Array<String>(), "offload")
     }
-    let h := __parallelOffload<R>(take task)
+    let h := __parallelOffload<R, F>(take task)
     return Pending<R>(handle: h)
 }
 
@@ -410,30 +411,25 @@ public fn collect<R>(take pending: single const ptr Pending<R>) -> R {
 /// Submits `a` to the worker pool and executes `b` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a` before `b`).
 @effects(Contained)
-public fn join2<R1, R2>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>
+public fn join2<
+    R1,
+    R2,
+    F1: @effects(Contained) CallableOnce() -> R1,
+    F2: @effects(Contained) CallableOnce() -> R2
+>(
+    take a: F1,
+    take b: F2
 ) -> (R1, R2) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "join2")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join2")
-            ai := ai + 1
-        }
-        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join2")
-        validateInvocationEffects(reflect.sideEffects(b), "join2")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join2")
-            bi := bi + 1
-        }
-        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join2")
+        validateInvocationEffects(reflect.sideEffects(F1), "join2")
+        validateParallelValueType(reflect.typeOf(F1), false, false, Array<String>(), "join2")
+        validateParallelValueType(reflect.typeOf(R1), false, false, Array<String>(), "join2")
+        validateInvocationEffects(reflect.sideEffects(F2), "join2")
+        validateParallelValueType(reflect.typeOf(F2), false, false, Array<String>(), "join2")
+        validateParallelValueType(reflect.typeOf(R2), false, false, Array<String>(), "join2")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelRunInline<R2>(take b)
+    let h0 := __parallelOffload<R1, F1>(take a)
+    let h1 := __parallelRunInline<R2, F2>(take b)
     __parallelWait(h0)
     let err0 := __parallelHasTrap(h0)
     if err0 {
@@ -453,40 +449,32 @@ public fn join2<R1, R2>(
 /// Submits `a` and `b` to the worker pool and executes `c` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a`, `b`, `c`).
 @effects(Contained)
-public fn join3<R1, R2, R3>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>
+public fn join3<
+    R1,
+    R2,
+    R3,
+    F1: @effects(Contained) CallableOnce() -> R1,
+    F2: @effects(Contained) CallableOnce() -> R2,
+    F3: @effects(Contained) CallableOnce() -> R3
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3
 ) -> (R1, R2, R3) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "join3")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join3")
-            ai := ai + 1
-        }
-        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join3")
-        validateInvocationEffects(reflect.sideEffects(b), "join3")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join3")
-            bi := bi + 1
-        }
-        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join3")
-        validateInvocationEffects(reflect.sideEffects(c), "join3")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateParallelValueType(cArgs[ci].type(), false, false, Array<String>(), "join3")
-            ci := ci + 1
-        }
-        validateParallelValueType(reflect.returnType(c), false, false, Array<String>(), "join3")
+        validateInvocationEffects(reflect.sideEffects(F1), "join3")
+        validateParallelValueType(reflect.typeOf(F1), false, false, Array<String>(), "join3")
+        validateParallelValueType(reflect.typeOf(R1), false, false, Array<String>(), "join3")
+        validateInvocationEffects(reflect.sideEffects(F2), "join3")
+        validateParallelValueType(reflect.typeOf(F2), false, false, Array<String>(), "join3")
+        validateParallelValueType(reflect.typeOf(R2), false, false, Array<String>(), "join3")
+        validateInvocationEffects(reflect.sideEffects(F3), "join3")
+        validateParallelValueType(reflect.typeOf(F3), false, false, Array<String>(), "join3")
+        validateParallelValueType(reflect.typeOf(R3), false, false, Array<String>(), "join3")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelOffload<R2>(take b)
-    let h2 := __parallelRunInline<R3>(take c)
+    let h0 := __parallelOffload<R1, F1>(take a)
+    let h1 := __parallelOffload<R2, F2>(take b)
+    let h2 := __parallelRunInline<R3, F3>(take c)
     __parallelWait(h0)
     let err0 := __parallelHasTrap(h0)
     if err0 {
@@ -519,50 +507,39 @@ public fn join3<R1, R2, R3>(
 /// Submits `a`, `b`, and `c` to the worker pool and executes `d` inline under trap capture.
 /// Traps resolve strictly left-to-right (`a`, `b`, `c`, `d`).
 @effects(Contained)
-public fn join4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @effects(Contained) Invocation<R4>
+public fn join4<
+    R1,
+    R2,
+    R3,
+    R4,
+    F1: @effects(Contained) CallableOnce() -> R1,
+    F2: @effects(Contained) CallableOnce() -> R2,
+    F3: @effects(Contained) CallableOnce() -> R3,
+    F4: @effects(Contained) CallableOnce() -> R4
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3,
+    take d: F4
 ) -> (R1, R2, R3, R4) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "join4")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateParallelValueType(aArgs[ai].type(), false, false, Array<String>(), "join4")
-            ai := ai + 1
-        }
-        validateParallelValueType(reflect.returnType(a), false, false, Array<String>(), "join4")
-        validateInvocationEffects(reflect.sideEffects(b), "join4")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateParallelValueType(bArgs[bi].type(), false, false, Array<String>(), "join4")
-            bi := bi + 1
-        }
-        validateParallelValueType(reflect.returnType(b), false, false, Array<String>(), "join4")
-        validateInvocationEffects(reflect.sideEffects(c), "join4")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateParallelValueType(cArgs[ci].type(), false, false, Array<String>(), "join4")
-            ci := ci + 1
-        }
-        validateParallelValueType(reflect.returnType(c), false, false, Array<String>(), "join4")
-        validateInvocationEffects(reflect.sideEffects(d), "join4")
-        let dArgs := reflect.args(d)
-        var di := 0
-        while di < dArgs.count() {
-            validateParallelValueType(dArgs[di].type(), false, false, Array<String>(), "join4")
-            di := di + 1
-        }
-        validateParallelValueType(reflect.returnType(d), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(F1), "join4")
+        validateParallelValueType(reflect.typeOf(F1), false, false, Array<String>(), "join4")
+        validateParallelValueType(reflect.typeOf(R1), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(F2), "join4")
+        validateParallelValueType(reflect.typeOf(F2), false, false, Array<String>(), "join4")
+        validateParallelValueType(reflect.typeOf(R2), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(F3), "join4")
+        validateParallelValueType(reflect.typeOf(F3), false, false, Array<String>(), "join4")
+        validateParallelValueType(reflect.typeOf(R3), false, false, Array<String>(), "join4")
+        validateInvocationEffects(reflect.sideEffects(F4), "join4")
+        validateParallelValueType(reflect.typeOf(F4), false, false, Array<String>(), "join4")
+        validateParallelValueType(reflect.typeOf(R4), false, false, Array<String>(), "join4")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelOffload<R2>(take b)
-    let h2 := __parallelOffload<R3>(take c)
-    let h3 := __parallelRunInline<R4>(take d)
+    let h0 := __parallelOffload<R1, F1>(take a)
+    let h1 := __parallelOffload<R2, F2>(take b)
+    let h2 := __parallelOffload<R3, F3>(take c)
+    let h3 := __parallelRunInline<R4, F4>(take d)
     __parallelWait(h0)
     let err0 := __parallelHasTrap(h0)
     if err0 {
@@ -610,342 +587,149 @@ public fn join4<R1, R2, R3, R4>(
 /// Scoped 2-way fork-join returning `(R1, R2)`. Unlike `join2`, captured local
 /// borrows are permitted because every worker joins before the call returns.
 @effects(Contained)
-public fn scopedJoin2<R1, R2>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>
+public fn scopedJoin2<
+    R1,
+    R2,
+    local? F1: @effects(Contained) CallableOnce() -> R1,
+    local? F2: @effects(Contained) CallableOnce() -> R2
+>(
+    take a: F1,
+    take b: F2
 ) -> (R1, R2) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin2")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin2")
-            ai := ai + 1
-        }
-        validateScopedReturnType(reflect.returnType(a), "scopedJoin2")
-        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin2")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin2")
-            bi := bi + 1
-        }
-        validateScopedReturnType(reflect.returnType(b), "scopedJoin2")
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedJoin2")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedJoin2")
+        validateScopedReturnType(reflect.typeOf(R1), "scopedJoin2")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedJoin2")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedJoin2")
+        validateScopedReturnType(reflect.typeOf(R2), "scopedJoin2")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelRunInline<R2>(take b)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<R2>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h1)
-    }
-    return (__parallelTakeResult<R1>(h0), __parallelTakeResult<R2>(h1))
+    return __parallelScopedJoin<R1, R2, F1, F2>(take a, take b)
 }
 
 /// Scoped 3-way fork-join returning `(R1, R2, R3)`.
 @effects(Contained)
-public fn scopedJoin3<R1, R2, R3>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>
+public fn scopedJoin3<
+    R1,
+    R2,
+    R3,
+    local? F1: @effects(Contained) CallableOnce() -> R1,
+    local? F2: @effects(Contained) CallableOnce() -> R2,
+    local? F3: @effects(Contained) CallableOnce() -> R3
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3
 ) -> (R1, R2, R3) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin3")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin3")
-            ai := ai + 1
-        }
-        validateScopedReturnType(reflect.returnType(a), "scopedJoin3")
-        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin3")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin3")
-            bi := bi + 1
-        }
-        validateScopedReturnType(reflect.returnType(b), "scopedJoin3")
-        validateInvocationEffects(reflect.sideEffects(c), "scopedJoin3")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedJoin3")
-            ci := ci + 1
-        }
-        validateScopedReturnType(reflect.returnType(c), "scopedJoin3")
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedJoin3")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedJoin3")
+        validateScopedReturnType(reflect.typeOf(R1), "scopedJoin3")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedJoin3")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedJoin3")
+        validateScopedReturnType(reflect.typeOf(R2), "scopedJoin3")
+        validateInvocationEffects(reflect.sideEffects(F3), "scopedJoin3")
+        validateScopedParallelType(reflect.typeOf(F3), false, false, Array<String>(), "scopedJoin3")
+        validateScopedReturnType(reflect.typeOf(R3), "scopedJoin3")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelOffload<R2>(take b)
-    let h2 := __parallelRunInline<R3>(take c)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<R3>(h2)
-        __parallelPendingDrop<R2>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<R3>(h2)
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h1)
-    }
-    __parallelWait(h2)
-    if __parallelHasTrap(h2) {
-        __parallelPendingDrop<R2>(h1)
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h2)
-    }
-    return (
-        __parallelTakeResult<R1>(h0),
-        __parallelTakeResult<R2>(h1),
-        __parallelTakeResult<R3>(h2)
-    )
+    return __parallelScopedJoin<R1, R2, R3, F1, F2, F3>(take a, take b, take c)
 }
 
 /// Scoped 4-way fork-join returning `(R1, R2, R3, R4)`.
 @effects(Contained)
-public fn scopedJoin4<R1, R2, R3, R4>(
-    take comptime a: single const ptr @effects(Contained) Invocation<R1>,
-    take comptime b: single const ptr @effects(Contained) Invocation<R2>,
-    take comptime c: single const ptr @effects(Contained) Invocation<R3>,
-    take comptime d: single const ptr @effects(Contained) Invocation<R4>
+public fn scopedJoin4<
+    R1,
+    R2,
+    R3,
+    R4,
+    local? F1: @effects(Contained) CallableOnce() -> R1,
+    local? F2: @effects(Contained) CallableOnce() -> R2,
+    local? F3: @effects(Contained) CallableOnce() -> R3,
+    local? F4: @effects(Contained) CallableOnce() -> R4
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3,
+    take d: F4
 ) -> (R1, R2, R3, R4) {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedJoin4")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedJoin4")
-            ai := ai + 1
-        }
-        validateScopedReturnType(reflect.returnType(a), "scopedJoin4")
-        validateInvocationEffects(reflect.sideEffects(b), "scopedJoin4")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedJoin4")
-            bi := bi + 1
-        }
-        validateScopedReturnType(reflect.returnType(b), "scopedJoin4")
-        validateInvocationEffects(reflect.sideEffects(c), "scopedJoin4")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedJoin4")
-            ci := ci + 1
-        }
-        validateScopedReturnType(reflect.returnType(c), "scopedJoin4")
-        validateInvocationEffects(reflect.sideEffects(d), "scopedJoin4")
-        let dArgs := reflect.args(d)
-        var di := 0
-        while di < dArgs.count() {
-            validateScopedParallelType(dArgs[di].type(), false, false, Array<String>(), "scopedJoin4")
-            di := di + 1
-        }
-        validateScopedReturnType(reflect.returnType(d), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedJoin4")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedJoin4")
+        validateScopedReturnType(reflect.typeOf(R1), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedJoin4")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedJoin4")
+        validateScopedReturnType(reflect.typeOf(R2), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(F3), "scopedJoin4")
+        validateScopedParallelType(reflect.typeOf(F3), false, false, Array<String>(), "scopedJoin4")
+        validateScopedReturnType(reflect.typeOf(R3), "scopedJoin4")
+        validateInvocationEffects(reflect.sideEffects(F4), "scopedJoin4")
+        validateScopedParallelType(reflect.typeOf(F4), false, false, Array<String>(), "scopedJoin4")
+        validateScopedReturnType(reflect.typeOf(R4), "scopedJoin4")
     }
-    let h0 := __parallelOffload<R1>(take a)
-    let h1 := __parallelOffload<R2>(take b)
-    let h2 := __parallelOffload<R3>(take c)
-    let h3 := __parallelRunInline<R4>(take d)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<R4>(h3)
-        __parallelPendingDrop<R3>(h2)
-        __parallelPendingDrop<R2>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<R4>(h3)
-        __parallelPendingDrop<R3>(h2)
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h1)
-    }
-    __parallelWait(h2)
-    if __parallelHasTrap(h2) {
-        __parallelPendingDrop<R4>(h3)
-        __parallelPendingDrop<R2>(h1)
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h2)
-    }
-    __parallelWait(h3)
-    if __parallelHasTrap(h3) {
-        __parallelPendingDrop<R3>(h2)
-        __parallelPendingDrop<R2>(h1)
-        __parallelPendingDrop<R1>(h0)
-        __parallelRethrow(h3)
-    }
-    return (
-        __parallelTakeResult<R1>(h0),
-        __parallelTakeResult<R2>(h1),
-        __parallelTakeResult<R3>(h2),
-        __parallelTakeResult<R4>(h3)
-    )
+    return __parallelScopedJoin<R1, R2, R3, R4, F1, F2, F3, F4>(take a, take b, take c, take d)
 }
 
 @effects(Contained)
-public fn scopedRun2(
-    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @effects(Contained) Invocation<Void>
+public fn scopedRun2<
+    local? F1: @effects(Contained) CallableOnce() -> Void,
+    local? F2: @effects(Contained) CallableOnce() -> Void
+>(
+    take a: F1,
+    take b: F2
 ) -> Void {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedRun2")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun2")
-            ai := ai + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(b), "scopedRun2")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun2")
-            bi := bi + 1
-        }
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedRun2")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedRun2")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedRun2")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedRun2")
     }
-    let h0 := __parallelOffload<Void>(take a)
-    let h1 := __parallelRunInline<Void>(take b)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<Void>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h1)
-    }
+    __parallelScopedRun<F1, F2>(take a, take b)
 }
 
 @effects(Contained)
-public fn scopedRun3(
-    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime c: single const ptr @effects(Contained) Invocation<Void>
+public fn scopedRun3<
+    local? F1: @effects(Contained) CallableOnce() -> Void,
+    local? F2: @effects(Contained) CallableOnce() -> Void,
+    local? F3: @effects(Contained) CallableOnce() -> Void
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3
 ) -> Void {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedRun3")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun3")
-            ai := ai + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(b), "scopedRun3")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun3")
-            bi := bi + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(c), "scopedRun3")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedRun3")
-            ci := ci + 1
-        }
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedRun3")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedRun3")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedRun3")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedRun3")
+        validateInvocationEffects(reflect.sideEffects(F3), "scopedRun3")
+        validateScopedParallelType(reflect.typeOf(F3), false, false, Array<String>(), "scopedRun3")
     }
-    let h0 := __parallelOffload<Void>(take a)
-    let h1 := __parallelOffload<Void>(take b)
-    let h2 := __parallelRunInline<Void>(take c)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<Void>(h2)
-        __parallelPendingDrop<Void>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<Void>(h2)
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h1)
-    }
-    __parallelWait(h2)
-    if __parallelHasTrap(h2) {
-        __parallelPendingDrop<Void>(h1)
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h2)
-    }
+    __parallelScopedRun<F1, F2, F3>(take a, take b, take c)
 }
 
 @effects(Contained)
-public fn scopedRun4(
-    take comptime a: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime b: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime c: single const ptr @effects(Contained) Invocation<Void>,
-    take comptime d: single const ptr @effects(Contained) Invocation<Void>
+public fn scopedRun4<
+    local? F1: @effects(Contained) CallableOnce() -> Void,
+    local? F2: @effects(Contained) CallableOnce() -> Void,
+    local? F3: @effects(Contained) CallableOnce() -> Void,
+    local? F4: @effects(Contained) CallableOnce() -> Void
+>(
+    take a: F1,
+    take b: F2,
+    take c: F3,
+    take d: F4
 ) -> Void {
     comptime {
-        validateInvocationEffects(reflect.sideEffects(a), "scopedRun4")
-        let aArgs := reflect.args(a)
-        var ai := 0
-        while ai < aArgs.count() {
-            validateScopedParallelType(aArgs[ai].type(), false, false, Array<String>(), "scopedRun4")
-            ai := ai + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(b), "scopedRun4")
-        let bArgs := reflect.args(b)
-        var bi := 0
-        while bi < bArgs.count() {
-            validateScopedParallelType(bArgs[bi].type(), false, false, Array<String>(), "scopedRun4")
-            bi := bi + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(c), "scopedRun4")
-        let cArgs := reflect.args(c)
-        var ci := 0
-        while ci < cArgs.count() {
-            validateScopedParallelType(cArgs[ci].type(), false, false, Array<String>(), "scopedRun4")
-            ci := ci + 1
-        }
-        validateInvocationEffects(reflect.sideEffects(d), "scopedRun4")
-        let dArgs := reflect.args(d)
-        var di := 0
-        while di < dArgs.count() {
-            validateScopedParallelType(dArgs[di].type(), false, false, Array<String>(), "scopedRun4")
-            di := di + 1
-        }
+        validateInvocationEffects(reflect.sideEffects(F1), "scopedRun4")
+        validateScopedParallelType(reflect.typeOf(F1), false, false, Array<String>(), "scopedRun4")
+        validateInvocationEffects(reflect.sideEffects(F2), "scopedRun4")
+        validateScopedParallelType(reflect.typeOf(F2), false, false, Array<String>(), "scopedRun4")
+        validateInvocationEffects(reflect.sideEffects(F3), "scopedRun4")
+        validateScopedParallelType(reflect.typeOf(F3), false, false, Array<String>(), "scopedRun4")
+        validateInvocationEffects(reflect.sideEffects(F4), "scopedRun4")
+        validateScopedParallelType(reflect.typeOf(F4), false, false, Array<String>(), "scopedRun4")
     }
-    let h0 := __parallelOffload<Void>(take a)
-    let h1 := __parallelOffload<Void>(take b)
-    let h2 := __parallelOffload<Void>(take c)
-    let h3 := __parallelRunInline<Void>(take d)
-    __parallelWait(h0)
-    if __parallelHasTrap(h0) {
-        __parallelPendingDrop<Void>(h3)
-        __parallelPendingDrop<Void>(h2)
-        __parallelPendingDrop<Void>(h1)
-        __parallelRethrow(h0)
-    }
-    __parallelWait(h1)
-    if __parallelHasTrap(h1) {
-        __parallelPendingDrop<Void>(h3)
-        __parallelPendingDrop<Void>(h2)
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h1)
-    }
-    __parallelWait(h2)
-    if __parallelHasTrap(h2) {
-        __parallelPendingDrop<Void>(h3)
-        __parallelPendingDrop<Void>(h1)
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h2)
-    }
-    __parallelWait(h3)
-    if __parallelHasTrap(h3) {
-        __parallelPendingDrop<Void>(h2)
-        __parallelPendingDrop<Void>(h1)
-        __parallelPendingDrop<Void>(h0)
-        __parallelRethrow(h3)
-    }
+    __parallelScopedRun<F1, F2, F3, F4>(take a, take b, take c, take d)
 }
 
 /// Drains a homogeneous array of `Pending<R>` handles in strict FIFO order.

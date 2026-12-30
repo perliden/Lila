@@ -1021,7 +1021,7 @@ void lila_closure_release(LilaClosure* c, bool drop_owned_cells) {
     LilaClosureEnv* env = c->env;
     c->env = NULL;
     if (atomic_fetch_sub_explicit(&env->rc, 1u, memory_order_acq_rel) == 1u) {
-        for (size_t i = 0; i < env->count; i++) {
+        for (size_t i = env->count; i-- > 0; ) {
             LilaCellHeader* cell = env->cells[i];
             if (!cell) continue;
             if (drop_owned_cells && !cell->value_dropped && cell->drop_fn) {
@@ -1032,6 +1032,22 @@ void lila_closure_release(LilaClosure* c, bool drop_owned_cells) {
         }
         free(env);
     }
+}
+
+void lila_closure_release_unique(LilaClosure* c, bool drop_owned_cells) {
+    if (!c || !c->env) return;
+    LilaClosureEnv* env = c->env;
+    c->env = NULL;
+    for (size_t i = env->count; i-- > 0; ) {
+        LilaCellHeader* cell = env->cells[i];
+        if (!cell) continue;
+        if (drop_owned_cells && !cell->value_dropped && cell->drop_fn) {
+            cell->value_dropped = 1;
+            cell->drop_fn((void*)((char*)cell + cell->payload_offset));
+        }
+        lila_cell_release(cell);
+    }
+    free(env);
 }
 
 void lila_closure_trace(const LilaClosure* c, LilaRegion* target, uint64_t epoch) {
@@ -2305,6 +2321,31 @@ LilaThreadHandle* lila_thread_spawn(LilaInvocation* inv) {
     h->result_buf = lila_xcalloc(1, res_size == 0 ? 1 : res_size);
 
     if (pthread_create(&h->thread, NULL, lila_thread_entry, h) != 0) {
+        free(h->result_buf);
+        pthread_mutex_destroy(&h->lock);
+        free(h);
+        lila_panic("failed to spawn OS thread");
+    }
+    return h;
+}
+
+LilaThreadHandle* lila_thread_spawn_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+) {
+    LilaThreadHandle* h = (LilaThreadHandle*)lila_xcalloc(1, sizeof(LilaThreadHandle));
+    pthread_mutex_init(&h->lock, NULL);
+    h->payload = payload;
+    h->run_fn = run_fn;
+    h->drop_result_fn = drop_result_fn;
+    h->result_size = result_size;
+    h->result_buf = lila_xcalloc(1, result_size == 0 ? 1 : result_size);
+
+    if (pthread_create(&h->thread, NULL, lila_thread_entry, h) != 0) {
+        if (drop_unconsumed_fn) drop_unconsumed_fn(payload);
         free(h->result_buf);
         pthread_mutex_destroy(&h->lock);
         free(h);
@@ -3699,6 +3740,58 @@ LilaParallelTask* lila_parallel_offload(LilaInvocation* inv) {
 
 LilaParallelTask* lila_parallel_run_inline(LilaInvocation* inv) {
     LilaParallelTask* task = lila_parallel_create_inv_task(inv);
+    if (lila_parallel_claim_task(task)) {
+        lila_parallel_execute_task(task);
+    }
+    return task;
+}
+
+static LilaParallelTask* lila_parallel_create_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+) {
+    LilaParallelTask* task = (LilaParallelTask*)lila_xcalloc(1, sizeof(LilaParallelTask));
+    atomic_init(&task->rc, 1u);
+    pthread_mutex_init(&task->lock, NULL);
+    pthread_cond_init(&task->cond, NULL);
+    task->state = LILA_PAR_TASK_QUEUED;
+    task->is_scoped = false;
+    task->payload = payload;
+    task->run_fn = run_fn;
+    task->drop_unconsumed_fn = drop_unconsumed_fn;
+    task->drop_result_fn = drop_result_fn;
+    task->result_size = result_size;
+    task->result_buf = lila_xcalloc(1, result_size == 0 ? 1 : result_size);
+    return task;
+}
+
+LilaParallelTask* lila_parallel_offload_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+) {
+    LilaParallelTask* task = lila_parallel_create_task(payload, run_fn, drop_unconsumed_fn, drop_result_fn, result_size);
+    if (!lila_parallel_pool_try_enqueue(task)) {
+        if (lila_parallel_claim_task(task)) {
+            lila_parallel_execute_task(task);
+        }
+    }
+    return task;
+}
+
+LilaParallelTask* lila_parallel_run_inline_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+) {
+    LilaParallelTask* task = lila_parallel_create_task(payload, run_fn, drop_unconsumed_fn, drop_result_fn, result_size);
     if (lila_parallel_claim_task(task)) {
         lila_parallel_execute_task(task);
     }

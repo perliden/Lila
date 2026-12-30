@@ -17,7 +17,7 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
     func testLoweredCallableAndCaptureSignaturesCarryIRMetadata() throws {
         let source = """
         @effects(Pure)
-        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
+        fn makeAdder(base: Int) -> single const ptr @effects(Pure) (Int) -> Int {
             return @effects(Pure) fn [base] (x: Int) -> Int { return base + x }
         }
 
@@ -33,7 +33,7 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
         fn main() {
             let f := makeAdder(10)
             println(f(5))
-            let j := invocation add(1, 2)
+            let j: single const ptr @effects(Pure) Invocation<Int> := invocation add(1, 2)
             println(runJob(take j))
         }
         """
@@ -41,8 +41,8 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
 
         let makeID = try XCTUnwrap(ir.funcIDByName["makeAdder"])
         let makeFn = ir.functions[makeID]
-        guard case .function(let makeSig) = makeFn.returnIRType else {
-            return XCTFail("Expected makeAdder return type to be .function(signature), got \(makeFn.returnIRType)")
+        guard case .pointer(.single(false), .erasedClosure(let makeSig)) = makeFn.returnIRType else {
+            return XCTFail("Expected makeAdder return type to be .pointer(.single(false), .erasedClosure(signature)), got \(makeFn.returnIRType)")
         }
         XCTAssertEqual(makeSig.params, [.int64])
         XCTAssertEqual(makeSig.returnType, .int64)
@@ -65,7 +65,7 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
                     guard case .pointer(.single(false), .invocation(let sig)) = mainFn.locals[dst].type else {
                         return XCTFail("Expected pointer<invocation(signature)> register, got \(mainFn.locals[dst].type)")
                     }
-                    XCTAssertEqual(sig.params, [.int64, .int64])
+                    XCTAssertEqual(sig.params, [])
                     XCTAssertEqual(sig.returnType, .int64)
                     XCTAssertEqual(sig.effects, .pure)
                 }
@@ -235,8 +235,9 @@ final class LilaIRBackendHardeningTests: LilaTestCase {
         XCTAssertTrue(sawDropMeRecord)
         XCTAssertTrue(sawUnionRecord)
 
-        // Closure/channel handles participate in the drop table; captures/refs do not.
-        XCTAssertTrue(ir.typeNeedsDrop(IRType.function(IRFunctionSignature(params: [], returnType: .void))))
+        // Erased closures and channel handles participate in the drop table; plain function pointers do not.
+        XCTAssertFalse(ir.typeNeedsDrop(IRType.function(IRFunctionSignature(params: [], returnType: .void))))
+        XCTAssertTrue(ir.typeNeedsDrop(IRType.erasedClosure(IRFunctionSignature(params: [], returnType: .void))))
         XCTAssertTrue(ir.typeNeedsDrop(IRType.channelHandle(.int64)))
         XCTAssertTrue(ir.layouts.builtinLayouts.contains { $0.kind == .closure && $0.destructorABI == .closureCaptures })
         XCTAssertTrue(ir.layouts.builtinLayouts.contains { $0.kind == .channelHandle && $0.destructorABI == .channelHandle })

@@ -101,7 +101,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
+             .buffer, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("expected channel endpoint handle, got '\(ty.displayName)'")
         }
@@ -131,7 +131,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pointer, .function, .invocation, .threadHandle,
+             .buffer, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return .void
         }
@@ -145,7 +145,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -331,16 +331,21 @@ final class CIntrinsicEmitter {
             lines.append("    lila_invocation_drop(\(invTmp));")
 
         case .spawnUnchecked:
-            let invBox = ctx.regName(args[0])
-            let invTmp = freshTmp()
             let thrTmp = freshTmp()
             let boxTmp = freshTmp()
-            lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
-            lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
-            lines.append("    \(invBox)->value = NULL;")
-            lines.append("    \(invBox)->header.cleaned_up = 1;")
-            lines.append("    LilaThreadHandle* \(thrTmp) = lila_thread_spawn(\(invTmp));")
-            lines.append("    lila_invocation_drop(\(invTmp));")
+            if case .pointer(_, .invocation) = localType(args[0], in: fn) {
+                let invBox = ctx.regName(args[0])
+                let invTmp = freshTmp()
+                lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+                lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+                lines.append("    \(invBox)->value = NULL;")
+                lines.append("    \(invBox)->header.cleaned_up = 1;")
+                lines.append("    LilaThreadHandle* \(thrTmp) = lila_thread_spawn(\(invTmp));")
+                lines.append("    lila_invocation_drop(\(invTmp));")
+            } else {
+                let spec = try emitGenericTaskTrampoline(jobReg: args[0], fn: fn, into: &lines)
+                lines.append("    LilaThreadHandle* \(thrTmp) = lila_thread_spawn_task(\(spec.payloadExpr), \(spec.runFn), \(spec.dropFn), \(spec.dropResultFn), \(spec.resultSizeExpr));")
+            }
             lines.append("    LilaBox_thr* \(boxTmp) = (LilaBox_thr*)calloc(1, sizeof(LilaBox_thr));")
             lines.append("    if (!\(boxTmp)) lila_panic(\"out of memory\");")
             lines.append("    atomic_init(&\(boxTmp)->header.rc, 1u);")
@@ -609,9 +614,9 @@ final class CIntrinsicEmitter {
 
         // MARK: Non-Ambient Parallel (`std.parallel` Core & Layers 1-2)
         case .parallelOffload:
-            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], cFn: "lila_parallel_offload", into: &lines)
+            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], legacyFn: "lila_parallel_offload", taskFn: "lila_parallel_offload_task", fn: fn, into: &lines)
         case .parallelRunInline:
-            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], cFn: "lila_parallel_run_inline", into: &lines)
+            try emitParallelLaunch(dst: dst, dstType: dstType, invReg: args[0], legacyFn: "lila_parallel_run_inline", taskFn: "lila_parallel_run_inline_task", fn: fn, into: &lines)
         case .parallelWait:
             lines.append("    lila_parallel_wait(\(ctx.regName(args[0])));")
         case .parallelHasTrap:
@@ -637,6 +642,10 @@ final class CIntrinsicEmitter {
             try emitParallelScoped(kind: .map, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
         case .parallelScopedForEachMut:
             try emitParallelScoped(kind: .forEachMut, dst: dst, dstType: dstType, args: args, fn: fn, into: &lines)
+        case .parallelScopedJoin:
+            try emitParallelScopedTasks(dst: dst, dstType: dstType, jobRegs: args, isJoin: true, fn: fn, into: &lines)
+        case .parallelScopedRun:
+            try emitParallelScopedTasks(dst: dst, dstType: dstType, jobRegs: args, isJoin: false, fn: fn, into: &lines)
         }
     }
 
@@ -647,24 +656,319 @@ final class CIntrinsicEmitter {
         case forEachMut
     }
 
+    private struct GenericTaskTrampoline {
+        let payloadExpr: String
+        let runFn: String
+        let dropFn: String
+        let dropResultFn: String
+        let resultSizeExpr: String
+    }
+
+    private func emitDropOrReleaseStmt(_ irType: IRType, addrExpr: String) -> String? {
+        let key = ctx.typeKey(for: irType)
+        if ctx.module.typeNeedsDrop(irType) || CBackendContext.isInvocationOrThreadHandle(irType) {
+            return "lila_drop_\(key)(\(addrExpr));"
+        }
+        if ctx.isCManagedRC(irType) {
+            return "lila_release_\(key)(\(addrExpr));"
+        }
+        return nil
+    }
+
+    private func emitGenericTaskTrampoline(
+        jobReg: IRReg,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws -> GenericTaskTrampoline {
+        let jobType = localType(jobReg, in: fn)
+        let resolved = try resolveParallelCallback(cbReg: jobReg, in: fn)
+        let hid = parallelHelperCounter
+        parallelHelperCounter += 1
+        let payloadName = "LilaTaskPayload_\(hid)"
+        let runFn = "lila_task_run_\(hid)"
+        let dropFn = "lila_task_drop_\(hid)"
+
+        let retType: IRType
+        let isOnceDirect: Bool
+        let hasJobField: Bool
+        var helper: [String] = []
+        switch resolved {
+        case .rawFn(let sig, _):
+            retType = sig.returnType
+            isOnceDirect = false
+            hasJobField = true
+        case .erased(let sig, _):
+            retType = sig.returnType
+            isOnceDirect = false
+            hasJobField = true
+        case .direct(let sid, let funcID, let takesSelf, _):
+            let callee = ctx.module.functions[funcID]
+            retType = callee.returnIRType
+            isOnceDirect = (ctx.module.structs[sid].callableTarget?.tier == .once)
+            hasJobField = takesSelf
+        }
+
+        let jobCT = ctx.cTypeName(for: jobType)
+        helper.append("typedef struct {")
+        if hasJobField {
+            helper.append("    \(jobCT) job;")
+        } else {
+            helper.append("    uint8_t _empty;")
+        }
+        helper.append("} \(payloadName);")
+
+        helper.append("static void \(runFn)(void* raw, void* out_res) {")
+        helper.append("    \(payloadName)* p = (\(payloadName)*)raw;")
+        let callExpr: String
+        switch resolved {
+        case .rawFn:
+            callExpr = "p->job()"
+        case .erased(let sig, _):
+            let fnRetCT = ctx.cTypeName(for: sig.returnType, isReturn: true)
+            callExpr = "((\(fnRetCT) (*)(LilaClosureEnv*))p->job.fn)(p->job.env)"
+        case .direct(_, let funcID, let takesSelf, _):
+            let callee = ctx.module.functions[funcID]
+            if takesSelf {
+                let byPtr: Bool
+                if case .pointer = callee.params[0].irType {
+                    byPtr = true
+                } else {
+                    byPtr = ctx.isPassedByConstPtr(callee.params[0])
+                }
+                callExpr = "\(ctx.funcName(funcID))(\(byPtr ? "&p->job" : "p->job"))"
+            } else {
+                callExpr = "\(ctx.funcName(funcID))()"
+            }
+        }
+        if retType == .void {
+            helper.append("    (void)out_res;")
+            helper.append("    \(callExpr);")
+        } else {
+            let retCT = ctx.cTypeName(for: retType)
+            helper.append("    \(retCT) _res = \(callExpr);")
+            helper.append("    if (out_res) *(\(retCT)*)out_res = _res;")
+        }
+        if hasJobField && !isOnceDirect, let dropStmt = emitDropOrReleaseStmt(jobType, addrExpr: "&p->job") {
+            helper.append("    \(dropStmt)")
+        }
+        helper.append("    free(p);")
+        helper.append("}")
+
+        helper.append("static void \(dropFn)(void* raw) {")
+        helper.append("    \(payloadName)* p = (\(payloadName)*)raw;")
+        helper.append("    if (!p) return;")
+        if hasJobField, let dropStmt = emitDropOrReleaseStmt(jobType, addrExpr: "&p->job") {
+            helper.append("    \(dropStmt)")
+        }
+        helper.append("    free(p);")
+        helper.append("}")
+
+        var dropResultFn = "NULL"
+        if retType != .void {
+            let retCT = ctx.cTypeName(for: retType)
+            if let resDropStmt = emitDropOrReleaseStmt(retType, addrExpr: "(\(retCT)*)raw") {
+                let resDropName = "lila_task_res_drop_\(hid)"
+                helper.append("static void \(resDropName)(void* raw) {")
+                helper.append("    if (!raw) return;")
+                helper.append("    \(resDropStmt)")
+                helper.append("}")
+                dropResultFn = resDropName
+            }
+        }
+        helperDecls.append(contentsOf: helper)
+
+        let pTmp = freshTmp()
+        lines.append("    \(payloadName)* \(pTmp) = (\(payloadName)*)calloc(1, sizeof(\(payloadName)));")
+        lines.append("    if (!\(pTmp)) lila_panic(\"out of memory\");")
+        if hasJobField {
+            lines.append("    \(pTmp)->job = \(ctx.regName(jobReg));")
+            if ctx.module.typeNeedsDrop(jobType) || ctx.isCManagedRC(jobType) {
+                lines.append("    \(ctx.regName(jobReg)) = \(ctx.zeroExpr(for: jobType));")
+            }
+        }
+        let resSizeExpr = retType == .void ? "(size_t)0" : "sizeof(\(ctx.cTypeName(for: retType)))"
+        return GenericTaskTrampoline(
+            payloadExpr: pTmp,
+            runFn: runFn,
+            dropFn: dropFn,
+            dropResultFn: dropResultFn,
+            resultSizeExpr: resSizeExpr
+        )
+    }
+
     private func emitParallelLaunch(
         dst: IRReg,
         dstType: IRType,
         invReg: IRReg,
-        cFn: String,
+        legacyFn: String,
+        taskFn: String,
+        fn: IRFunction,
         into lines: inout [String]
     ) throws {
-        let invBox = ctx.regName(invReg)
-        let invTmp = freshTmp()
-        lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
-        lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
-        lines.append("    \(invBox)->value = NULL;")
-        lines.append("    \(invBox)->header.cleaned_up = 1;")
-        emitAssign(dst, "\(cFn)(\(invTmp))", dstType, false, &lines)
-        lines.append("    lila_invocation_drop(\(invTmp));")
+        if case .pointer(_, .invocation) = localType(invReg, in: fn) {
+            let invBox = ctx.regName(invReg)
+            let invTmp = freshTmp()
+            lines.append("    if (!\(invBox) || \(invBox)->header.cleaned_up || !\(invBox)->value) lila_panic(\"invocation has already been consumed\");")
+            lines.append("    LilaInvocation* \(invTmp) = (LilaInvocation*)\(invBox)->value;")
+            lines.append("    \(invBox)->value = NULL;")
+            lines.append("    \(invBox)->header.cleaned_up = 1;")
+            emitAssign(dst, "\(legacyFn)(\(invTmp))", dstType, false, &lines)
+            lines.append("    lila_invocation_drop(\(invTmp));")
+        } else {
+            let spec = try emitGenericTaskTrampoline(jobReg: invReg, fn: fn, into: &lines)
+            emitAssign(dst, "\(taskFn)(\(spec.payloadExpr), \(spec.runFn), \(spec.dropFn), \(spec.dropResultFn), \(spec.resultSizeExpr))", dstType, false, &lines)
+        }
+    }
+
+    private func emitParallelScopedTasks(
+        dst: IRReg,
+        dstType: IRType,
+        jobRegs: [IRReg],
+        isJoin: Bool,
+        fn: IRFunction,
+        into lines: inout [String]
+    ) throws {
+        let n = jobRegs.count
+        let hid = parallelHelperCounter
+        parallelHelperCounter += 1
+        let ctxStructName = "LilaScopedTaskCtx_\(hid)"
+        let runFnName = "lila_scoped_task_run_\(hid)"
+        let dropFnName = "lila_scoped_task_drop_\(hid)"
+
+        struct SlotInfo {
+            let jobType: IRType
+            let resolved: ResolvedParallelCallback
+            let retType: IRType
+            let hasJobField: Bool
+            let isOnceDirect: Bool
+        }
+        var slots: [SlotInfo] = []
+        slots.reserveCapacity(n)
+        for jobReg in jobRegs {
+            let jobType = localType(jobReg, in: fn)
+            let resolved = try resolveParallelCallback(cbReg: jobReg, in: fn)
+            let retType: IRType
+            let hasJobField: Bool
+            let isOnceDirect: Bool
+            switch resolved {
+            case .rawFn(let sig, _):
+                retType = sig.returnType; hasJobField = true; isOnceDirect = false
+            case .erased(let sig, _):
+                retType = sig.returnType; hasJobField = true; isOnceDirect = false
+            case .direct(let sid, let funcID, let takesSelf, _):
+                retType = ctx.module.functions[funcID].returnIRType
+                hasJobField = takesSelf
+                isOnceDirect = (ctx.module.structs[sid].callableTarget?.tier == .once)
+            }
+            slots.append(SlotInfo(jobType: jobType, resolved: resolved, retType: retType, hasJobField: hasJobField, isOnceDirect: isOnceDirect))
+        }
+
+        var helper: [String] = []
+        helper.append("typedef struct {")
+        for (i, s) in slots.enumerated() {
+            if s.hasJobField {
+                helper.append("    \(ctx.cTypeName(for: s.jobType)) job\(i);")
+            }
+            if isJoin && s.retType != .void {
+                helper.append("    \(ctx.cTypeName(for: s.retType)) res\(i);")
+            }
+        }
+        helper.append("    bool ran[\(n)];")
+        helper.append("    bool produced[\(n)];")
+        helper.append("} \(ctxStructName);")
+
+        helper.append("static void \(runFnName)(void* raw, int64_t idx) {")
+        helper.append("    \(ctxStructName)* c = (\(ctxStructName)*)raw;")
+        helper.append("    switch (idx) {")
+        for (i, s) in slots.enumerated() {
+            helper.append("    case \(i): {")
+            helper.append("        c->ran[\(i)] = true;")
+            let callExpr: String
+            switch s.resolved {
+            case .rawFn:
+                callExpr = "c->job\(i)()"
+            case .erased(let sig, _):
+                let fnRetCT = ctx.cTypeName(for: sig.returnType, isReturn: true)
+                callExpr = "((\(fnRetCT) (*)(LilaClosureEnv*))c->job\(i).fn)(c->job\(i).env)"
+            case .direct(_, let funcID, let takesSelf, _):
+                let callee = ctx.module.functions[funcID]
+                if takesSelf {
+                    let byPtr: Bool
+                    if case .pointer = callee.params[0].irType {
+                        byPtr = true
+                    } else {
+                        byPtr = ctx.isPassedByConstPtr(callee.params[0])
+                    }
+                    callExpr = "\(ctx.funcName(funcID))(\(byPtr ? "&c->job\(i)" : "c->job\(i)"))"
+                } else {
+                    callExpr = "\(ctx.funcName(funcID))()"
+                }
+            }
+            if isJoin && s.retType != .void {
+                helper.append("        c->res\(i) = \(callExpr);")
+                helper.append("        c->produced[\(i)] = true;")
+            } else {
+                helper.append("        \(callExpr);")
+            }
+            helper.append("        break;")
+            helper.append("    }")
+        }
+        helper.append("    default: break;")
+        helper.append("    }")
+        helper.append("}")
+
+        helper.append("static void \(dropFnName)(void* raw, int64_t idx) {")
+        helper.append("    \(ctxStructName)* c = (\(ctxStructName)*)raw;")
+        helper.append("    switch (idx) {")
+        for (i, s) in slots.enumerated() {
+            helper.append("    case \(i): {")
+            if isJoin && s.retType != .void, let resDrop = emitDropOrReleaseStmt(s.retType, addrExpr: "&c->res\(i)") {
+                helper.append("        if (c->produced[\(i)]) { \(resDrop) c->produced[\(i)] = false; }")
+            }
+            if s.hasJobField, let jobDrop = emitDropOrReleaseStmt(s.jobType, addrExpr: "&c->job\(i)") {
+                if s.isOnceDirect {
+                    helper.append("        if (!c->ran[\(i)]) { \(jobDrop) }")
+                } else {
+                    helper.append("        \(jobDrop)")
+                }
+            }
+            helper.append("        break;")
+            helper.append("    }")
+        }
+        helper.append("    default: break;")
+        helper.append("    }")
+        helper.append("}")
+        helperDecls.append(contentsOf: helper)
+
+        let ctxTmp = freshTmp()
+        lines.append("    \(ctxStructName) \(ctxTmp);")
+        lines.append("    memset(&\(ctxTmp), 0, sizeof(\(ctxTmp)));")
+        for (i, s) in slots.enumerated() where s.hasJobField {
+            lines.append("    \(ctxTmp).job\(i) = \(ctx.regName(jobRegs[i]));")
+            if ctx.module.typeNeedsDrop(s.jobType) || ctx.isCManagedRC(s.jobType) {
+                lines.append("    \(ctx.regName(jobRegs[i])) = \(ctx.zeroExpr(for: s.jobType));")
+            }
+        }
+        lines.append("    lila_parallel_scoped_run(\(n), \(runFnName), \(dropFnName), &\(ctxTmp));")
+        for (i, s) in slots.enumerated().reversed() where s.hasJobField && !s.isOnceDirect {
+            if let jobDrop = emitDropOrReleaseStmt(s.jobType, addrExpr: "&\(ctxTmp).job\(i)") {
+                lines.append("    \(jobDrop)")
+            }
+        }
+        if isJoin {
+            let tupTmp = freshTmp()
+            lines.append("    \(ctx.cTypeName(for: dstType)) \(tupTmp) = \(ctx.zeroExpr(for: dstType));")
+            for i in 0..<n {
+                if slots[i].retType != .void {
+                    lines.append("    \(tupTmp).f\(i) = \(ctxTmp).res\(i);")
+                }
+            }
+            emitAssign(dst, tupTmp, dstType, false, &lines)
+        }
     }
 
     private enum ResolvedParallelCallback {
+        case rawFn(sig: IRFunctionSignature, expr: String)
         case erased(sig: IRFunctionSignature, expr: String)
         case direct(structID: IRTypeID, funcID: IRFuncID, takesSelf: Bool, selfPtrExpr: String)
     }
@@ -673,10 +977,16 @@ final class CIntrinsicEmitter {
         let cbType = localType(cbReg, in: fn)
         switch cbType {
         case .function(let s):
-            return .erased(sig: s, expr: ctx.regName(cbReg))
+            return .rawFn(sig: s, expr: ctx.regName(cbReg))
         case .pointer(.local, .function(let s)):
-            return .erased(sig: s, expr: "*\(ctx.regName(cbReg))")
+            return .rawFn(sig: s, expr: "*\(ctx.regName(cbReg))")
         case .pointer(.single, .function(let s)), .pointer(.multiple(isMutable: false), .function(let s)):
+            return .rawFn(sig: s, expr: "\(ctx.regName(cbReg))->value")
+        case .erasedClosure(let s):
+            return .erased(sig: s, expr: ctx.regName(cbReg))
+        case .pointer(.local, .erasedClosure(let s)):
+            return .erased(sig: s, expr: "*\(ctx.regName(cbReg))")
+        case .pointer(.single, .erasedClosure(let s)), .pointer(.multiple(isMutable: false), .erasedClosure(let s)):
             return .erased(sig: s, expr: "\(ctx.regName(cbReg))->value")
         case .structType(let sid):
             guard ctx.module.structs.indices.contains(sid),
@@ -780,6 +1090,8 @@ final class CIntrinsicEmitter {
         helper.append("    int64_t base_chunk;")
         helper.append("    int64_t rem_chunk;")
         switch resolvedCB {
+        case .rawFn(let sig, _):
+            helper.append("    \(ctx.cTypeName(for: .function(sig))) raw_cb;")
         case .erased:
             helper.append("    LilaClosure cb;")
         case .direct(let sid, _, let takesSelf, _):
@@ -799,6 +1111,9 @@ final class CIntrinsicEmitter {
 
         func callExpr(userArgPtr: String, userArgVal: String) -> String {
             switch resolvedCB {
+            case .rawFn(let sig, _):
+                let uArg = sig.params.first.map(isIRPointer) == true ? userArgPtr : userArgVal
+                return "c->raw_cb(\(uArg))"
             case .erased(let sig, _):
                 let fnParamTypes = (["LilaClosureEnv*"] + sig.params.map { ctx.cTypeName(for: $0) }).joined(separator: ", ")
                 let fnRetCT = ctx.cTypeName(for: sig.returnType, isReturn: true)
@@ -901,6 +1216,8 @@ final class CIntrinsicEmitter {
 
         func emitCBInit(_ ctxVar: String) {
             switch resolvedCB {
+            case .rawFn(_, let expr):
+                lines.append("        \(ctxVar).raw_cb = \(expr);")
             case .erased(_, let expr):
                 lines.append("        \(ctxVar).cb = \(expr);")
             case .direct(_, _, let takesSelf, let selfPtrExpr):
@@ -1100,6 +1417,8 @@ final class CIntrinsicEmitter {
         lines.append("    lila_trap_push(&\(trapTmp));")
         lines.append("    if (setjmp(\(trapTmp).env) == 0) {")
         switch resolvedSink {
+        case .rawFn(_, let rawExpr):
+            lines.append("        \(rawExpr)(\(ctx.regName(itemReg)));")
         case .erased(_, let closureExpr):
             let itemCT = ctx.cTypeName(for: itemTy)
             let clsTmp = freshTmp()
@@ -1109,7 +1428,12 @@ final class CIntrinsicEmitter {
             let callee = ctx.module.functions[funcID]
             var cArgs: [String] = []
             if takesSelf {
-                let selfByPtr = ctx.isPassedByConstPtr(callee.params[0])
+                let selfByPtr: Bool
+                if case .pointer = callee.params[0].irType {
+                    selfByPtr = true
+                } else {
+                    selfByPtr = ctx.isPassedByConstPtr(callee.params[0])
+                }
                 cArgs.append(selfByPtr ? selfPtrExpr : "*(\(selfPtrExpr))")
             }
             let itemParamIdx = takesSelf ? 1 : 0

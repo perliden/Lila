@@ -130,7 +130,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         module: BytecodeModule
     ) throws -> ReflectCallableInfo {
         switch val {
-        case .closure(let fid, _):
+        case .function(let fid), .closure(let fid, _):
             guard module.functions.indices.contains(fid) else {
                 throw LilaCompileError.comptimeError("internal error: invalid closure function id \(fid) in reflection metadata")
             }
@@ -305,9 +305,13 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
                 typeParamNames: st.typeParams.map(\.name),
                 specializedExists: reflectMetadata.lookupStruct(LilaTypeChecker.mangleType(t)) != nil
             )
-            items = st.fields.map {
-                let ft = substitute($0.type, map: subMap)
-                return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: true, isPublic: true, isIsolated: false)
+            items = st.fields.enumerated().map { idx, field in
+                let ft = substitute(field.type, map: subMap)
+                if let ci = st.callableInfo {
+                    let isMut = idx < ci.captureFieldMutabilities.count ? ci.captureFieldMutabilities[idx] : false
+                    return VMReflectFieldInfo(name: field.name, typeName: ft.descriptionName, fieldType: ft, isMutable: isMut, isPublic: false, isIsolated: false)
+                }
+                return VMReflectFieldInfo(name: field.name, typeName: ft.descriptionName, fieldType: ft, isMutable: true, isPublic: true, isIsolated: false)
             }
         } else if let obj = lookupObjectMeta(t) {
             let subMap = uninstantiatedTypeArgMap(
@@ -381,10 +385,10 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
         while case .pointer(_, let inner) = unwrapped {
             unwrapped = inner
         }
-        if case .function(_, _, let effects) = unwrapped {
+        if let sig = unwrapped.functionSignature {
             return ReflectEffectsInfo(
-                annotations: makeEffectAnnotations(effects: effects),
-                effects: effects
+                annotations: makeEffectAnnotations(effects: sig.effects),
+                effects: sig.effects
             )
         }
         if case .invocation(_, let effects) = unwrapped {
@@ -497,6 +501,16 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
             if let st = lookupStructMeta(type) { return st.deinitEffects }
             if let obj = lookupObjectMeta(type) { return obj.deinitEffects }
             return .pure
+        case .invocation(_, let effects):
+            return effects.isSubset(of: .contained) ? .contained : effects
+        case .pointer(.single(isMutable: false), .invocation(_, let effects)):
+            return effects.isSubset(of: .contained) ? .contained : effects
+        case .erasedClosure(_, _, let effects):
+            return effects.isSubset(of: .contained) ? .contained : effects
+        case .pointer(.single(isMutable: false), .erasedClosure(_, _, let effects)):
+            return effects.isSubset(of: .contained) ? .contained : effects
+        case .pointer(.single, let inner):
+            return deinitEffects(for: inner, visited: visited)
         default:
             return .pure
         }
@@ -796,13 +810,14 @@ public enum LilaVMComptimeEvaluator {
                 allowComptimeNodes: true,
                 startingExprID: lowerer.nextExprID
             )
+            let callableTargets = LoweredASTBuilder.extractCallableStructTargets(from: typeEnv)
             try lowerer.registerComptimeEnvironment(
                 declarations: loweredEnv.statements,
                 exprTypes: loweredEnv.exprTypes,
                 exprSpans: loweredEnv.exprSpans,
-                externalGlobals: externalGlobals
+                externalGlobals: externalGlobals,
+                callableStructTargets: callableTargets
             )
-            lowerer.resolveCallableStructTargets(LoweredASTBuilder.extractCallableStructTargets(from: typeEnv))
             bcModule = LilaBytecodeCompiler.compile(lowerer.module)
             let vm = LilaVM(
                 module: bcModule,
@@ -1354,37 +1369,175 @@ public enum LilaVMComptimeEvaluator {
             self.userTopLevelNames = names
         }
 
-        func isStdlibIsolated(_ stmt: LilaStmt) -> Bool {
-            guard let name = syntaxDeclarationName(in: stmt) else { return false }
-            let baseName: String = {
-                var base = name
-                if let range = base.range(of: "__mono<") {
-                    base = String(base[..<range.lowerBound])
-                }
-                if let range = base.range(of: ".where.") {
-                    base = String(base[..<range.lowerBound])
-                }
-                return base
-            }()
-            let treeStdlib: Bool = {
-                guard let tree = typeEnv.moduleTree else { return false }
-                for candidate in [name, baseName] {
+        private func isStdlibOrBuiltinName(_ name: String) -> Bool {
+            var base = name
+            if let range = base.range(of: "__mono<") {
+                base = String(base[..<range.lowerBound])
+            }
+            if let range = base.range(of: ".where.") {
+                base = String(base[..<range.lowerBound])
+            }
+            if LilaType.builtInTypeNames.contains(name)
+                || LilaType.builtInTypeNames.contains(base)
+                || LilaType.builtInTypespecNames.contains(name)
+                || LilaType.builtInTypespecNames.contains(base) {
+                return true
+            }
+            if typeEnv.stdlibCanonicalNames.contains(name)
+                || typeEnv.stdlibCanonicalNames.contains(base) {
+                return true
+            }
+            if let tree = typeEnv.moduleTree {
+                for candidate in [name, base] {
                     if let info = tree.declVisibilityMap[candidate],
                        tree.nodes.indices.contains(info.ownerModule),
                        tree.nodes[info.ownerModule].isStdlib {
                         return true
                     }
                 }
-                return false
-            }()
-            guard treeStdlib
-                || typeEnv.stdlibCanonicalNames.contains(name)
-                || typeEnv.stdlibCanonicalNames.contains(baseName) else {
+            }
+            return false
+        }
+
+        private func isStdlibIsolatedNominal(_ name: String, visiting: inout Set<String>) -> Bool {
+            if userTopLevelNames.contains(name) {
                 return false
             }
+            if !visiting.insert(name).inserted {
+                return true
+            }
+            if let st = typeEnv.instantiatedStructs[name] ?? typeEnv.lookupStruct(name) {
+                if st.callableInfo != nil || !isStdlibOrBuiltinName(name) {
+                    return false
+                }
+                for field in st.fields {
+                    if !isStdlibIsolatedType(field.type, visiting: &visiting) {
+                        return false
+                    }
+                }
+                return true
+            }
+            if let obj = typeEnv.instantiatedObjects[name] ?? typeEnv.lookupObject(name) {
+                if !isStdlibOrBuiltinName(name) {
+                    return false
+                }
+                for field in obj.fields {
+                    if !isStdlibIsolatedType(field.type, visiting: &visiting) {
+                        return false
+                    }
+                }
+                return true
+            }
+            if let un = typeEnv.instantiatedUnions[name] ?? typeEnv.lookupUnion(name) {
+                if !isStdlibOrBuiltinName(name) {
+                    return false
+                }
+                for variant in un.variants {
+                    for field in variant.fields {
+                        if !isStdlibIsolatedType(field.type, visiting: &visiting) {
+                            return false
+                        }
+                    }
+                }
+                return true
+            }
+            if let nt = typeEnv.lookupNewtype(name) {
+                if !isStdlibOrBuiltinName(name) {
+                    return false
+                }
+                return isStdlibIsolatedType(nt.immediateUnderlying, visiting: &visiting)
+            }
+            return isStdlibOrBuiltinName(name)
+        }
+
+        private func isStdlibIsolatedType(_ type: LilaType, visiting: inout Set<String>) -> Bool {
+            switch type {
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .selfType, .pipeControlHandle, .pendingHandle,
+                 .reflectDescriptor, .inferred:
+                return true
+            case .custom(let name):
+                return isStdlibIsolatedNominal(name, visiting: &visiting)
+            case .generic(let name, let args):
+                guard isStdlibOrBuiltinName(name) else { return false }
+                for arg in args {
+                    if !isStdlibIsolatedType(arg, visiting: &visiting) {
+                        return false
+                    }
+                }
+                let mangled = type.mangledName
+                if typeEnv.instantiatedStructs[mangled] != nil
+                    || typeEnv.instantiatedObjects[mangled] != nil
+                    || typeEnv.instantiatedUnions[mangled] != nil {
+                    return isStdlibIsolatedNominal(mangled, visiting: &visiting)
+                }
+                return true
+            case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem),
+                 .invocation(let elem, _), .threadHandle(let elem):
+                return isStdlibIsolatedType(elem, visiting: &visiting)
+            case .associated(let base, _):
+                return isStdlibIsolatedType(base, visiting: &visiting)
+            case .tuple(let elements):
+                for element in elements {
+                    if !isStdlibIsolatedType(element, visiting: &visiting) {
+                        return false
+                    }
+                }
+                return true
+            case .function(let params, let returnType, _),
+                 .erasedClosure(let params, let returnType, _):
+                for param in params {
+                    if !isStdlibIsolatedType(param.type, visiting: &visiting) {
+                        return false
+                    }
+                }
+                return isStdlibIsolatedType(returnType, visiting: &visiting)
+            case .constant(let value):
+                switch value {
+                case .int, .bool, .string:
+                    return true
+                case .function(let fnName):
+                    return isStdlibOrBuiltinName(fnName)
+                }
+            }
+        }
+
+        func isStdlibIsolated(_ stmt: LilaStmt) -> Bool {
+            guard let name = syntaxDeclarationName(in: stmt) else { return false }
+            guard isStdlibOrBuiltinName(name) else { return false }
             var refs = Set<String>()
             LilaModuleSystem.collectCanonicalRefs(in: stmt, into: &refs)
-            return refs.isDisjoint(with: userTopLevelNames)
+            guard refs.isDisjoint(with: userTopLevelNames) else { return false }
+            var visiting = Set<String>()
+            for ref in refs {
+                if typeEnv.instantiatedStructs[ref] != nil
+                    || typeEnv.instantiatedObjects[ref] != nil
+                    || typeEnv.instantiatedUnions[ref] != nil
+                    || typeEnv.lookupStruct(ref) != nil
+                    || typeEnv.lookupObject(ref) != nil
+                    || typeEnv.lookupUnion(ref) != nil
+                    || typeEnv.lookupNewtype(ref) != nil {
+                    if !isStdlibIsolatedNominal(ref, visiting: &visiting) {
+                        return false
+                    }
+                }
+                if typeEnv.instantiatedFunctions[ref] != nil && !isStdlibOrBuiltinName(ref) {
+                    return false
+                }
+            }
+            if let instSig = typeEnv.instantiatedFunctions[name] {
+                for param in instSig.params {
+                    if !isStdlibIsolatedType(param.type, visiting: &visiting) {
+                        return false
+                    }
+                }
+                if !isStdlibIsolatedType(instSig.returnType, visiting: &visiting) {
+                    return false
+                }
+            }
+            return true
         }
     }
 
@@ -1408,6 +1561,17 @@ public enum LilaVMComptimeEvaluator {
         case .void, .uninitialized:
             throw LilaCompileError.comptimeUnsupportedOperation("compile-time expression cannot produce a 'Void' value")
 
+        case .function(let fid):
+            guard module.functions.indices.contains(fid) else {
+                throw LilaCompileError.comptimeError("internal error: invalid function id \(fid)")
+            }
+            let fn = module.functions[fid]
+            if fn.isComptimeOnly || fn.name.contains(".__nested_") || fn.name.contains(".__closure_") {
+                throw LilaCompileError.comptimeUnsupportedOperation(
+                    "compile-time function '\(fn.name)' cannot escape to runtime"
+                )
+            }
+            return .functionRef(fn.name)
         case .closure(let fid, let caps):
             guard module.functions.indices.contains(fid) else {
                 throw LilaCompileError.comptimeError("internal error: invalid closure function id \(fid)")

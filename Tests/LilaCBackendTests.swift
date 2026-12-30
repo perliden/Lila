@@ -391,9 +391,9 @@ final class LilaCBackendTests: LilaTestCase {
         struct Box { n: Int }
 
         @effects(Pure)
-        fn makeAdder(base: Int) -> @effects(Pure) (Int) -> Int {
-            let add: @effects(Pure) (Int) -> Int := @effects(Pure) fn [base] (x: Int) -> Int = base + x
-            return add
+        fn makeAdder(base: Int) -> single const ptr @effects(Pure) (Int) -> Int {
+            let add: single const ptr @effects(Pure) (Int) -> Int := @effects(Pure) fn [base] (x: Int) -> Int = base + x
+            return take add
         }
 
         @effects(Contained)

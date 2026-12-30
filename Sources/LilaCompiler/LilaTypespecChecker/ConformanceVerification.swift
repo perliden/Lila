@@ -842,7 +842,7 @@ extension LilaTypeChecker {
                 name: name,
                 typeArgs: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) }
             )
-        case .callable(let annotations, let params, let ret):
+        case .callable(let tier, let annotations, let params, let ret):
             let resolvedParams = params.map {
                 LilaFunctionParam(
                     type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
@@ -850,6 +850,7 @@ extension LilaTypeChecker {
                 )
             }
             return .callable(
+                tier: tier,
                 annotations: annotations,
                 params: resolvedParams,
                 returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
@@ -954,6 +955,17 @@ extension LilaTypeChecker {
                 returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
                 effects: effects
             )
+        case .erasedClosure(let params, let returnType, let effects):
+            return .erasedClosure(
+                params: params.map {
+                    LilaFunctionParam(
+                        type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                        isTake: $0.isTake
+                    )
+                },
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
+                effects: effects
+            )
         case .invocation(let returnType, let effects):
             return .invocation(
                 returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
@@ -997,7 +1009,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
@@ -1037,7 +1049,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }
@@ -1101,7 +1113,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }
@@ -1162,7 +1174,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             break
         }

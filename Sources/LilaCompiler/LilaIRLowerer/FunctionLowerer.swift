@@ -354,8 +354,8 @@ final class FunctionLowerer {
             ))
         }
         if let selfClosureName {
-            let signature = lowerer.module.functions[funcID].signature
-            let selfFnReg = allocReg(name: selfClosureName, type: .function(signature))
+            let selfFnType = functionIRType(for: funcID)
+            let selfFnReg = allocReg(name: selfClosureName, type: selfFnType)
             emit(.makeClosure(dst: selfFnReg, funcID: funcID, captures: loadedCapRegs))
             paramScope.nestedFuncs[selfClosureName] = NestedFuncBinding(
                 reg: selfFnReg,
@@ -368,6 +368,19 @@ final class FunctionLowerer {
     private func setupParamPrologue(into paramScope: inout ScopeFrame) throws {
         let fnParams = lowerer.module.functions[funcID].params
         let paramOffset = (selfReg != nil) ? 1 : 0
+        let onceClosureStructID: IRTypeID? = {
+            let fnName = lowerer.module.functions[funcID].name
+            guard fnName.hasSuffix(".__call") else { return nil }
+            let structName = String(fnName.dropLast(".__call".count))
+            guard let sid = lowerer.module.structIDByName[structName],
+                  let target = lowerer.module.structs[sid].callableTarget,
+                  target.funcID == funcID,
+                  target.tier == .once,
+                  target.takesSelf else {
+                return nil
+            }
+            return sid
+        }()
         for (idx, p) in params.enumerated() {
             let irT = try lowerer.module.lowerType(p.type)
             let pReg = allocReg(name: p.name, type: irT)
@@ -386,11 +399,12 @@ final class FunctionLowerer {
                 storageReg = pReg
             }
 
+            let isSuppressedOnceSelf = (onceClosureStructID != nil && idx == 0)
             let passMode: IRParamPassMode = fnParams.indices.contains(paramOffset + idx)
                 ? fnParams[paramOffset + idx].passMode
                 : lowerer.module.paramPassMode(for: p)
             let isComptimeInv = comptimeInvParams[p.name] != nil
-            let needsDrop = !isCap && !isComptimeInv && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
+            let needsDrop = !isSuppressedOnceSelf && !isCap && !isComptimeInv && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
             let flagReg: IRReg?
             let hasGuard: Bool
             if needsDrop {
@@ -417,6 +431,45 @@ final class FunctionLowerer {
                 moveFlagReg: flagReg,
                 isCaptured: isCap,
                 needsDrop: needsDrop,
+                hasDropGuard: hasGuard
+            ))
+            if isSuppressedOnceSelf, let sid = onceClosureStructID {
+                try unpackOnceClosureSelfPrologue(structID: sid, selfParamReg: pReg, into: &paramScope)
+            }
+        }
+    }
+
+    private func unpackOnceClosureSelfPrologue(
+        structID: IRTypeID,
+        selfParamReg: IRReg,
+        into paramScope: inout ScopeFrame
+    ) throws {
+        let fields = lowerer.module.structs[structID].fields
+        for (fieldIndex, field) in fields.enumerated() {
+            let fieldLilaType = field.type.toLilaType()
+            let fieldIRType = field.irType
+            let fReg = allocReg(name: field.name, type: fieldIRType)
+            emit(.getField(dst: fReg, target: selfParamReg, fieldIndex: fieldIndex))
+            let fieldNeedsDrop = lowerer.module.typeNeedsDrop(fieldLilaType)
+            let flagReg: IRReg?
+            let hasGuard: Bool
+            if fieldNeedsDrop {
+                let f = emitMoveFlag(name: field.name)
+                flagReg = f
+                emit(.pushConditionalDropGuard(reg: fReg, flag: f))
+                hasGuard = true
+            } else {
+                flagReg = nil
+                hasGuard = false
+            }
+            paramScope.vars.append(VarSlot(
+                name: field.name,
+                lilaType: fieldLilaType,
+                irType: fieldIRType,
+                reg: fReg,
+                moveFlagReg: flagReg,
+                isCaptured: false,
+                needsDrop: fieldNeedsDrop,
                 hasDropGuard: hasGuard
             ))
         }

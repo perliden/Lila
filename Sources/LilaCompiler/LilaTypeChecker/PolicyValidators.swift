@@ -116,7 +116,15 @@ extension LilaTypeChecker {
             }
             guard let syncHit = foundSyncHit else { return }
             let takesCallback = params.contains { param in
-                if case .function = LilaTypeChecker.unwrapPointerPointee(param.type) {
+                let unwrapped = LilaTypeChecker.unwrapPointerPointee(param.type)
+                if unwrapped.functionSignature != nil {
+                    return true
+                }
+                if isAbstractType(unwrapped, ctx: ctx),
+                   capabilities(for: unwrapped, ctx: ctx).callable != nil {
+                    return true
+                }
+                if unboxedCallableInfo(for: unwrapped, env: ctx.program.env) != nil {
                     return true
                 }
                 return false
@@ -128,6 +136,25 @@ extension LilaTypeChecker {
                     methodName: methodName,
                     context: condCtx.description,
                     fixHint: condCtx.fixHint
+                )
+            }
+        }
+
+        static func forbidCallableTierInCondition(
+            tier: CallableTier,
+            isExplicitTakeCallee: Bool,
+            calleeDesc: String,
+            ctx: CheckContext
+        ) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            if isExplicitTakeCallee {
+                throw LilaCompileError.pureViolation(
+                    reason: "cannot invoke '(take \(calleeDesc))(...)' inside \(condCtx.description) (explicit consuming calls are forbidden in read-only conditions; \(condCtx.fixHint))"
+                )
+            }
+            if tier == .mut {
+                throw LilaCompileError.pureViolation(
+                    reason: "cannot invoke 'CallableMut' callable '\(calleeDesc)' inside \(condCtx.description) (\(condCtx.fixHint))"
                 )
             }
         }
@@ -522,6 +549,13 @@ extension LilaTypeChecker {
                 }
             }
             if isWrite && ctx.closureCapturedVarNames.contains(name) {
+                if ctx.isCheckingUnboxedClosureBody && ctx.closureMutableCaptureNames.contains(name) {
+                    ctx.callable.violatesPurity = true
+                    if ctx.callable.isPure {
+                        throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
+                    }
+                    return
+                }
                 ctx.callable.violatesPurity = true
                 if ctx.callable.isPure {
                     throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")

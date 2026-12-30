@@ -95,7 +95,7 @@ extension LilaTypeChecker {
             expr: loweredValue,
             actualType: inferredType,
             targetType: target,
-            ctx: ctx
+            ctx: &ctx
         ) {
             if case .pointer(let targetKind, let targetPointee) = target {
                 try validatePointerTarget(
@@ -313,6 +313,9 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaExpr {
         if case .take = loweredValue {
+            return loweredValue
+        }
+        if case .allocPointer = loweredValue {
             return loweredValue
         }
         if case .variable(let vName) = rawValueExpr {
@@ -687,7 +690,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .associated, .function, .invocation, .threadHandle,
+             .selfType, .associated, .function, .erasedClosure, .invocation, .threadHandle,
              .channelHandle, .pipeControlHandle, .pendingHandle, .constant, .reflectDescriptor, .inferred:
             return false
         }

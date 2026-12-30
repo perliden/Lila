@@ -23,6 +23,7 @@ struct LilaCacheLoweredClosureCaptureDTO: Codable, Equatable, Hashable, Sendable
     let type: LilaCacheLilaTypeDTO
     let initExpr: LilaCacheLoweredExprDTO
     let isOwnedMove: Bool
+    let isMutable: Bool
 }
 
 struct LilaCacheLoweredMatchArmDTO: Codable, Equatable, Hashable, Sendable {
@@ -205,6 +206,7 @@ struct LilaCacheCheckedExprSpanTableDTO: Codable, Equatable, Hashable, Sendable 
 struct LilaCacheLoweredCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
     let funcName: String
     let takesSelf: Bool
+    let tier: CallableTier
 }
 
 struct LilaCacheLoweredProgramDTO: Codable, Equatable, Hashable, Sendable {
@@ -254,7 +256,8 @@ extension LoweredClosureCapture {
             name: name,
             type: type.toCacheDTO(),
             initExpr: initExpr.toCacheDTO(),
-            isOwnedMove: isOwnedMove
+            isOwnedMove: isOwnedMove,
+            isMutable: isMutable
         )
     }
 }
@@ -557,7 +560,7 @@ extension LoweredProgram {
             stdlibSnapshotID: stdlibSnapshotID,
             buildKey: buildKey,
             callableStructTargets: callableStructTargets.mapValues {
-                LilaCacheLoweredCallableStructTargetDTO(funcName: $0.funcName, takesSelf: $0.takesSelf)
+                LilaCacheLoweredCallableStructTargetDTO(funcName: $0.funcName, takesSelf: $0.takesSelf, tier: $0.tier)
             }
         )
     }
@@ -600,7 +603,8 @@ extension LilaCacheLoweredClosureCaptureDTO {
             name: name,
             type: type.toModel(),
             initExpr: initExpr.toModel(),
-            isOwnedMove: isOwnedMove
+            isOwnedMove: isOwnedMove,
+            isMutable: isMutable
         )
     }
 }
@@ -901,7 +905,7 @@ extension LilaCacheLoweredProgramDTO {
             mainReturnType: mainReturnType.toModel(),
             cacheKey: cacheKey,
             callableStructTargets: callableStructTargets.mapValues {
-                LoweredCallableStructTarget(funcName: $0.funcName, takesSelf: $0.takesSelf)
+                LoweredCallableStructTarget(funcName: $0.funcName, takesSelf: $0.takesSelf, tier: $0.tier)
             }
         )
         program.cacheIdentity = cacheIdentity

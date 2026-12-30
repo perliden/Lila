@@ -130,6 +130,8 @@ Destructive `take optPlace` generalizes to `Optional<T>` for any `!Copyable & Es
 | `isolated object` | Yes | Yes | No (`!Frozen`) | No (nested `isolated object` behind `link` banned) | No |
 | Built-in containers holding `sync (const \| mut) ptr C` | Yes | No (no reachable `sync` behind `single const ptr`) | No (`!Frozen`) | No (`sync` forbidden behind `link`) | No |
 | `Invocation<R>`, `LiThreadHandle<R>` | Type-valid (language constructs only produce `single const ptr`) | Yes (canonical handle form) | No | No (`!NoDeinit`) | No |
+| Plain 1-word function pointer `(P...) -> R` (and `view ((P...) -> R)`, `single const ptr ((P...) -> R)`, `multiple const ptr ((P...) -> R)`) | Yes | Yes (`Copyable` for bare / `view` / `multiple const`) | Yes iff no ambient effects | Yes (bare / `multiple const`) | No |
+| Erased closure (`single const ptr (P...) -> R` / `view (P...) -> R`) | `view`: No; `single const`: Yes | Yes (`single const`: `!Copyable`; `view`: `Copyable`) | No (`!Frozen`) | No (`single const`: `!NoDeinit`) | `view`: Yes |
 | Channel endpoints (`OneShot*`, `Sender`, `Receiver`, `Mpsc*`, `Mpmc*`) | Yes (canonical handle form) | Yes (via one-way `take` freeze; permits `isClosed()`, `MpscSender.clone()`, `MpmcSender.clone()`, `MpmcReceiver.clone()`, and `deinit`; `clone()` is also callable on `view` borrows and returns an independent `single mut ptr` with no `@lifetime(self)` lock) | No | No (`!NoDeinit`) | No |
 | `synchronized object` | No | No | No | No | Yes (exclusive handle form) |
 | `!Escapable` (`view`, `mut`, `local`) or `Void` | No | No | No | No | No |

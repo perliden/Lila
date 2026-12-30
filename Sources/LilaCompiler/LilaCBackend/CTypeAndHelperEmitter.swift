@@ -14,6 +14,7 @@ final class CTypeAndHelperEmitter {
 
     func emitTypesDeclarationsAndHelpers(
         closureThunkFuncIDs: Set<IRFuncID>,
+        rawFnThunkFuncIDs: Set<IRFuncID>,
         invocationFuncIDs: Set<IRFuncID>
     ) throws -> String {
         var lines: [String] = []
@@ -21,7 +22,7 @@ final class CTypeAndHelperEmitter {
         emitNominalTypeDefs(into: &lines)
         emitWrapperTypeDefs(into: &lines)
         emitStringLiterals(into: &lines)
-        emitFunctionForwardDecls(closureThunkFuncIDs: closureThunkFuncIDs, into: &lines)
+        emitFunctionForwardDecls(closureThunkFuncIDs: closureThunkFuncIDs, rawFnThunkFuncIDs: rawFnThunkFuncIDs, into: &lines)
         emitHelperForwardDecls(into: &lines)
         emitRetainReleaseHelpers(into: &lines)
         emitDropHelpers(into: &lines)
@@ -57,6 +58,12 @@ final class CTypeAndHelperEmitter {
         }
         for key in ctx.slotTypes.keys.sorted() {
             lines.append("typedef struct LilaSlot_\(key) LilaSlot_\(key);")
+        }
+        for key in ctx.rawFnPtrTypedefs.keys.sorted() {
+            guard let sig = ctx.rawFnPtrTypedefs[key] else { continue }
+            let ret = ctx.cTypeName(for: sig.returnType, isReturn: true)
+            let params = sig.params.isEmpty ? "void" : sig.params.map { ctx.cTypeName(for: $0) }.joined(separator: ", ")
+            lines.append("typedef \(ret) (*LilaFnPtr_\(key))(\(params));")
         }
         lines.append("")
     }
@@ -156,7 +163,11 @@ final class CTypeAndHelperEmitter {
         lines.append("")
     }
 
-    private func emitFunctionForwardDecls(closureThunkFuncIDs: Set<IRFuncID>, into lines: inout [String]) {
+    private func emitFunctionForwardDecls(
+        closureThunkFuncIDs: Set<IRFuncID>,
+        rawFnThunkFuncIDs: Set<IRFuncID>,
+        into lines: inout [String]
+    ) {
         lines.append("/* Reachable LILA function declarations */")
         for fid in ctx.orderedReachableFuncIDs {
             let fn = ctx.module.functions[fid]
@@ -165,6 +176,10 @@ final class CTypeAndHelperEmitter {
         for fid in closureThunkFuncIDs.sorted() {
             let fn = ctx.module.functions[fid]
             lines.append("static \(thunkSignature(fn, name: ctx.thunkName(fid)));")
+        }
+        for fid in rawFnThunkFuncIDs.sorted() {
+            let fn = ctx.module.functions[fid]
+            lines.append("static \(rawThunkSignature(fn, name: ctx.rawThunkName(fid)));")
         }
         lines.append("")
     }
@@ -194,6 +209,16 @@ final class CTypeAndHelperEmitter {
             params.append("\(ctx.cTypeName(for: param.irType)) p\(idx)")
         }
         return "\(ret) \(name)(\(params.joined(separator: ", ")))"
+    }
+
+    func rawThunkSignature(_ fn: IRFunction, name: String) -> String {
+        let ret = ctx.cTypeName(for: fn.returnIRType, isReturn: true)
+        var params: [String] = []
+        for (idx, param) in fn.params.enumerated() {
+            params.append("\(ctx.cTypeName(for: param.irType)) p\(idx)")
+        }
+        let paramList = params.isEmpty ? "void" : params.joined(separator: ", ")
+        return "\(ret) \(name)(\(paramList))"
     }
 
     // MARK: - Helper Forward Declarations
@@ -274,7 +299,7 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_buffer_retain(v);")
         case .captureCell:
             lines.append("    lila_cell_retain(&v->header);")
-        case .function:
+        case .erasedClosure:
             lines.append("    lila_closure_retain(v);")
         case .syncObjectType:
             lines.append("    lila_sync_retain(v);")
@@ -313,7 +338,7 @@ final class CTypeAndHelperEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .invocation, .threadHandle,
+             .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref:
             break
         }
@@ -327,7 +352,7 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_buffer_release(*v); *v = NULL;")
         case .captureCell:
             lines.append("    lila_cell_release(&(*v)->header); *v = NULL;")
-        case .function:
+        case .erasedClosure:
             lines.append("    lila_closure_release(v, true);")
         case .syncObjectType:
             lines.append("    lila_sync_release(*v); *v = NULL;")
@@ -373,7 +398,7 @@ final class CTypeAndHelperEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .invocation, .threadHandle,
+             .invocation, .threadHandle, .function,
              .reflectDescriptor, .invocationInfo, .ref:
             break
         }
@@ -457,10 +482,15 @@ final class CTypeAndHelperEmitter {
                 lines.append("    LilaBox_\(pKey)* _box = *v; *v = NULL;")
                 lines.append("    if (_box && !_box->header.cleaned_up) {")
                 lines.append("        _box->header.cleaned_up = 1;")
-                if ctx.module.typeNeedsDrop(pointee) || ctx.needsCRelease(pointee) || CBackendContext.isInvocationOrThreadHandle(pointee) {
-                    lines.append("        lila_drop_\(pKey)(&_box->value);")
+                if case .erasedClosure = pointee {
+                    lines.append("        lila_closure_release_unique(&_box->value, true);")
+                    lines.append("        free(_box);")
+                } else {
+                    if ctx.module.typeNeedsDrop(pointee) || ctx.needsCRelease(pointee) || CBackendContext.isInvocationOrThreadHandle(pointee) {
+                        lines.append("        lila_drop_\(pKey)(&_box->value);")
+                    }
+                    lines.append("        if (atomic_fetch_sub_explicit(&_box->header.rc, 1u, memory_order_acq_rel) == 1u) free(_box);")
                 }
-                lines.append("        if (atomic_fetch_sub_explicit(&_box->header.rc, 1u, memory_order_acq_rel) == 1u) free(_box);")
                 lines.append("    }")
             case .multiple(isMutable: false):
                 lines.append("    lila_release_\(ctx.typeKey(for: ty))(v);")
@@ -473,7 +503,7 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_buffer_release(*v); *v = NULL;")
         case .captureCell:
             lines.append("    lila_cell_release(&(*v)->header); *v = NULL;")
-        case .function:
+        case .erasedClosure:
             lines.append("    lila_closure_release(v, true);")
         case .syncObjectType:
             lines.append("    lila_sync_release(*v); *v = NULL;")
@@ -490,7 +520,7 @@ final class CTypeAndHelperEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .reflectDescriptor, .invocationInfo, .ref:
+             .function, .reflectDescriptor, .invocationInfo, .ref:
             break
         }
     }
@@ -556,8 +586,10 @@ final class CTypeAndHelperEmitter {
             if ctx.mayReachRegionSlot(inner) {
                 lines.append("    if (*v && !(*v)->header.value_dropped) lila_trace_\(ctx.typeKey(for: inner))(&(*v)->value, target, epoch);")
             }
-        case .function:
+        case .erasedClosure:
             lines.append("    lila_closure_trace(v, target, epoch);")
+        case .function:
+            break
         case .buffer:
             lines.append("    lila_buffer_trace(*v, target, epoch);")
         case .structType(let sid):
@@ -693,9 +725,9 @@ final class CTypeAndHelperEmitter {
             }
             lines.append("    default: return false;")
             lines.append("    }")
-        case .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell:
+        case .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell, .function:
             lines.append("    return a == b;")
-        case .function:
+        case .erasedClosure:
             lines.append("    return a.fn == b.fn && a.env == b.env;")
         }
     }
@@ -709,7 +741,7 @@ final class CTypeAndHelperEmitter {
              .float32, .float64, .bool:
             return true
         case .string, .void, .structType, .objectType, .syncObjectType,
-             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
+             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -885,7 +917,7 @@ final class CTypeAndHelperEmitter {
             lines.append("    (void)v; return lila_string_from_cstr(\"<pending handle>\");")
         case .syncObjectType:
             lines.append("    (void)v; return lila_string_from_cstr(\"<synchronized>\");")
-        case .function:
+        case .function, .erasedClosure:
             lines.append("    (void)v; return lila_string_from_cstr(\"<function>\");")
         case .invocation:
             lines.append("    (void)v; return lila_string_from_cstr(\"<invocation>\");")

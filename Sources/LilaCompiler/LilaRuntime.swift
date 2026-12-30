@@ -338,6 +338,7 @@ public actor LilaREPLSession {
                 return try await executeTurn(
                     lowered: checked.lowered,
                     exprTypes: checked.exprTypes,
+                    callableStructTargets: LoweredASTBuilder.extractCallableStructTargets(from: checked.nextTypeEnv),
                     coordinator: coordinator,
                     outputHandler: outputHandler,
                     runtimeHost: runtimeHost,
@@ -376,6 +377,7 @@ public actor LilaREPLSession {
     private func executeTurn(
         lowered: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
+        callableStructTargets: [String: LoweredCallableStructTarget],
         coordinator: LilaThreadCoordinator,
         outputHandler: @escaping LilaRuntimeHost.OutputHandler,
         runtimeHost: LilaRuntimeHost,
@@ -385,7 +387,8 @@ public actor LilaREPLSession {
         do {
             let turn = try vmState.lowerer.lowerInteractiveTurn(
                 statements: lowered,
-                exprTypes: exprTypes
+                exprTypes: exprTypes,
+                callableStructTargets: callableStructTargets
             )
             LilaBytecodeCompiler.sync(from: turn.module, into: &vmState.bytecode)
             vmState.globals.ensureCapacity(vmState.bytecode.globals.count)

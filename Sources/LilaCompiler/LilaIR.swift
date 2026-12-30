@@ -60,6 +60,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case pendingHandle
     case pointer(IRPointerKind, IRType)
     case function(IRFunctionSignature)
+    case erasedClosure(IRFunctionSignature)
     case invocation(IRFunctionSignature)
     case threadHandle(IRFunctionSignature)
     case reflectDescriptor(IRReflectType)
@@ -94,6 +95,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .pendingHandle: return "pending_handle"
         case .pointer(let kind, let pointee): return "ptr(\(kind.modifierDescription))<\(pointee.displayName)>"
         case .function(let sig): return "fn(\(sig.params.map(\.displayName).joined(separator: ",")))->\(sig.returnType.displayName)"
+        case .erasedClosure(let sig): return "closure(\(sig.params.map(\.displayName).joined(separator: ",")))->\(sig.returnType.displayName)"
         case .invocation(let sig): return "invocation->\(sig.returnType.displayName)"
         case .threadHandle(let sig): return "thread_handle->\(sig.returnType.displayName)"
         case .reflectDescriptor(let r): return r.descriptionName
@@ -125,6 +127,9 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .function(let sig):
             let params = sig.params.map { $0.displayName(in: layouts) }.joined(separator: ", ")
             return "fn(\(params)) -> \(sig.returnType.displayName(in: layouts))"
+        case .erasedClosure(let sig):
+            let params = sig.params.map { $0.displayName(in: layouts) }.joined(separator: ", ")
+            return "closure(\(params)) -> \(sig.returnType.displayName(in: layouts))"
         case .invocation(let sig):
             return "Invocation<\(sig.returnType.displayName(in: layouts))>"
         case .threadHandle(let sig):
@@ -182,6 +187,10 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
             let params = sig.params.map { $0.mangledName(in: layouts) }.joined(separator: ",")
             let eff = sig.effects.isPure ? "@Pure" : sig.effects.isContained ? "@Contained" : "@\(sig.effects.names.joined(separator: "+"))"
             return "Fn<(\(params)),\(sig.returnType.mangledName(in: layouts))\(eff)>"
+        case .erasedClosure(let sig):
+            let params = sig.params.map { $0.mangledName(in: layouts) }.joined(separator: ",")
+            let eff = sig.effects.isPure ? "@Pure" : sig.effects.isContained ? "@Contained" : "@\(sig.effects.names.joined(separator: "+"))"
+            return "Closure<(\(params)),\(sig.returnType.mangledName(in: layouts))\(eff)>"
         case .invocation(let sig):
             let eff = sig.effects.isPure ? "@Pure" : sig.effects.isContained ? "@Contained" : "@\(sig.effects.names.joined(separator: "+"))"
             return "Invocation<\(sig.returnType.mangledName(in: layouts))\(eff)>"
@@ -200,7 +209,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
              .ref(let elem), .captureCell(let elem):
             try body(elem)
-        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
             for param in sig.params { try body(param) }
             try body(sig.returnType)
             for capture in sig.captures { try body(capture.type) }
@@ -609,10 +618,12 @@ public struct IRStructFieldLayout: Equatable, Sendable {
 public struct IRCallableStructTarget: Equatable, Hashable, Sendable {
     public let funcID: IRFuncID
     public let takesSelf: Bool
+    public let tier: CallableTier
 
-    public init(funcID: IRFuncID, takesSelf: Bool) {
+    public init(funcID: IRFuncID, takesSelf: Bool, tier: CallableTier = .call) {
         self.funcID = funcID
         self.takesSelf = takesSelf
+        self.tier = tier
     }
 }
 
@@ -1215,6 +1226,8 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
     case parallelScopedMap = "__parallelScopedMap"
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
+    case parallelScopedJoin = "__parallelScopedJoin"
+    case parallelScopedRun = "__parallelScopedRun"
 
     var parallelKind: IRParallelIntrinsic? {
         IRParallelIntrinsic(rawValue: rawValue)
@@ -1240,6 +1253,8 @@ public enum IRParallelIntrinsic: String, CaseIterable, Equatable, Hashable, Send
     case parallelScopedForEachChunkMut = "__parallelScopedForEachChunkMut"
     case parallelScopedMap = "__parallelScopedMap"
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
+    case parallelScopedJoin = "__parallelScopedJoin"
+    case parallelScopedRun = "__parallelScopedRun"
 }
 
 /// Pipe-family subset of `IRIntrinsic` used for exhaustive dispatch.
@@ -1833,7 +1848,7 @@ public extension IRLayoutTable {
         case .channelHandle(let elementType), .pointer(_, let elementType),
              .ref(let elementType), .captureCell(let elementType):
             collectBufferElementTypes(in: elementType, into: &types, visited: &visited)
-        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
             for param in sig.params {
                 collectBufferElementTypes(in: param, into: &types, visited: &visited)
             }
@@ -1890,6 +1905,8 @@ public extension IRLayoutTable {
                 return (0, 1)
             case .string, .pointer, .ref, .captureCell, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .invocation, .threadHandle, .invocationInfo:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
+            case .erasedClosure:
+                return (IRABI.pointerSize * 2, IRABI.pointerAlignment)
             case .buffer:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
             case .reflectDescriptor:
@@ -2063,6 +2080,8 @@ public extension IRLayoutTable {
         case .unionType(let uid):
             guard unions.indices.contains(uid) else { return (0, 1) }
             return (unions[uid].size, unions[uid].alignment)
+        case .erasedClosure:
+            return (IRABI.pointerSize * 2, IRABI.pointerAlignment)
         case .buffer, .pointer, .function, .invocation, .threadHandle,
              .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string:
             return (IRABI.pointerSize, IRABI.pointerAlignment)
@@ -2105,7 +2124,7 @@ public extension IRLayoutTable {
             return IRDestructorRecord(abi: .pointerBox, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .buffer:
             return IRDestructorRecord(abi: .bufferElements, deinitFunc: nil, dropsFieldsAfterDeinit: false)
-        case .function:
+        case .erasedClosure:
             return IRDestructorRecord(abi: .closureCaptures, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .captureCell:
             return IRDestructorRecord(abi: .captureCell, deinitFunc: nil, dropsFieldsAfterDeinit: false)
@@ -2122,7 +2141,7 @@ public extension IRLayoutTable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .pointer, .reflectDescriptor, .invocationInfo, .ref:
+             .pointer, .function, .reflectDescriptor, .invocationInfo, .ref:
             return .none
         }
     }
@@ -2139,7 +2158,8 @@ public extension IRLayoutTable {
             return .sharedHandle
         case .buffer: return .bufferStorage
         case .channelHandle, .pipeControlHandle, .pendingHandle, .threadHandle: return .sharedHandle
-        case .function: return .closureEnv
+        case .erasedClosure: return .closureEnv
+        case .function: return .value
         case .captureCell: return .captureCell
         case .invocation: return .heapBox
         case .pointer(.single, _): return .heapBox
@@ -2167,7 +2187,7 @@ public extension IRLayoutTable {
         case .channelHandle: return builtinLayout(for: .channelHandle)
         case .pipeControlHandle: return builtinLayout(for: .pipeControlHandle)
         case .pendingHandle: return builtinLayout(for: .pendingHandle)
-        case .function: return builtinLayout(for: .closure)
+        case .erasedClosure: return builtinLayout(for: .closure)
         case .captureCell: return builtinLayout(for: .captureCell)
         case .invocation: return builtinLayout(for: .invocation)
         case .threadHandle: return builtinLayout(for: .threadHandle)
@@ -2177,7 +2197,7 @@ public extension IRLayoutTable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .pointer, .reflectDescriptor:
+             .pointer, .function, .reflectDescriptor:
             return nil
         }
     }
@@ -2217,7 +2237,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function,
+             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -2235,6 +2255,8 @@ public struct IRLayoutTable: Equatable, Sendable {
              .reflectDescriptor, .constant, .inferred:
             return false
         case .function:
+            return false
+        case .erasedClosure:
             return true
         case .channelHandle, .pipeControlHandle, .pendingHandle:
             return true
@@ -2280,9 +2302,9 @@ public struct IRLayoutTable: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .reflectDescriptor, .invocationInfo,
-             .ref, .captureCell, .syncObjectType:
+             .ref, .captureCell, .syncObjectType, .function:
             return false
-        case .function, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle:
+        case .erasedClosure, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle:
             return true
         case .pointer(let kind, _):
             return kind.isSingle
@@ -2326,7 +2348,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return unions[uid].variants.contains { variant in
                 variant.fields.contains { containsLinkPointer($0.irType, visited: &visited) }
             }
-        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
             return sig.params.contains { containsLinkPointer($0, visited: &visited) }
                 || containsLinkPointer(sig.returnType, visited: &visited)
         case .int8, .int16, .int32, .int64,
@@ -2347,7 +2369,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return containsLinkPointer(elem)
         case .tuple(let elements):
             return elements.contains(where: containsLinkPointer)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _), .erasedClosure(let params, let returnType, _):
             return params.contains { containsLinkPointer($0.type) } || containsLinkPointer(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return containsLinkPointer(returnType)
@@ -2391,7 +2413,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .function, .reflectDescriptor, .invocationInfo,
+             .function, .erasedClosure, .reflectDescriptor, .invocationInfo,
              .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
@@ -2413,7 +2435,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return kind.isSync || irTypeContainsSyncPointer(inner)
         case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
             return irTypeContainsSyncPointer(elem)
-        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
             return sig.params.contains(where: irTypeContainsSyncPointer) || irTypeContainsSyncPointer(sig.returnType)
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
@@ -2437,7 +2459,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .associated, .function,
+             .selfType, .custom, .associated, .function, .erasedClosure,
              .invocation, .threadHandle, .constant, .channelHandle, .pipeControlHandle, .pendingHandle,
              .reflectDescriptor, .inferred:
             return false
@@ -2456,7 +2478,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return elements.contains(where: lilaTypeContainsLocal)
         case .generic(_, let args):
             return args.contains(where: lilaTypeContainsLocal)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _), .erasedClosure(let params, let returnType, _):
             return params.contains { lilaTypeContainsLocal($0.type) } || lilaTypeContainsLocal(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return lilaTypeContainsLocal(returnType)
@@ -2482,7 +2504,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         switch lilaType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .function, .reflectDescriptor, .constant, .inferred,
+             .function, .erasedClosure, .reflectDescriptor, .constant, .inferred,
              .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle:
             return false
         case .string, .buffer, .tuple:
@@ -2591,6 +2613,15 @@ public struct IRLayoutTable: Equatable, Sendable {
                 captures: []
             )
             return .function(sig)
+        case .erasedClosure(let params, let returnType, let effects):
+            let sig = IRFunctionSignature(
+                params: try params.map { try lowerType($0.type) },
+                paramIsTake: params.map(\.isTake),
+                returnType: try lowerType(returnType),
+                effects: IREffectSet(effects),
+                captures: []
+            )
+            return .erasedClosure(sig)
         case .invocation(let returnType, let effects):
             let sig = IRFunctionSignature(
                 params: [],
@@ -2796,7 +2827,7 @@ public struct IRModule: Equatable, Sendable {
             case .channelHandle(let elementType), .pointer(_, let elementType),
                  .ref(let elementType), .captureCell(let elementType):
                 collect(elementType)
-            case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
                 for param in sig.params { collect(param) }
                 collect(sig.returnType)
                 for capture in sig.captures { collect(capture.type) }

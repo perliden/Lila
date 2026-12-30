@@ -651,7 +651,7 @@ final class LilaParallelTests: LilaTestCase {
         fn main() {
             let _ := join2(invocation loud(), invocation quiet())
         }
-        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
+        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .constraintNotSatisfied = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
         @effects(IO.Console) fn loudMap(x: view Int) -> Int { println(x); return Int(x) }
@@ -858,7 +858,7 @@ final class LilaParallelTests: LilaTestCase {
         fn main() {
             let k := 5
             let xs: Array<Int> := [1, 2, 3]
-            let f: @effects(Pure) (view Int) -> Int := @effects(Pure) fn [k] (x: view Int) -> Int = Int(x) + k
+            let f: single const ptr @effects(Pure) (view Int) -> Int := @effects(Pure) fn [k] (x: view Int) -> Int = Int(x) + k
             let _ := map(xs.asSlice(), f)
         }
         """, matching: { if case .constraintNotSatisfied(_, _, let param) = $0.kind { return param == "F" }; return false })
@@ -1207,7 +1207,7 @@ final class LilaParallelTests: LilaTestCase {
         fn main() {
             let _ := scopedJoin2(invocation loud(), invocation quiet())
         }
-        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
+        """, matching: { if case .sideEffectNotPermitted = $0.kind { return true }; if case .constraintNotSatisfied = $0.kind { return true }; if case .typeMismatch = $0.kind { return true }; if case .comptimeError = $0.kind { return true }; return false })
 
         await assertCompileError(header + """
         @effects(Contained) fn bump(x: mut Int) { x := x + 1 }

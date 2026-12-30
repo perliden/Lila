@@ -491,10 +491,16 @@ extension LilaTypeChecker {
         )
         var unifyConcrete = actualType
         let patBase = paramType.pointeeType ?? paramType
-        if case .function = patBase,
-           let info = unboxedCallableInfo(for: actualType, env: ctx.program.env),
-           (info.kind == .functionItem || !info.takesSelf) {
-            unifyConcrete = .function(params: info.params, returnType: info.returnType, effects: info.effects)
+        if let info = unboxedCallableInfo(for: actualType, env: ctx.program.env) {
+            if case .invocation = patBase, info.params.isEmpty {
+                unifyConcrete = .pointer(.single(isMutable: false), .invocation(returnType: info.returnType, effects: info.effects))
+            } else if info.kind == .functionItem || !info.takesSelf {
+                if case .erasedClosure = patBase {
+                    unifyConcrete = .erasedClosure(params: info.params, returnType: info.returnType, effects: info.effects)
+                } else if case .function = patBase {
+                    unifyConcrete = .function(params: info.params, returnType: info.returnType, effects: info.effects)
+                }
+            }
         }
         _ = unifyType(pattern: paramType, concrete: unifyConcrete, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
         if let callableCap = callableCapability(forPattern: paramType, typeParams: typeParams, ctx: ctx) {
@@ -1102,7 +1108,7 @@ extension LilaTypeChecker {
                 expr: checkedArg,
                 actualType: argType,
                 targetType: baseErased,
-                ctx: ctx
+                ctx: &ctx
             ) {
                 checkedArg = coerced.expr
                 argType = coerced.type
@@ -1188,7 +1194,7 @@ extension LilaTypeChecker {
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]?,
         ctx: inout CheckContext
     ) throws -> LilaExpr {
-        let expectedExprType = fieldType.pointeeType ?? fieldType
+        let expectedExprType = expectedExprHint(for: fieldType)
         let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
         if let cached = preChecked?[index] {
             (checkedExpr, valType, valIso) = cached

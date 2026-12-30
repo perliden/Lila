@@ -83,7 +83,7 @@ private struct PublicSignatureVisibilityChecker {
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
             break
-        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
+        case .pointer, .localComposite, .buffer, .function, .erasedClosure, .invocation, .threadHandle, .associated, .tuple:
             try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
         }
     }
@@ -150,7 +150,7 @@ private struct PublicSignatureVisibilityChecker {
                     try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
             }
-        case .callable(_, let params, let returnType):
+        case .callable(_, _, let params, let returnType):
             for param in params {
                 try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
             }
@@ -322,17 +322,38 @@ extension LilaTypeChecker {
 
     // MARK: Side-Effect, Purity & Type Assignability Helpers
 
+    private static func isCallableSignatureAssignable(
+        params aParams: [LilaFunctionParam],
+        returnType aRet: LilaType,
+        effects aEffects: LilaEffectSet,
+        toParams eParams: [LilaFunctionParam],
+        returnType eRet: LilaType,
+        effects eEffects: LilaEffectSet
+    ) -> Bool {
+        guard aParams.count == eParams.count else { return false }
+        for (ap, ep) in zip(aParams, eParams) {
+            guard ap.isTake == ep.isTake else { return false }
+            if !isTypeAssignable(ep.type, to: ap.type) { return false }
+        }
+        guard isTypeAssignable(aRet, to: eRet) else { return false }
+        return aEffects.isSubset(of: eEffects)
+    }
+
     static func isTypeAssignable(_ actual: LilaType, to expected: LilaType) -> Bool {
         if actual == expected { return true }
         if case .function(let aParams, let aRet, let aEffects) = actual,
            case .function(let eParams, let eRet, let eEffects) = expected {
-            guard aParams.count == eParams.count else { return false }
-            for (ap, ep) in zip(aParams, eParams) {
-                guard ap.isTake == ep.isTake else { return false }
-                if !isTypeAssignable(ep.type, to: ap.type) { return false }
-            }
-            guard isTypeAssignable(aRet, to: eRet) else { return false }
-            return aEffects.isSubset(of: eEffects)
+            return isCallableSignatureAssignable(
+                params: aParams, returnType: aRet, effects: aEffects,
+                toParams: eParams, returnType: eRet, effects: eEffects
+            )
+        }
+        if case .erasedClosure(let aParams, let aRet, let aEffects) = actual,
+           case .erasedClosure(let eParams, let eRet, let eEffects) = expected {
+            return isCallableSignatureAssignable(
+                params: aParams, returnType: aRet, effects: aEffects,
+                toParams: eParams, returnType: eRet, effects: eEffects
+            )
         }
         if case .invocation(let aRet, let aEffects) = actual,
            case .invocation(let eRet, let eEffects) = expected {
@@ -633,7 +654,7 @@ extension LilaTypeChecker {
             return true
         case .localComposite(let inner):
             return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
-        case .invocation(_, let effects):
+        case .invocation(_, let effects), .erasedClosure(_, _, let effects):
             return effects.isSubset(of: .contained)
         case .threadHandle:
             return false
@@ -645,6 +666,11 @@ extension LilaTypeChecker {
             switch kind {
             case .sync, .local:
                 return true
+            case .single(isMutable: false):
+                if case .erasedClosure(_, _, let eff) = inner {
+                    return eff.isSubset(of: .contained)
+                }
+                return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
             case .single, .multiple:
                 return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
             }
@@ -726,7 +752,9 @@ extension LilaTypeChecker {
             return .pure
         case .localComposite(let inner):
             return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
-        case .invocation, .threadHandle:
+        case .invocation(_, let effects), .erasedClosure(_, _, let effects):
+            return effects.isSubset(of: .contained) ? .contained : effects
+        case .threadHandle:
             return .pure
         case .buffer(let elem):
             return deinitEffectsInner(elem, visited: &visited, ctx: ctx)
@@ -738,6 +766,11 @@ extension LilaTypeChecker {
             switch kind {
             case .sync, .local:
                 return .pure
+            case .single(isMutable: false):
+                if case .erasedClosure(_, _, let eff) = inner {
+                    return eff.isSubset(of: .contained) ? .contained : eff
+                }
+                return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
             case .single, .multiple:
                 return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
             }
@@ -1118,8 +1151,22 @@ extension LilaTypeChecker {
     static func noteCapturedPointerMutation(name: String, ctx: inout CheckContext) throws {
         if ctx.closureCapturedVarNames.contains(name) {
             if ctx.isCheckingUnboxedClosureBody {
+                if ctx.closureMutableCaptureNames.contains(name) {
+                    ctx.closureMutatedCaptureNames.insert(name)
+                    ctx.callable.violatesPurity = true
+                    ctx.closureInferredImpure = true
+                    if ctx.callable.isPure {
+                        throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
+                    }
+                    return
+                }
+                if ctx.closureCopyCaptureNames.contains(name) {
+                    throw LilaCompileError.closureError(
+                        "cannot mutate through copy-captured '\(name)'; use '[var \(name)]' or '[mut \(name)]'"
+                    )
+                }
                 throw LilaCompileError.closureError(
-                    "cannot mutate through captured '\(name)' inside an unboxed closure; captured fields are read-only in v1"
+                    "cannot mutate through captured '\(name)' inside an unboxed closure"
                 )
             }
             ctx.callable.violatesPurity = true
@@ -1267,7 +1314,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
             return nil
-        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated, .tuple:
+        case .pointer, .localComposite, .buffer, .function, .erasedClosure, .invocation, .threadHandle, .associated, .tuple:
             break
         }
         var found: String? = nil
@@ -1279,7 +1326,24 @@ extension LilaTypeChecker {
         return found
     }
 
+    static func containsSyncPointerHandle(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        containsSynchronizedMatch(type, env: env, matchSyncPointer: true, matchBareObject: false)
+    }
+
+    static func containsBareSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        containsSynchronizedMatch(type, env: env, matchSyncPointer: false, matchBareObject: true)
+    }
+
     static func containsSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        containsSynchronizedMatch(type, env: env, matchSyncPointer: true, matchBareObject: true)
+    }
+
+    private static func containsSynchronizedMatch(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        matchSyncPointer: Bool,
+        matchBareObject: Bool
+    ) -> Bool {
         var walker = NominalCycleWalker(env: env)
         return walker.search(type) { current, info in
             switch current {
@@ -1296,7 +1360,7 @@ extension LilaTypeChecker {
                 case .newtype(_, let baseRuntimeType):
                     children.append(baseRuntimeType)
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isSynchronized { return .stop(true) }
+                    if matchBareObject && flags.isSynchronized { return .stop(true) }
                     children.append(contentsOf: fieldTypes)
                 case .activeTypeParam, .none:
                     break
@@ -1305,7 +1369,9 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return .descend([elem])
             case .pointer(let kind, let pointee):
-                if case .sync = kind { return .stop(true) }
+                if case .sync = kind {
+                    return matchSyncPointer ? .stop(true) : .skip
+                }
                 return .descend([pointee])
             case .invocation(let ret, _), .threadHandle(let ret):
                 return .descend([ret])
@@ -1314,7 +1380,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
+                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .erasedClosure, .associated, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
                 return .skip
             }
         } ?? false

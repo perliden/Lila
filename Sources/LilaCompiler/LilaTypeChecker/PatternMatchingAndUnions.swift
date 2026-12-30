@@ -168,7 +168,7 @@ extension LilaTypeChecker {
             argProv = preCheckedProvenance ?? .empty
         } else {
             ctx.lastExprProvenance = .empty
-            (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
+            (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprHint(for: fieldType), ctx: &ctx)
             argProv = ctx.lastExprProvenance
         }
         try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
@@ -1605,7 +1605,7 @@ extension LilaTypeChecker {
         visited: inout Set<LilaType>
     ) -> Bool {
         switch type {
-        case .function, .invocation, .threadHandle:
+        case .function, .erasedClosure, .invocation, .threadHandle:
             return true
         case .pipeControlHandle, .pendingHandle:
             return false

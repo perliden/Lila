@@ -78,9 +78,9 @@ extension LilaASTRewriter {
             return .named(name: name, typeArgs: try rewriteTypes(args))
         case .behavioral(let members):
             return .behavioral(members: try rewriteTypespecMembers(members))
-        case .callable(let annotations, let params, let returnType):
+        case .callable(let tier, let annotations, let params, let returnType):
             let newParams = try params.map { LilaFunctionParam(type: try rewriteType($0.type), isTake: $0.isTake) }
-            return .callable(annotations: annotations, params: newParams, returnType: try rewriteType(returnType))
+            return .callable(tier: tier, annotations: annotations, params: newParams, returnType: try rewriteType(returnType))
         case .intersection(let lhs, let rhs):
             return .intersection(try rewriteTypespecExpr(lhs), try rewriteTypespecExpr(rhs))
         case .union(let lhs, let rhs):
@@ -661,10 +661,16 @@ extension LilaStmt {
             )
 
         case .closureDecl(let annotations, let name, let captures, let params, let returnType, let isSingleExprBody, let body, let whereDecls):
+            let mappedCaptures = try captures.map { cap -> LilaCaptureSpec in
+                if case .aliasExpr(let alias, let initExpr, let isMut) = cap {
+                    return .aliasExpr(alias: alias, expr: try rewriter.rewriteExpr(initExpr), isMutable: isMut)
+                }
+                return cap
+            }
             return .closureDecl(
                 annotations: annotations,
                 name: name,
-                captures: captures,
+                captures: mappedCaptures,
                 params: try rewriter.rewriteParams(params),
                 returnType: try returnType.map { try rewriter.rewriteType($0) },
                 isSingleExprBody: isSingleExprBody,
@@ -1008,9 +1014,15 @@ extension LilaExpr {
             return .tryExpr(try rewriter.rewriteExpr(inner), targetResultType: targetResultType)
 
         case .closureExpr(let annotations, let captures, let params, let returnType, let isSingleExprBody, let body):
+            let mappedCaptures = try captures.map { cap -> LilaCaptureSpec in
+                if case .aliasExpr(let alias, let initExpr, let isMut) = cap {
+                    return .aliasExpr(alias: alias, expr: try rewriter.rewriteExpr(initExpr), isMutable: isMut)
+                }
+                return cap
+            }
             return .closureExpr(
                 annotations: annotations,
-                captures: captures,
+                captures: mappedCaptures,
                 params: try rewriter.rewriteParams(params),
                 returnType: try returnType.map { try rewriter.rewriteType($0) },
                 isSingleExprBody: isSingleExprBody,
@@ -1023,7 +1035,8 @@ extension LilaExpr {
                     name: $0.name,
                     type: try rewriter.rewriteType($0.type),
                     initExpr: try rewriter.rewriteExpr($0.initExpr),
-                    isOwnedMove: $0.isOwnedMove
+                    isOwnedMove: $0.isOwnedMove,
+                    isMutable: $0.isMutable
                 )
             }
             return .loweredClosure(

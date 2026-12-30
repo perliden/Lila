@@ -186,7 +186,7 @@ extension LilaTypeChecker {
         let fieldType = try tupleElementType(targetType, member: member)
         let fieldAllowsLocal = containsLocalType(targetType, ctx: ctx)
             || containsLocalType(fieldType, ctx: ctx)
-        let expectedFieldExprType = fieldType.pointeeType ?? fieldType
+        let expectedFieldExprType = expectedExprHint(for: fieldType)
         ctx.lastExprProvenance = .empty
         let (checkedVal, valType, valIsolation) = try checkExprFull(
             valueExpr,

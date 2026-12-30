@@ -148,6 +148,8 @@ indirect enum LilaCacheIRIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
     case parallelScopedForEachChunkMut
     case parallelScopedMap
     case parallelScopedForEachMut
+    case parallelScopedJoin
+    case parallelScopedRun
 }
 
 indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -164,6 +166,8 @@ indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sen
     case parallelScopedForEachChunkMut
     case parallelScopedMap
     case parallelScopedForEachMut
+    case parallelScopedJoin
+    case parallelScopedRun
 }
 
 indirect enum LilaCacheIRPipeIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -492,6 +496,10 @@ extension IRIntrinsic {
             return .parallelScopedMap
         case .parallelScopedForEachMut:
             return .parallelScopedForEachMut
+        case .parallelScopedJoin:
+            return .parallelScopedJoin
+        case .parallelScopedRun:
+            return .parallelScopedRun
         }
     }
 }
@@ -781,6 +789,10 @@ extension LilaCacheIRIntrinsicDTO {
             return .parallelScopedMap
         case .parallelScopedForEachMut:
             return .parallelScopedForEachMut
+        case .parallelScopedJoin:
+            return .parallelScopedJoin
+        case .parallelScopedRun:
+            return .parallelScopedRun
         }
     }
 }
@@ -801,6 +813,8 @@ extension IRParallelIntrinsic {
         case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
         case .parallelScopedMap: return .parallelScopedMap
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
+        case .parallelScopedJoin: return .parallelScopedJoin
+        case .parallelScopedRun: return .parallelScopedRun
         }
     }
 }
@@ -821,6 +835,8 @@ extension LilaCacheIRParallelIntrinsicDTO {
         case .parallelScopedForEachChunkMut: return .parallelScopedForEachChunkMut
         case .parallelScopedMap: return .parallelScopedMap
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
+        case .parallelScopedJoin: return .parallelScopedJoin
+        case .parallelScopedRun: return .parallelScopedRun
         }
     }
 }

@@ -274,7 +274,7 @@ private func collectTypespecExprReferences(
         }
     case .behavioral(let members):
         collectStructuralReferences(in: members, ignoring: ignoring, into: &refs)
-    case .callable(_, let params, let returnType):
+    case .callable(_, _, let params, let returnType):
         for p in params {
             collectTypeReferences(p.type, ignoring: ignoring, into: &refs)
         }
@@ -310,7 +310,8 @@ private func collectTypeReferences(
         for element in elements {
             collectTypeReferences(element, ignoring: ignoring, into: &refs)
         }
-    case .function(let params, let returnType, _):
+    case .function(let params, let returnType, _),
+         .erasedClosure(let params, let returnType, _):
         for param in params {
             collectTypeReferences(param.type, ignoring: ignoring, into: &refs)
         }
@@ -443,6 +444,14 @@ extension LilaCacheKeys {
             }
             guard let retKey = structuralTypeKey(returnType, ctx: ctx) else { return nil }
             return "fn(\(keys.joined(separator: ",")))->\(retKey):\(effects.rawValue)"
+        case .erasedClosure(let params, let returnType, let effects):
+            var keys: [String] = []
+            for param in params {
+                guard let key = structuralTypeKey(param.type, ctx: ctx) else { return nil }
+                keys.append(param.isTake ? "take \(key)" : key)
+            }
+            guard let retKey = structuralTypeKey(returnType, ctx: ctx) else { return nil }
+            return "ecls(\(keys.joined(separator: ",")))->\(retKey):\(effects.rawValue)"
         case .invocation(let returnType, let effects):
             guard let retKey = structuralTypeKey(returnType, ctx: ctx) else { return nil }
             return "inv->\(retKey):\(effects.rawValue)"

@@ -394,7 +394,8 @@ extension LilaVM {
             return .forEachMut
         case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
-             .parallelWorkerCount, .parallelArrayTakeAt:
+             .parallelWorkerCount, .parallelArrayTakeAt,
+             .parallelScopedJoin, .parallelScopedRun:
             return nil
         }
     }
@@ -416,21 +417,23 @@ extension LilaVM {
             return nil
 
         case .parallelOffload:
+            let retType = typeArgs.first ?? .void
             if mode.isComptime {
-                let box = try runParallelInvocationComptime(invocationArg: args[0])
+                let box = try runParallelInvocationComptime(invocationArg: args[0], expectedReturnType: retType)
                 frame.registers[dstReg] = .pendingHandle(box)
                 return nil
             }
-            let task = try makeParallelTask(invocationArg: args[0])
+            let task = try makeParallelTask(invocationArg: args[0], expectedReturnType: retType)
             return .parallelOffload(task: task, dstReg: dstReg)
 
         case .parallelRunInline:
+            let retType = typeArgs.first ?? .void
             if mode.isComptime {
-                let box = try runParallelInvocationComptime(invocationArg: args[0])
+                let box = try runParallelInvocationComptime(invocationArg: args[0], expectedReturnType: retType)
                 frame.registers[dstReg] = .pendingHandle(box)
                 return nil
             }
-            let task = try makeParallelTask(invocationArg: args[0])
+            let task = try makeParallelTask(invocationArg: args[0], expectedReturnType: retType)
             return .parallelRunInline(task: task, dstReg: dstReg)
 
         case .parallelWait:
@@ -494,10 +497,128 @@ extension LilaVM {
                 return nil
             }
             return .parallelScoped(request: req, dstReg: dstReg)
+
+        case .parallelScopedJoin:
+            let n = args.count
+            let retTypes = Array(typeArgs.prefix(n))
+            let jobs = (0..<n).map { (args[$0], retTypes[$0]) }
+            if mode.isComptime {
+                frame.registers[dstReg] = try executeParallelScopedTasksComptime(jobs: jobs, returnTypes: retTypes)
+                return nil
+            }
+            return .parallelScopedTasks(jobs: jobs, returnTypes: retTypes, dstReg: dstReg)
+
+        case .parallelScopedRun:
+            let jobs = args.map { ($0, LilaType.void) }
+            if mode.isComptime {
+                frame.registers[dstReg] = try executeParallelScopedTasksComptime(jobs: jobs, returnTypes: nil)
+                return nil
+            }
+            return .parallelScopedTasks(jobs: jobs, returnTypes: nil, dstReg: dstReg)
         }
     }
 
     // MARK: - Core / Layer 1 Helpers
+
+    struct ResolvedZeroArgTask {
+        let funcID: IRFuncID
+        let captures: [VMCaptureCell]
+        let args: [VMValue]
+        let returnType: LilaType
+        let dropAfterRun: [(VMValue, IRType?)]
+        let dropIfUnconsumed: [(VMValue, IRType?)]
+        let isLegacyInvocation: Bool
+    }
+
+    func resolveZeroArgTask(jobArg: VMValue, expectedReturnType: LilaType) throws -> ResolvedZeroArgTask {
+        if case .pointer(_, .heapBox(let box)) = jobArg, case .invocation = box.value {
+            let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(jobArg)
+            let bDrops = collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
+            return ResolvedZeroArgTask(
+                funcID: fnID,
+                captures: caps,
+                args: invArgs,
+                returnType: invBox.returnType,
+                dropAfterRun: bDrops.map { ($0.value, $0.type) },
+                dropIfUnconsumed: bDrops.map { ($0.value, $0.type) },
+                isLegacyInvocation: true
+            )
+        }
+        let jobValue = try unwrapPointerOrSelf(jobArg)
+        switch jobValue {
+        case .structVal(let sid, _):
+            guard module.structs.indices.contains(sid),
+                  let target = module.structs[sid].callableTarget else {
+                throw LilaRuntimeError.typeMismatch(expected: "CallableOnce() -> \(expectedReturnType.descriptionName)", actual: jobValue.typeName(in: module))
+            }
+            let fnID = target.funcID
+            let needsDrop = module.structs[sid].needsDrop
+            let irType: IRType = .structType(sid)
+            let callArgs: [VMValue]
+            let dropAfter: [(VMValue, IRType?)]
+            let dropUnconsumed: [(VMValue, IRType?)]
+            if target.takesSelf {
+                let firstIsPtr: Bool = {
+                    guard module.functions.indices.contains(fnID),
+                          let firstParam = module.functions[fnID].params.first else {
+                        return false
+                    }
+                    if case .pointer = firstParam.type { return true }
+                    return false
+                }()
+                if firstIsPtr {
+                    callArgs = [.pointer(kind: .local(isMutable: true), target: .heapBox(VMHeapBox(jobValue)))]
+                } else {
+                    callArgs = [jobValue]
+                }
+                if target.tier == .once {
+                    dropAfter = []
+                    dropUnconsumed = needsDrop ? [(jobValue, irType)] : []
+                } else {
+                    dropAfter = needsDrop ? [(jobValue, irType)] : []
+                    dropUnconsumed = needsDrop ? [(jobValue, irType)] : []
+                }
+            } else {
+                callArgs = []
+                dropAfter = []
+                dropUnconsumed = []
+            }
+            return ResolvedZeroArgTask(
+                funcID: fnID,
+                captures: [],
+                args: callArgs,
+                returnType: expectedReturnType,
+                dropAfterRun: dropAfter,
+                dropIfUnconsumed: dropUnconsumed,
+                isLegacyInvocation: false
+            )
+        case .function(let fnID):
+            return ResolvedZeroArgTask(
+                funcID: fnID,
+                captures: [],
+                args: [],
+                returnType: expectedReturnType,
+                dropAfterRun: [],
+                dropIfUnconsumed: [],
+                isLegacyInvocation: false
+            )
+        case .closure(let fnID, let caps):
+            return ResolvedZeroArgTask(
+                funcID: fnID,
+                captures: caps,
+                args: [],
+                returnType: expectedReturnType,
+                dropAfterRun: [],
+                dropIfUnconsumed: [],
+                isLegacyInvocation: false
+            )
+        default:
+            throw LilaRuntimeError.typeMismatch(
+                expected: "CallableOnce() -> \(expectedReturnType.descriptionName)",
+                actual: jobValue.typeName(in: module)
+            )
+        }
+    }
 
     private func extractParallelTask(_ arg: VMValue) throws -> VMParallelTaskBox {
         let unwrapped = try unwrapPointerOrSelf(arg)
@@ -507,8 +628,14 @@ extension LilaVM {
         return box
     }
 
-    private func makeParallelTask(invocationArg: VMValue) throws -> VMParallelTaskBox {
-        let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(invocationArg)
+    private func makeParallelTask(invocationArg: VMValue, expectedReturnType: LilaType) throws -> VMParallelTaskBox {
+        let resolved = try resolveZeroArgTask(jobArg: invocationArg, expectedReturnType: expectedReturnType)
+        let fnID = resolved.funcID
+        let caps = resolved.captures
+        let invArgs = resolved.args
+        let dropAfter = resolved.dropAfterRun
+        let dropUnconsumed = resolved.dropIfUnconsumed
+        let taskReturnType = resolved.returnType
         if channelDebugOwnerTracking {
             for arg in invArgs {
                 clearChannelOwnerIDsIfNeeded(in: arg)
@@ -537,16 +664,14 @@ extension LilaVM {
                 )
                 do {
                     let value = try childVM.runSync(funcID: fnID, captures: caps, args: invArgs)
-                    let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-                    if !borrowedDrops.isEmpty {
-                        for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+                    if !dropAfter.isEmpty {
+                        for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                         try childVM.drainDrops()
                     }
                     return .success(value)
                 } catch {
-                    let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-                    if !borrowedDrops.isEmpty {
-                        for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+                    if !dropAfter.isEmpty {
+                        for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                         try? childVM.drainDrops()
                     }
                     return .failure(error)
@@ -561,16 +686,14 @@ extension LilaVM {
             )
             do {
                 let value = try await childVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
-                let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-                if !borrowedDrops.isEmpty {
-                    for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+                if !dropAfter.isEmpty {
+                    for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                     try await childVM.drainDropsAsync()
                 }
                 return .success(value)
             } catch {
-                let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-                if !borrowedDrops.isEmpty {
-                    for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+                if !dropAfter.isEmpty {
+                    for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                     try? await childVM.drainDropsAsync()
                 }
                 return .failure(error)
@@ -578,6 +701,7 @@ extension LilaVM {
         }
 
         let unconsumedDrop: VMParallelTaskBox.DropClosure = {
+            guard !dropUnconsumed.isEmpty else { return }
             let childVM = LilaVM(
                 module: sharedModule,
                 mode: sharedMode,
@@ -585,9 +709,8 @@ extension LilaVM {
                 runtimeHost: sharedRuntimeHost,
                 channelDebugOwnerTracking: sharedChannelDebug
             )
-            let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-            for b in borrowedDrops {
-                childVM.enqueueDrop(b.value, type: b.type)
+            for b in dropUnconsumed {
+                childVM.enqueueDrop(b.0, type: b.1)
             }
             if sharedMode.isComptime {
                 try? childVM.drainDrops()
@@ -596,7 +719,95 @@ extension LilaVM {
             }
         }
 
-        return VMParallelTaskBox(resultType: invBox.returnType, work: work, unconsumedDrop: unconsumedDrop)
+        return VMParallelTaskBox(resultType: taskReturnType, work: work, unconsumedDrop: unconsumedDrop)
+    }
+
+    func executeParallelScopedTasksSuspension(
+        jobs: [(VMValue, LilaType)],
+        returnTypes: [LilaType]?
+    ) async throws -> VMValue {
+        var tasks: [VMParallelTaskBox] = []
+        tasks.reserveCapacity(jobs.count)
+        for (jobVal, retType) in jobs {
+            tasks.append(try makeParallelTask(invocationArg: jobVal, expectedReturnType: retType))
+        }
+        for i in 0..<(tasks.count - 1) {
+            if !VMParallelPool.shared.tryEnqueue(tasks[i]) {
+                if let workFn = tasks[i].claimForExecution() {
+                    let outcome = await workFn()
+                    tasks[i].finish(with: outcome)
+                }
+            }
+        }
+        let last = tasks[tasks.count - 1]
+        if let workFn = last.claimForExecution() {
+            let outcome = await workFn()
+            last.finish(with: outcome)
+        }
+        for i in 0..<(tasks.count - 1) {
+            await tasks[i].waitUntilCompleted()
+        }
+        if let errIdx = tasks.firstIndex(where: { $0.hasTrap() }) {
+            let err = tasks[errIdx].takeTrap() ?? LilaRuntimeError.invalidControlFlow("parallel scoped task trapped")
+            for t in tasks.reversed() {
+                let (unconsumed, produced) = await t.prepareDrop()
+                if let unconsumed { await unconsumed() }
+                if let produced {
+                    let irType = try? module.layouts.lowerType(t.resultType)
+                    enqueueDrop(produced, type: irType)
+                }
+            }
+            try? await drainDropsAsync()
+            throw err
+        }
+        guard let returnTypes else {
+            return .void
+        }
+        var results: [VMValue] = []
+        results.reserveCapacity(tasks.count)
+        for t in tasks {
+            results.append(t.takeResult() ?? .void)
+        }
+        let tupleIR = try module.layouts.lowerType(.tuple(returnTypes))
+        guard case .structType(let tupleSID) = tupleIR else {
+            throw LilaRuntimeError.invalidControlFlow("expected tuple struct layout for parallelScopedJoin")
+        }
+        return .structVal(typeID: tupleSID, fields: results)
+    }
+
+    private func executeParallelScopedTasksComptime(
+        jobs: [(VMValue, LilaType)],
+        returnTypes: [LilaType]?
+    ) throws -> VMValue {
+        var boxes: [VMParallelTaskBox] = []
+        boxes.reserveCapacity(jobs.count)
+        for (jobVal, retType) in jobs {
+            boxes.append(try runParallelInvocationComptime(invocationArg: jobVal, expectedReturnType: retType))
+        }
+        if let errIdx = boxes.firstIndex(where: { $0.hasTrap() }) {
+            let err = boxes[errIdx].takeTrap() ?? trapOrComptime("parallel scoped task trapped")
+            for b in boxes.reversed() {
+                let (_, produced) = b.prepareDropSync()
+                if let produced {
+                    let irType = try? module.layouts.lowerType(b.resultType)
+                    dropValuesIsolatedComptime([(produced, irType)])
+                }
+            }
+            throw err
+        }
+        guard let returnTypes else {
+            return .void
+        }
+        var results: [VMValue] = []
+        results.reserveCapacity(boxes.count)
+        for b in boxes {
+            results.append(b.takeResult() ?? .void)
+        }
+        let tupleIR = try module.layouts.lowerType(.tuple(returnTypes))
+        guard case .structType(let tupleSID) = tupleIR else {
+            throw LilaRuntimeError.invalidControlFlow("expected tuple struct layout for parallelScopedJoin")
+        }
+        return .structVal(typeID: tupleSID, fields: results)
     }
 
     // MARK: - Core / Layer 1 Suspension Handlers
@@ -677,11 +888,15 @@ extension LilaVM {
 
     // MARK: - Comptime Invocation Override (Sync)
 
-    private func runParallelInvocationComptime(invocationArg: VMValue) throws -> VMParallelTaskBox {
+    private func runParallelInvocationComptime(invocationArg: VMValue, expectedReturnType: LilaType) throws -> VMParallelTaskBox {
         guard case .comptime(let host, _, _) = mode else {
             throw LilaRuntimeError.invalidControlFlow("expected comptime mode")
         }
-        let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(invocationArg)
+        let resolved = try resolveZeroArgTask(jobArg: invocationArg, expectedReturnType: expectedReturnType)
+        let fnID = resolved.funcID
+        let caps = resolved.captures
+        let invArgs = resolved.args
+        let dropAfter = resolved.dropAfterRun
         let childVM = LilaVM(
             module: module,
             mode: .comptime(host: host, maxSteps: remainingSteps, maxCallDepth: max(1, maxCallDepth - callStack.count)),
@@ -693,23 +908,21 @@ extension LilaVM {
         let outcome: Result<VMValue, Error>
         do {
             let value = try childVM.runSync(funcID: fnID, captures: caps, args: invArgs)
-            let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-            if !borrowedDrops.isEmpty {
-                for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+            if !dropAfter.isEmpty {
+                for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                 try childVM.drainDrops()
             }
             outcome = .success(value)
         } catch {
-            let borrowedDrops = childVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-            if !borrowedDrops.isEmpty {
-                for b in borrowedDrops { childVM.enqueueDrop(b.value, type: b.type) }
+            if !dropAfter.isEmpty {
+                for b in dropAfter { childVM.enqueueDrop(b.0, type: b.1) }
                 try? childVM.drainDrops()
             }
             outcome = .failure(error)
         }
         let consumed = max(0, startSteps - childVM.remainingSteps)
         remainingSteps = max(0, remainingSteps - consumed)
-        return VMParallelTaskBox(resultType: invBox.returnType, completedResult: outcome)
+        return VMParallelTaskBox(resultType: resolved.returnType, completedResult: outcome)
     }
 
     // MARK: - Layer 2 Scoped Slice Execution
@@ -821,6 +1034,8 @@ extension LilaVM {
     private func extractCallback(_ arg: VMValue) throws -> (funcID: IRFuncID, captures: [VMCaptureCell], selfArg: VMValue?) {
         let val = try unwrapPointerOrSelf(arg)
         switch val {
+        case .function(let fnID):
+            return (fnID, [], nil)
         case .closure(let fnID, let caps):
             return (fnID, caps, nil)
         case .structVal(let sid, _):
@@ -832,6 +1047,14 @@ extension LilaVM {
         default:
             throw LilaRuntimeError.typeMismatch(expected: "function", actual: val.typeName(in: module))
         }
+    }
+
+    private func scopedMapCallbackWantsPointer(fnID: IRFuncID, hasSelf: Bool) -> Bool {
+        let fnInfo = module.functions[fnID]
+        let elemParamIdx = hasSelf ? 1 : 0
+        guard fnInfo.paramTypes.indices.contains(elemParamIdx) else { return true }
+        if case .pointer = fnInfo.paramTypes[elemParamIdx] { return true }
+        return false
     }
 
     private func runChunkWork(
@@ -870,12 +1093,13 @@ extension LilaVM {
             }
             var outputs: [VMValue] = []
             outputs.reserveCapacity(chunk.length)
+            let wantsPtr = scopedMapCallbackWantsPointer(fnID: fnID, hasSelf: selfArg != nil)
             for offset in 0..<chunk.length {
-                let elemPtr: VMValue = .pointer(
-                    kind: .local(isMutable: false),
-                    target: .ref(.bufferElement(parent: roBufRef, index: chunk.start + offset))
-                )
-                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
+                let elemRef = VMRef.bufferElement(parent: roBufRef, index: chunk.start + offset)
+                let elemArg: VMValue = wantsPtr
+                    ? .pointer(kind: .local(isMutable: false), target: .ref(elemRef))
+                    : try LilaVM.readRefStatic(elemRef)
+                let callArgs: [VMValue] = selfArg.map { [$0, elemArg] } ?? [elemArg]
                 let outVal: VMValue
                 do {
                     outVal = isAsync
@@ -1093,12 +1317,13 @@ extension LilaVM {
             }
             var outputs: [VMValue] = []
             outputs.reserveCapacity(chunk.length)
+            let wantsPtr = scopedMapCallbackWantsPointer(fnID: fnID, hasSelf: selfArg != nil)
             for offset in 0..<chunk.length {
-                let elemPtr: VMValue = .pointer(
-                    kind: .local(isMutable: false),
-                    target: .ref(.bufferElement(parent: roBufRef, index: chunk.start + offset))
-                )
-                let callArgs: [VMValue] = selfArg.map { [$0, elemPtr] } ?? [elemPtr]
+                let elemRef = VMRef.bufferElement(parent: roBufRef, index: chunk.start + offset)
+                let elemArg: VMValue = wantsPtr
+                    ? .pointer(kind: .local(isMutable: false), target: .ref(elemRef))
+                    : try LilaVM.readRefStatic(elemRef)
+                let callArgs: [VMValue] = selfArg.map { [$0, elemArg] } ?? [elemArg]
                 outputs.append(try childVM.runSync(funcID: fnID, captures: caps, args: callArgs))
             }
             return outputs

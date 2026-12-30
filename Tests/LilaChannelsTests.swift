@@ -262,6 +262,7 @@ final class LilaChannelsTests: LilaTestCase {
             let (g, h) := channel.bounded<sync mut ptr Counter>(4)
             let (k, l) := channel.bounded<(Int, String)>(4)
             let (m, n) := channel.bounded<Iso>(4)
+            let (p, q) := channel.bounded<@effects(Pure) (Int) -> Int>(4)
             println("ok")
         }
         """
@@ -272,7 +273,6 @@ final class LilaChannelsTests: LilaTestCase {
             channelsImports + "fn main() { let _ := channel.bounded<local Slice<Int>>(4) }",
             channelsImports + "fn main() { let _ := channel.bounded<single const ptr Invocation<Int>>(4) }",
             channelsImports + "fn main() { let _ := channel.bounded<single const ptr LiThreadHandle<Int>>(4) }",
-            channelsImports + "fn main() { let _ := channel.bounded<@effects(Pure) (Int) -> Int>(4) }",
             channelsImports + "fn main() { let _ := channel.bounded<single const ptr @effects(Pure) (Int) -> Int>(4) }",
             channelsImports + """
             fn main() { let _ := channel.bounded<@effects(Globals) () -> Int>(4) }

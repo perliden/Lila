@@ -344,8 +344,8 @@ final class LilaPureReadConditionsAndStateEffectsTests: LilaTestCase {
             }
             """
             await assertCompileError(src) { err in
-                guard case .typeMismatch = err.kind else {
-                    XCTFail("expected typeMismatch from std.threads.launch for \(eff), got \(err)")
+                guard case .constraintNotSatisfied(_, _, "F") = err.kind else {
+                    XCTFail("expected constraintNotSatisfied on F from std.threads.launch for \(eff), got \(err)")
                     return
                 }
             }
@@ -995,7 +995,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: LilaTestCase {
         // Closure [take item] capture inside restricted context
         let closureMoveCaptureRejected = """
         object Item { public let id: Int }
-        fn runCheck(f: view @effects(Pure) () -> Bool) -> Bool = f()
+        fn runCheck<local? F: @effects(Pure) Callable() -> Bool>(take f: F) -> Bool = f()
         fn main() {
             var item: single mut ptr Item := Item(id: 1)
             let ok := true and runCheck(fn [take item] () -> Bool = item.id > 0)

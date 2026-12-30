@@ -175,10 +175,22 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             for capture in captures { collectType(capture.type) }
             collectParams(params)
             collectType(returnType)
+        case .methodCall(_, let method, _):
+            switch method {
+            case "unwrapOrElse":
+                refs.insert("std.optional.unwrapOrElse")
+                refs.insert("std.result.unwrapOrElse")
+            case "orElse":
+                refs.insert("std.optional.orElse")
+            case "filter":
+                refs.insert("std.optional.filter")
+            default:
+                break
+            }
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .boolean, .selfRef, .unary, .binary, .memberAccess,
-             .methodCall, .callValue, .constructBuffer, .subscriptAccess,
+             .callValue, .constructBuffer, .subscriptAccess,
              .comptimeExpr, .compileError, .take, .mutBorrow, .allocPointer,
              .convertPointer, .invocation, .tryExpr, .tupleLiteral:
             break
@@ -205,7 +217,8 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             break
         case .associated(let base, _):
             collectType(base)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             for param in params { collectType(param.type) }
             collectType(returnType)
         case .invocation(let result, _), .threadHandle(let result):
@@ -237,7 +250,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
                     collectType(returnType)
                 }
             }
-        case .callable(_, let params, let returnType):
+        case .callable(_, _, let params, let returnType):
             for param in params { collectType(param.type) }
             collectType(returnType)
         case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
@@ -378,7 +391,12 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
         case .comptimeIf, .comptimeMatch:
             return false
 
-        case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
+        case .closureDecl(_, _, let captures, _, _, _, let body, let whereDecls):
+            for cap in captures {
+                if case .aliasExpr(_, let initExpr, _) = cap {
+                    walkExpression(initExpr)
+                }
+            }
             collectStatements(body)
             collectStatements(whereDecls)
             return false
@@ -420,7 +438,12 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             vars.insert(typeName)
         case .constructObjectDirect(let typeName, _):
             vars.insert(typeName)
-        case .closureExpr(_, _, _, _, _, let body):
+        case .closureExpr(_, let captures, _, _, _, let body):
+            for cap in captures {
+                if case .aliasExpr(_, let initExpr, _) = cap {
+                    walkExpression(initExpr)
+                }
+            }
             collectStatements(body)
             return false
         case .loweredClosure(_, _, let captures, _, _, let body):
@@ -465,7 +488,7 @@ extension LilaModuleSystem {
             return prefix + [member]
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .generic, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
+             .generic, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }

@@ -81,7 +81,8 @@ extension LilaTypeChecker {
             }
         }
         switch type {
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             for param in params {
                 try ensureTypeReady(param.type, ctx: &ctx)
             }
@@ -969,10 +970,10 @@ extension LilaTypeChecker {
             switch methodName {
             case "isSome", "isNone":
                 return false
-            case "unwrapOr", "unwrapOrElse", "expect", "orElse":
+            case "unwrapOr", "expect":
                 return tEscapableRestricted
-            case "filter":
-                return tEscapableRestricted || isNonCopyable(tArg, ctx: ctx)
+            case "unwrapOrElse", "orElse", "filter":
+                return true
             default:
                 return tEscapableRestricted || isNonCopyable(tArg, ctx: ctx)
             }
@@ -984,7 +985,7 @@ extension LilaTypeChecker {
             case "unwrapOr", "expect", "ok":
                 return isResultVoidT || tEscapableRestricted
             case "unwrapOrElse":
-                return isResultVoidT || tEscapableRestricted || eEscapableRestricted
+                return true
             case "expectErr", "err":
                 return eEscapableRestricted
             default:
@@ -2042,7 +2043,8 @@ extension LilaTypeChecker {
                 return !containsAnyTypeParam(pointee, [tpName])
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
-            case .function(let params, let ret, _):
+            case .function(let params, let ret, _),
+                 .erasedClosure(let params, let ret, _):
                 return params.allSatisfy { !containsAnyTypeParam($0.type, [tpName]) } && allowsVoidInReturnOrContainer(ret)
             case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
@@ -2076,7 +2078,8 @@ extension LilaTypeChecker {
                 return !containsAnyTypeParam(pointee, [tpName])
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
-            case .function(let params, let ret, _):
+            case .function(let params, let ret, _),
+                 .erasedClosure(let params, let ret, _):
                 return params.allSatisfy { !containsAnyTypeParam($0.type, [tpName]) } && allowsVoidInReturnOrContainer(ret)
             case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
@@ -2183,7 +2186,7 @@ extension LilaTypeChecker {
         case .uint64: return v >= 0
         case .float32, .float64, .string, .bool, .void, .selfType,
              .custom(_), .generic(_, _), .tuple(_), .buffer(_), .channelHandle(_), .pointer(_, _),
-             .associated(_, _), .function(_, _, _), .invocation(_, _),
+             .associated(_, _), .function(_, _, _), .erasedClosure(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
              .localComposite(_), .inferred, .pipeControlHandle, .pendingHandle:
             return false
@@ -2288,8 +2291,8 @@ extension LilaTypeChecker {
                 }
             } else if case .generic(_, let args) = t {
                 if try !registerComptimeFunctions(in: args, ctx: &ctx) { return false }
-            } else if case .function(let params, let ret, _) = t {
-                if try !registerComptimeFunctions(in: params.map(\.type) + [ret], ctx: &ctx) { return false }
+            } else if let sig = t.functionSignature {
+                if try !registerComptimeFunctions(in: sig.params.map(\.type) + [sig.returnType], ctx: &ctx) { return false }
             }
         }
         return true
@@ -2658,12 +2661,17 @@ extension LilaTypeChecker {
                 if arg.marker == .mut || p.type.pointerKind == .local(isMutable: true) || (p.isMutable && isLocalCompositeType(p.type, env: ctx.program.env)) {
                     try PureReadConditionValidator.forbidMutArgument(paramName: p.name, ctx: ctx)
                 }
-                let expectedArgT = p.type.pointeeType ?? p.type
+                let expectedArgT = expectedExprHint(for: p.type)
                 ctx.lastExprProvenance = .empty
                 let (cExpr, cType, cIso): (LilaExpr, LilaType, IsolationOrigin?)
                 if arg.marker == .take && p.isTake && isMutableOptionalPlace(arg.expr, ctx: ctx) {
                     let (optExpr, optType) = try checkOptionalTake(targetExpr: arg.expr, expectedType: p.type, ctx: &ctx)
                     (cExpr, cType, cIso) = (optExpr, optType, nil)
+                } else if arg.marker == .take {
+                    let prevTake = ctx.isCheckingTakeCallArg
+                    ctx.isCheckingTakeCallArg = true
+                    defer { ctx.isCheckingTakeCallArg = prevTake }
+                    (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedArgT, ctx: &ctx)
                 } else {
                     (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedArgT, ctx: &ctx)
                 }
@@ -2720,11 +2728,556 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func isInvocationTargetCallableValue(
+        _ inner: LilaExpr,
+        ctx: CheckContext
+    ) -> Bool {
+        switch inner {
+        case .callValue:
+            return true
+        case .call(let name, _):
+            return ctx.pendingStatementWhereDecls[name] != nil
+                || ctx.program.env.lookupVariable(name) != nil
+        case .genericCall, .closureExpr:
+            return false
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .selfRef, .variable,
+             .unary, .binary, .methodCall, .functionRef, .qualifiedVariant,
+             .variantCandidates, .constructUnion, .arrayLiteral, .unopenedArrayLiteral,
+             .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
+             .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .memberAccess, .compileError, .reflectCall,
+             .take, .mutBorrow, .allocPointer, .convertPointer, .invocation,
+             .createInvocation, .tryExpr, .loweredClosure, .optionalTake, .comptimeExpr:
+            return false
+        }
+    }
+
+    private struct InvocationCapturedField {
+        let name: String
+        let semanticType: LilaType
+        let erasedType: LilaType
+        let initExpr: LilaExpr
+        let isMutable: Bool
+        let isDefault: Bool
+        let callArgExpr: LilaExpr
+        let callArgMarker: LilaArgMarker
+        let isOwnedCapture: Bool
+    }
+
+    private static func synthesizeUnboxedInvocationStruct(
+        structName: String,
+        targetCanonical: String,
+        targetField: InvocationCapturedField?,
+        argFields: [InvocationCapturedField],
+        resolvedRet: LilaType,
+        fnEff: LilaEffectSet,
+        isLocalStruct: Bool,
+        provenance: TwoComponentProvenance,
+        isTargetCallValue: Bool,
+        targetTakesSelf: Bool,
+        targetTier: CallableTier,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType) {
+        let allFields: [InvocationCapturedField] = (targetField.map { [$0] } ?? []) + argFields
+        let takesSelf = !allFields.isEmpty
+        let callFnName = "\(structName).__call"
+        let selfParamName = "__closure_self"
+
+        let semanticFields = allFields.map { LilaStructField(name: $0.name, type: $0.semanticType) }
+        let erasedFields = allFields.map { LilaStructField(name: $0.name, type: $0.erasedType) }
+        let captureFieldMutabilities = allFields.map(\.isMutable)
+
+        let callAnnotations = LilaAnnotations(sideEffects: fnEff)
+        let callableInfo = CheckedUnboxedCallableInfo(
+            kind: .closure,
+            tier: .once,
+            callTargetCanonicalName: callFnName,
+            takesSelf: takesSelf,
+            params: [],
+            returnType: resolvedRet,
+            effects: fnEff,
+            annotations: callAnnotations,
+            captureFieldMutabilities: captureFieldMutabilities
+        )
+        let structDef = CheckedStructDef(
+            isLocal: isLocalStruct,
+            name: structName,
+            typeParams: [],
+            conformances: [],
+            fields: semanticFields,
+            deinitBody: nil,
+            deinitEffects: .pure,
+            definingScopeDepth: 0,
+            callableInfo: callableInfo
+        )
+        ctx.program.env.instantiatedStructs[structName] = structDef
+
+        let loweredStructDecl: LilaStmt = .structDecl(
+            visibility: .private,
+            isLocal: isLocalStruct,
+            name: structName,
+            typeParams: [],
+            conformances: [],
+            fields: erasedFields,
+            deinitBody: nil
+        )
+        if ctx.callable.activeTypeParams.isEmpty {
+            ctx.program.loweredTypeDeclsByCanonical[structName] = loweredStructDecl
+            ctx.program.emittedMonoDeclsByDepth[0, default: []].append(loweredStructDecl)
+        }
+
+        var bodyCallArgs: [LilaCallArg] = []
+        if isTargetCallValue, let tf = targetField {
+            if targetTakesSelf {
+                let targetRef: LilaExpr
+                switch targetTier {
+                case .call:
+                    targetRef = .variable(tf.name)
+                case .mut:
+                    targetRef = .mutBorrow(.variable(tf.name))
+                case .once:
+                    targetRef = .take(.variable(tf.name))
+                }
+                bodyCallArgs.append(LilaCallArg(expr: targetRef))
+            }
+        }
+        for af in argFields {
+            bodyCallArgs.append(LilaCallArg(marker: af.callArgMarker, expr: af.callArgExpr))
+        }
+        let bodyCallExpr: LilaExpr
+        if targetCanonical.isEmpty, let tf = targetField {
+            // Plain/erased function pointer target
+            let calleeExpr: LilaExpr = (targetTier == .once) ? .take(.variable(tf.name)) : .variable(tf.name)
+            bodyCallExpr = .callValue(callee: calleeExpr, args: bodyCallArgs)
+        } else {
+            bodyCallExpr = .call(name: targetCanonical, args: bodyCallArgs)
+        }
+        let callBody: [LilaStmt] = (resolvedRet == .void)
+            ? [.expr(bodyCallExpr)]
+            : [.returnStmt(bodyCallExpr)]
+
+        let structType = LilaType.custom(structName)
+        let callParams: [LilaParam] = takesSelf
+            ? [LilaParam(name: selfParamName, type: structType, isTake: true)]
+            : []
+        let erasedReturn = ctx.program.env.eraseToRuntimeType(resolvedRet)
+        let callSig = CheckedFunctionSig(
+            annotations: callAnnotations,
+            isComptime: false,
+            canonicalName: callFnName,
+            callGraphID: callFnName,
+            typeParams: [],
+            params: callParams,
+            returnType: resolvedRet,
+            isSingleExprBody: false,
+            definingScopeDepth: 0
+        )
+        ctx.program.env.instantiatedFunctions[callFnName] = callSig
+        let loweredFuncDecl: LilaStmt = .funcDecl(
+            visibility: .private,
+            annotations: callAnnotations,
+            isComptime: false,
+            name: callFnName,
+            typeParams: [],
+            params: callParams,
+            returnType: erasedReturn,
+            isSingleExprBody: false,
+            body: callBody,
+            whereDecls: []
+        )
+        if ctx.callable.activeTypeParams.isEmpty {
+            ctx.program.loweredFuncDeclsByCanonical[callFnName] = loweredFuncDecl
+            ctx.program.emittedMonoDeclsByDepth[0, default: []].append(loweredFuncDecl)
+        }
+
+        let ctorArgs = allFields.map {
+            $0.isDefault ? LilaCallArg(expr: $0.initExpr, origin: .defaultArg) : LilaCallArg(expr: $0.initExpr)
+        }
+        ctx.lastExprInvocationOrigin = nil
+        ctx.lastExprContainsLocalAccess = isLocalStruct
+        ctx.lastExprIsAbstractComptimeInvocation = false
+        ctx.lastExprProvenance = provenance
+        return (.call(name: structName, args: ctorArgs), structType)
+    }
+
+    private static func checkInvocationCallableValueTarget(
+        _ inner: LilaExpr,
+        directErasedExp: (ret: LilaType, effects: LilaEffectSet)?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let rawCallee: LilaExpr
+        let rawArgs: [LilaCallArg]
+        switch inner {
+        case .callValue(let callee, let args):
+            rawCallee = callee
+            rawArgs = args
+        case .call(let name, let args):
+            rawCallee = .variable(name)
+            rawArgs = args
+        case .genericCall, .closureExpr, .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64, .numericConvert, .string,
+             .boolean, .selfRef, .variable, .unary, .binary, .methodCall, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion, .arrayLiteral,
+             .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
+             .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .memberAccess, .compileError, .reflectCall, .take, .mutBorrow, .allocPointer,
+             .convertPointer, .invocation, .createInvocation, .tryExpr, .loweredClosure,
+             .optionalTake, .comptimeExpr:
+            throw LilaCompileError.invalidInvocation("expected a callable target expression after 'invocation'")
+        }
+
+        let isExplicitTake: Bool
+        let isFreshRvalue: Bool
+        let calleeDisplay: String?
+        switch rawCallee {
+        case .take(let takenInner):
+            isExplicitTake = true
+            isFreshRvalue = false
+            if case .variable(let vn) = takenInner { calleeDisplay = vn } else { calleeDisplay = nil }
+        case .variable(let vn):
+            isExplicitTake = false
+            isFreshRvalue = false
+            calleeDisplay = vn
+        default:
+            isExplicitTake = false
+            isFreshRvalue = true
+            calleeDisplay = nil
+        }
+
+        ctx.lastExprProvenance = .empty
+        let (loweredCallee, calleeType, calleeIso) = try checkExprFull(rawCallee, expectedType: nil, ctx: &ctx)
+        let calleeProv = ctx.lastExprProvenance
+        if let origin = calleeIso {
+            throw LilaCompileError.isolationError(
+                "isolated value '\(origin.pathDescription)' cannot be captured as an invocation target"
+            )
+        }
+
+        let baseType = calleeType.pointeeType ?? calleeType
+        let targetCanonical: String
+        let targetTakesSelf: Bool
+        let targetTier: CallableTier
+        let targetParams: [LilaParam]
+        let resolvedRet: LilaType
+        let fnEff: LilaEffectSet
+        let isTargetCallValue: Bool
+
+        if let info = unboxedCallableInfo(for: baseType, env: ctx.program.env) {
+            if info.tier == .mut && !isExplicitTake && !isFreshRvalue {
+                throw LilaCompileError.invalidInvocation(
+                    "'CallableMut' target '\(calleeDisplay ?? "callable")' requires 'take' in 'invocation (take \(calleeDisplay ?? "cb"))(...)'"
+                )
+            }
+            if info.tier == .once && !isExplicitTake && !isFreshRvalue {
+                throw LilaCompileError.invalidInvocation(
+                    "'CallableOnce' target '\(calleeDisplay ?? "callable")' requires 'take' in 'invocation (take \(calleeDisplay ?? "cb"))(...)'"
+                )
+            }
+            if info.tier == .call && !isExplicitTake && !isFreshRvalue && isNonCopyable(calleeType, ctx: ctx) {
+                throw LilaCompileError.invalidInvocation(
+                    "non-copyable callable target '\(calleeDisplay ?? "callable")' requires 'take' in 'invocation (take \(calleeDisplay ?? "cb"))(...)'"
+                )
+            }
+            if info.tier == .once && !isFreshRvalue {
+                try PureReadConditionValidator.forbidTake(ctx: ctx)
+            }
+            targetCanonical = info.callTargetCanonicalName
+            targetTakesSelf = info.takesSelf
+            targetTier = info.tier
+            targetParams = info.params.enumerated().map {
+                LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
+            }
+            resolvedRet = info.returnType
+            fnEff = info.effects
+            isTargetCallValue = true
+        } else if let sig = baseType.functionSignature {
+            if case .pointer(.single(isMutable: false), .erasedClosure) = calleeType, !isExplicitTake && !isFreshRvalue {
+                throw LilaCompileError.invalidInvocation(
+                    "non-copyable erased closure '\(calleeDisplay ?? "callable")' requires 'take' in 'invocation (take \(calleeDisplay ?? "cb"))(...)'"
+                )
+            }
+            targetCanonical = ""
+            targetTakesSelf = false
+            targetTier = .call
+            targetParams = sig.params.enumerated().map {
+                LilaParam(name: "_\($0.offset)", type: $0.element.type, isTake: $0.element.isTake)
+            }
+            resolvedRet = sig.returnType
+            fnEff = sig.effects
+            isTargetCallValue = false
+        } else if case .pointer(.single(isMutable: false), .invocation(let invRet, let invEff)) = calleeType {
+            if !isExplicitTake && !isFreshRvalue {
+                throw LilaCompileError.invalidInvocation(
+                    "invocation handle '\(calleeDisplay ?? "inv")' requires 'take' in 'invocation (take \(calleeDisplay ?? "inv"))(...)'"
+                )
+            }
+            targetCanonical = ""
+            targetTakesSelf = false
+            targetTier = .once
+            targetParams = []
+            resolvedRet = invRet
+            fnEff = invEff
+            isTargetCallValue = false
+        } else {
+            throw LilaCompileError.invalidInvocation(
+                "'\(calleeDisplay ?? formatUserCallableType(calleeType, env: ctx.program.env))' is not callable in an invocation"
+            )
+        }
+
+        if let idx = rawArgs.firstIndex(where: { $0.label != nil }), let label = rawArgs[idx].label {
+            throw attachCallArgSpan(
+                .labeledArgumentOnFunctionValue(functionType: formatUserCallableType(calleeType, env: ctx.program.env), label: label),
+                argIndex: idx,
+                arg: rawArgs[idx],
+                ctx: ctx
+            )
+        }
+        let targetSig = CheckedFunctionSig(
+            annotations: LilaAnnotations(sideEffects: fnEff),
+            isComptime: false,
+            canonicalName: targetCanonical,
+            callGraphID: targetCanonical,
+            typeParams: [],
+            params: targetParams,
+            returnType: resolvedRet,
+            isSingleExprBody: false,
+            definingScopeDepth: 0
+        )
+        let resolvedArgs = try checkNonGenericInvocationArguments(rawArgs: rawArgs, sig: targetSig, ctx: &ctx)
+        if containsLocalType(resolvedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError("local type '\(resolvedRet.descriptionName)' cannot be returned from an invocation")
+        }
+
+        let targetContainsLocal = containsLocalType(calleeType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        let isLocalStruct = targetContainsLocal
+            || resolvedArgs.argIsLocalTainted
+            || targetParams.contains {
+                $0.type.pointerKind?.isLocal == true
+                    || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            }
+
+        var argFields: [InvocationCapturedField] = []
+        var argProvRoots: [ProvenanceRoot] = []
+        argProvRoots.append(contentsOf: calleeProv.inherited)
+        argProvRoots.append(contentsOf: resolvedArgs.provenance)
+        var allCursorLocks = calleeProv.cursorLocks
+        allCursorLocks.append(contentsOf: resolvedArgs.cursorLocks)
+        var anyArgLocal = false
+
+        for (i, arg) in resolvedArgs.loweredArgs.enumerated() {
+            let p = targetParams[i]
+            let rawArg = rawArgs[i]
+            let field = makeInvocationArgField(
+                index: i,
+                param: p,
+                loweredArg: arg,
+                rawArgExpr: rawArg.expr,
+                ctx: ctx
+            )
+            if field.semanticType.pointerKind?.isLocal == true
+                || containsLocalType(field.semanticType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                anyArgLocal = true
+                if let argPath = resolveAccessPath(for: rawArg.expr, ctx: ctx) {
+                    let mode: BorrowLockMode = (field.semanticType.pointerKind?.isMutable == true) ? .exclusive : .read
+                    argProvRoots.append(ProvenanceRoot(path: argPath, mode: mode))
+                }
+            }
+            argFields.append(field)
+        }
+
+        let targetField: InvocationCapturedField?
+        if isTargetCallValue && !targetTakesSelf {
+            targetField = nil
+        } else {
+            targetField = InvocationCapturedField(
+                name: "__target",
+                semanticType: calleeType,
+                erasedType: ctx.program.env.eraseToRuntimeType(calleeType),
+                initExpr: loweredCallee,
+                isMutable: targetTier == .mut,
+                isDefault: false,
+                callArgExpr: .variable("__target"),
+                callArgMarker: .none,
+                isOwnedCapture: true
+            )
+        }
+
+        let finalLocal = isLocalStruct || anyArgLocal
+        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let provenance = TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(argProvRoots),
+            cursorLocks: mergeProvenanceRoots(allCursorLocks)
+        )
+        let (ctorExpr, structType) = try synthesizeUnboxedInvocationStruct(
+            structName: structName,
+            targetCanonical: targetCanonical,
+            targetField: targetField,
+            argFields: argFields,
+            resolvedRet: resolvedRet,
+            fnEff: fnEff,
+            isLocalStruct: finalLocal,
+            provenance: provenance,
+            isTargetCallValue: isTargetCallValue,
+            targetTakesSelf: targetTakesSelf,
+            targetTier: targetTier,
+            ctx: &ctx
+        )
+
+        if let erasedExp = directErasedExp {
+            return try boxUnboxedCallableIntoErasedInvocation(
+                loweredJob: ctorExpr,
+                jobType: structType,
+                jobIsLocal: finalLocal,
+                expectedRet: erasedExp.ret,
+                expectedEffects: erasedExp.effects,
+                ctx: &ctx
+            )
+        }
+        return (ctorExpr, structType, nil)
+    }
+
+    private static func makeInvocationArgField(
+        index: Int,
+        param: LilaParam,
+        loweredArg: LilaCallArg,
+        rawArgExpr: LilaExpr,
+        ctx: CheckContext
+    ) -> InvocationCapturedField {
+        let fieldName = "__arg\(index)"
+        let paramType = param.type
+        let isLocalMutParam = (paramType.pointerKind == .local(isMutable: true))
+            || (param.isMutable && isLocalCompositeType(paramType, env: ctx.program.env))
+        let isLocalReadParam = (paramType.pointerKind == .local(isMutable: false))
+        let isAutoBorrowAddressableNonCopyable = !param.isTake
+            && !paramType.isPointer
+            && isNonCopyable(paramType, ctx: ctx)
+            && isAddressablePath(rawArgExpr, ctx: ctx)
+
+        if isAutoBorrowAddressableNonCopyable {
+            let viewType: LilaType = .pointer(.local(isMutable: false), paramType)
+            // Keep the raw addressable expression; `lowerArgValue`/`lowerPointerTypedArg`
+            // creates the local read-only borrow from the address without copying.
+            return InvocationCapturedField(
+                name: fieldName,
+                semanticType: viewType,
+                erasedType: ctx.program.env.eraseToRuntimeType(viewType),
+                initExpr: loweredArg.expr,
+                isMutable: false,
+                isDefault: loweredArg.isDefault,
+                callArgExpr: .variable(fieldName),
+                callArgMarker: .none,
+                isOwnedCapture: false
+            )
+        }
+
+        var initExpr = loweredArg.expr
+        if isLocalMutParam {
+            if case .mutBorrow = initExpr {
+                // already a mutable borrow
+            } else {
+                initExpr = .mutBorrow(initExpr)
+            }
+        }
+        let isConsumedInCall = param.isTake || paramType.pointerKind?.isSingle == true
+        let isOwned = isConsumedInCall || (!paramType.isPointer && isNonCopyable(paramType, ctx: ctx))
+        let callArgExpr: LilaExpr = isConsumedInCall ? .take(.variable(fieldName)) : .variable(fieldName)
+        let callArgMarker: LilaArgMarker = isLocalMutParam ? .mut : (param.isTake ? .take : .none)
+        let semanticType = isLocalMutParam && paramType.pointerKind == nil
+            ? .pointer(.local(isMutable: true), paramType)
+            : paramType
+        let isMutField = isLocalMutParam
+        _ = isLocalReadParam
+        return InvocationCapturedField(
+            name: fieldName,
+            semanticType: semanticType,
+            erasedType: ctx.program.env.eraseToRuntimeType(semanticType),
+            initExpr: initExpr,
+            isMutable: isMutField,
+            isDefault: loweredArg.isDefault,
+            callArgExpr: callArgExpr,
+            callArgMarker: callArgMarker,
+            isOwnedCapture: isOwned
+        )
+    }
+
+    static func boxUnboxedCallableIntoErasedInvocation(
+        loweredJob: LilaExpr,
+        jobType: LilaType,
+        jobIsLocal: Bool,
+        expectedRet: LilaType,
+        expectedEffects: LilaEffectSet,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let boxDesc = "single const ptr Invocation<\(expectedRet.descriptionName)>"
+        guard let info = unboxedCallableInfo(for: jobType, env: ctx.program.env) else {
+            throw LilaCompileError.typeMismatch(expected: boxDesc, actual: formatUserCallableType(jobType, env: ctx.program.env))
+        }
+        guard info.params.isEmpty else {
+            throw LilaCompileError.typeMismatch(expected: boxDesc, actual: formatUserCallableType(jobType, env: ctx.program.env))
+        }
+        guard isTypeAssignable(info.returnType, to: expectedRet) else {
+            throw LilaCompileError.typeMismatch(expected: expectedRet.descriptionName, actual: info.returnType.descriptionName)
+        }
+        if jobIsLocal || containsLocalType(jobType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError("local callable '\(formatUserCallableType(jobType, env: ctx.program.env))' cannot be boxed into '\(boxDesc)'")
+        }
+        if let syncHit = containsSyncPtr(jobType, ctx: ctx) {
+            throw LilaCompileError.closureError("sync-capturing callable ('\(syncHit)') cannot be boxed into '\(boxDesc)'")
+        }
+        if expectedEffects.isPure && !info.effects.isPure {
+            throw LilaCompileError.pureViolation(
+                reason: "cannot box impure callable into '@effects(Pure) \(boxDesc)'"
+            )
+        }
+        if !info.effects.isSubset(of: expectedEffects) {
+            throw LilaCompileError.sideEffectNotPermitted(
+                operation: "boxing callable into '\(boxDesc)'",
+                required: info.effects.names.joined(separator: ", "),
+                allowed: expectedEffects.names.joined(separator: ", ")
+            )
+        }
+        if let st = try? lookupCheckedStruct(for: jobType, ctx: &ctx) {
+            try validateErasedBoxDeinitCeiling(
+                fieldTypes: st.fields.map(\.type),
+                boxEffects: expectedEffects,
+                boxDesc: boxDesc,
+                ctx: ctx
+            )
+        }
+        let callArgs: [LilaExpr] = info.takesSelf ? [loweredJob] : []
+        let resultType = LilaType.pointer(
+            .single(isMutable: false),
+            .invocation(returnType: expectedRet, effects: expectedEffects)
+        )
+        ctx.lastExprInvocationOrigin = nil
+        ctx.lastExprContainsLocalAccess = false
+        ctx.lastExprIsAbstractComptimeInvocation = false
+        ctx.lastExprProvenance = .empty
+        return (.createInvocation(functionName: info.callTargetCanonicalName, args: callArgs, movedVars: [], defaultArgIndices: []), resultType, nil)
+    }
+
     static func checkInvocationExpr(
         _ inner: LilaExpr,
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let directErasedExp: (ret: LilaType, effects: LilaEffectSet)? = {
+            guard let exp = expectedType else { return nil }
+            if case .pointer(.single(isMutable: false), .invocation(let ret, let eff)) = exp {
+                return (ret, eff)
+            }
+            if case .invocation(let ret, let eff) = exp {
+                return (ret, eff)
+            }
+            return nil
+        }()
+
+        if isInvocationTargetCallableValue(inner, ctx: ctx) {
+            return try checkInvocationCallableValueTarget(inner, directErasedExp: directErasedExp, ctx: &ctx)
+        }
+
         let fnName: String
         let rawExplicitTypeArgs: [LilaType]?
         let rawArgs: [LilaCallArg]
@@ -2737,27 +3290,12 @@ extension LilaTypeChecker {
             fnName = name
             rawExplicitTypeArgs = typeArgs
             rawArgs = args
-        case .callValue(let callee, _):
-            if case .closureExpr = callee {
-                throw LilaCompileError.invalidInvocation("closures cannot be used with 'invocation' or 'LiThreads.launch' in v1")
-            }
-            throw LilaCompileError.invalidInvocation("expected a direct call of a named function after 'invocation'")
         case .closureExpr:
-            throw LilaCompileError.invalidInvocation("closures cannot be used with 'invocation' or 'LiThreads.launch' in v1")
+            throw LilaCompileError.invalidInvocation("expected a call expression after 'invocation'; wrap closure literal as '(fn [...] (...) = ...)(...)'")
         default:
-            throw LilaCompileError.invalidInvocation("expected a direct call of a named function after 'invocation'")
+            throw LilaCompileError.invalidInvocation("expected a callable target call after 'invocation'")
         }
 
-        if ctx.pendingStatementWhereDecls[fnName] != nil {
-            throw LilaCompileError.invalidInvocation("closures cannot be used with 'invocation' or 'LiThreads.launch' in v1")
-        }
-        if let binding = ctx.program.env.lookupVariable(fnName) {
-            let base = binding.type.pointeeType ?? binding.type
-            if case .function = base {
-                throw LilaCompileError.invalidInvocation("closures cannot be used with 'invocation' or 'LiThreads.launch' in v1")
-            }
-            throw LilaCompileError.invalidInvocation("'\(fnName)' is a variable, not a named function")
-        }
         let gfaMatch = ctx.program.env.lookupGenericFunctionAlias(fnName)
         let sigMatch = ctx.program.env.lookupFunctionOrAlias(fnName)
         guard let sig = gfaMatch?.targetFunction ?? sigMatch else {
@@ -2788,15 +3326,7 @@ extension LilaTypeChecker {
         var invProvenance: [ProvenanceRoot] = []
         var invCursorLocks: [ProvenanceRoot] = []
 
-        let expectedInvReturn: LilaType? = {
-            if let exp = expectedType {
-                let pointee = exp.pointeeType ?? exp
-                if case .invocation(let ret, _) = pointee {
-                    return ret
-                }
-            }
-            return nil
-        }()
+        let expectedInvReturn: LilaType? = directErasedExp?.ret
 
         if let gfa = gfaMatch {
             let (callExpr, retType, subParams, invMeta) = try checkGenericFunctionAliasCall(
@@ -2870,21 +3400,6 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("local type '\(resolvedRet.descriptionName)' cannot be returned from an invocation")
         }
 
-        let containsLocal = argIsLocalTainted || resolvedParams.contains {
-            $0.type.pointerKind?.isLocal == true || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-        }
-        let argDescs = resolvedParams.map { p in
-            let access: String = (p.type.pointerKind == nil && p.isTake)
-                ? "take"
-                : pointerAccessString(p.type.pointerKind)
-            return InvocationArgDescriptor(
-                name: p.name,
-                type: p.type,
-                access: access,
-                isMutable: (p.type.pointerKind?.isMutable ?? false) || p.isMutable,
-                isTransferred: p.isTake
-            )
-        }
         var fnEff: LilaEffectSet
         if sig.annotations.adaptsEffects,
            let summary = ctx.program.adaptsSummaries["func:\(targetCanonical)"] {
@@ -2903,69 +3418,156 @@ extension LilaTypeChecker {
             }
             fnEff.formUnion(deinitEffects(of: resolvedRet, ctx: ctx))
         }
-        var capturedDeinitEff = LilaEffectSet.pure
-        for p in resolvedParams where p.isTake || p.type.pointerKind?.isSingle == true {
-            capturedDeinitEff.formUnion(deinitEffects(of: p.type, ctx: ctx))
-        }
-        let desc = InvocationDescriptor(
-            targetCanonicalName: targetCanonical,
-            targetDisplayName: fnName,
-            args: argDescs,
-            returnType: resolvedRet,
-            annotations: sig.annotations,
-            effectiveEffects: fnEff,
-            containsLocalAccess: containsLocal,
-            capturedDeinitEffects: capturedDeinitEff
-        )
 
-        var evalArgs: [LilaExpr] = []
-        var movedVars: [LilaMovedArgInfo] = []
-        var defaultArgIndices: [Int] = []
-        for (i, arg) in loweredArgs.enumerated() {
-            let (unwrapped, movedName) = unwrapTakesForDeferredEval(arg.expr)
-            var deferredExpr = unwrapped
-            if i < resolvedParams.count,
-               resolvedParams[i].isMutable || resolvedParams[i].type.pointerKind == .local(isMutable: true) {
-                var alreadyBorrow = false
-                if case .mutBorrow = deferredExpr { alreadyBorrow = true }
-                if !alreadyBorrow {
-                    // Preserve the mutable borrow during deferred evaluation instead
-                    // of boxing a snapshot of the argument's current value.
-                    deferredExpr = .mutBorrow(deferredExpr)
+        if let erasedExp = directErasedExp {
+            let containsLocal = argIsLocalTainted || resolvedParams.contains {
+                $0.type.pointerKind?.isLocal == true || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            }
+            let boxDesc = "single const ptr Invocation<\(erasedExp.ret.descriptionName)>"
+            if containsLocal {
+                throw LilaCompileError.pointerError("local invocation cannot be boxed into '\(boxDesc)'")
+            }
+            for p in resolvedParams {
+                if let syncHit = containsSyncPtr(p.type, ctx: ctx) {
+                    throw LilaCompileError.closureError("sync-capturing invocation ('\(syncHit)') cannot be boxed into '\(boxDesc)'")
                 }
             }
-            evalArgs.append(deferredExpr)
-            if let movedName {
-                movedVars.append(LilaMovedArgInfo(index: i, varName: movedName))
+            if erasedExp.effects.isPure && !fnEff.isPure {
+                throw LilaCompileError.pureViolation(
+                    reason: "cannot box impure invocation of '\(fnName)' into '@effects(Pure) \(boxDesc)'"
+                )
             }
-            if arg.isDefault {
-                defaultArgIndices.append(i)
+            if !fnEff.isSubset(of: erasedExp.effects) {
+                throw LilaCompileError.sideEffectNotPermitted(
+                    operation: "boxing invocation of '\(fnName)' into '\(boxDesc)'",
+                    required: fnEff.names.joined(separator: ", "),
+                    allowed: erasedExp.effects.names.joined(separator: ", ")
+                )
+            }
+            let ownedFieldTypes = resolvedParams
+                .filter { $0.isTake || $0.type.pointerKind?.isSingle == true }
+                .map(\.type)
+            try validateErasedBoxDeinitCeiling(
+                fieldTypes: ownedFieldTypes,
+                boxEffects: erasedExp.effects,
+                boxDesc: boxDesc,
+                ctx: ctx
+            )
+
+            let argDescs = resolvedParams.map { p in
+                let access: String = (p.type.pointerKind == nil && p.isTake)
+                    ? "take"
+                    : pointerAccessString(p.type.pointerKind)
+                return InvocationArgDescriptor(
+                    name: p.name,
+                    type: p.type,
+                    access: access,
+                    isMutable: (p.type.pointerKind?.isMutable ?? false) || p.isMutable,
+                    isTransferred: p.isTake
+                )
+            }
+            var capturedDeinitEff = LilaEffectSet.pure
+            for p in resolvedParams where p.isTake || p.type.pointerKind?.isSingle == true {
+                capturedDeinitEff.formUnion(deinitEffects(of: p.type, ctx: ctx))
+            }
+            let desc = InvocationDescriptor(
+                targetCanonicalName: targetCanonical,
+                targetDisplayName: fnName,
+                args: argDescs,
+                returnType: resolvedRet,
+                annotations: sig.annotations,
+                effectiveEffects: fnEff,
+                containsLocalAccess: false,
+                capturedDeinitEffects: capturedDeinitEff
+            )
+            var evalArgs: [LilaExpr] = []
+            var movedVars: [LilaMovedArgInfo] = []
+            var defaultArgIndices: [Int] = []
+            for (i, arg) in loweredArgs.enumerated() {
+                let (unwrapped, movedName) = unwrapTakesForDeferredEval(arg.expr)
+                var deferredExpr = unwrapped
+                if i < resolvedParams.count,
+                   resolvedParams[i].isMutable || resolvedParams[i].type.pointerKind == .local(isMutable: true) {
+                    var alreadyBorrow = false
+                    if case .mutBorrow = deferredExpr { alreadyBorrow = true }
+                    if !alreadyBorrow {
+                        deferredExpr = .mutBorrow(deferredExpr)
+                    }
+                }
+                evalArgs.append(deferredExpr)
+                if let movedName {
+                    movedVars.append(LilaMovedArgInfo(index: i, varName: movedName))
+                }
+                if arg.isDefault {
+                    defaultArgIndices.append(i)
+                }
+            }
+            ctx.lastExprInvocationOrigin = .unique(desc)
+            ctx.lastExprContainsLocalAccess = false
+            ctx.lastExprIsAbstractComptimeInvocation = false
+            ctx.lastExprProvenance = .empty
+            if ctx.callable.isPure {
+                for p in resolvedParams {
+                    try checkLocalValuePureDeinit(p.type, context: "invocation argument '\(p.name)'", ctx: &ctx)
+                }
+            }
+            let resultType = LilaType.pointer(
+                .single(isMutable: false),
+                .invocation(returnType: resolvedRet, effects: fnEff)
+            )
+            return (.createInvocation(functionName: targetCanonical, args: evalArgs, movedVars: movedVars, defaultArgIndices: defaultArgIndices), resultType, nil)
+        }
+
+        // Default: desugar `invocation f(args...)` to unboxed `__LilaInvocation_N` (`CallableOnce() -> R`).
+        var argFields: [InvocationCapturedField] = []
+        var anyArgLocal = argIsLocalTainted
+        for (i, arg) in loweredArgs.enumerated() {
+            let p = resolvedParams[i]
+            let rawExpr: LilaExpr = (i < rawArgs.count) ? rawArgs[i].expr : arg.expr
+            let field = makeInvocationArgField(
+                index: i,
+                param: p,
+                loweredArg: arg,
+                rawArgExpr: rawExpr,
+                ctx: ctx
+            )
+            if field.semanticType.pointerKind?.isLocal == true
+                || containsLocalType(field.semanticType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                anyArgLocal = true
+                if let argPath = resolveAccessPath(for: rawExpr, ctx: ctx) {
+                    let mode: BorrowLockMode = (field.semanticType.pointerKind?.isMutable == true) ? .exclusive : .read
+                    invProvenance.append(ProvenanceRoot(path: argPath, mode: mode))
+                }
+            }
+            argFields.append(field)
+        }
+
+        if ctx.callable.isPure {
+            for af in argFields where af.isOwnedCapture {
+                try checkLocalValuePureDeinit(af.semanticType, context: "invocation argument '\(af.name)'", ctx: &ctx)
             }
         }
 
-        ctx.lastExprInvocationOrigin = .unique(desc)
-        ctx.lastExprContainsLocalAccess = containsLocal
-        ctx.lastExprIsAbstractComptimeInvocation = false
-        ctx.lastExprProvenance = TwoComponentProvenance(
+        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let provenance = TwoComponentProvenance(
             inherited: mergeProvenanceRoots(invProvenance),
             cursorLocks: mergeProvenanceRoots(invCursorLocks)
         )
-
-        if ctx.callable.isPure {
-            for p in resolvedParams {
-                try checkLocalValuePureDeinit(
-                    p.type,
-                    context: "invocation argument '\(p.name)'",
-                    ctx: &ctx
-                )
-            }
-        }
-
-        let resultType = LilaType.pointer(
-            .single(isMutable: false),
-            .invocation(returnType: resolvedRet, effects: fnEff)
+        let (ctorExpr, structType) = try synthesizeUnboxedInvocationStruct(
+            structName: structName,
+            targetCanonical: targetCanonical,
+            targetField: nil,
+            argFields: argFields,
+            resolvedRet: resolvedRet,
+            fnEff: fnEff,
+            isLocalStruct: anyArgLocal,
+            provenance: provenance,
+            isTargetCallValue: false,
+            targetTakesSelf: false,
+            targetTier: .call,
+            ctx: &ctx
         )
-        return (.createInvocation(functionName: targetCanonical, args: evalArgs, movedVars: movedVars, defaultArgIndices: defaultArgIndices), resultType, nil)
+        return (ctorExpr, structType, nil)
     }
 
 }

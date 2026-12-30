@@ -65,8 +65,8 @@ fileprivate comptime fn checkTypeTransferableImpl(
     if reflect.isPointer(t) {
         let acc := reflect.pointerAccess(t)
         let pointee := reflect.pointee(t)
-        if reflect.isFunction(pointee) {
-            compileError("type '" ++ tName ++ "' cannot cross threads: erased function type cannot cross threads")
+        if reflect.kind(pointee) == "erasedClosure" {
+            compileError("type '" ++ tName ++ "' cannot cross threads: erased closure type cannot cross threads")
         }
         var nextBehindSingle := behindSinglePtr
         match acc {
@@ -101,7 +101,10 @@ fileprivate comptime fn checkTypeTransferableImpl(
         return
     }
     if reflect.isFunction(t) {
-        compileError("type '" ++ tName ++ "' cannot cross threads: erased function type cannot cross threads")
+        if reflect.hasSideEffect(t, ReflectSideEffect.GlobalsRead) or reflect.hasSideEffect(t, ReflectSideEffect.GlobalsWrite) {
+            compileError("type '" ++ tName ++ "' cannot cross threads: function pointer permitting Globals cannot cross threads")
+        }
+        return
     }
     if reflect.isUnboxedCallable(t) {
         if reflect.hasSideEffect(t, ReflectSideEffect.GlobalsRead) or reflect.hasSideEffect(t, ReflectSideEffect.GlobalsWrite) {

@@ -259,6 +259,10 @@ extension LilaVM {
         let captures: [VMCaptureCell]
         let callArgs: [VMValue]
         switch sinkValue {
+        case .function(let id):
+            fnID = id
+            captures = []
+            callArgs = [item]
         case .closure(let id, let caps):
             fnID = id
             captures = caps
@@ -270,7 +274,21 @@ extension LilaVM {
             }
             fnID = target.funcID
             captures = []
-            callArgs = target.takesSelf ? [sinkValue, item] : [item]
+            if target.takesSelf {
+                let firstIsPtr: Bool = {
+                    guard module.functions.indices.contains(fnID),
+                          let firstParam = module.functions[fnID].params.first else {
+                        return false
+                    }
+                    if case .pointer = firstParam.type {
+                        return true
+                    }
+                    return false
+                }()
+                callArgs = [firstIsPtr ? sink : sinkValue, item]
+            } else {
+                callArgs = [item]
+            }
         default:
             throw LilaRuntimeError.typeMismatch(expected: "function", actual: sinkValue.typeName(in: module))
         }

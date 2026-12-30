@@ -37,9 +37,12 @@ final class CBackendContext {
     private var needsCReleaseCache: [IRType: Bool] = [:]
     private var mayReachRegionCache: [IRType: Bool] = [:]
 
-    // Canonical function-signature C typedefs for `callIndirect`.
+    // Canonical function-signature C typedefs for raw function pointers and erased closures.
     private var fnKeyBySig: [IRFunctionSignature: String] = [:]
     private var nextFnSigID = 0
+    var rawFnPtrTypedefs: [String: IRFunctionSignature] = [:]
+    private var eclsKeyBySig: [IRFunctionSignature: String] = [:]
+    private var nextEclsSigID = 0
 
     enum NominalRef: Equatable, Hashable {
         case structType(IRTypeID)
@@ -219,7 +222,7 @@ final class CBackendContext {
             break
         case .pendingHandle:
             break
-        case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
             for p in sig.params { recordType(p, visited: &visited) }
             recordType(sig.returnType, visited: &visited)
             for c in sig.captures { recordType(c.type, visited: &visited) }
@@ -294,7 +297,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .function, .invocation, .threadHandle,
+             .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             break
         }
@@ -344,7 +347,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .function, .invocation, .threadHandle,
+             .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             break
         }
@@ -390,7 +393,17 @@ final class CBackendContext {
             return "\(cTypeName(for: inner))*"
         case .captureCell(let inner):
             return "LilaCell_\(typeKey(for: inner))*"
-        case .function:
+        case .function(let sig):
+            let key = typeKey(for: .function(sig))
+            rawFnPtrTypedefs[key] = IRFunctionSignature(
+                params: sig.params,
+                paramIsTake: sig.paramIsTake,
+                returnType: sig.returnType,
+                effects: sig.effects,
+                captures: []
+            )
+            return "LilaFnPtr_\(key)"
+        case .erasedClosure:
             return "LilaClosure"
         case .invocation, .threadHandle:
             return "void*"
@@ -440,13 +453,18 @@ final class CBackendContext {
         case .captureCell(let inner):
             return "cell_\(typeKey(for: inner))"
         case .function(let sig):
-            // Normalize captures out of function value type keys so closures with
-            // identical call signatures share the same C helper/typedef name.
             let norm = IRFunctionSignature(params: sig.params, paramIsTake: sig.paramIsTake, returnType: sig.returnType, effects: sig.effects, captures: [])
             if let existing = fnKeyBySig[norm] { return existing }
             let key = "fn\(nextFnSigID)"
             nextFnSigID += 1
             fnKeyBySig[norm] = key
+            return key
+        case .erasedClosure(let sig):
+            let norm = IRFunctionSignature(params: sig.params, paramIsTake: sig.paramIsTake, returnType: sig.returnType, effects: sig.effects, captures: [])
+            if let existing = eclsKeyBySig[norm] { return existing }
+            let key = "ecls\(nextEclsSigID)"
+            nextEclsSigID += 1
+            eclsKeyBySig[norm] = key
             return key
         case .invocation:
             return "inv"
@@ -471,11 +489,11 @@ final class CBackendContext {
         case .bool:
             return "false"
         case .string, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .ref, .captureCell,
-             .syncObjectType, .invocation, .threadHandle:
+             .syncObjectType, .invocation, .threadHandle, .function:
             return "NULL"
         case .void, .reflectDescriptor, .invocationInfo:
             return "(LilaUnit){0}"
-        case .function:
+        case .erasedClosure:
             return "(LilaClosure){NULL, NULL}"
         case .structType, .objectType, .unionType:
             return "(\(cTypeName(for: irType))){0}"
@@ -484,6 +502,7 @@ final class CBackendContext {
 
     func funcName(_ id: IRFuncID) -> String { "lila_fn_\(id)" }
     func thunkName(_ id: IRFuncID) -> String { "lila_thunk_\(id)" }
+    func rawThunkName(_ id: IRFuncID) -> String { "lila_raw_thunk_\(id)" }
     func globalName(_ id: IRGlobalID) -> String { "lila_g_\(id)" }
     func globalMovedName(_ id: IRGlobalID) -> String { "lila_g_moved_\(id)" }
     func regName(_ reg: IRReg) -> String { "r\(reg)" }
@@ -501,7 +520,7 @@ final class CBackendContext {
         case .float32: return "f32"
         case .float64: return "f64"
         case .string, .bool, .void, .structType, .objectType, .syncObjectType,
-             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
+             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return nil
@@ -513,7 +532,7 @@ final class CBackendContext {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64: return true
         case .float32, .float64, .string, .bool, .void, .structType, .objectType,
              .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .function, .invocation, .threadHandle, .reflectDescriptor,
+             .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor,
              .invocationInfo, .ref, .captureCell:
             return false
         }
@@ -532,7 +551,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .invocation, .threadHandle,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .erasedClosure, .invocation, .threadHandle,
              .captureCell:
             return true
         }
@@ -566,7 +585,7 @@ final class CBackendContext {
             case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
                  .ref(let elem), .captureCell(let elem):
                 return visit(elem)
-            case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
                 return sig.params.contains(where: visit) || visit(sig.returnType)
                     || sig.captures.contains { visit($0.type) }
             case .int8, .int16, .int32, .int64,
@@ -579,7 +598,7 @@ final class CBackendContext {
     }
 
     /// True if `irType` directly or transitively owns C refcounted storage
-    /// (`String`, `multiple const ptr`, `captureCell`, `buffer`, `closure`,
+    /// (`String`, `multiple const ptr`, `captureCell`, `buffer`, `erasedClosure`,
     /// `syncObject`, `channelHandle`).
     func needsCRelease(_ irType: IRType) -> Bool {
         if let cached = needsCReleaseCache[irType] { return cached }
@@ -587,7 +606,7 @@ final class CBackendContext {
         func visit(_ t: IRType) -> Bool {
             guard visited.insert(t).inserted else { return false }
             switch t {
-            case .string, .captureCell, .buffer, .function, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
+            case .string, .captureCell, .buffer, .erasedClosure, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
                 return true
             case .pointer(let kind, _):
                 return kind == .multiple(isMutable: false)
@@ -603,7 +622,7 @@ final class CBackendContext {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .bool, .void,
-                 .invocation, .threadHandle,
+                 .function, .invocation, .threadHandle,
                  .reflectDescriptor, .invocationInfo, .ref:
                 return false
             }
@@ -620,16 +639,16 @@ final class CBackendContext {
     }
 
     /// True when copying/assigning/dropping `irType` always goes through C refcounting
-    /// (RC-only aggregates, closures, synchronized object handles, and channel handles).
+    /// (RC-only aggregates, erased closures, synchronized object handles, and channel handles).
     func isCManagedRC(_ irType: IRType) -> Bool {
         switch irType {
-        case .function, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
+        case .erasedClosure, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle:
             return true
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .unionType,
-             .buffer, .pointer, .invocation, .threadHandle,
+             .buffer, .pointer, .function, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return isRCOnlyManaged(irType)
         }
@@ -643,7 +662,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function,
+             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return false
         }
@@ -670,7 +689,7 @@ final class CBackendContext {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .invocation, .threadHandle,
+             .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return nil
         }
@@ -697,12 +716,12 @@ final class CBackendContext {
                 return module.unions[uid].variants.contains { v in v.fields.contains { visit($0.irType) } }
             case .buffer(let elem), .ref(let elem), .captureCell(let elem):
                 return visit(elem)
-            case .function(let sig):
+            case .erasedClosure(let sig):
                 return sig.captures.contains { visit($0.type) } || sig.params.contains(where: visit)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle,
+                 .function, .syncObjectType, .channelHandle, .pipeControlHandle, .pendingHandle, .invocation, .threadHandle,
                  .reflectDescriptor, .invocationInfo:
                 return false
             }
@@ -764,7 +783,7 @@ final class CBackendContext {
                 }
             case .buffer(let e), .channelHandle(let e), .pointer(_, let e), .ref(let e), .captureCell(let e):
                 scanTypeForDeinit(e, visited: &visited)
-            case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
                 for p in sig.params { scanTypeForDeinit(p, visited: &visited) }
                 scanTypeForDeinit(sig.returnType, visited: &visited)
                 for c in sig.captures { scanTypeForDeinit(c.type, visited: &visited) }
@@ -860,7 +879,7 @@ final class CBackendContext {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
                  .syncObjectType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-                 .function, .invocation, .threadHandle,
+                 .function, .erasedClosure, .invocation, .threadHandle,
                  .reflectDescriptor, .invocationInfo, .ref, .captureCell:
                 return nil
             }

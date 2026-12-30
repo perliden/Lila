@@ -1565,7 +1565,7 @@ extension LilaTypeChecker {
                 typeArgs = args
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .selfType, .buffer,
-                 .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
                 return
             }
@@ -1670,7 +1670,7 @@ extension LilaTypeChecker {
         switch expr {
         case .named:
             return
-        case .callable(let annotations, _, _):
+        case .callable(_, let annotations, _, _):
             ctx.program.strictness.checkRedundantSideEffects(
                 annotations: annotations,
                 level: level,
@@ -2326,6 +2326,17 @@ extension LilaTypeChecker {
                 returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
                 effects: effects
             )
+        case .erasedClosure(let params, let ret, let effects):
+            return .erasedClosure(
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolveComptimeAliasArg($0.type, visiting: &visiting, ctx: &ctx),
+                        isTake: $0.isTake
+                    )
+                },
+                returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
+                effects: effects
+            )
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType, .custom,
              .buffer, .pointer, .associated, .invocation, .threadHandle,
@@ -2816,10 +2827,10 @@ extension LilaTypeChecker {
                     }
                 }
             }
-        case .callable(let annotations, let params, let returnType):
+        case .callable(let tier, let annotations, let params, let returnType):
             if let badAnnotation = annotations.rawNames.first(where: { $0 != "effects" && $0 != "banEffects" }) {
                 throw LilaCompileError.invalidAnnotation(
-                    "unsupported annotation '@\(badAnnotation)' on 'Callable' typespec; only '@effects(...)' and '@banEffects(...)' are allowed"
+                    "unsupported annotation '@\(badAnnotation)' on '\(tier.displayName)' typespec; only '@effects(...)' and '@banEffects(...)' are allowed"
                 )
             }
             try ctx.withSavedState { ctx in
@@ -2838,16 +2849,16 @@ extension LilaTypeChecker {
                             localTypeParams: ctx.callable.localTypeParams
                         ) {
                         throw LilaCompileError.pointerError(
-                            "'take' cannot be used on Copyable parameter type '\(p.type.descriptionName)' in 'Callable'"
+                            "'take' cannot be used on Copyable parameter type '\(p.type.descriptionName)' in '\(tier.displayName)'"
                         )
                     }
                 }
                 if returnType != .void {
-                    try validatePointerType(returnType, position: .other(context: "Callable return type"), isTake: false, ctx: ctx)
+                    try validatePointerType(returnType, position: .other(context: "\(tier.displayName) return type"), isTake: false, ctx: ctx)
                     try ensureTypeReady(returnType, ctx: &ctx)
                     if containsLocalType(returnType, ctx: ctx) {
                         throw LilaCompileError.pointerError(
-                            "'Callable' return type '\(returnType.descriptionName)' must satisfy 'Escapable' in v1"
+                            "'\(tier.displayName)' return type '\(returnType.descriptionName)' must satisfy 'Escapable'"
                         )
                     }
                 }
@@ -2855,8 +2866,8 @@ extension LilaTypeChecker {
         case .intersection(let l, let r):
             try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
             try validateTypespecExprGenerics(r, activeTypeParams: activeTypeParams, ctx: &ctx)
-            var leftSigs: [(params: [LilaFunctionParam], returnType: LilaType)] = []
-            var rightSigs: [(params: [LilaFunctionParam], returnType: LilaType)] = []
+            var leftSigs: [(tier: CallableTier, params: [LilaFunctionParam], returnType: LilaType)] = []
+            var rightSigs: [(tier: CallableTier, params: [LilaFunctionParam], returnType: LilaType)] = []
             collectCallableSignatures(in: l, env: ctx.program.env, into: &leftSigs)
             collectCallableSignatures(in: r, env: ctx.program.env, into: &rightSigs)
             for ls in leftSigs {
@@ -2865,7 +2876,7 @@ extension LilaTypeChecker {
                         throw LilaCompileError.conflictingConformance(
                             type: "<Callable bound>",
                             typespec: "Callable",
-                            reason: "cannot intersect conflicting 'Callable' signatures 'Callable(\(ls.params.map(\.descriptionName).joined(separator: ", "))) -> \(ls.returnType.descriptionName)' and 'Callable(\(rs.params.map(\.descriptionName).joined(separator: ", "))) -> \(rs.returnType.descriptionName)'"
+                            reason: "cannot intersect conflicting callable signatures '\(ls.tier.displayName)(\(ls.params.map(\.descriptionName).joined(separator: ", "))) -> \(ls.returnType.descriptionName)' and '\(rs.tier.displayName)(\(rs.params.map(\.descriptionName).joined(separator: ", "))) -> \(rs.returnType.descriptionName)'"
                         )
                     }
                 }
@@ -2873,7 +2884,7 @@ extension LilaTypeChecker {
         case .union(let l, let r):
             if typespecContainsCallable(l, env: ctx.program.env) || typespecContainsCallable(r, env: ctx.program.env) {
                 throw LilaCompileError.invalidAnnotation(
-                    "'Callable' cannot be used inside a typespec union ('|') in v1"
+                    "'Callable', 'CallableMut', and 'CallableOnce' cannot be used inside a typespec union ('|')"
                 )
             }
             try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
@@ -2885,11 +2896,11 @@ extension LilaTypeChecker {
         in expr: LilaTypespecExpr,
         env: LilaTypeEnv,
         visited: Set<String> = [],
-        into out: inout [(params: [LilaFunctionParam], returnType: LilaType)]
+        into out: inout [(tier: CallableTier, params: [LilaFunctionParam], returnType: LilaType)]
     ) {
         switch expr {
-        case .callable(_, let params, let ret):
-            out.append((params: params, returnType: ret))
+        case .callable(let tier, _, let params, let ret):
+            out.append((tier: tier, params: params, returnType: ret))
         case .intersection(let l, let r), .union(let l, let r):
             collectCallableSignatures(in: l, env: env, visited: visited, into: &out)
             collectCallableSignatures(in: r, env: env, visited: visited, into: &out)

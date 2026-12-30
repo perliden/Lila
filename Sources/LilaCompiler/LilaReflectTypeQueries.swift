@@ -217,9 +217,11 @@ enum LilaReflectTypeQuery {
             if case .function = type { return .bool(true) }
             return .bool(false)
         case "isPointer":
+            if case .pointer(.single(isMutable: false), .invocation) = type { return .bool(false) }
             if case .pointer = type { return .bool(true) }
             return .bool(false)
         case "isInvocation":
+            if case .pointer(.single(isMutable: false), .invocation) = type { return .bool(true) }
             if case .invocation = type { return .bool(true) }
             return .bool(false)
         case "isThreadHandle":
@@ -318,6 +320,8 @@ enum LilaReflectTypeQuery {
             if source.unionExists(named: base) { return "union" }
         }
         if case .function = t { return "function" }
+        if case .erasedClosure = t { return "erasedClosure" }
+        if case .pointer(.single(isMutable: false), .invocation) = t { return "invocation" }
         if case .pointer = t { return "pointer" }
         if case .invocation = t { return "invocation" }
         if case .threadHandle = t { return "threadHandle" }
@@ -350,7 +354,8 @@ enum LilaReflectTypeQuery {
             return elements.allSatisfy { isConcrete($0, source: source) }
         case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcrete(elem, source: source)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             return params.allSatisfy { isConcrete($0.type, source: source) }
                 && isConcrete(returnType, source: source)
         case .invocation(let returnType, _), .threadHandle(let returnType):

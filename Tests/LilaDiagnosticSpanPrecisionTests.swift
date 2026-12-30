@@ -172,12 +172,13 @@ final class LilaDiagnosticSpanPrecisionTests: LilaTestCase {
         XCTAssertEqual(directSpan.column, 9)
 
         let stdlibGeneric = """
-        struct Box { val: Int }
-        fn read(p: view Box) -> Int { return p.val }
+        struct Holder { cb: single const ptr @effects(Pure) (Int) -> Int }
+        @effects(Pure) fn inc(x: Int) -> Int = x + 1
+        @effects(Contained) fn useHolder(take h: Holder) -> Int { return 0 }
         fn main() {
-            let x := Box(val: 10)
-            let h := std.threads.launch(invocation read(x))
-            println(std.threads.join(take h))
+            let h := Holder(cb: inc)
+            let t := std.threads.launch(invocation useHolder(take h))
+            println(std.threads.join(take t))
         }
         """
         let maybeStdlibErr = await Self.compileError(stdlibGeneric)
@@ -185,10 +186,10 @@ final class LilaDiagnosticSpanPrecisionTests: LilaTestCase {
         guard case .comptimeError(let message) = stdlibErr.kind else {
             return XCTFail("Expected comptimeError, got \(stdlibErr)")
         }
-        XCTAssertTrue(message.contains("local borrow cannot cross threads"), "got: \(message)")
+        XCTAssertTrue(message.contains("cannot cross threads"), "got: \(message)")
         let stdlibSpan = try XCTUnwrap(stdlibErr.span)
         XCTAssertNil(stdlibSpan.file)
-        XCTAssertEqual(stdlibSpan.line, 5)
+        XCTAssertEqual(stdlibSpan.line, 6)
         XCTAssertEqual(stdlibSpan.column, 14)
     }
 

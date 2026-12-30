@@ -145,9 +145,25 @@ extension FunctionLowerer {
         // Keep the rvalue being stored guarded while the target expression evaluates;
         // the target may unwind via `try` or fail at runtime.
         pushPartialTempIfRvalue(valReg, expr: valueExpr, irType: valType)
-        let (fieldRef, fieldLilaType) = try resolveMemberRef(target: target, member: member)
-        let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
-        emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
+        let (fieldRef, fieldIRType, fieldLilaType) = try resolveMemberRef(target: target, member: member)
+        let valIsPointer: Bool
+        if case .pointer = valType {
+            valIsPointer = true
+        } else {
+            valIsPointer = false
+        }
+        if case .pointer(.local(isMutable: true), let pointeeType) = fieldLilaType,
+           case .pointer(.local(isMutable: true), let pointeeIR) = fieldIRType,
+           !valIsPointer {
+            let ptrReg = allocReg(type: fieldIRType)
+            emit(.loadRef(dst: ptrReg, ref: fieldRef))
+            let pointeeRef = allocReg(type: .ref(pointeeIR))
+            emit(.refPointer(dst: pointeeRef, ptr: ptrReg))
+            emit(.storeRef(ref: pointeeRef, src: valReg, dropOld: lowerer.module.typeNeedsDrop(pointeeType)))
+        } else {
+            let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
+            emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
+        }
         popPartialTemps(downTo: savedPartial)
         flushCurrentTempFrame(excludingReg: valReg)
     }
@@ -694,7 +710,14 @@ extension FunctionLowerer {
             if case .pointer(.local(isMutable: false), _) = returnType, !isPointerTypedExpr(expr) {
                 (retReg, _) = try lowerLetValue(type: returnType, valueExpr: expr)
             } else {
-                (retReg, _) = try lowerExpr(expr)
+                let (rawRetReg, rawRetType) = try lowerExpr(expr)
+                if !returnType.isPointer, case .pointer(.local, let ptIR) = rawRetType {
+                    let deref = allocReg(type: ptIR)
+                    emit(.derefPointer(dst: deref, ptr: rawRetReg))
+                    retReg = deref
+                } else {
+                    retReg = rawRetReg
+                }
             }
             try guardTempBufferNotEscaping(retReg, context: "return statement")
             flushCurrentTempFrame(excludingReg: retReg)
@@ -1338,7 +1361,7 @@ extension FunctionLowerer {
             return try checkedIntPatternConst(v, for: irType, as: UInt64.self) { .uint64($0) }
         case .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .pointer, .function, .invocation, .threadHandle, .reflectDescriptor,
+             .pointer, .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor,
              .invocationInfo, .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")
         }

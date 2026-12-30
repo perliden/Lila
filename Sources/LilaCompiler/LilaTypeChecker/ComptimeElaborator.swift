@@ -80,6 +80,55 @@ extension LilaTypeChecker {
         return detector.found
     }
 
+    private struct CallerEffectsReflectDetector: LilaASTVisitor {
+        let env: LilaTypeEnv
+        var visited: Set<String>
+        var found = false
+
+        mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+            if found { return false }
+            switch expr {
+            case .reflectCall(let method, _, _):
+                if method == "callerSideEffects" || method == "callerPermitsSideEffect" {
+                    found = true
+                    return false
+                }
+                return true
+            case .methodCall(let target, let method, _):
+                if case .variable("reflect") = target,
+                   method == "callerSideEffects" || method == "callerPermitsSideEffect" {
+                    found = true
+                    return false
+                }
+                return true
+            case .call(let callee, _), .genericCall(let callee, _, _):
+                guard !visited.contains(callee) else { return true }
+                let fnSig = env.lookupFunctionOrAlias(callee) ?? env.comptimeFunctions[callee]
+                guard let fnSig, fnSig.isComptime else { return true }
+                let body = fnSig.rawBody ?? fnSig.comptimeBody ?? env.comptimeFunctions[callee]?.comptimeBody
+                guard let body else { return true }
+                visited.insert(callee)
+                try walk(body)
+                return !found
+            default:
+                return true
+            }
+        }
+    }
+
+    static func containsCallerEffectsReflect(
+        _ stmts: [LilaStmt],
+        env: LilaTypeEnv,
+        rootName: String? = nil
+    ) -> Bool {
+        var visited: Set<String> = []
+        if let rootName { visited.insert(rootName) }
+        var detector = CallerEffectsReflectDetector(env: env, visited: visited)
+        // Invariant: CallerEffectsReflectDetector never throws.
+        try! detector.walk(stmts)
+        return detector.found
+    }
+
     // MARK: - Comptime Match Pattern Helpers
 
     private static func findMutableBindingInPattern(_ pattern: LilaPattern) -> String? {
@@ -110,7 +159,7 @@ extension LilaTypeChecker {
         case .custom, .generic:
             return try lookupCheckedUnionInfo(for: type, ctx: &ctx) != nil
         case .float32, .float64, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .associated, .function, .invocation, .threadHandle, .constant,
+             .associated, .function, .erasedClosure, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return false
         }
@@ -634,13 +683,14 @@ extension LilaTypeChecker {
             allowComptimeNodes: true,
             startingExprID: lowerer.nextExprID
         )
+        let callableTargets = LoweredASTBuilder.extractCallableStructTargets(from: ctx.program.env)
         try lowerer.registerComptimeEnvironment(
             declarations: loweredEnv.statements,
             exprTypes: loweredEnv.exprTypes,
             exprSpans: loweredEnv.exprSpans,
-            externalGlobals: externalGlobals
+            externalGlobals: externalGlobals,
+            callableStructTargets: callableTargets
         )
-        lowerer.resolveCallableStructTargets(LoweredASTBuilder.extractCallableStructTargets(from: ctx.program.env))
 
         var bcModule = LilaBytecodeCompiler.compile(lowerer.module)
         let convertedExpr = try LoweredASTBuilder.lowerExpr(

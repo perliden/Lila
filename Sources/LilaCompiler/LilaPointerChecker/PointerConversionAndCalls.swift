@@ -22,6 +22,7 @@ extension LilaTypeChecker {
         let preCheckedArg: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?
         let preCheckedProvenance: TwoComponentProvenance
         let isLegacyOwnedTransfer: Bool
+        var allowMonomorphizedViewDeref: Bool = false
         var capturedProvenance: TwoComponentProvenance = .empty
     }
 
@@ -73,7 +74,7 @@ extension LilaTypeChecker {
         switch type {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
-             .function, .reflectDescriptor, .constant, .inferred,
+             .function, .erasedClosure, .reflectDescriptor, .constant, .inferred,
              .pointer, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle:
             return false
         case .string, .buffer, .tuple:
@@ -541,7 +542,7 @@ extension LilaTypeChecker {
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
-             .function, .invocation, .threadHandle, .constant,
+             .function, .erasedClosure, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil
         }
@@ -557,7 +558,7 @@ extension LilaTypeChecker {
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
-             .function, .invocation, .threadHandle, .constant,
+             .function, .erasedClosure, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil
         }
@@ -607,7 +608,8 @@ extension LilaTypeChecker {
         defaultContext: DefaultArgEvalContext? = nil,
         legacyOwnedTransferParams: Set<String> = [],
         ctx: inout CheckContext,
-        stripMismatchedLabels: Bool = false
+        stripMismatchedLabels: Bool = false,
+        allowMonomorphizedViewDeref: Bool = false
     ) throws -> (args: [LilaCallArg], provenances: [TwoComponentProvenance]) {
         guard args.count == params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: params.count, actual: args.count)
@@ -666,7 +668,7 @@ extension LilaTypeChecker {
                     isLocalSelfRef = false
                 }
 
-                let expectedExprType = param.type.pointeeType ?? param.type
+                let expectedExprType = expectedExprHint(for: param.type)
                 let isClosureArg: Bool = {
                     if case .closureExpr = arg.expr { return true }
                     if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
@@ -681,7 +683,8 @@ extension LilaTypeChecker {
                     isClosureArg: isClosureArg,
                     preCheckedArg: preCheckedArg,
                     preCheckedProvenance: preCheckedProvenance,
-                    isLegacyOwnedTransfer: legacyOwnedTransferParams.contains(param.name)
+                    isLegacyOwnedTransfer: legacyOwnedTransferParams.contains(param.name),
+                    allowMonomorphizedViewDeref: allowMonomorphizedViewDeref
                 )
 
                 let result: CheckedCallArgument
@@ -739,7 +742,7 @@ extension LilaTypeChecker {
                 }
                 ctx.program.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.program.env)
                 let isStatefulSingleClosureBorrow: Bool = {
-                    guard case .pointer(let pk, .function(_, _, let effects)) = valType,
+                    guard case .pointer(let pk, .erasedClosure(_, _, let effects)) = valType,
                           pk.isSingle, !effects.isPure else {
                         return false
                     }
@@ -749,9 +752,10 @@ extension LilaTypeChecker {
                 if cap.isExclusive, case .variable(let vn) = arg.expr {
                     try noteCapturedPointerMutation(name: vn, ctx: &ctx)
                 }
-                let transfersInvocationHandle: Bool = {
-                    guard case .pointer(_, .invocation) = valType else { return false }
-                    if case .ownedTransfer = cap { return true }
+                let transfersCallableOrInvocation: Bool = {
+                    guard case .ownedTransfer = cap else { return false }
+                    if case .pointer(_, .invocation) = valType { return true }
+                    if unboxedCallableInfo(for: valType, env: ctx.program.env) != nil { return true }
                     return false
                 }()
                 let access = CallAccessRecord(
@@ -762,7 +766,7 @@ extension LilaTypeChecker {
                     isExclusive: argIsExclusive,
                     isTemp: isTemp,
                     takeVar: takeVarKey,
-                    preservesProvenanceModes: transfersInvocationHandle
+                    preservesProvenanceModes: transfersCallableOrInvocation
                 )
                 let outLabel = stripMismatchedLabels ? nil : arg.label
                 let loweredArg = LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr, origin: arg.origin)
@@ -833,6 +837,18 @@ extension LilaTypeChecker {
                 let prev = ctx.isCheckingLocalClosureArg
                 ctx.isCheckingLocalClosureArg = true
                 defer { ctx.isCheckingLocalClosureArg = prev }
+                if state.arg.marker == .take {
+                    let prevTake = ctx.isCheckingTakeCallArg
+                    ctx.isCheckingTakeCallArg = true
+                    defer { ctx.isCheckingTakeCallArg = prevTake }
+                    evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+                } else {
+                    evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+                }
+            } else if state.arg.marker == .take {
+                let prevTake = ctx.isCheckingTakeCallArg
+                ctx.isCheckingTakeCallArg = true
+                defer { ctx.isCheckingTakeCallArg = prevTake }
                 evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
             } else {
                 evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
@@ -844,7 +860,7 @@ extension LilaTypeChecker {
             expr: out.expr,
             actualType: out.type,
             targetType: state.param.type,
-            ctx: ctx
+            ctx: &ctx
         ) {
             out = EvaluatedCallArg(expr: coerced.expr, type: coerced.type, isolation: out.isolation)
         }
@@ -1010,7 +1026,7 @@ extension LilaTypeChecker {
         }
         let varName = takeKey.name
         try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
-        try forbidTakeOfClosureCapturedVariable(varName, includeRepeatReason: true, ctx: ctx)
+        try forbidTakeOfClosureCapturedVariable(varName, includeRepeatReason: true, ctx: &ctx)
         let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
         let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
         if case .view = srcKind {
@@ -1037,7 +1053,13 @@ extension LilaTypeChecker {
             try validateSingleConstPointeeNoSyncPtr(pointee: pointee, param: param, ctx: ctx)
         }
         let outExpr: LilaExpr
-        if srcKind == .singleMutPtr && targetMode == .takeSingleConstPtr {
+        if case .createInvocation = evaluated.expr {
+            outExpr = evaluated.expr
+        } else if case .allocPointer = evaluated.expr {
+            outExpr = evaluated.expr
+        } else if case .loweredClosure = evaluated.expr {
+            outExpr = evaluated.expr
+        } else if srcKind == .singleMutPtr && targetMode == .takeSingleConstPtr {
             outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(evaluated.expr))
         } else {
             outExpr = .take(evaluated.expr)
@@ -1204,7 +1226,7 @@ extension LilaTypeChecker {
             ctx: ctx
         ) ?? VarKey(scopeDepth: depth, name: varName)
         try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
-        try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: true, ctx: ctx)
+        try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: true, ctx: &ctx)
         if depth == 0 {
             throw LilaCompileError.pointerError(
                 "whole-value 'take' is forbidden on global variable '\(varName)'; wrap it in 'var \(varName): Optional<T>' for destructive extraction"
@@ -1346,7 +1368,7 @@ extension LilaTypeChecker {
                 )
             }
             try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
-            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
+            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: &ctx)
             try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
             guard case .pointer(.single, _) = valType else {
                 throw LilaCompileError.pointerError(
@@ -1451,7 +1473,7 @@ extension LilaTypeChecker {
                 )
             }
             try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
-            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
+            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: &ctx)
             try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
             guard case .pointer(.single(isMutable: true), _) = valType else {
                 throw LilaCompileError.pointerError(
@@ -1655,7 +1677,16 @@ extension LilaTypeChecker {
             } else if ctx.readOnlyConditionContext != nil && isNonPointerMode && isBorrowOnlyMutableLocal(effectiveValType, ctx: ctx) {
                 try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
             }
-            if let msg = checkPointerConversion(
+            let allowViewPCompat = state.allowMonomorphizedViewDeref
+                && isNonPointerMode
+                && srcKind == .view
+                && !param.isTake
+                && !param.isMutable
+                && valType.pointerKind == .local(isMutable: false)
+                && valType.pointeeType == param.type
+                && satisfiesEscapable(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams, localTypeParams: ctx.callable.localTypeParams)
+                && !containsSynchronizedObject(param.type, env: ctx.program.env)
+            if !allowViewPCompat, let msg = checkPointerConversion(
                 paramName: param.name,
                 source: srcKind,
                 sourceType: valType,
@@ -1725,9 +1756,13 @@ extension LilaTypeChecker {
     private static func forbidTakeOfClosureCapturedVariable(
         _ varName: String,
         includeRepeatReason: Bool,
-        ctx: CheckContext
+        ctx: inout CheckContext
     ) throws {
         guard ctx.closureCapturedVarNames.contains(varName) else { return }
+        if ctx.isCheckingUnboxedClosureBody && ctx.closureTakeableCaptureNames.contains(varName) {
+            ctx.closureConsumedCaptureNames.insert(varName)
+            return
+        }
         let reason = includeRepeatReason ? ", because the closure may be called more than once" : ""
         throw LilaCompileError.closureError(
             "'\(varName)' is captured by the closure and cannot be moved inside it\(reason)"
@@ -1771,7 +1806,7 @@ extension LilaTypeChecker {
         param: LilaParam,
         isNonPointerMode: Bool
     ) throws {
-        if isNonPointerMode, case .pointer(let lk, .function) = valType, lk.isLocal {
+        if isNonPointerMode, case .pointer(let lk, .erasedClosure) = valType, lk.isLocal {
             throw LilaCompileError.pointerError(
                 "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
             )

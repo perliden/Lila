@@ -1450,22 +1450,25 @@ final class LilaRuntimeTests: LilaTestCase {
             }
             println(total)
 
-            var savedFn: @effects(Pure) () -> Int := @effects(Pure) fn () -> Int = -1
+            var savedFn: Optional<single const ptr @effects(Pure) () -> Int> := None
             var j := 0
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                let f: @effects(Pure) () -> Int := @effects(Pure) fn [captured] () -> Int {
+                let f: single const ptr @effects(Pure) () -> Int := @effects(Pure) fn [captured] () -> Int {
                     return captured
                 }
-                if j == 0 {
-                    savedFn := f
-                }
                 funcsSum := funcsSum + f()
+                if j == 0 {
+                    savedFn := Some(take f)
+                }
                 j := j + 1
             }
             println(funcsSum)
-            println(savedFn())
+            match take savedFn {
+                Some(fn0) => { println(fn0()) }
+                None => { println(-1) }
+            }
         }
         """
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: loops), "10200\n64\n1\n")

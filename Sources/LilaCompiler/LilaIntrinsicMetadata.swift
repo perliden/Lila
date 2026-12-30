@@ -35,6 +35,7 @@ enum IntrinsicResultShape: Sendable {
     case pipeControlHandle
     case pendingHandle
     case arrayOfSecondTypeArg
+    case tupleOfFirstHalfTypeArgs
     case namedUnion(String)
 }
 
@@ -194,7 +195,9 @@ extension IRIntrinsic {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return nil
         }
     }
@@ -270,7 +273,9 @@ extension IRIntrinsic {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return nil
         }
     }
@@ -325,7 +330,9 @@ extension IRIntrinsic {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return true
         }
     }
@@ -369,7 +376,9 @@ extension IRIntrinsic {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             return true
         case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
@@ -523,7 +532,8 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .pendingHandle, bufferArgumentMode: nil)
         case .parallelWait, .parallelRethrow, .parallelPendingDrop,
              .parallelScopedForEachChunkMut,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedRun:
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
         case .parallelHasTrap:
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
@@ -534,6 +544,8 @@ extension IRIntrinsic {
         case .parallelScopedMapChunks,
              .parallelScopedMap:
             return IntrinsicDescriptor(result: .arrayOfSecondTypeArg, bufferArgumentMode: nil)
+        case .parallelScopedJoin:
+            return IntrinsicDescriptor(result: .tupleOfFirstHalfTypeArgs, bufferArgumentMode: nil)
         }
     }
 
@@ -600,6 +612,16 @@ extension IRIntrinsic {
                 )
             }
             return .generic(name: LilaStdlibNames.array, args: [typeArgs[1]])
+        case .tupleOfFirstHalfTypeArgs:
+            guard typeArgs.count >= 4, typeArgs.count % 2 == 0 else {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: rawValue,
+                    expected: 4,
+                    actual: typeArgs.count
+                )
+            }
+            let half = typeArgs.count / 2
+            return .tuple(Array(typeArgs.prefix(half)))
         case .namedUnion(let baseName):
             return .generic(name: baseName, args: [try requireElementType(typeArgs)])
         }

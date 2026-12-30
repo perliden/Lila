@@ -13,9 +13,9 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 10
+    static let schemaVersion = 13
     /// Bump whenever the on-disk envelope/encoding layout changes.
-    static let diskFormatVersion = 6
+    static let diskFormatVersion = 8
 
     static let platformName: String = {
         #if os(Linux)
@@ -1937,6 +1937,7 @@ enum LilaCacheKeys {
         subRet: LilaType,
         comptimeParamDescriptors: [String: InvocationDescriptor],
         monoName: String,
+        trackedCallerEffects: LilaEffectSet? = nil,
         ctx: LilaTypeChecker.CheckContext
     ) -> String? {
         guard LilaCompilationCache.shared.isEnabled,
@@ -1994,12 +1995,19 @@ enum LilaCacheKeys {
                 descArgKeys.joined(separator: ","),
             ].joined(separator: "="))
         }
+        let callerEffKey: String
+        if let eff = trackedCallerEffects {
+            callerEffKey = "callerEff:\(eff.names.sorted().joined(separator: ","))"
+        } else {
+            callerEffKey = "callerEff:-"
+        }
         return [
             "func",
             ctx.program.stdlibSnapshotID,
             LilaCacheConfig.buildKey(for: ctx.program.buildMode),
             ctx.callable.strictness.rawValue,
             monoName,
+            callerEffKey,
             baseKey,
             typeKeys.joined(separator: "|"),
             descriptorKeys.joined(separator: "&"),

@@ -393,7 +393,7 @@ final class LilaIsolationTests: LilaTestCase {
         let nestedFuncCapture = """
         struct Data { v: Int }
         fn useLocal(d: view Data) -> Int {
-            let inner: @effects(Pure) () -> Int := @effects(Pure) fn [d] () -> Int {
+            let inner: single const ptr @effects(Pure) () -> Int := @effects(Pure) fn [d] () -> Int {
                 return d.v
             }
             return inner()

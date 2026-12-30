@@ -199,7 +199,7 @@ extension LilaTypeChecker {
             }
             try requireCount(2)
             let ctrl = try checkControl(0)
-            let expectedInv: LilaType = .invocation(returnType: .void, effects: .all)
+            let expectedInv: LilaType = .pointer(.single(isMutable: false), .invocation(returnType: .void, effects: .all))
             let (checkedInv, invType, invIso) = try checkExprFull(args[1].expr, expectedType: expectedInv, ctx: &ctx)
             guard case .pointer(_, .invocation(let invRet, let invEff)) = invType, invRet == .void else {
                 throw LilaCompileError.typeMismatch(
@@ -232,20 +232,37 @@ extension LilaTypeChecker {
             let elemType = ta[0]
             let sinkParamType = ta[1]
             let ctrl = try checkControl(0)
-            let (sinkExpr, sinkType) = try checkExpr(args[1].expr, expectedType: sinkParamType, ctx: &ctx)
+            let sinkParam = LilaParam(name: "sink", type: .pointer(.local(isMutable: true), sinkParamType))
+            let loweredSink = try checkPointerAwareCallArguments(
+                [args[1]],
+                params: [sinkParam],
+                calleeEffects: reqEffects,
+                ctx: &ctx
+            )
+            let sinkExpr: LilaExpr
+            if loweredSink[0].marker == .mut {
+                if case .mutBorrow = loweredSink[0].expr {
+                    sinkExpr = loweredSink[0].expr
+                } else {
+                    sinkExpr = .mutBorrow(loweredSink[0].expr)
+                }
+            } else {
+                sinkExpr = loweredSink[0].expr
+            }
             if ctx.callable.isAdaptsScope {
                 ctx.callable.sawAdaptingOperation = true
-                let unwrappedSink = sinkType.pointeeType ?? sinkType
+                let unwrappedSink = sinkParamType.pointeeType ?? sinkParamType
                 if let sinkInfo = unboxedCallableInfo(for: unwrappedSink, env: ctx.program.env) {
                     ctx.callable.adaptsCollector?.recordEffects(sinkInfo.effects)
-                } else if case .function(_, _, let sinkEffects) = unwrappedSink {
-                    ctx.callable.adaptsCollector?.recordEffects(sinkEffects)
+                } else if let sig = unwrappedSink.functionSignature {
+                    ctx.callable.adaptsCollector?.recordEffects(sig.effects)
                 }
             }
             let sinkAnn = LilaAnnotations(forbiddenSideEffectTokens: [.globals])
             guard typeSatisfies(
-                sinkType,
+                sinkParamType,
                 .callable(
+                    tier: .mut,
                     annotations: sinkAnn,
                     params: [LilaFunctionParam(type: elemType, isTake: true)],
                     returnType: .void
@@ -253,8 +270,8 @@ extension LilaTypeChecker {
                 ctx: ctx
             ) else {
                 throw LilaCompileError.typeMismatch(
-                    expected: "@banEffects(Globals) Callable(take \(elemType.descriptionName)) -> Void",
-                    actual: sinkType.descriptionName
+                    expected: "@banEffects(Globals) CallableMut(take \(elemType.descriptionName)) -> Void",
+                    actual: sinkParamType.descriptionName
                 )
             }
             let itemParam = LilaParam(name: "item", type: elemType, isTake: isNonCopyable(elemType, ctx: ctx))

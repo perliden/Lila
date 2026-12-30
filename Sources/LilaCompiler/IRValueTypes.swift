@@ -479,6 +479,7 @@ public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
     case associated(base: IRTypeDescriptor, member: String)
     case tuple([IRTypeDescriptor])
     case function(params: [IRFunctionParamDescriptor], returnType: IRTypeDescriptor, effects: IREffectSet)
+    case erasedClosure(params: [IRFunctionParamDescriptor], returnType: IRTypeDescriptor, effects: IREffectSet)
     case invocation(returnType: IRTypeDescriptor, effects: IREffectSet)
     case threadHandle(returnType: IRTypeDescriptor)
     case constant(IRConstValue)

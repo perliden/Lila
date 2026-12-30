@@ -917,7 +917,7 @@ final class LilaLinkPointerTests: LilaTestCase {
         isolated object Store {
             var n: link Node
             public fn init() { self.n := Node(v: 5) }
-            public fn makeClos() -> @effects(Pure) () -> Int {
+            public fn makeClos() -> single const ptr @effects(Pure) () -> Int {
                 let h := self.n
                 return @effects(Pure) fn [h] () -> Int { return h.v }
             }

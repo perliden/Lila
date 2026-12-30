@@ -24,9 +24,9 @@ LILA ships its standard library under `LilaStandardLibrary/std/`. All modules fo
 - `comptime fn`: `staticAssert(condition: Bool, message: String)`
 
 ### `std.optional` & `std.result`
-- Locality-polymorphic checks (`@effects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`. `Optional.filter` also remains `@effects(Pure)` and requires `T: Escapable & Copyable`.
-- Built-in consuming `take fn` methods on `Optional<local? T>` and `Result<local? T, local? E>` are gated on `Escapable`: `expect`, `expectErr` (on `Result` and `Result<Void, local? E>`), `unwrapOr`, `unwrapOrElse` (`(take E) -> T` on `Result`), lazy `orElse(f: view @effects(Pure) () -> Optional<T>)`, `ok`, and `err`.
-- Consuming free helpers (`@effects(Contained)`, taking `take opt` / `take res` and directly callable on local values from `@effects(Pure)` callers): `unwrapOr`, `unwrapOrElse`, `expect`, `expectErr`, `map`, `andThen`, lazy `orElse`, `okOr` (and `ok`, `err`, `mapErr`, `orElse` on `Result`).
+- Locality-polymorphic checks (`@effects(Pure)`): `std.optional.isSome<local? T>(opt: view Optional<T>)`, `isNone`, `std.result.isOk<local? T, local? E>(res: view Result<T, E>)`, `isErr`. `Optional.filter` is consuming (`take fn`) with `CallableOnce(view T) -> Bool` (`@effects(Contained, Adapts)`) and supports `!Copyable` `T: Escapable`.
+- Built-in consuming `take fn` methods on `Optional<local? T>` and `Result<local? T, local? E>` are gated on `Escapable`: `expect`, `expectErr` (on `Result` and `Result<Void, local? E>`), `unwrapOr`, `ok`, and `err`; callback methods `Optional.{unwrapOrElse, orElse, filter}` and `Result.unwrapOrElse` desugar directly to `std.optional.*` / `std.result.*` (`CallableOnce`, `@effects(Contained, Adapts)`).
+- Consuming free helpers (`@effects(Contained, Adapts)`, taking `take opt` / `take res` and `local? F: CallableOnce(...)`, `take f: F`): `unwrapOr`, `unwrapOrElse`, `expect`, `expectErr`, `map`, `filter` (consuming `take opt: Optional<T>`, `CallableOnce(view T) -> Bool`), `andThen`, lazy `orElse`, `okOr` (and `ok`, `err`, `mapErr`, `orElse` on `Result`).
 
 ### `std.cmp`
 - `union Ordering` (`Less | Equal | Greater`)
@@ -110,7 +110,7 @@ fn clampByte(x: Int) -> UInt8 {
 ### Algorithms (`std.collections`)
 - `struct Pair<A, B>`
 - `@effects(Pure, Adapts)`: `contains<T: Equatable>`, `indexOf<T: Equatable>`, `binarySearch<T: Comparable>`, `sort<T: Comparable>`.
-- `@effects(Contained)`: `map<T, U>`, `filter<T>` (and other `Callable`-based algorithms whose generic effect adaptation remains deferred; see the adaptive generic side effects spec).
+- `@effects(Contained, Adapts)`: `map<T, U>`, `filter<T>`, `fold`, `any`, `all`, `find`, `countWhere`, `sortBy` (accepting `local? F: CallableMut(...)`, `take <param>: F`).
 - `@effects(Pure)`: `fold<T, Acc>`, `any<T>`, etc.
 
 ---

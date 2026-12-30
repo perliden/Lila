@@ -616,6 +616,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case channelHandle(VMChannelHandleBox)
     case pipeControlHandle(VMPipeControlBox)
     case pendingHandle(VMParallelTaskBox)
+    case function(funcID: IRFuncID)
     case closure(funcID: IRFuncID, captures: [VMCaptureCell])
     case pointer(kind: LilaPointerKind, target: VMPointerTarget)
     case invocation(VMInvocationBox)
@@ -1154,6 +1155,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.channelHandle(let a), .channelHandle(let b)): return a === b
         case (.pipeControlHandle(let a), .pipeControlHandle(let b)): return a === b
         case (.pendingHandle(let a), .pendingHandle(let b)): return a === b
+        case (.function(let f1), .function(let f2)): return f1 == f2
         case (.closure(let f1, let c1), .closure(let f2, let c2)):
             return f1 == f2 && c1.count == c2.count && zip(c1, c2).allSatisfy { $0 === $1 }
         case (.pointer(let k1, let t1), .pointer(let k2, let t2)): return k1 == k2 && t1 == t2
@@ -1264,7 +1266,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .channelHandle(let box): return "ChannelHandle<\(box.elementType.descriptionName)>"
         case .pipeControlHandle: return "__PipeControlHandle"
         case .pendingHandle: return "__PendingHandle"
-        case .closure(let fid, _):
+        case .function(let fid), .closure(let fid, _):
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
                 return LilaType.function(
@@ -1369,7 +1371,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "<pipe control handle>"
         case .pendingHandle:
             return "<pending handle>"
-        case .closure(let fid, _):
+        case .function(let fid), .closure(let fid, _):
             return "<function \(strippedFunctionName(fid, in: module))>"
         case .pointer(_, let target):
             switch target {

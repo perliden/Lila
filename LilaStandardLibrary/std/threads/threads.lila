@@ -32,11 +32,11 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
 }
 
 @effects(Threads)
-public fn launch<R>(
-    take comptime function: single const ptr @banEffects(Globals) Invocation<R>
+public fn launch<R, F: @banEffects(Globals) CallableOnce() -> R>(
+    take job: F
 ) -> single const ptr LiThreadHandle<R> {
     comptime {
-        let effs := reflect.sideEffects(function)
+        let effs := reflect.sideEffects(F)
         var i := 0
         while i < effs.count() {
             let eff := effs[i]
@@ -45,15 +45,10 @@ public fn launch<R>(
             }
             i := i + 1
         }
-        let params := reflect.params(function)
-        var j := 0
-        while j < params.count() {
-            checkTypeTransferable(params[j].type(), false, Array<String>())
-            j := j + 1
-        }
-        checkTypeTransferable(reflect.returnType(function), false, Array<String>())
+        checkTypeTransferable(reflect.typeOf(F), false, Array<String>())
+        checkTypeTransferable(reflect.typeOf(R), false, Array<String>())
     }
-    return __spawnUnchecked(take function)
+    return __spawnUnchecked<R, F>(take job)
 }
 
 @effects(Threads, Blocking)

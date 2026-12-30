@@ -1387,13 +1387,14 @@ public fn takeN<T>(
 }
 
 @effects(Channels, Threads, Blocking, Adapts)
-public fn forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(
+public fn forEach<T, local? F: @banEffects(Globals) CallableMut(take T) -> Void>(
     take up: single mut ptr Pipe<T>,
-    sink: F
+    take sink: F
 ) -> Void {
     comptime {
         checkTypeTransferableNoSync(reflect.typeOf(T), false, Array<String>())
     }
+    var sinkMut := take sink
     var upRx := unwrapRx<T>(up.takeRx())
     let ws := unwrapWorkers(up.takeWorkers())
     let ctrlObj := unwrapControl(up.takeControl())
@@ -1403,12 +1404,12 @@ public fn forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(
         match __pipeRecvAbortable<PipeEnvelope<T>>(rawCtrl, upRx) {
             RecvResult.Value(PipeEnvelope.Single(_, item)) => {
                 comptime if not reflect.isCopyable(T) {
-                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, sink, take item)
+                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, mut sinkMut, take item)
                     if not ok {
                         failed := true
                     }
                 } else {
-                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, sink, item)
+                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, mut sinkMut, item)
                     if not ok {
                         failed := true
                     }
@@ -1418,7 +1419,7 @@ public fn forEach<T, local? F: @banEffects(Globals) Callable(take T) -> Void>(
                 let n := items.count()
                 var i := 0
                 while i < n and not failed {
-                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, sink, __pipeArrayTakeAt<T>(mut items, i))
+                    let ok := __pipeCallSinkGuarded<T, F>(rawCtrl, mut sinkMut, __pipeArrayTakeAt<T>(mut items, i))
                     if not ok {
                         failed := true
                     }

@@ -329,7 +329,7 @@ extension LilaVM {
             )
 
         case .spawnUnchecked:
-            frame.registers[dstReg] = try spawnUncheckedThread(args: args)
+            frame.registers[dstReg] = try spawnUncheckedThread(args: args, typeArgs: typeArgs)
 
         case .joinThread:
             if mode.isComptime {
@@ -369,7 +369,9 @@ extension LilaVM {
              .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
              .parallelScopedMap,
-             .parallelScopedForEachMut:
+             .parallelScopedForEachMut,
+             .parallelScopedJoin,
+             .parallelScopedRun:
             // Parallel-family intrinsics are dispatched above via `op.parallelKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled parallel intrinsic '\(op.rawValue)'")
 
@@ -519,11 +521,15 @@ extension LilaVM {
     ///   inside this task, so their mutable call stacks/frames never escape.
     /// - Results cross back only through `handleBox` methods or the coordinator,
     ///   never by sharing a worker `VMHeapBox`/`VMCaptureCell`/`VMCallFrame`.
-    private func spawnUncheckedThread(args: [VMValue]) throws -> VMValue {
+    private func spawnUncheckedThread(args: [VMValue], typeArgs: [LilaType]) throws -> VMValue {
         guard case .runtime(let outputHandler) = mode else {
             throw LilaCompileError.comptimeUnsupportedOperation("'__spawnUnchecked' cannot execute at compile time")
         }
-        let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(args[0])
+        let resolved = try resolveZeroArgTask(jobArg: args[0], expectedReturnType: typeArgs.first ?? .void)
+        let fnID = resolved.funcID
+        let caps = resolved.captures
+        let invArgs = resolved.args
+        let dropAfter = resolved.dropAfterRun
         if channelDebugOwnerTracking {
             for arg in invArgs {
                 clearChannelOwnerIDsIfNeeded(in: arg)
@@ -534,7 +540,7 @@ extension LilaVM {
         }
         let coordinator = LilaTaskContext.coordinator ?? LilaThreadCoordinator()
         let (threadId, threadName) = coordinator.allocateThread()
-        let handleBox = VMThreadHandleBox(returnType: invBox.returnType, threadName: threadName)
+        let handleBox = VMThreadHandleBox(returnType: resolved.returnType, threadName: threadName)
         // Hoist VM state so the detached task never implicitly captures the parent VM (`self`).
         let sharedModule = module
         let sharedGlobals = globals
@@ -554,10 +560,9 @@ extension LilaVM {
                     )
                     do {
                         let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
-                        let borrowedDrops = workerVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
-                        if !borrowedDrops.isEmpty {
-                            for borrowed in borrowedDrops {
-                                workerVM.enqueueDrop(borrowed.value, type: borrowed.type)
+                        if !dropAfter.isEmpty {
+                            for borrowed in dropAfter {
+                                workerVM.enqueueDrop(borrowed.0, type: borrowed.1)
                             }
                             try await workerVM.drainDropsAsync()
                         }
@@ -616,7 +621,7 @@ extension LilaVM {
              .float32, .uninitialized,
              .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
              .pointer, .invocation, .threadHandle, .ref, .captureCell,
-             .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .function, .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo, .pipeControlHandle, .pendingHandle:
             throw LilaRuntimeError.typeMismatch(
                 expected: "scalar intrinsic argument",
@@ -792,7 +797,9 @@ extension LilaVM {
                  .parallelScopedMapChunks,
                  .parallelScopedForEachChunkMut,
                  .parallelScopedMap,
-                 .parallelScopedForEachMut:
+                 .parallelScopedForEachMut,
+                 .parallelScopedJoin,
+                 .parallelScopedRun:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

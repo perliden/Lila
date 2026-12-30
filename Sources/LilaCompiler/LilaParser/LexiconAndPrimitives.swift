@@ -1692,6 +1692,9 @@ struct TypeAnnotation: Parser {
                 if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
                     try Self.rejectFunctionTypePointerModifier(firstWord, at: input)
                     let fnType = try parseFunctionType(&input, annotations: annotations)
+                    if case .function(let p, let r, let e) = fnType {
+                        return .pointer(.local(isMutable: false), .erasedClosure(params: p, returnType: r, effects: e))
+                    }
                     return .pointer(.local(isMutable: false), fnType)
                 }
                 input = annotationStart
@@ -1700,6 +1703,9 @@ struct TypeAnnotation: Parser {
                 if Self.isFunctionTypeAfterParen(input) {
                     try Self.rejectFunctionTypePointerModifier(firstWord, at: input)
                     let fnType = try parseFunctionType(&input, annotations: .empty)
+                    if case .function(let p, let r, let e) = fnType {
+                        return .pointer(.local(isMutable: false), .erasedClosure(params: p, returnType: r, effects: e))
+                    }
                     return .pointer(.local(isMutable: false), fnType)
                 }
                 let inner = try TypeAnnotation().parse(&input)
@@ -1733,6 +1739,27 @@ struct TypeAnnotation: Parser {
         if !modifiers.isEmpty {
             input = scan
             let kind = try Self.parsePointerModifiers(modifiers)
+            if kind == .single(isMutable: false) {
+                let pointeeStart = input
+                if input.first == "@" {
+                    let annotations = try AnnotationListParser(allowNewlinesBetween: false, allowWarnings: false).parse(&input)
+                    try Spaces(includesLineBreaks: false).parse(&input)
+                    if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
+                        let fnType = try parseFunctionType(&input, annotations: annotations)
+                        if case .function(let p, let r, let e) = fnType {
+                            return .pointer(kind, .erasedClosure(params: p, returnType: r, effects: e))
+                        }
+                        return .pointer(kind, fnType)
+                    }
+                    input = pointeeStart
+                } else if input.first == "(" && Self.isFunctionTypeAfterParen(input) {
+                    let fnType = try parseFunctionType(&input, annotations: .empty)
+                    if case .function(let p, let r, let e) = fnType {
+                        return .pointer(kind, .erasedClosure(params: p, returnType: r, effects: e))
+                    }
+                    return .pointer(kind, fnType)
+                }
+            }
             let pointee = try TypeAnnotation().parse(&input)
             return .pointer(kind, pointee)
         }

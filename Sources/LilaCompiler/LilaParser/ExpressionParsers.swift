@@ -51,7 +51,7 @@ private func parseCapturePath(_ input: inout Substring) throws -> [String] {
     return segments
 }
 
-/// `[x, take p, alias := obj.field]` explicit closure capture list.
+/// `[x, var y, mut z.f, take p, alias := expr, var alias2 := expr]` explicit closure capture list.
 struct CaptureListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaCaptureSpec] {
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -73,6 +73,30 @@ struct CaptureListParser: Parser {
                 }
                 return .moveVar(path[0])
             }
+            if LilaLexicon.matchContextualKeyword("mut", in: &cursor, includesLineBreaks: true) {
+                let path = try parseCapturePath(&cursor)
+                return .mutBorrowPath(path)
+            }
+            if LilaLexicon.matchContextualKeyword("var", in: &cursor, includesLineBreaks: true) {
+                var aliasProbe = cursor
+                if let aliasName = try? Name(role: "capture alias").parse(&aliasProbe) {
+                    var afterAlias = aliasProbe
+                    try Spaces(includesLineBreaks: false).parse(&afterAlias)
+                    if afterAlias.hasPrefix(":=") {
+                        cursor = afterAlias.dropFirst(2)
+                        try Spaces(includesLineBreaks: true).parse(&cursor)
+                        let expr = try ExpressionParser(multiline: true).parse(&cursor)
+                        return .aliasExpr(alias: aliasName, expr: expr, isMutable: true)
+                    }
+                }
+                let path = try parseCapturePath(&cursor)
+                if path.count > 1 || path[0] == "self" {
+                    throw LilaCompileError.pointerError(
+                        "'var' in capture list can only copy a bare variable (use '[var alias := \(path.joined(separator: "."))]' for expressions or field paths)"
+                    )
+                }
+                return .mutVarCopy(path[0])
+            }
             var aliasProbe = cursor
             if let aliasName = try? Name(role: "capture alias").parse(&aliasProbe) {
                 var afterAlias = aliasProbe
@@ -80,8 +104,8 @@ struct CaptureListParser: Parser {
                 if afterAlias.hasPrefix(":=") {
                     cursor = afterAlias.dropFirst(2)
                     try Spaces(includesLineBreaks: true).parse(&cursor)
-                    let path = try parseCapturePath(&cursor)
-                    return .aliasPath(alias: aliasName, path: path)
+                    let expr = try ExpressionParser(multiline: true).parse(&cursor)
+                    return .aliasExpr(alias: aliasName, expr: expr, isMutable: false)
                 }
             }
             let path = try parseCapturePath(&cursor)
@@ -617,7 +641,7 @@ private struct PostfixParser: Parser {
                     let args = try CallArgsParser().parse(&input)
                     expr = recordParsedExpr(.methodCall(target: target, method: member, args: args), start: exprStart, end: input.startIndex, mark: childMark)
                     continue
-                case .call, .callValue, .methodCall, .genericCall, .subscriptAccess, .closureExpr:
+                case .call, .callValue, .methodCall, .genericCall, .subscriptAccess, .closureExpr, .take, .invocation:
                     input = lookahead
                     let childMark = parserChildMark()
                     let args = try CallArgsParser().parse(&input)

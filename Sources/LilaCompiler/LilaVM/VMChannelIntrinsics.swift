@@ -462,7 +462,7 @@ extension LilaVM {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64,
                  .string, .bool, .void, .uninitialized,
-                 .invocation, .threadHandle, .ref,
+                 .invocation, .threadHandle, .ref, .function,
                  .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
                  .reflectType, .invocationInfo, .pipeControlHandle, .pendingHandle:
                 break

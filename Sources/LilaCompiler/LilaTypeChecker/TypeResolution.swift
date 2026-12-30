@@ -110,7 +110,7 @@ enum LilaTypeResolver {
                 return resolvedInner
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .constant, .reflectDescriptor,
-                 .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .invocation, .threadHandle,
+                 .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
                  .localComposite, .inferred, .tuple:
                 throw DiagnosticBuilder.localModifierRequiresLocalType(found: resolvedInner)
             }
@@ -178,6 +178,18 @@ enum LilaTypeResolver {
 
         case .function(let params, let returnType, let effects):
             return .function(
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolve($0.type, options: childOptions, lookup: &lookup),
+                        isTake: $0.isTake
+                    )
+                },
+                returnType: try resolve(returnType, options: childOptions, lookup: &lookup),
+                effects: effects
+            )
+
+        case .erasedClosure(let params, let returnType, let effects):
+            return .erasedClosure(
                 params: try params.map {
                     LilaFunctionParam(
                         type: try resolve($0.type, options: childOptions, lookup: &lookup),
@@ -764,7 +776,7 @@ extension LilaTypeChecker {
                     )
                 )
 
-            case .callable(let annotations, let params, let returnType):
+            case .callable(let tier, let annotations, let params, let returnType):
                 let resolvedParams = try params.map { p in
                     LilaFunctionParam(
                         type: try resolveType(
@@ -784,7 +796,7 @@ extension LilaTypeChecker {
                     allowSelf: true,
                     ctx: ctx
                 )
-                return .callable(annotations: annotations, params: resolvedParams, returnType: resolvedRet)
+                return .callable(tier: tier, annotations: annotations, params: resolvedParams, returnType: resolvedRet)
 
             case .intersection(let lhs, let rhs):
                 return .intersection(

@@ -93,8 +93,8 @@ An explicit `@effects(...)` annotation completely replaces the default.
 | :--- | :--- | :--- |
 | Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@banEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals` |
 | `object` / `local object` / `isolated object` / `union` headers | `@banEffects(Globals)` | Members inherit unless explicitly narrowed |
-| Behavioral `typespec` requirements & unannotated `Callable` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
-| Function types, `Invocation<R>`, erased standalone closures | `@banEffects(Globals)` | Forbids `Globals` |
+| Behavioral `typespec` requirements & unannotated `Callable` / `CallableMut` / `CallableOnce` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
+| Plain function pointers `(P...) -> R`, erased closures (`single const ptr (P...) -> R`, `view (P...) -> R`), `Invocation<R>` | `@banEffects(Globals)` | Forbids `Globals`; erased-box captures must satisfy `deinitEffects(field) ⊆ boxEffects` |
 | Unboxed closure literals (inline or standalone) | Ceiling `@banEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@effects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; exempt from `[missingEffects]` / `[broadEffects]` when unannotated |
 | Local argument closures (`map`, `withSlice`, etc.) | Body allows `Outside, Concurrency, Blocking`; infers `Pure`, `Contained`, or narrowed `usedEffects` | Keeps effect-free callbacks pure |
 | `where` helpers | Inherits enclosing declaration's bound | May narrow; cannot widen |

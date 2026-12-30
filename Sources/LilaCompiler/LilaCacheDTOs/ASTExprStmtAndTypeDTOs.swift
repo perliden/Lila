@@ -280,6 +280,7 @@ indirect enum LilaCacheLilaTypeDTO: Codable, Equatable, Hashable, Sendable {
     case associated(base: LilaCacheLilaTypeDTO, member: String)
     case tuple([LilaCacheLilaTypeDTO])
     case function(params: [LilaCacheLilaFunctionParamDTO], returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
+    case erasedClosure(params: [LilaCacheLilaFunctionParamDTO], returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
     case invocation(returnType: LilaCacheLilaTypeDTO, effects: LilaCacheLilaEffectSetDTO)
     case threadHandle(returnType: LilaCacheLilaTypeDTO)
     case constant(LilaCacheLilaConstValueDTO)
@@ -1313,6 +1314,8 @@ extension LilaType {
             return .tuple((__p0).map { __v308 in (__v308).toCacheDTO() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
             return .function(params: (__p0).map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
+        case .erasedClosure(params: let __p0, returnType: let __p1, effects: let __p2):
+            return .erasedClosure(params: (__p0).map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toCacheDTO(), effects: (__p1).toCacheDTO())
         case .threadHandle(returnType: let __p0):
@@ -1380,6 +1383,8 @@ extension LilaCacheLilaTypeDTO {
             return .tuple((__p0).map { __v311 in (__v311).toModel() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
             return .function(params: (__p0).map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
+        case .erasedClosure(params: let __p0, returnType: let __p1, effects: let __p2):
+            return .erasedClosure(params: (__p0).map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toModel(), effects: (__p1).toModel())
         case .threadHandle(returnType: let __p0):

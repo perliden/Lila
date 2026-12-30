@@ -557,6 +557,7 @@ typedef struct LilaClosure {
 LilaClosureEnv* lila_closure_env_alloc(size_t count);
 LilaClosure lila_closure_retain(LilaClosure c);
 void lila_closure_release(LilaClosure* c, bool drop_owned_cells);
+void lila_closure_release_unique(LilaClosure* c, bool drop_owned_cells);
 void lila_closure_trace(const LilaClosure* c, LilaRegion* target, uint64_t epoch);
 
 /* ========================================================================= */
@@ -782,6 +783,13 @@ void lila_invocation_drop(LilaInvocation* inv);
 typedef struct LilaThreadHandle LilaThreadHandle;
 
 LilaThreadHandle* lila_thread_spawn(LilaInvocation* inv);
+LilaThreadHandle* lila_thread_spawn_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+);
 void lila_thread_join(LilaThreadHandle* handle, void* out_result);
 void lila_thread_handle_drop(LilaThreadHandle* handle);
 
@@ -879,6 +887,20 @@ LilaParallelTask* lila_parallel_task_retain(LilaParallelTask* task);
 void lila_parallel_task_release(LilaParallelTask* task);
 LilaParallelTask* lila_parallel_offload(LilaInvocation* inv);
 LilaParallelTask* lila_parallel_run_inline(LilaInvocation* inv);
+LilaParallelTask* lila_parallel_offload_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+);
+LilaParallelTask* lila_parallel_run_inline_task(
+    void* payload,
+    void (*run_fn)(void* payload, void* out_result),
+    void (*drop_unconsumed_fn)(void* payload),
+    void (*drop_result_fn)(void* result_ptr),
+    size_t result_size
+);
 void lila_parallel_wait(LilaParallelTask* task);
 bool lila_parallel_has_trap(LilaParallelTask* task);
 _Noreturn void lila_parallel_rethrow(LilaParallelTask* task);

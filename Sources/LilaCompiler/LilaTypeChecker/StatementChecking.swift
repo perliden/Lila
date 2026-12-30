@@ -788,9 +788,17 @@ extension LilaTypeChecker {
             )
         }
         if ctx.closureCapturedVarNames.contains(name) {
-            throw LilaCompileError.closureError(
-                "cannot mutate captured value '\(name)'; closures in v1 may only mutate through an owned 'single mut ptr'"
-            )
+            if ctx.isCheckingUnboxedClosureBody && ctx.closureMutableCaptureNames.contains(name) {
+                ctx.closureMutatedCaptureNames.insert(name)
+            } else if ctx.closureCopyCaptureNames.contains(name) {
+                throw LilaCompileError.closureError(
+                    "cannot mutate copy-captured variable '\(name)'; use '[var \(name)]' or '[var alias := ...]' to own a mutable copy"
+                )
+            } else {
+                throw LilaCompileError.closureError(
+                    "cannot mutate captured value '\(name)'; use '[var \(name)]' or '[mut \(name)]'"
+                )
+            }
         }
         let mutBorrowPointee: LilaType?
         if case .pointer(.local(isMutable: true), let pointee) = binding.type {
@@ -813,7 +821,7 @@ extension LilaTypeChecker {
         } else {
             try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: &ctx)
         }
-        let expectedExprType = binding.type.pointeeType ?? binding.type
+        let expectedExprType = expectedExprHint(for: binding.type)
         ctx.lastExprProvenance = .empty
         let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
         let valProvenance = ctx.lastExprProvenance
@@ -1009,11 +1017,32 @@ extension LilaTypeChecker {
         valueExpr: LilaExpr,
         ctx: inout CheckContext
     ) throws -> LilaStmt {
-        if let pathSegs = extractCapturePathSegments(target),
-           isPathInCapturedPaths(pathSegs + [member], ctx: ctx) || isPathInCapturedPaths(pathSegs, ctx: ctx) {
-            throw LilaCompileError.closureError(
-                "cannot mutate captured value '\((pathSegs + [member]).joined(separator: "."))'; closures in v1 may only mutate through an owned 'single mut ptr'"
-            )
+        if let pathSegs = extractCapturePathSegments(target) {
+            let fullSegs = pathSegs + [member]
+            if let (synName, _, remaining) = resolveCapturedPathExpr(fullSegs, ctx: ctx) {
+                if ctx.isCheckingUnboxedClosureBody && ctx.closureMutableCaptureNames.contains(synName) {
+                    ctx.closureMutatedCaptureNames.insert(synName)
+                    if remaining.isEmpty {
+                        if let stmt = try checkVariableAssignment(name: synName, valueExpr: valueExpr, ctx: &ctx) {
+                            return stmt
+                        }
+                        return .block([])
+                    }
+                    var rewrittenTarget: LilaExpr = .variable(synName)
+                    for seg in remaining.dropLast() {
+                        rewrittenTarget = .memberAccess(target: rewrittenTarget, member: seg)
+                    }
+                    return try checkMemberAssignment(
+                        target: rewrittenTarget,
+                        member: remaining[remaining.count - 1],
+                        valueExpr: valueExpr,
+                        ctx: &ctx
+                    )
+                }
+                throw LilaCompileError.closureError(
+                    "cannot mutate captured value '\(fullSegs.joined(separator: "."))'; use '[mut ...]' or '[var alias := ...]' to mutate a capture"
+                )
+            }
         }
         if let fieldPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
             try checkBorrowLocks(accessing: fieldPath, through: target, isWrite: true, ctx: ctx)
@@ -1122,7 +1151,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
         }
         let fieldAllowsLocal = structDef.isLocal || containsLocalType(fieldDef.type, ctx: ctx)
-        let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
+        let expectedFieldExprType = expectedExprHint(for: fieldDef.type)
         ctx.lastExprProvenance = .empty
         let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
         let valProvenance = ctx.lastExprProvenance
@@ -1203,7 +1232,7 @@ extension LilaTypeChecker {
             }
         }
         let fieldAllowsLocal = objDef.isLocal || containsLocalType(fieldDef.type, ctx: ctx)
-        let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
+        let expectedFieldExprType = expectedExprHint(for: fieldDef.type)
         ctx.lastExprProvenance = .empty
         let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
         let valProvenance = ctx.lastExprProvenance
@@ -1424,10 +1453,24 @@ extension LilaTypeChecker {
         }
         if let expr = expr {
             let isInferringRet = (expectedRet == .inferred)
-            let expectedExprType: LilaType? = isInferringRet ? nil : (expectedRet.pointeeType ?? expectedRet)
+            let expectedExprType: LilaType? = isInferringRet ? nil : expectedExprHint(for: expectedRet)
             ctx.lastExprProvenance = .empty
             ctx.lastExprDerivedThroughLink = false
-            let (checkedExpr, exprType, exprIsolation) = try checkExprFull(expr, expectedType: expectedExprType, ctx: &ctx)
+            let checkRes = try checkExprFull(expr, expectedType: expectedExprType, ctx: &ctx)
+            let checkedExpr = checkRes.expr
+            var exprType = checkRes.type
+            let exprIsolation = checkRes.isolation
+            if !isInferringRet,
+               case .pointer(.local(isMutable: true), let pointee) = exprType,
+               !expectedRet.isPointer,
+               !isNonCopyable(pointee, ctx: ctx),
+               case .variable(let name) = expr,
+               ctx.isCheckingUnboxedClosureBody,
+               ctx.closureMutableCaptureNames.contains(name),
+               !ctx.closureTakeableCaptureNames.contains(name),
+               isTypeAssignable(pointee, to: expectedRet) {
+                exprType = pointee
+            }
             let retProvenance = ctx.lastExprProvenance
             let retDerivedThroughLink = ctx.lastExprDerivedThroughLink
                 || (pathTraversesLinkPtr(expr, ctx: ctx) != nil)
@@ -1895,6 +1938,62 @@ extension LilaTypeChecker {
         return false
     }
 
+    /// Preserves pointer qualifiers that carry distinct expression-lowering semantics
+    /// (`mut T`, `single const ptr Invocation<R>`, `single const ptr (P...) -> R`, `view (P...) -> R`).
+    static func expectedExprHint(for targetType: LilaType) -> LilaType {
+        if targetType.pointerKind == .local(isMutable: true) {
+            return targetType
+        }
+        if case .pointer(.single(isMutable: false), .invocation) = targetType {
+            return targetType
+        }
+        if case .pointer(.single(isMutable: false), .erasedClosure) = targetType {
+            return targetType
+        }
+        if case .pointer(.local(isMutable: false), .erasedClosure) = targetType {
+            return targetType
+        }
+        return targetType.pointeeType ?? targetType
+    }
+
+    /// Enforces §3.3 / §4.2 erased-capture deinit ceiling: every captured field must satisfy
+    /// `deinitEffects(field) <= boxEffects`, and `satisfiesPureDeinit(field)` when `boxEffects.isPure`.
+    static func validateErasedBoxDeinitCeiling(
+        fieldTypes: [LilaType],
+        boxEffects: LilaEffectSet,
+        boxDesc: String,
+        ctx: CheckContext
+    ) throws {
+        for fieldType in fieldTypes {
+            if boxEffects.isPure && !satisfiesPureDeinit(fieldType, ctx: ctx) {
+                throw LilaCompileError.pureViolation(
+                    reason: "cannot box value of type '\(formatUserCallableType(fieldType, env: ctx.program.env))' with non-Pure 'deinit' into '@effects(Pure) \(boxDesc)'"
+                )
+            }
+            let dEff = deinitEffects(of: fieldType, ctx: ctx)
+            if !dEff.isSubset(of: boxEffects) {
+                let forbidden = dEff.subtracting(boxEffects)
+                throw LilaCompileError.sideEffectNotPermitted(
+                    operation: "boxing value with 'deinit' effects [\(forbidden.names.joined(separator: ", "))] into '\(boxDesc)'",
+                    required: dEff.names.joined(separator: ", "),
+                    allowed: boxEffects.names.joined(separator: ", ")
+                )
+            }
+        }
+    }
+
+    static func formatUserCallableType(_ type: LilaType, env: LilaTypeEnv) -> String {
+        if let info = unboxedCallableInfo(for: type, env: env) {
+            let params = info.params.map { param -> String in
+                let prefix = param.isTake ? "take " : ""
+                return prefix + formatUserCallableType(param.type, env: env)
+            }.joined(separator: ", ")
+            let ret = formatUserCallableType(info.returnType, env: env)
+            return "\(info.tier.displayName)(\(params)) -> \(ret)"
+        }
+        return type.descriptionName
+    }
+
     static func checkNoLocalInvocationEscape(_ rawExpr: LilaExpr, context: String, ctx: CheckContext) throws {
         if ctx.lastExprContainsLocalAccess {
             throw LilaCompileError.pointerError("invocation containing local access cannot escape into \(context)"
@@ -1974,9 +2073,17 @@ extension LilaTypeChecker {
                 )
             }
             if ctx.closureCapturedVarNames.contains(name) {
-                throw LilaCompileError.closureError(
-                    "cannot mutate captured value '\(name)'; closures in v1 may only mutate through an owned 'single mut ptr'"
-                )
+                if ctx.isCheckingUnboxedClosureBody && ctx.closureMutableCaptureNames.contains(name) {
+                    ctx.closureMutatedCaptureNames.insert(name)
+                } else if ctx.closureCopyCaptureNames.contains(name) {
+                    throw LilaCompileError.closureError(
+                        "cannot mutate copy-captured variable '\(name)'; use '[var \(name)]' or '[var alias := ...]' to own a mutable copy"
+                    )
+                } else {
+                    throw LilaCompileError.closureError(
+                        "cannot mutate captured value '\(name)'; use '[var \(name)]' or '[mut \(name)]'"
+                    )
+                }
             }
             if ctx.flow.movedVariables.contains(VarKey(scopeDepth: depth, name: name)) {
                 throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'")
@@ -2069,14 +2176,20 @@ extension LilaTypeChecker {
 
     static func checkMutBorrowAlias(
         inner: LilaExpr,
-        targetType: LilaType,
+        targetType: LilaType?,
         varName: String,
         ctx: inout CheckContext
     ) throws -> (loweredVal: LilaExpr, targetType: LilaType, provenance: TwoComponentProvenance, isolation: IsolationOrigin?) {
-        guard case .pointer(.local(isMutable: true), let targetPointee) = targetType else {
-            throw LilaCompileError.pointerError(
-                "'mut' borrow initializer for '\(varName)' requires explicit 'let \(varName): mut T' annotation"
-            )
+        let explicitPointee: LilaType?
+        if let targetType {
+            guard case .pointer(.local(isMutable: true), let tp) = targetType else {
+                throw LilaCompileError.pointerError(
+                    "'mut' borrow initializer for '\(varName)' requires explicit 'let \(varName): mut T' annotation"
+                )
+            }
+            explicitPointee = tp
+        } else {
+            explicitPointee = nil
         }
         if case .subscriptAccess = inner {
             throw LilaCompileError.pointerError(
@@ -2088,7 +2201,7 @@ extension LilaTypeChecker {
                 "'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
             )
         }
-        if targetPointee.isPointer {
+        if let targetPointee = explicitPointee, targetPointee.isPointer {
             try checkMutableSlotBorrowPlace(inner, targetPointee: targetPointee, ctx: &ctx)
         } else {
             _ = try checkMutableLValue(inner, operation: .mutatingMethod("mut"), ctx: &ctx)
@@ -2096,11 +2209,23 @@ extension LilaTypeChecker {
         ctx.lastExprProvenance = .empty
         ctx.lastExprDerivedThroughLink = false
         let (checkedInner, innerType, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
+        let resolvedPointee: LilaType
+        let resolvedTargetType: LilaType
+        if let explicitPointee, let targetType {
+            resolvedPointee = explicitPointee
+            resolvedTargetType = targetType
+        } else if case .pointer(let innerPK, let innerPointee) = innerType, innerPK.isMutable {
+            resolvedPointee = innerPointee
+            resolvedTargetType = .pointer(.local(isMutable: true), innerPointee)
+        } else {
+            resolvedPointee = innerType
+            resolvedTargetType = .pointer(.local(isMutable: true), innerType)
+        }
         var prov = ctx.lastExprProvenance
         let innerDerivedThroughLink = ctx.lastExprDerivedThroughLink
             || (innerType.pointerKind?.isLink == true)
             || (pathTraversesLinkPtr(inner, ctx: ctx) != nil)
-        let lockPath = borrowLockPath(for: inner, exprType: innerType, isDirectSlotBorrow: targetPointee.isPointer, ctx: ctx)
+        let lockPath = borrowLockPath(for: inner, exprType: innerType, isDirectSlotBorrow: resolvedPointee.isPointer, ctx: ctx)
         if let path = lockPath {
             try checkBorrowLocks(accessing: path, through: inner, isWrite: true, ctx: ctx)
             if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(path) }) {
@@ -2114,12 +2239,12 @@ extension LilaTypeChecker {
                 "cannot create 'mut' borrow of type containing '\(syncHit)'"
             )
         }
-        if innerType != targetPointee {
+        if innerType != resolvedPointee {
             guard case .pointer(let innerPK, let innerPointee) = innerType,
                   innerPK.isMutable,
-                  innerPointee == targetPointee else {
+                  innerPointee == resolvedPointee else {
                 throw LilaCompileError.typeMismatch(
-                    expected: targetType.descriptionName,
+                    expected: resolvedTargetType.descriptionName,
                     actual: LilaType.pointer(.local(isMutable: true), innerType).descriptionName
                 )
             }
@@ -2135,7 +2260,7 @@ extension LilaTypeChecker {
             }
         }
         ctx.lastExprDerivedThroughLink = innerDerivedThroughLink
-        return (.mutBorrow(checkedInner), targetType, prov, nil)
+        return (.mutBorrow(checkedInner), resolvedTargetType, prov, nil)
     }
 
     static func checkOptionalTake(
@@ -2301,13 +2426,7 @@ extension LilaTypeChecker {
         let valContainsLocal: Bool
         let valIsAbstractComptime: Bool
         let valDerivedThroughLink: Bool
-        let expectedExprType: LilaType? = {
-            guard let ann = resolvedAnnotation else { return nil }
-            if ann.pointerKind == .local(isMutable: true) {
-                return ann
-            }
-            return ann.pointeeType ?? ann
-        }()
+        let expectedExprType: LilaType? = resolvedAnnotation.map { expectedExprHint(for: $0) }
         ctx.lastExprProvenance = .empty
         ctx.lastExprDerivedThroughLink = false
         let (checkedVal, inferredType, checkedIso) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
@@ -2824,9 +2943,17 @@ extension LilaTypeChecker {
             return LValueInfo(type: pointee, canAssignLetField: false)
         }
         if ctx.closureCapturedVarNames.contains(name) {
-            throw LilaCompileError.closureError(
-                "cannot mutate captured value '\(name)'; closures in v1 may only mutate through an owned 'single mut ptr'"
-            )
+            if ctx.isCheckingUnboxedClosureBody && ctx.closureMutableCaptureNames.contains(name) {
+                ctx.closureMutatedCaptureNames.insert(name)
+            } else if ctx.closureCopyCaptureNames.contains(name) {
+                throw LilaCompileError.closureError(
+                    "cannot mutate copy-captured variable '\(name)'; use '[var \(name)]' or '[var alias := ...]' to own a mutable copy"
+                )
+            } else {
+                throw LilaCompileError.closureError(
+                    "cannot mutate captured value '\(name)'; use '[var \(name)]' or '[mut \(name)]'"
+                )
+            }
         }
         guard binding.isMutable else {
             throw LilaCompileError.cannotAssignToImmutableVariable(name)

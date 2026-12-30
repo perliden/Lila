@@ -334,7 +334,7 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable {
 public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
     case named(name: String, typeArgs: [LilaType])
     case behavioral(members: [LilaTypespecMember])
-    case callable(annotations: LilaAnnotations, params: [LilaFunctionParam], returnType: LilaType)
+    case callable(tier: CallableTier, annotations: LilaAnnotations, params: [LilaFunctionParam], returnType: LilaType)
     case intersection(LilaTypespecExpr, LilaTypespecExpr)
     case union(LilaTypespecExpr, LilaTypespecExpr)
 
@@ -344,8 +344,8 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
             return genericDescriptionName(name, typeArgs)
         case .behavioral:
             return "object { ... }"
-        case .callable(let annotations, let params, let returnType):
-            let sig = "Callable(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
+        case .callable(let tier, let annotations, let params, let returnType):
+            let sig = "\(tier.displayName)(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
             if let forb = annotations.forbiddenSideEffectTokens, !forb.isEmpty {
                 return "@banEffects(\(forb.map(\.displayName).joined(separator: ", "))) \(sig)"
             }
@@ -469,11 +469,13 @@ public struct LilaFieldInit: Equatable, Sendable {
     }
 }
 
-/// An entry in a closure's explicit capture list `[x, take p, alias := path]`.
+/// An entry in a closure's explicit capture list `[x, var y, mut z, take p, alias := expr, var alias2 := expr]`.
 public enum LilaCaptureSpec: Equatable, Sendable {
     case copyPath([String])
     case moveVar(String)
-    case aliasPath(alias: String, path: [String])
+    case mutVarCopy(String)
+    case mutBorrowPath([String])
+    case aliasExpr(alias: String, expr: LilaExpr, isMutable: Bool)
 }
 
 /// A type-checked, lowered capture slot bound when constructing a closure at runtime.
@@ -482,12 +484,14 @@ public struct LilaLoweredCapture: Equatable, Sendable {
     public let type: LilaType
     public let initExpr: LilaExpr
     public let isOwnedMove: Bool
+    public let isMutable: Bool
 
-    public init(name: String, type: LilaType, initExpr: LilaExpr, isOwnedMove: Bool) {
+    public init(name: String, type: LilaType, initExpr: LilaExpr, isOwnedMove: Bool, isMutable: Bool = false) {
         self.name = name
         self.type = type
         self.initExpr = initExpr
         self.isOwnedMove = isOwnedMove
+        self.isMutable = isMutable
     }
 }
 

@@ -265,8 +265,8 @@ public final class LilaIRLowerer {
         lowerer.mergeExprSpans(program.exprSpans)
         try LilaPerformanceProfiler.shared.measure(.irLower) {
             try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
-            try lowerer.lowerAllPending()
             lowerer.resolveCallableStructTargets(program.callableStructTargets)
+            try lowerer.lowerAllPending()
             if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
                 lowerer.module.mainFuncID = fid
             }
@@ -290,7 +290,8 @@ public final class LilaIRLowerer {
                let fid = module.funcIDByName[target.funcName] {
                 module.structs[sid].callableTarget = IRCallableStructTarget(
                     funcID: fid,
-                    takesSelf: target.takesSelf
+                    takesSelf: target.takesSelf,
+                    tier: target.tier
                 )
             }
         }
@@ -319,7 +320,8 @@ public final class LilaIRLowerer {
     /// returning the new module and an optional turn entry function ID plus whether its last statement is an expression value to print.
     func lowerInteractiveTurn(
         statements: [LoweredStmt],
-        exprTypes: CheckedExprTypeTable
+        exprTypes: CheckedExprTypeTable,
+        callableStructTargets: [String: LoweredCallableStructTarget] = [:]
     ) throws -> (module: IRModule, entryFuncID: IRFuncID?, printsLastExpr: Bool) {
         mergeExprTypes(exprTypes)
 
@@ -338,6 +340,9 @@ public final class LilaIRLowerer {
 
         let prevGlobalCount = module.globals.count
         try registerTopLevelAndNestedTypes(in: declStmts + execStmts, includeTopLevelFunctions: true)
+        if !callableStructTargets.isEmpty {
+            resolveCallableStructTargets(callableStructTargets)
+        }
         try lowerAllPending()
 
         let newGlobalIDs = Array(prevGlobalCount..<module.globals.count)
@@ -450,7 +455,8 @@ public final class LilaIRLowerer {
         declarations: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
         exprSpans: CheckedExprSpanTable = CheckedExprSpanTable(),
-        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
+        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = [],
+        callableStructTargets: [String: LoweredCallableStructTarget] = [:]
     ) throws {
         mergeExprTypes(exprTypes)
         mergeExprSpans(exprSpans)
@@ -459,6 +465,7 @@ public final class LilaIRLowerer {
         let declaredNames = try declaredNominalNames(in: declarations)
         try registerBuiltInReflectArrayLayouts(declaredNominalNames: declaredNames)
         try registerTopLevelAndNestedTypes(in: declarations, includeTopLevelFunctions: true)
+        resolveCallableStructTargets(callableStructTargets)
         for g in externalGlobals where module.globalIDByName[g.name] == nil {
             _ = try appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
         }
@@ -927,7 +934,8 @@ public final class LilaIRLowerer {
             collectTupleTypes(in: result, into: &found)
         case .generic(_, let args):
             for arg in args { collectTupleTypes(in: arg, into: &found) }
-        case .function(let params, let ret, _):
+        case .function(let params, let ret, _),
+             .erasedClosure(let params, let ret, _):
             for param in params { collectTupleTypes(in: param.type, into: &found) }
             collectTupleTypes(in: ret, into: &found)
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,

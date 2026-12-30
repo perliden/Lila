@@ -108,7 +108,7 @@ extension LilaTypeChecker {
         let ann = LilaAnnotations(sideEffects: .contained)
         guard typeSatisfies(
             actualType,
-            .callable(annotations: ann, params: expectedParams, returnType: expectedReturn),
+            .callable(tier: .call, annotations: ann, params: expectedParams, returnType: expectedReturn),
             ctx: ctx
         ) else {
             throw LilaCompileError.typeMismatch(
@@ -185,6 +185,41 @@ extension LilaTypeChecker {
         return loweredInv[0].expr
     }
 
+    private static func checkParallelTaskArg(
+        _ raw: LilaCallArg,
+        resultType: LilaType,
+        jobType: LilaType,
+        opName: String,
+        ctx: inout CheckContext
+    ) throws -> LilaExpr {
+        let (checkedJob, actualType, jobIso) = try checkExprFull(raw.expr, expectedType: jobType, ctx: &ctx)
+        let reqBound: LilaTypespecExpr = .callable(
+            tier: .once,
+            annotations: LilaAnnotations(sideEffects: .contained),
+            params: [],
+            returnType: resultType
+        )
+        guard typeSatisfies(actualType, reqBound, ctx: ctx) else {
+            throw LilaCompileError.typeMismatch(
+                expected: "@effects(Contained) CallableOnce() -> \(resultType.descriptionName)",
+                actual: actualType.descriptionName
+            )
+        }
+        let jobParam = LilaParam(name: "task", type: jobType, isTake: true)
+        let lowered = try checkPointerAwareCallArguments(
+            [raw],
+            params: [jobParam],
+            preChecked: [(checkedJob, actualType, jobIso)],
+            calleeEffects: .contained,
+            ctx: &ctx
+        )
+        ctx.lastExprInvocationOrigin = nil
+        ctx.lastExprContainsLocalAccess = false
+        ctx.lastExprIsAbstractComptimeInvocation = false
+        _ = opName
+        return lowered[0].expr
+    }
+
     static func checkParallelIntrinsicCall(
         op: IRParallelIntrinsic,
         explicitTypeArgs: [LilaType]?,
@@ -213,8 +248,21 @@ extension LilaTypeChecker {
 
         switch op {
         case .parallelOffload, .parallelRunInline:
-            let ta = try requireTypeArgCount(1)
+            let ta = explicitTypeArgs ?? []
             try requireCount(1)
+            if ta.count == 2 {
+                let jobExpr = try checkParallelTaskArg(
+                    args[0],
+                    resultType: ta[0],
+                    jobType: ta[1],
+                    opName: op.rawValue,
+                    ctx: &ctx
+                )
+                return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [jobExpr]), .pendingHandle)
+            }
+            guard ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: op.rawValue, expected: 2, actual: ta.count)
+            }
             let invExpr = try checkParallelInvocationArg(args[0], resultType: ta[0], ctx: &ctx)
             return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: [invExpr]), .pendingHandle)
 
@@ -330,6 +378,52 @@ extension LilaTypeChecker {
             )
             let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
             return (.intrinsicCall(name: op.rawValue, typeArgs: [elemType], args: [dataExpr, fnExpr, partsExpr]), .void)
+
+        case .parallelScopedJoin:
+            let ta = explicitTypeArgs ?? []
+            let n = args.count
+            guard n >= 2 && n <= 4 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: n)
+            }
+            guard ta.count == n * 2 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: op.rawValue, expected: n * 2, actual: ta.count)
+            }
+            let retTypes = Array(ta.prefix(n))
+            let jobTypes = Array(ta.suffix(n))
+            var loweredJobs: [LilaExpr] = []
+            loweredJobs.reserveCapacity(n)
+            for i in 0..<n {
+                loweredJobs.append(try checkParallelTaskArg(
+                    args[i],
+                    resultType: retTypes[i],
+                    jobType: jobTypes[i],
+                    opName: op.rawValue,
+                    ctx: &ctx
+                ))
+            }
+            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: loweredJobs), .tuple(retTypes))
+
+        case .parallelScopedRun:
+            let ta = explicitTypeArgs ?? []
+            let n = args.count
+            guard n >= 2 && n <= 4 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: n)
+            }
+            guard ta.count == n else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: op.rawValue, expected: n, actual: ta.count)
+            }
+            var loweredJobs: [LilaExpr] = []
+            loweredJobs.reserveCapacity(n)
+            for i in 0..<n {
+                loweredJobs.append(try checkParallelTaskArg(
+                    args[i],
+                    resultType: .void,
+                    jobType: ta[i],
+                    opName: op.rawValue,
+                    ctx: &ctx
+                ))
+            }
+            return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: loweredJobs), .void)
         }
     }
 }

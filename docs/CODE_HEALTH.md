@@ -37,3 +37,7 @@ All three deferred `[Debt]` entries from the test-suite build-time investigation
 - **[Debt]** `Sources/LilaCompiler/LilaAST/ASTDeclarations.swift` (`LilaObjectMethod.init`): `isConsuming: Bool = false` defaults silently, which dropped `isConsuming` across 8+ constructor/rewrite call sites during implementation until manually audited. Replace `isMutating: Bool` + `isConsuming: Bool` with an explicit non-defaulted `MethodReceiverKind` enum (`.readOnly`, `.mutating`, `.consuming`) so future method modifiers fail to compile anywhere they are not preserved.
 
 
+
+### 2026-12-29 — Callables & Invocations v2 (`Reports/callables_and_invocations_v2_2026-12-29.md`)
+
+All three deferred `[Debt]` items from the initial Callables & Invocations v2 pass were resolved in the 2026-12-29 follow-up: `IRLayoutTable.typeNeedsDrop(_ lilaType:)` now returns `false` for plain 1-word `.function` pointers and `true` for `.erasedClosure`; distinct `LilaType.erasedClosure` / `IRTypeDescriptor.erasedClosure` cases preserve 1-word layout for `view ((P...) -> R)` and other plain function pointer borrows; and `CallerEffectsReflectDetector` replaces the hardcoded `std.threads.launch` check while keying monomorphization and `LilaCacheKeys.functionSpecializationKey` on `callerAllowedEffects`. See `Reports/callables_and_invocations_v2_2026-12-29.md`. No new open `[Bug]` or `[Debt]` entries remain for this feature.

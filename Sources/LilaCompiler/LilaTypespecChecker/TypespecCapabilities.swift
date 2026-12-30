@@ -8,6 +8,7 @@ import Foundation
 extension LilaTypeChecker {
 
     struct CallableCapability: Equatable, Sendable {
+        let tier: CallableTier
         let params: [LilaFunctionParam]
         let returnType: LilaType
         let effectConstraint: LilaEffectConstraint?
@@ -166,6 +167,7 @@ extension LilaTypeChecker {
         case .pendingHandle: return nil
         case .associated: return nil
         case .function: return nil
+        case .erasedClosure: return nil
         case .constant: return nil
         case .reflectDescriptor: return nil
         case .inferred: return nil
@@ -283,8 +285,10 @@ extension LilaTypeChecker {
             case .tuple(let elements):
                 return .descend(elements)
             case .function:
-                // Plain copyable closures/functions satisfy NoDeinit in v1.
+                // Plain 1-word function pointers satisfy NoDeinit.
                 return .skip
+            case .erasedClosure:
+                return .stop(false)
             case .buffer:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             case .pointer(let kind, let inner):
@@ -292,10 +296,10 @@ extension LilaTypeChecker {
                 case .sync, .local:
                     return .skip
                 case .single:
+                    if case .erasedClosure = inner { return .stop(false) }
                     return .descend([inner])
                 case .multiple(isMutable: false), .multiple(isMutable: true):
-                    if case .function = inner { return .stop(false) }
-                    return .skip
+                    return .descend([inner])
                 }
             case .custom, .generic:
                 if let containerArgs = elementwiseContainerArgs(of: current) {
@@ -353,7 +357,7 @@ extension LilaTypeChecker {
                  .float32, .float64, .string, .bool, .void,
                  .constant, .reflectDescriptor, .pipeControlHandle, .pendingHandle:
                 return .skip
-            case .invocation, .threadHandle, .channelHandle, .inferred, .associated, .selfType:
+            case .erasedClosure, .invocation, .threadHandle, .channelHandle, .inferred, .associated, .selfType:
                 return .stop(false)
             case .localComposite(let inner):
                 return .descend([inner])
@@ -389,7 +393,8 @@ extension LilaTypeChecker {
                 case .newtype(let immediateUnderlying, _):
                     return .descend([immediateUnderlying])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
+                    if flags.isSynchronized || flags.isIsolated || flags.hasDeinit
+                        || (flags.isUnboxedCallable && flags.callableTier != .call) {
                         return .stop(false)
                     }
                     return .descend(fieldTypes)
@@ -419,8 +424,10 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .constant:
             return true
-        case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
+        case .function(_, _, let effects):
+            return !effects.hasAmbientEffects
+        case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
             return false
         default:
             break
@@ -446,8 +453,10 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .constant:
             return true
-        case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
+        case .function(_, _, let effects):
+            return !effects.hasAmbientEffects
+        case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
             return false
         default:
             break
@@ -460,15 +469,16 @@ extension LilaTypeChecker {
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .constant:
                 return .skip
-            case .void, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
-                 .reflectDescriptor, .localComposite, .inferred, .associated, .selfType, .function:
+            case .function(_, _, let effects):
+                return effects.hasAmbientEffects ? .stop(false) : .skip
+            case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+                 .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
             case .tuple(let elements):
                 return .descend(elements)
             case .pointer(let kind, let inner):
                 switch kind {
                 case .multiple(isMutable: false):
-                    if case .function = inner { return .stop(false) }
                     return .descend([inner])
                 case .single, .multiple(isMutable: true), .sync, .local:
                     return .stop(false)
@@ -494,7 +504,9 @@ extension LilaTypeChecker {
                 case .newtype(let immediateUnderlying, _):
                     return .descend([immediateUnderlying])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit || flags.hasAmbientCallableEffects {
+                    if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit
+                        || flags.hasAmbientCallableEffects
+                        || (flags.isUnboxedCallable && flags.callableTier != .call) {
                         return .stop(false)
                     }
                     return .descend(fieldTypes)
@@ -547,12 +559,12 @@ extension LilaTypeChecker {
     ) -> Bool {
         if have == need { return true }
 
-        // Callable implication: matching signature and compatible effect contract.
-        if case .callable(let hAnn, let hParams, let hRet) = have,
-           case .callable(let nAnn, let nParams, let nRet) = need {
+        // Callable implication: matching signature, tier subsumption (rank(have) <= rank(need)), and compatible effect contract.
+        if case .callable(let hTier, let hAnn, let hParams, let hRet) = have,
+           case .callable(let nTier, let nAnn, let nParams, let nRet) = need {
             return callableConstraintImplies(
-                haveAnn: hAnn, haveParams: hParams, haveRet: hRet,
-                needAnn: nAnn, needParams: nParams, needRet: nRet
+                haveTier: hTier, haveAnn: hAnn, haveParams: hParams, haveRet: hRet,
+                needTier: nTier, needAnn: nAnn, needParams: nParams, needRet: nRet
             )
         }
 
@@ -627,13 +639,16 @@ extension LilaTypeChecker {
     // MARK: - Callable Typespec Helpers
 
     private static func callableConstraintImplies(
+        haveTier: CallableTier,
         haveAnn: LilaAnnotations,
         haveParams: [LilaFunctionParam],
         haveRet: LilaType,
+        needTier: CallableTier,
         needAnn: LilaAnnotations,
         needParams: [LilaFunctionParam],
         needRet: LilaType
     ) -> Bool {
+        guard haveTier.rank <= needTier.rank else { return false }
         guard haveParams.count == needParams.count else { return false }
         for (hp, np) in zip(haveParams, needParams) {
             guard hp.isTake == np.isTake && isTypeAssignable(np.type, to: hp.type) else {
@@ -650,6 +665,7 @@ extension LilaTypeChecker {
     }
 
     struct ConcreteCallableSignature: Equatable, Sendable {
+        let tier: CallableTier
         let params: [LilaFunctionParam]
         let returnType: LilaType
         let effects: LilaEffectSet
@@ -658,14 +674,20 @@ extension LilaTypeChecker {
 
     static func concreteCallableInfo(for type: LilaType, env: LilaTypeEnv) -> ConcreteCallableSignature? {
         switch type {
-        case .function(let params, let ret, let effects):
-            return ConcreteCallableSignature(params: params, returnType: ret, effects: effects, unboxedInfo: nil)
-        case .pointer(.single(isMutable: false), .function(let params, let ret, let effects)),
+        case .function(let params, let ret, let effects),
+             .erasedClosure(let params, let ret, let effects):
+            return ConcreteCallableSignature(tier: .call, params: params, returnType: ret, effects: effects, unboxedInfo: nil)
+        case .pointer(.single(isMutable: false), .erasedClosure(let params, let ret, let effects)),
+             .pointer(.local(isMutable: false), .erasedClosure(let params, let ret, let effects)),
+             .pointer(.multiple(isMutable: false), .function(let params, let ret, let effects)),
              .pointer(.local(isMutable: false), .function(let params, let ret, let effects)):
-            return ConcreteCallableSignature(params: params, returnType: ret, effects: effects, unboxedInfo: nil)
+            return ConcreteCallableSignature(tier: .call, params: params, returnType: ret, effects: effects, unboxedInfo: nil)
+        case .pointer(.single(isMutable: false), .invocation(let ret, let effects)):
+            return ConcreteCallableSignature(tier: .once, params: [], returnType: ret, effects: effects, unboxedInfo: nil)
         case .custom(let name):
             if let st = env.lookupStruct(name), let info = st.callableInfo {
                 return ConcreteCallableSignature(
+                    tier: info.tier,
                     params: info.params,
                     returnType: info.returnType,
                     effects: info.effects,
@@ -694,25 +716,44 @@ extension LilaTypeChecker {
         requiredParam: LilaFunctionParam,
         ctx: CheckContext
     ) -> Bool {
-        guard isTypeAssignable(requiredParam.type, to: concreteParam.type) else {
+        if isTypeAssignable(requiredParam.type, to: concreteParam.type) {
+            if concreteParam.isTake == requiredParam.isTake {
+                return true
+            }
+            // Generic `Callable*(take P)` instantiated to a Copyable type accepts by-value `P`.
+            let reqIsCopyable = !containsAbstractTypeParam(requiredParam.type, ctx: ctx)
+                && satisfiesCopyable(
+                    requiredParam.type,
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
+                )
+            if requiredParam.isTake && !concreteParam.isTake && reqIsCopyable {
+                return true
+            }
+            // Backward-compatible bare `single (const | mut) ptr U` matches either `take` or non-`take`.
+            if requiredParam.type.pointerKind?.isSingle == true || concreteParam.type.pointerKind?.isSingle == true {
+                return true
+            }
             return false
         }
-        if concreteParam.isTake == requiredParam.isTake {
-            return true
-        }
-        // Generic `Callable(take P)` instantiated to a Copyable type accepts by-value `P`.
-        let reqIsCopyable = !containsAbstractTypeParam(requiredParam.type, ctx: ctx)
-            && satisfiesCopyable(
-                requiredParam.type,
-                env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams,
-                localTypeParams: ctx.callable.localTypeParams
-            )
-        if requiredParam.isTake && !concreteParam.isTake && reqIsCopyable {
-            return true
-        }
-        // Backward-compatible bare `single (const | mut) ptr U` matches either `take` or non-`take`.
-        if requiredParam.type.pointerKind?.isSingle == true || concreteParam.type.pointerKind?.isSingle == true {
+        // v2 resolved decision: `Callable*(view P)` is satisfied by a concrete by-value/auto-borrowed `P`
+        // (no `take`, no `mut`) when `P: Escapable` and `P` is not sync-bearing.
+        if requiredParam.type.pointerKind == .local(isMutable: false),
+           !requiredParam.isTake,
+           !concreteParam.isTake,
+           concreteParam.type.pointerKind != .local(isMutable: false),
+           concreteParam.type.pointerKind != .local(isMutable: true),
+           let reqPointee = requiredParam.type.pointeeType,
+           isTypeAssignable(reqPointee, to: concreteParam.type),
+           !containsAbstractTypeParam(reqPointee, ctx: ctx),
+           satisfiesEscapable(
+               reqPointee,
+               env: ctx.program.env,
+               activeTypeParams: ctx.callable.activeTypeParams,
+               localTypeParams: ctx.callable.localTypeParams
+           ),
+           !containsSynchronizedObject(reqPointee, env: ctx.program.env) {
             return true
         }
         return false
@@ -720,12 +761,16 @@ extension LilaTypeChecker {
 
     static func satisfiesCallableConstraint(
         _ type: LilaType,
+        tier reqTier: CallableTier,
         annotations reqAnn: LilaAnnotations,
         params reqParams: [LilaFunctionParam],
         returnType reqRet: LilaType,
         ctx: CheckContext
     ) -> Bool {
         guard let sig = concreteCallableInfo(for: type, env: ctx.program.env) else {
+            return false
+        }
+        guard sig.tier.rank <= reqTier.rank else {
             return false
         }
         guard sig.params.count == reqParams.count else {
@@ -823,8 +868,8 @@ extension LilaTypeChecker {
         case .behavioral:
             // Structural similarity alone never establishes conformance.
             return false
-        case .callable(let reqAnn, let reqParams, let reqRet):
-            return satisfiesCallableConstraint(type, annotations: reqAnn, params: reqParams, returnType: reqRet, ctx: ctx)
+        case .callable(let reqTier, let reqAnn, let reqParams, let reqRet):
+            return satisfiesCallableConstraint(type, tier: reqTier, annotations: reqAnn, params: reqParams, returnType: reqRet, ctx: ctx)
         case .intersection(let l, let r):
             return typeSatisfies(type, l, ctx: ctx) && typeSatisfies(type, r, ctx: ctx)
         case .union(let l, let r):
@@ -1155,7 +1200,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             return behavioralCapabilities(from: members, selfType: selfType)
 
-        case .callable(let annotations, let params, let returnType):
+        case .callable(let tier, let annotations, let params, let returnType):
             var caps = TypeCapabilities()
             let subParams = params.map {
                 LilaFunctionParam(
@@ -1165,6 +1210,7 @@ extension LilaTypeChecker {
             }
             let subRet = substituteTypeRaw(returnType, map: [:], selfType: selfType)
             caps.callable = CallableCapability(
+                tier: tier,
                 params: subParams,
                 returnType: subRet,
                 effectConstraint: annotations.typespecEffectConstraint,
@@ -1372,7 +1418,9 @@ extension LilaTypeChecker {
             case (nil, let eb?): mergedEff = eb
             case (nil, nil): mergedEff = nil
             }
+            let mergedTier = ca.tier.rank <= cb.tier.rank ? ca.tier : cb.tier
             res.callable = CallableCapability(
+                tier: mergedTier,
                 params: ca.params,
                 returnType: ca.returnType,
                 effectConstraint: mergedEff,

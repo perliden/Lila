@@ -21,11 +21,11 @@ public fn unwrapOr<T>(take opt: Optional<T>, take fallback: T) -> T {
     }
 }
 
-@effects(Contained)
-public fn unwrapOrElse<T>(take opt: Optional<T>, fallbackFn: @effects(Pure) () -> T) -> T {
+@effects(Contained, Adapts)
+public fn unwrapOrElse<T, local? F: CallableOnce() -> T>(take opt: Optional<T>, take fallbackFn: F) -> T {
     match take opt {
         Some(v) => { return take v }
-        None => { return fallbackFn() }
+        None => { return (take fallbackFn)() }
     }
 }
 
@@ -37,29 +37,29 @@ public fn expect<T>(take opt: Optional<T>, message: String) -> T {
     }
 }
 
-@effects(Contained)
-public fn map<T, U>(take opt: Optional<T>, f: @effects(Pure) (take T) -> U) -> Optional<U> {
+@effects(Contained, Adapts)
+public fn map<T, U, local? F: CallableOnce(take T) -> U>(take opt: Optional<T>, take f: F) -> Optional<U> {
     match take opt {
-        Some(v) => { return Some(f(take v)) }
+        Some(v) => { return Some((take f)(take v)) }
         None => { return None }
     }
 }
 
-@effects(Contained)
-public fn andThen<T, U>(take opt: Optional<T>, f: @effects(Pure) (take T) -> Optional<U>) -> Optional<U> {
+@effects(Contained, Adapts)
+public fn andThen<T, U, local? F: CallableOnce(take T) -> Optional<U>>(take opt: Optional<T>, take f: F) -> Optional<U> {
     match take opt {
-        Some(v) => { return f(take v) }
+        Some(v) => { return (take f)(take v) }
         None => { return None }
     }
 }
 
-@effects(Pure)
-public fn filter<T>(opt: Optional<T>, pred: @effects(Pure) (T) -> Bool) -> Optional<T> {
-    match opt {
+@effects(Contained, Adapts)
+public fn filter<T, local? F: CallableOnce(view T) -> Bool>(take opt: Optional<T>, take pred: F) -> Optional<T> {
+    match take opt {
         Some(v) => {
-            let matched := pred(v)
+            let matched := (take pred)(v)
             if matched {
-                return Some(v)
+                return Some(take v)
             }
             return None
         }
@@ -67,11 +67,11 @@ public fn filter<T>(opt: Optional<T>, pred: @effects(Pure) (T) -> Bool) -> Optio
     }
 }
 
-@effects(Contained)
-public fn orElse<T>(take opt: Optional<T>, f: @effects(Pure) () -> Optional<T>) -> Optional<T> {
+@effects(Contained, Adapts)
+public fn orElse<T, local? F: CallableOnce() -> Optional<T>>(take opt: Optional<T>, take f: F) -> Optional<T> {
     match take opt {
         Some(v) => { return Some(take v) }
-        None => { return f() }
+        None => { return (take f)() }
     }
 }
 

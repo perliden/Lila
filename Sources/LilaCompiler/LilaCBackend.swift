@@ -234,6 +234,7 @@ public enum LilaCBackend {
             let bodyOutput = try fnEmitter.emitGlobalsFunctionsAndMain()
             let headerAndHelpers = try typeEmitter.emitTypesDeclarationsAndHelpers(
                 closureThunkFuncIDs: fnEmitter.usedClosureThunkFuncIDs,
+                rawFnThunkFuncIDs: fnEmitter.usedRawFnThunkFuncIDs,
                 invocationFuncIDs: fnEmitter.usedInvocationFuncIDs
             )
 

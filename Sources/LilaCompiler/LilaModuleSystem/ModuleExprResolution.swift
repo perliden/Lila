@@ -54,7 +54,23 @@ extension ModuleResolutionContext {
         strictness: LilaStrictnessLevel,
         allowedWarnings: LilaAllowedWarnings = .empty,
         registerLocalName: String? = nil
-    ) throws -> (params: [LilaParam], returnType: LilaType?, body: [LilaStmt]) {
+    ) throws -> (captures: [LilaCaptureSpec], params: [LilaParam], returnType: LilaType?, body: [LilaStmt]) {
+        let resCaptures = try captures.map { cap -> LilaCaptureSpec in
+            switch cap {
+            case .copyPath, .moveVar, .mutVarCopy, .mutBorrowPath:
+                return cap
+            case .aliasExpr(let alias, let initExpr, let isMutable):
+                let resInit = try resolveExpr(
+                    initExpr,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    activeTypeParams: activeTypeParams,
+                    assocNames: assocNames
+                )
+                return .aliasExpr(alias: alias, expr: resInit, isMutable: isMutable)
+            }
+        }
         let resParams = try resolveParams(
             params,
             in: moduleID,
@@ -77,14 +93,14 @@ extension ModuleResolutionContext {
             bodyScopes[bodyScopes.count - 1].valueLocals.insert(registerLocalName)
         }
         var closureLocals = Set(resParams.map(\.name))
-        for cap in captures {
+        for cap in resCaptures {
             switch cap {
-            case .copyPath(let path):
-                // Multi-segment copy paths keep their outer root visible.
+            case .copyPath(let path), .mutBorrowPath(let path):
+                // Multi-segment paths keep their outer root visible.
                 if path.count == 1 { closureLocals.insert(path[0]) }
-            case .moveVar(let v):
+            case .moveVar(let v), .mutVarCopy(let v):
                 closureLocals.insert(v)
-            case .aliasPath(let alias, _):
+            case .aliasExpr(let alias, _, _):
                 closureLocals.insert(alias)
             }
         }
@@ -99,7 +115,7 @@ extension ModuleResolutionContext {
             strictness: strictness,
             allowedWarnings: allowedWarnings
         )
-        return (resParams, resRet, resBody)
+        return (resCaptures, resParams, resRet, resBody)
     }
 
     func resolveExpr(
@@ -278,7 +294,7 @@ extension ModuleResolutionContext {
                 assocNames: assocNames,
                 strictness: closureStrictness
             )
-            return .closureExpr(annotations: annotations, captures: captures, params: resolved.params, returnType: resolved.returnType, isSingleExprBody: isSingleExprBody, body: resolved.body)
+            return .closureExpr(annotations: annotations, captures: resolved.captures, params: resolved.params, returnType: resolved.returnType, isSingleExprBody: isSingleExprBody, body: resolved.body)
 
         case .loweredClosure:
             return expr

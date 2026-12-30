@@ -274,29 +274,35 @@ public enum UnboxedCallableKind: String, Equatable, Hashable, Sendable {
 
 public struct CheckedUnboxedCallableInfo: Equatable, Hashable, Sendable {
     public let kind: UnboxedCallableKind
+    public let tier: CallableTier
     public let callTargetCanonicalName: String
     public let takesSelf: Bool
     public let params: [LilaFunctionParam]
     public let returnType: LilaType
     public let effects: LilaEffectSet
     public let annotations: LilaAnnotations
+    public let captureFieldMutabilities: [Bool]
 
     public init(
         kind: UnboxedCallableKind,
+        tier: CallableTier = .call,
         callTargetCanonicalName: String,
         takesSelf: Bool,
         params: [LilaFunctionParam],
         returnType: LilaType,
         effects: LilaEffectSet,
-        annotations: LilaAnnotations = .empty
+        annotations: LilaAnnotations = .empty,
+        captureFieldMutabilities: [Bool] = []
     ) {
         self.kind = kind
+        self.tier = tier
         self.callTargetCanonicalName = callTargetCanonicalName
         self.takesSelf = takesSelf
         self.params = params
         self.returnType = returnType
         self.effects = effects
         self.annotations = annotations
+        self.captureFieldMutabilities = captureFieldMutabilities
     }
 }
 
@@ -994,7 +1000,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         )
         let localPureTToBool = LilaType.pointer(
             .local(isMutable: false),
-            .function(paramTypes: [.custom("T")], returnType: .bool, effects: .pure)
+            .function(paramTypes: [.pointer(.local(isMutable: false), .custom("T"))], returnType: .bool, effects: .pure)
         )
 
         let optionalMethodsList: [LilaObjectMethod] = [
@@ -1114,11 +1120,11 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "filter",
+                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "filter",
                 params: [LilaParam(name: "pred", type: localPureTToBool)], returnType: optTType,
                 body: [
                     .matchStmt(
-                        subject: .selfRef,
+                        subject: .take(.selfRef),
                         arms: [
                             LilaMatchArm(
                                 pattern: .variant(
@@ -1130,7 +1136,13 @@ public struct LilaTypeEnv: Equatable, Sendable {
                                         value: .call(name: "pred", args: [LilaCallArg(expr: .variable("v"))])),
                                     .ifElse(
                                         cond: .variable("$__keep"),
-                                        thenBranch: [.returnStmt(.selfRef)], elseBranch: nil),
+                                        thenBranch: [
+                                            .returnStmt(
+                                                .qualifiedVariant(
+                                                    typeName: "Optional", typeArgs: [.custom("T")],
+                                                    variant: "Some",
+                                                    args: [LilaCallArg(expr: .take(.variable("v")))]))
+                                        ], elseBranch: nil),
                                     .returnStmt(
                                         .qualifiedVariant(
                                             typeName: "Optional", typeArgs: [.custom("T")],

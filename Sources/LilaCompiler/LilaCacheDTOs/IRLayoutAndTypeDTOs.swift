@@ -30,6 +30,7 @@ indirect enum LilaCacheIRTypeDTO: Codable, Equatable, Hashable, Sendable {
     case pendingHandle
     case pointer(LilaCacheIRPointerKindDTO, LilaCacheIRTypeDTO)
     case function(LilaCacheIRFunctionSignatureDTO)
+    case erasedClosure(LilaCacheIRFunctionSignatureDTO)
     case invocation(LilaCacheIRFunctionSignatureDTO)
     case threadHandle(LilaCacheIRFunctionSignatureDTO)
     case reflectDescriptor(LilaCacheIRReflectTypeDTO)
@@ -221,6 +222,7 @@ struct LilaCacheIRStructFieldLayoutDTO: Codable, Equatable, Hashable, Sendable {
 struct LilaCacheIRCallableStructTargetDTO: Codable, Equatable, Hashable, Sendable {
     let funcID: Int
     let takesSelf: Bool
+    let tier: CallableTier
 }
 
 struct LilaCacheIRStructLayoutDTO: Codable, Equatable, Hashable, Sendable {
@@ -391,6 +393,8 @@ extension IRType {
             return .pointer((__p0).toCacheDTO(), (__p1).toCacheDTO())
         case .function(let __p0):
             return .function((__p0).toCacheDTO())
+        case .erasedClosure(let __p0):
+            return .erasedClosure((__p0).toCacheDTO())
         case .invocation(let __p0):
             return .invocation((__p0).toCacheDTO())
         case .threadHandle(let __p0):
@@ -456,6 +460,8 @@ extension LilaCacheIRTypeDTO {
             return .pointer((__p0).toModel(), (__p1).toModel())
         case .function(let __p0):
             return .function((__p0).toModel())
+        case .erasedClosure(let __p0):
+            return .erasedClosure((__p0).toModel())
         case .invocation(let __p0):
             return .invocation((__p0).toModel())
         case .threadHandle(let __p0):
@@ -1110,13 +1116,13 @@ extension LilaCacheIRStructFieldLayoutDTO {
 
 extension IRCallableStructTarget {
     func toCacheDTO() -> LilaCacheIRCallableStructTargetDTO {
-        LilaCacheIRCallableStructTargetDTO(funcID: funcID, takesSelf: takesSelf)
+        LilaCacheIRCallableStructTargetDTO(funcID: funcID, takesSelf: takesSelf, tier: tier)
     }
 }
 
 extension LilaCacheIRCallableStructTargetDTO {
     func toModel() -> IRCallableStructTarget {
-        IRCallableStructTarget(funcID: funcID, takesSelf: takesSelf)
+        IRCallableStructTarget(funcID: funcID, takesSelf: takesSelf, tier: tier)
     }
 }
 

@@ -934,6 +934,11 @@ extension LilaTypeChecker {
                ap == bp && ar == br {
                 return .concrete(.function(params: ap, returnType: ar, effects: ae.union(be)))
             }
+            if case .erasedClosure(let ap, let ar, let ae) = a,
+               case .erasedClosure(let bp, let br, let be) = b,
+               ap == bp && ar == br {
+                return .concrete(.erasedClosure(params: ap, returnType: ar, effects: ae.union(be)))
+            }
             throw LilaCompileError.conflictingInferredType(
                 funcName: funcName,
                 subject: subject,
@@ -2146,12 +2151,13 @@ extension LilaTypeChecker {
             return lSlot
         }
         if var targetEntry = inferredFuncs[name] {
-            if case .concrete(.function(let expParams, let expRet, _)) = expected,
-               expParams.count == targetEntry.paramSlots.count {
-                for i in expParams.indices {
-                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expParams[i].type), inferredFuncs: &inferredFuncs, changed: &changed)
+            if case .concrete(let expectedType) = expected,
+               let expSig = expectedType.functionSignature,
+               expSig.params.count == targetEntry.paramSlots.count {
+                for i in expSig.params.indices {
+                    try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expSig.params[i].type), inferredFuncs: &inferredFuncs, changed: &changed)
                 }
-                try unifyFunctionReturn(fnName: name, with: .concrete(expRet), inferredFuncs: &inferredFuncs, changed: &changed)
+                try unifyFunctionReturn(fnName: name, with: .concrete(expSig.returnType), inferredFuncs: &inferredFuncs, changed: &changed)
                 guard let updatedEntry = inferredFuncs[name] else { return .unknown }
                 targetEntry = updatedEntry
             }
@@ -2216,9 +2222,10 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
         let calleeSlot = try inferWalkExpr(callee, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-        if case .concrete(.function(let pTypes, let rType, _)) = calleeSlot {
-            try inferWalkPositionalArgs(args, paramTypes: pTypes.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            return .concrete(rType)
+        if case .concrete(let calleeType) = calleeSlot,
+           let sig = calleeType.functionSignature {
+            try inferWalkPositionalArgs(args, paramTypes: sig.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            return .concrete(sig.returnType)
         }
         try inferWalkUnknownArgs(args, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         return .unknown

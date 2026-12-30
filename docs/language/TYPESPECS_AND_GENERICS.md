@@ -60,12 +60,16 @@ LILA pre-defines nine **sealed**, compiler-derived typespecs:
 | `FloatingPoint` | `Float32 \| Float64` |
 | `Number` | `Integer \| FloatingPoint` |
 
-### 2.1 The Built-In `Callable` Typespec
+### 2.1 The Built-In `Callable`, `CallableMut`, and `CallableOnce` Typespecs
 
-`Callable` is a sealed, compiler-derived behavioral typespec (orthogonal to `Escapable`) that reuses LILA's function-signature grammar inside generic bounds, typespec intersection aliases, and associated type constraints:
+`Callable`, `CallableMut`, and `CallableOnce` are sealed, compiler-derived behavioral typespecs (orthogonal to `Escapable`) that reuse LILA's function-signature grammar inside generic bounds, typespec intersection aliases, and associated type constraints. They form a strict subtype chain:
 
 ```text
-[@effects(...) | @banEffects(...)] Callable(P1, P2, ...) -> R
+Callable(P...) -> R   <:   CallableMut(P...) -> R   <:   CallableOnce(P...) -> R
+```
+
+```text
+[@effects(...) | @banEffects(...)] (Callable | CallableMut | CallableOnce)(P1, P2, ...) -> R
 ```
 
 ```lila
@@ -74,17 +78,33 @@ typespec Mapper<In, Out> = @effects(Contained) Callable(take In) -> Out & Frozen
 @effects(Pure)
 fn applyTwice<T, F: @effects(Pure) Callable(T) -> T>(x: T, f: F) -> T = f(f(x))
 
-@effects(IO.Console)
-fn runWithLocal<T, local? F: Callable(T) -> Void>(x: T, f: F) -> Void = f(x)
+@effects(Contained, Adapts)
+fn runMut<T, local? F: CallableMut(T) -> T>(x: T, take f: F) -> T {
+    var fm := take f
+    return fm(fm(x))
+}
+
+@effects(Contained, Adapts)
+fn runOnce<R, local? F: CallableOnce() -> R>(take f: F) -> R = (take f)()
 ```
 
+- **Tier semantics:**
+  - `Callable(P...) -> R`: callable repeatedly via `let` or `view F`; synthesizes `fn __call`.
+  - `CallableMut(P...) -> R`: callable repeatedly via `var f` or `mut f`; synthesizes `mutating fn __call`; unconditionally `!Copyable` and `!Frozen`.
+  - `CallableOnce(P...) -> R`: callable once via `(take f)(...)` or fresh rvalue; synthesizes `take fn __call`; unconditionally `!Copyable` and `!Frozen`.
+- **Conforming concrete types:**
+  - Named function items (`__LilaFnItem_*`), plain non-capturing function pointers `(P...) -> R`, and read-only unboxed closures satisfy all three tiers.
+  - Mutable unboxed closures (`[var x]`, `[mut x]`, mutating `[take b]`) satisfy `CallableMut` and `CallableOnce`.
+  - Consuming unboxed closures (taking/consuming a captured field) and unboxed `__LilaInvocation_N` structs satisfy `CallableOnce`.
+  - `single const ptr [@effects(...)] Invocation<R>` satisfies `CallableOnce() -> R`.
+  - `single const ptr [@effects(...)] (P...) -> R` and `view [@effects(...)] (P...) -> R` satisfy all three tiers (`!Frozen`; `single const ptr` is `!Copyable` & `!NoDeinit`).
 - **Explicit return type required:** `-> R` is always required (including `-> Void`).
-- **Valid positions & sealing:** Permitted in generic parameter bounds (`<F: ...>`, `<local? F: ...>`), `&` intersection aliases (any term may carry a leading `@effects(...)` or `@banEffects(...)` before `Callable`), and associated type constraints. User declarations cannot write `implements Callable(...) -> ...`, and `Callable` is disallowed inside `|` typespec unions in v1.
-- **Conflicting intersections:** Intersecting two `Callable` bounds with incompatible signatures is rejected at declaration time; intersecting same-signature `Callable` bounds combines their effect contracts (`reqA ∩ reqB`).
-- **Locality & return constraint:** Unannotated `<F: Callable(...)>` implicitly requires `F: Escapable`; `<local? F: Callable(...)>` accepts both escapable and `!Escapable` callables. In v1, the return type `R` must satisfy `Escapable` (parameter slots `Pi` may be `!Escapable`).
-- **Parameter modes & `Callable(take P)` normalization:** Each slot accepts by-value `T`, `take T`, `view T`, or `mut T` (positional-only; no labels or defaults). Declaring concrete `Callable(take Int) -> Int` is rejected at declaration time (matching Generalized `take`). When a generic `P` in `Callable(take P)` instantiates to a `Copyable` type, it accepts by-value `P`; when `P` instantiates to `!Copyable`, it requires `take P` (plus backward-compatible bare `single (const | mut) ptr U`). Matching is contravariant in parameters and covariant in return type.
-- **Effect contracts:** Annotated `Callable` bounds verify `concreteEffects ⊆ reqEffects` (plus purity when `Pure`). Unannotated `Callable` bounds are **effect-agnostic**—calls to `f(...)` are deferred parametrically and verified at monomorphization against the caller's allowed effects, Pure-Read Conditions, global borrow locks, `synchronized object` ceilings, and `comptime`. Calling a monomorphized unboxed callable inside `@effects(Pure)` follows direct-call rules (a `@effects(Contained)` callable is permitted iff all mutated/taken arguments are purely function-local).
-- **Bidirectional inference:** When calling a generic function with `f: F` where `F: [...] Callable(P1, ..., Pn) -> R` and passing a closure literal (including via `|>`), type parameters already resolved from earlier arguments substitute into `P1, ..., Pn`, propagate into omitted closure parameter annotations, type-check the closure body (under the default non-`Globals` ceiling unless annotated), unify the inferred return type against `R`, verify `F`'s bounds, and bind `F := __LilaClosure_N`.
+- **Valid positions & sealing:** Permitted in generic parameter bounds (`<F: ...>`, `<local? F: ...>`), `&` intersection aliases (any term may carry a leading `@effects(...)` or `@banEffects(...)` before `Callable*`), and associated type constraints. User declarations cannot write `implements Callable*(...) -> ...`, and `Callable*` is disallowed inside `|` typespec unions.
+- **Conflicting intersections:** Intersecting two `Callable*` bounds with incompatible signatures is rejected at declaration time; intersecting same-signature bounds combines their effect contracts (`reqA ∩ reqB`) and takes the stricter tier (`Callable < CallableMut < CallableOnce`).
+- **Locality & return constraint:** Unannotated `<F: Callable*(...)>` implicitly requires `F: Escapable`; `<local? F: Callable*(...)>` accepts both escapable and `!Escapable` callables. The return type `R` must satisfy `Escapable` (parameter slots `Pi` may be `!Escapable`).
+- **Parameter modes, `Callable*(take P)` & `Callable*(view P)`:** Each slot accepts by-value `T`, `take T`, `view T`, or `mut T` (positional-only; no labels or defaults). Declaring concrete `Callable(take Int) -> Int` is rejected at declaration time (matching Generalized `take`). When a generic `P` in `Callable*(take P)` instantiates to a `Copyable` type, it accepts by-value `P`; when `P` instantiates to `!Copyable`, it requires `take P` (plus backward-compatible bare `single (const | mut) ptr U`). For `Callable*(view P)`, a concrete by-value or auto-borrowed `P` (no `take`, no `mut`) satisfies the required `view P` slot when `P: Escapable` and `P` is not sync-bearing. Matching is contravariant in parameters and covariant in return type.
+- **Effect contracts:** Annotated `Callable*` bounds verify `concreteEffects ⊆ reqEffects` (plus purity when `Pure`). Unannotated `Callable*` bounds are **effect-agnostic**—calls to `f(...)` are deferred parametrically and verified at monomorphization against the caller's allowed effects, Pure-Read Conditions, global borrow locks, `synchronized object` ceilings, and `comptime`. Calling a monomorphized unboxed callable inside `@effects(Pure)` follows direct-call rules (a `@effects(Contained)` callable is permitted iff all mutated/taken arguments are purely function-local).
+- **Bidirectional inference:** When calling a generic function with `f: F` where `F: [...] Callable*(P1, ..., Pn) -> R` and passing a closure literal (including via `|>`), type parameters already resolved from earlier arguments substitute into `P1, ..., Pn`, propagate into omitted closure parameter annotations, type-check the closure body (under the default non-`Globals` ceiling unless annotated), unify the inferred return type against `R`, verify `F`'s bounds, and bind `F := __LilaClosure_N`.
 
 ---
 

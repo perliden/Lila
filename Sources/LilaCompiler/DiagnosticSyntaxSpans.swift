@@ -224,7 +224,8 @@ enum LilaSyntaxSignature {
             return "associated(\(typeSignature(base)).\(member))"
         case .tuple(let elements):
             return "tuple([\(elements.map(typeSignature).joined(separator: ","))])"
-        case .function(let params, let returnType, let effects):
+        case .function(let params, let returnType, let effects),
+             .erasedClosure(let params, let returnType, let effects):
             let effectTag = effects == .unannotatedDefault ? "_" : effects.canonicalString
             let paramSigs = params.map { ($0.isTake ? "take " : "") + typeSignature($0.type) }
             return "function([\(paramSigs.joined(separator: ","))],\(typeSignature(returnType)),\(effectTag))"
@@ -417,7 +418,16 @@ enum LilaSyntaxSignature {
         case .tryExpr(let inner, _):
             return "try(\(exprSignature(inner, cache: cache)))"
         case .closureExpr(_, let captures, let params, let returnType, let isSingle, let body):
-            return "closure(\(captures.count),\(params.count),\(returnType?.mangledName ?? "_"),\(isSingle),[\(stmtList(body, cache: cache))])"
+            let capSig = captures.map { cap -> String in
+                switch cap {
+                case .copyPath(let p): return "c:\(p.joined(separator: "."))"
+                case .moveVar(let v): return "t:\(v)"
+                case .mutVarCopy(let v): return "v:\(v)"
+                case .mutBorrowPath(let p): return "m:\(p.joined(separator: "."))"
+                case .aliasExpr(let a, let e, let isMut): return "\(isMut ? "va" : "a"):\(a)=\(exprSignature(e, cache: cache))"
+                }
+            }.joined(separator: ",")
+            return "closure([\(capSig)],\(params.count),\(returnType?.mangledName ?? "_"),\(isSingle),[\(stmtList(body, cache: cache))])"
         case .loweredClosure(let name, _, let captures, let params, let returnType, let body):
             return "loweredClosure(\(shortName(name)),\(captures.count),\(params.count),\(returnType.mangledName),[\(stmtList(body, cache: cache))])"
         case .optionalTake(let target, let unionType):
@@ -1249,7 +1259,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .associated, .tuple, .function, .invocation,
+             .associated, .tuple, .function, .erasedClosure, .invocation,
              .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -1268,7 +1278,8 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
             return [base]
         case .tuple(let elements):
             return elements
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             return params.map(\.type) + [returnType]
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return [returnType]

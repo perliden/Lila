@@ -21,11 +21,11 @@ public fn unwrapOr<T, E>(take res: Result<T, E>, take fallback: T) -> T {
     }
 }
 
-@effects(Contained)
-public fn unwrapOrElse<T, E>(take res: Result<T, E>, f: @effects(Pure) (take E) -> T) -> T {
+@effects(Contained, Adapts)
+public fn unwrapOrElse<T, E, local? Fn: CallableOnce(take E) -> T>(take res: Result<T, E>, take f: Fn) -> T {
     match take res {
         Ok(v) => { return take v }
-        Err(e) => { return f(take e) }
+        Err(e) => { return (take f)(take e) }
     }
 }
 
@@ -45,35 +45,35 @@ public fn expectErr<T, E>(take res: Result<T, E>, message: String) -> E {
     }
 }
 
-@effects(Contained)
-public fn map<T, U, E>(take res: Result<T, E>, f: @effects(Pure) (take T) -> U) -> Result<U, E> {
+@effects(Contained, Adapts)
+public fn map<T, U, E, local? Fn: CallableOnce(take T) -> U>(take res: Result<T, E>, take f: Fn) -> Result<U, E> {
     match take res {
-        Ok(v) => { return Ok(f(take v)) }
+        Ok(v) => { return Ok((take f)(take v)) }
         Err(e) => { return Err(take e) }
     }
 }
 
-@effects(Contained)
-public fn mapErr<T, E, F>(take res: Result<T, E>, f: @effects(Pure) (take E) -> F) -> Result<T, F> {
+@effects(Contained, Adapts)
+public fn mapErr<T, E, F, local? Fn: CallableOnce(take E) -> F>(take res: Result<T, E>, take f: Fn) -> Result<T, F> {
     match take res {
         Ok(v) => { return Ok(take v) }
-        Err(e) => { return Err(f(take e)) }
+        Err(e) => { return Err((take f)(take e)) }
     }
 }
 
-@effects(Contained)
-public fn andThen<T, U, E>(take res: Result<T, E>, f: @effects(Pure) (take T) -> Result<U, E>) -> Result<U, E> {
+@effects(Contained, Adapts)
+public fn andThen<T, U, E, local? Fn: CallableOnce(take T) -> Result<U, E>>(take res: Result<T, E>, take f: Fn) -> Result<U, E> {
     match take res {
-        Ok(v) => { return f(take v) }
+        Ok(v) => { return (take f)(take v) }
         Err(e) => { return Err(take e) }
     }
 }
 
-@effects(Contained)
-public fn orElse<T, E, F>(take res: Result<T, E>, f: @effects(Pure) (take E) -> Result<T, F>) -> Result<T, F> {
+@effects(Contained, Adapts)
+public fn orElse<T, E, F, local? Fn: CallableOnce(take E) -> Result<T, F>>(take res: Result<T, E>, take f: Fn) -> Result<T, F> {
     match take res {
         Ok(v) => { return Ok(take v) }
-        Err(e) => { return f(take e) }
+        Err(e) => { return (take f)(take e) }
     }
 }
 

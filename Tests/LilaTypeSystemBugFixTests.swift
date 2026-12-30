@@ -199,16 +199,15 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
 
     // MARK: - Closure annotation validation in eager statement-where
 
-    func testEagerStatementWhereClosureRejectsGlobalsAnnotation() async {
+    func testEagerStatementWhereClosureRejectsGlobalsAnnotation() async throws {
+        // In v2, explicit @effects(Globals) opt-in on unboxed closures (including eager statement-where) is permitted.
         let source = """
         fn main() {
-            let _ := f()
+            println(f())
             where @effects(Globals) fn f() -> Int = 1
         }
         """
-        await assertCompileError(source) { error in
-            XCTAssertEqual(error, .closureError("closures in v1 cannot declare 'Globals' side effects"))
-        }
+        try await assertEqualAsync(try await run(source), "1\n")
     }
 
     // MARK: - Variable resolution shortcuts
@@ -218,7 +217,7 @@ final class LilaTypeSystemBugFixTests: LilaTestCase {
         object Holder {
             public let value: Int
             public fn init(value: Int) { self.value := value }
-            public fn make() -> @effects(Pure) () -> Int {
+            public fn make() -> single const ptr @effects(Pure) () -> Int {
                 return @effects(Pure) fn [self] () -> Int = self.value
             }
         }

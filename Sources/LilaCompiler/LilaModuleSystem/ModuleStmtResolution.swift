@@ -1046,7 +1046,7 @@ extension ModuleResolutionContext {
         state.out.append(.closureDecl(
             annotations: annotations,
             name: name,
-            captures: captures,
+            captures: resolved.captures,
             params: resolved.params,
             returnType: resolved.returnType,
             isSingleExprBody: isSingleExprBody,

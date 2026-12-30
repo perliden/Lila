@@ -15,8 +15,8 @@ final class LilaParserRegressionTests: LilaTestCase {
     func testFunctionTypeParenScanSkipsCommentsAndStringContents() throws {
         let expectedSimple = LilaType.pointer(
             .local(isMutable: false),
-            .function(
-                paramTypes: [.int32],
+            .erasedClosure(
+                params: [LilaFunctionParam(type: .int32, isTake: false)],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )
@@ -32,10 +32,20 @@ final class LilaParserRegressionTests: LilaTestCase {
             expectedSimple
         )
 
-        let boxedSimple = LilaType.pointer(
+        let expectedPlainPtr = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                paramTypes: [.generic(name: "Box", args: [.constant(.string("a)b"))])],
+                paramTypes: [.int32],
+                returnType: .int32,
+                effects: .unannotatedDefault
+            )
+        )
+        XCTAssertEqual(try parseTypeAnnotation("view ((Int32) -> Int32)"), expectedPlainPtr)
+
+        let boxedSimple = LilaType.pointer(
+            .local(isMutable: false),
+            .erasedClosure(
+                params: [LilaFunctionParam(type: .generic(name: "Box", args: [.constant(.string("a)b"))]), isTake: false)],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )
@@ -44,8 +54,8 @@ final class LilaParserRegressionTests: LilaTestCase {
 
         let boxedEscaped = LilaType.pointer(
             .local(isMutable: false),
-            .function(
-                paramTypes: [.generic(name: "Box", args: [.constant(.string("a\")b"))])],
+            .erasedClosure(
+                params: [LilaFunctionParam(type: .generic(name: "Box", args: [.constant(.string("a\")b"))]), isTake: false)],
                 returnType: .int32,
                 effects: .unannotatedDefault
             )

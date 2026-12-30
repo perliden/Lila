@@ -81,6 +81,18 @@ extension ModuleResolutionContext {
                 effects: effects
             )
 
+        case .erasedClosure(let params, let ret, let effects):
+            return .erasedClosure(
+                params: try params.map {
+                    LilaFunctionParam(
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                        isTake: $0.isTake
+                    )
+                },
+                returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                effects: effects
+            )
+
         case .invocation(let ret, let effects):
             return .invocation(
                 returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
@@ -347,7 +359,7 @@ extension ModuleResolutionContext {
         case .closureExpr(_, let captures, let closureParams, _, _, let body):
             for cap in captures {
                 switch cap {
-                case .copyPath(let path):
+                case .copyPath(let path), .mutBorrowPath(let path):
                     if let head = path.first {
                         if head == "self" {
                             throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: "self")
@@ -356,19 +368,17 @@ extension ModuleResolutionContext {
                             throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: head)
                         }
                     }
-                case .moveVar(let name):
+                case .moveVar(let name), .mutVarCopy(let name):
                     if !shadowed.contains(name) && allParamNames.contains(name) {
                         throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: name)
                     }
-                case .aliasPath(_, let path):
-                    if let head = path.first {
-                        if head == "self" {
-                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: "self")
-                        }
-                        if !shadowed.contains(head) && allParamNames.contains(head) {
-                            throw LilaCompileError.defaultValueReferencesParamOrSelf(param: paramName, referenced: head)
-                        }
-                    }
+                case .aliasExpr(_, let initExpr, _):
+                    try Self.scanDefaultExprForParamOrSelf(
+                        initExpr,
+                        paramName: paramName,
+                        allParamNames: allParamNames,
+                        shadowed: &shadowed
+                    )
                 }
             }
             var innerShadowed = shadowed
@@ -593,7 +603,7 @@ extension ModuleResolutionContext {
                 activeTypeParams: activeTypeParams
             ))
 
-        case .callable(let annotations, let params, let returnType):
+        case .callable(let tier, let annotations, let params, let returnType):
             let resolvedParams = try params.map { p in
                 LilaFunctionParam(
                     type: try resolveType(
@@ -615,7 +625,7 @@ extension ModuleResolutionContext {
                 activeTypeParams: activeTypeParams,
                 assocNames: assocNames
             )
-            return .callable(annotations: annotations, params: resolvedParams, returnType: resolvedRet)
+            return .callable(tier: tier, annotations: annotations, params: resolvedParams, returnType: resolvedRet)
 
         case .intersection(let l, let r):
             return .intersection(

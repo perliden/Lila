@@ -120,12 +120,14 @@ public struct LoweredClosureCapture: Equatable, Sendable {
     public let type: LilaType
     public let initExpr: LoweredExpr
     public let isOwnedMove: Bool
+    public let isMutable: Bool
 
-    public init(name: String, type: LilaType, initExpr: LoweredExpr, isOwnedMove: Bool) {
+    public init(name: String, type: LilaType, initExpr: LoweredExpr, isOwnedMove: Bool, isMutable: Bool = false) {
         self.name = name
         self.type = type
         self.initExpr = initExpr
         self.isOwnedMove = isOwnedMove
+        self.isMutable = isMutable
     }
 }
 
@@ -388,10 +390,12 @@ public struct LilaLoweredStatementOrigin: Equatable, Sendable {
 public struct LoweredCallableStructTarget: Equatable, Hashable, Sendable {
     public let funcName: String
     public let takesSelf: Bool
+    public let tier: CallableTier
 
-    public init(funcName: String, takesSelf: Bool) {
+    public init(funcName: String, takesSelf: Bool, tier: CallableTier = .call) {
         self.funcName = funcName
         self.takesSelf = takesSelf
+        self.tier = tier
     }
 }
 

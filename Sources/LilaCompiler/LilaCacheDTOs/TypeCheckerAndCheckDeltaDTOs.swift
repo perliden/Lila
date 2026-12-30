@@ -139,12 +139,14 @@ enum LilaCacheUnboxedCallableKindDTO: String, Codable, Equatable, Hashable, Send
 
 struct LilaCacheCheckedUnboxedCallableInfoDTO: Codable, Equatable, Hashable, Sendable {
     let kind: LilaCacheUnboxedCallableKindDTO
+    let tier: CallableTier
     let callTargetCanonicalName: String
     let takesSelf: Bool
     let params: [LilaCacheLilaFunctionParamDTO]
     let returnType: LilaCacheLilaTypeDTO
     let effects: LilaCacheLilaEffectSetDTO
     let annotations: LilaCacheLilaAnnotationsDTO
+    let captureFieldMutabilities: [Bool]
 }
 
 struct LilaCacheCheckedStructDefDTO: Codable, Equatable, Hashable, Sendable {
@@ -778,12 +780,14 @@ extension CheckedUnboxedCallableInfo {
     func toCacheDTO() -> LilaCacheCheckedUnboxedCallableInfoDTO {
         LilaCacheCheckedUnboxedCallableInfoDTO(
             kind: kind.toCacheDTO(),
+            tier: tier,
             callTargetCanonicalName: callTargetCanonicalName,
             takesSelf: takesSelf,
             params: params.map { LilaCacheLilaFunctionParamDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) },
             returnType: returnType.toCacheDTO(),
             effects: effects.toCacheDTO(),
-            annotations: annotations.toCacheDTO()
+            annotations: annotations.toCacheDTO(),
+            captureFieldMutabilities: captureFieldMutabilities
         )
     }
 }
@@ -792,12 +796,14 @@ extension LilaCacheCheckedUnboxedCallableInfoDTO {
     func toModel() -> CheckedUnboxedCallableInfo {
         CheckedUnboxedCallableInfo(
             kind: kind.toModel(),
+            tier: tier,
             callTargetCanonicalName: callTargetCanonicalName,
             takesSelf: takesSelf,
             params: params.map { LilaFunctionParam(type: $0.type.toModel(), isTake: $0.isTake) },
             returnType: returnType.toModel(),
             effects: effects.toModel(),
-            annotations: annotations.toModel()
+            annotations: annotations.toModel(),
+            captureFieldMutabilities: captureFieldMutabilities
         )
     }
 }

@@ -1096,7 +1096,7 @@ final class LilaParallelPipeTests: LilaTestCase {
         """
         await assertCompileError(capturingClosurePtr) { error in
             if case .comptimeError(let msg) = error.kind {
-                return msg.contains("erased function type")
+                return msg.contains("erased closure type")
             }
             return false
         }

@@ -356,7 +356,7 @@ enum LilaComptimeHash {
         case .reflectParamInfo(let info): return "rpi:\(encode(info))"
         case .reflectType(let type): return "rt:\(encode(type))"
         case .invocationInfo(let desc): return "ii:\(encode(desc))"
-        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .closure, .pointer,
+        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
              .invocation, .threadHandle, .ref, .captureCell:
             return nil
         }
@@ -384,7 +384,7 @@ enum LilaComptimeHash {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized:
             return true
-        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .closure, .pointer,
+        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
              .invocation, .threadHandle, .ref, .captureCell:
             return false
         }
@@ -410,7 +410,7 @@ enum LilaComptimeMemoKeys {
         guard let name = syntaxDeclarationName(in: stmt) else { return nil }
         var parts = [
             "comptimeDecl",
-            "v2",
+            "v3",
             configurationIdentity,
             name,
         ]

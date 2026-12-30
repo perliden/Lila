@@ -210,7 +210,7 @@ final class LilaPointerModelV2Tests: LilaTestCase {
                 assert(reflect.isFrozen(single mut ptr Dad) == false, "single mut ptr Dad isFrozen")
                 assert(reflect.isFrozen(sync mut ptr MonitorCounter) == false, "sync isFrozen")
                 assert(reflect.isFrozen(InnerRes) == false, "InnerRes isFrozen")
-                assert(reflect.isFrozen(@effects(Pure) (Int) -> Int) == false, "erased pure fn is not Frozen")
+                assert(reflect.isFrozen(@effects(Pure) (Int) -> Int) == true, "plain pure fn is Frozen in v2")
                 assert(reflect.isFrozen(single const ptr @effects(Pure) () -> Int) == false, "owned closure ptr not Frozen")
                 assert(reflect.isFrozen(view () -> Int) == false, "view closure not Frozen")
             }

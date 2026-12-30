@@ -797,8 +797,10 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case associated(base: LilaType, member: String)
     /// Positional tuple type `(T1, T2, ...)` (arity ≥ 2).
     case tuple([LilaType])
-    /// First-class function type: `(P1, P2) -> R` with declared effect permissions.
+    /// First-class plain non-capturing function pointer type: `(P1, P2) -> R` with declared effect permissions.
     case function(params: [LilaFunctionParam], returnType: LilaType, effects: LilaEffectSet)
+    /// Explicitly type-erased closure pointee type used inside `single const ptr (P...) -> R` and `view (P...) -> R`.
+    case erasedClosure(params: [LilaFunctionParam], returnType: LilaType, effects: LilaEffectSet)
     /// Deferred invocation type: `[@effects(...)] Invocation<R>`.
     case invocation(returnType: LilaType, effects: LilaEffectSet)
     /// Launched thread handle type: `LiThreadHandle<R>`.
@@ -838,7 +840,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return try args.contains(where: predicate)
         case .tuple(let elements):
             return try elements.contains(where: predicate)
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _), .erasedClosure(let params, let returnType, _):
             return try params.contains(where: { try predicate($0.type) }) || predicate(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
             return try predicate(returnType)
@@ -860,7 +862,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             for arg in args { try body(arg) }
         case .tuple(let elements):
             for element in elements { try body(element) }
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _), .erasedClosure(let params, let returnType, _):
             for param in params { try body(param.type) }
             try body(returnType)
         case .invocation(let returnType, _), .threadHandle(let returnType):
@@ -891,6 +893,12 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .tuple(try elements.map(transform))
         case .function(let params, let returnType, let effects):
             return .function(
+                params: try params.map { LilaFunctionParam(type: try transform($0.type), isTake: $0.isTake) },
+                returnType: try transform(returnType),
+                effects: effects
+            )
+        case .erasedClosure(let params, let returnType, let effects):
+            return .erasedClosure(
                 params: try params.map { LilaFunctionParam(type: try transform($0.type), isTake: $0.isTake) },
                 returnType: try transform(returnType),
                 effects: effects
@@ -926,6 +934,30 @@ public struct LilaFunctionParam: Equatable, Hashable, Sendable {
     }
 }
 
+/// Receiver tier of a `Callable*` typespec bound or synthesized unboxed callable.
+public enum CallableTier: String, Equatable, Hashable, Sendable, Codable {
+    case call
+    case mut
+    case once
+
+    /// Subsumption rank: a concrete callable of rank `r` satisfies a bound of rank `q` iff `r <= q`.
+    public var rank: Int {
+        switch self {
+        case .call: return 0
+        case .mut: return 1
+        case .once: return 2
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .call: return "Callable"
+        case .mut: return "CallableMut"
+        case .once: return "CallableOnce"
+        }
+    }
+}
+
 /// A compile-time value usable as a non-type generic argument.
 public enum LilaConstValue: Equatable, Hashable, Sendable {
     case int(Int64)
@@ -950,7 +982,8 @@ extension LilaType {
     public static let builtInTypespecNames: Set<String> = [
         "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
         "Equatable", "Comparable", "Hashable",
-        "Escapable", "Copyable", "NoDeinit", "Frozen", "Callable",
+        "Escapable", "Copyable", "NoDeinit", "Frozen",
+        "Callable", "CallableMut", "CallableOnce",
     ]
 
     /// Maps a type name as written in source to its AST representation.
@@ -1014,7 +1047,8 @@ extension LilaType {
             return "\(base.descriptionName).\(member)"
         case .tuple(let elements):
             return "(\(elements.map(\.descriptionName).joined(separator: ", ")))"
-        case .function(let params, let returnType, let effects):
+        case .function(let params, let returnType, let effects),
+             .erasedClosure(let params, let returnType, let effects):
             let sig = "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
             return Self.formatEffectPrefix(effects: effects, base: sig)
         case .invocation(let returnType, let effects):
@@ -1179,6 +1213,21 @@ extension LilaType {
         return nil
     }
 
+    public var functionSignature: (params: [LilaFunctionParam], returnType: LilaType, effects: LilaEffectSet)? {
+        switch self {
+        case .function(let params, let returnType, let effects),
+             .erasedClosure(let params, let returnType, let effects):
+            return (params, returnType, effects)
+        default:
+            return nil
+        }
+    }
+
+    public var isErasedClosurePointer: Bool {
+        guard case .pointer(let kind, .erasedClosure) = self else { return false }
+        return kind == .single(isMutable: false) || kind == .local(isMutable: false)
+    }
+
     /// Canonical mangled nominal key used by type checking, symbol tables, and IR layouts.
     /// Kept on `LilaType` itself so IR layout resolution never depends on `LilaTypeChecker`.
     public var mangledName: String {
@@ -1271,6 +1320,8 @@ extension LilaType {
             return "\(base.mangledName).\(member)"
         case .function(let params, let returnType, let effects):
             return "Fn<(\(params.map(\.mangledName).joined(separator: ","))),\(returnType.mangledName)\(Self.mangledEffectTag(effects)))>"
+        case .erasedClosure(let params, let returnType, let effects):
+            return "ErasedClosure<(\(params.map(\.mangledName).joined(separator: ","))),\(returnType.mangledName)\(Self.mangledEffectTag(effects)))>"
         case .invocation(let returnType, let effects):
             return "Invocation<\(returnType.mangledName)\(Self.mangledEffectTag(effects))>"
         case .threadHandle(let returnType):

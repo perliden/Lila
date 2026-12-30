@@ -40,7 +40,8 @@ public enum LoweredASTBuilder {
             if let info = def.callableInfo {
                 targets[name] = LoweredCallableStructTarget(
                     funcName: info.callTargetCanonicalName,
-                    takesSelf: info.takesSelf
+                    takesSelf: info.takesSelf,
+                    tier: info.tier
                 )
             }
         }
@@ -708,9 +709,21 @@ public enum LoweredASTBuilder {
             )
             bindVar(name, type: fnType)
             declareFunction(name, type: fnType)
+            var bodyBindings = params.map { ScopeBinding(name: $0.name, type: $0.type) }
+            if name.hasSuffix(".__call"), let env = typeEnv {
+                let structName = String(name.dropLast(".__call".count))
+                if let structDef = env.instantiatedStructs[structName],
+                   let callableInfo = structDef.callableInfo,
+                   callableInfo.tier == .once,
+                   callableInfo.takesSelf {
+                    for field in structDef.fields {
+                        bodyBindings.append(ScopeBinding(name: field.name, type: env.eraseToRuntimeType(field.type)))
+                    }
+                }
+            }
             let loweredBody = try convertFunctionBody(
                 body,
-                bindings: params.map { ScopeBinding(name: $0.name, type: $0.type) },
+                bindings: bodyBindings,
                 selfType: nil
             )
             return .funcDecl(
@@ -1069,13 +1082,16 @@ public enum LoweredASTBuilder {
                 let loweredCallee = try convertExpr(callee)
                 let loweredArgs = try convertCallArgs(args)
                 let rawCalleeType = try requireExprType(loweredCallee.id, context: "indirect call callee")
-                let fnType = rawCalleeType.pointeeType ?? rawCalleeType
-                guard case .function(_, let ret, _) = fnType else {
+                var fnType = rawCalleeType
+                while let inner = fnType.pointeeType {
+                    fnType = inner
+                }
+                guard let sig = fnType.functionSignature else {
                     throw LilaIRLowererError.invalidState(
                         "callValue target is not a function: '\(rawCalleeType.descriptionName)'"
                     )
                 }
-                return allocExpr(.callValue(callee: loweredCallee, args: loweredArgs), type: ret)
+                return allocExpr(.callValue(callee: loweredCallee, args: loweredArgs), type: sig.returnType)
 
             case .constructUnion(let typeName, let variant, let args):
                 let loweredArgs = try convertCallArgs(args)
@@ -1142,7 +1158,12 @@ public enum LoweredASTBuilder {
 
             case .allocPointer(let kind, let value):
                 let loweredVal = try convertExpr(value)
-                let valType = try requireExprType(loweredVal.id, context: "pointer allocation value")
+                var valType = try requireExprType(loweredVal.id, context: "pointer allocation value")
+                if (kind == .single(isMutable: false) || kind == .local(isMutable: false)),
+                   case .loweredClosure = loweredVal.kind,
+                   case .function(let p, let r, let e) = valType {
+                    valType = .erasedClosure(params: p, returnType: r, effects: e)
+                }
                 return allocExpr(.allocPointer(kind: kind, value: loweredVal), type: .pointer(kind, valType))
 
             case .convertPointer(let kind, let inner):
@@ -1155,10 +1176,13 @@ public enum LoweredASTBuilder {
 
             case .createInvocation(let fnName, let args, let movedVars, let defaultArgIndices):
                 let loweredArgs = try args.map { try convertExpr($0) }
-                guard case .function(_, let ret, let eff) = (lookupVar(fnName) ?? functions[fnName]) else {
+                guard let sig = (lookupVar(fnName) ?? functions[fnName])?.functionSignature else {
                     throw LilaIRLowererError.invalidState("undefined invocation target '\(fnName)'")
                 }
-                let resType: LilaType = .invocation(returnType: ret, effects: eff)
+                let resType: LilaType = .pointer(
+                    .single(isMutable: false),
+                    .invocation(returnType: sig.returnType, effects: sig.effects)
+                )
                 return allocExpr(
                     .createInvocation(
                         functionName: fnName,
@@ -1298,12 +1322,12 @@ public enum LoweredASTBuilder {
                     : .custom(name)
             }
             if let fn = lookupVar(name) ?? functions[name] {
-                guard case .function(_, let ret, _) = fn else {
+                guard let sig = (fn.pointeeType ?? fn).functionSignature else {
                     throw LilaIRLowererError.invalidState(
                         "call target '\(name)' has non-function type '\(fn.descriptionName)'"
                     )
                 }
-                return ret
+                return sig.returnType
             }
             throw LilaIRLowererError.invalidState("undefined function '\(name)'")
         }

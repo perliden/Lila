@@ -18,7 +18,7 @@ import Foundation
 
 enum LilaCacheDTOFormat {
     /// Bump whenever any DTO record changes its persisted shape.
-    static let version = 6
+    static let version = 8
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.
@@ -228,6 +228,7 @@ indirect enum LilaCacheIRTypeDescriptorDTO: Codable, Equatable, Hashable, Sendab
     case associated(base: LilaCacheIRTypeDescriptorDTO, member: String)
     case tuple([LilaCacheIRTypeDescriptorDTO])
     case function(params: [LilaCacheIRFunctionParamDescriptorDTO], returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
+    case erasedClosure(params: [LilaCacheIRFunctionParamDescriptorDTO], returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
     case invocation(returnType: LilaCacheIRTypeDescriptorDTO, effects: LilaCacheIREffectSetDTO)
     case threadHandle(returnType: LilaCacheIRTypeDescriptorDTO)
     case constant(LilaCacheIRConstValueDTO)
@@ -835,6 +836,8 @@ extension IRTypeDescriptor {
             return .tuple((__p0).map { __v18 in (__v18).toCacheDTO() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
             return .function(params: (__p0).map { LilaCacheIRFunctionParamDescriptorDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
+        case .erasedClosure(params: let __p0, returnType: let __p1, effects: let __p2):
+            return .erasedClosure(params: (__p0).map { LilaCacheIRFunctionParamDescriptorDTO(type: $0.type.toCacheDTO(), isTake: $0.isTake) }, returnType: (__p1).toCacheDTO(), effects: (__p2).toCacheDTO())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toCacheDTO(), effects: (__p1).toCacheDTO())
         case .threadHandle(returnType: let __p0):
@@ -902,6 +905,8 @@ extension LilaCacheIRTypeDescriptorDTO {
             return .tuple((__p0).map { __v21 in (__v21).toModel() })
         case .function(params: let __p0, returnType: let __p1, effects: let __p2):
             return .function(params: (__p0).map { IRFunctionParamDescriptor(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
+        case .erasedClosure(params: let __p0, returnType: let __p1, effects: let __p2):
+            return .erasedClosure(params: (__p0).map { IRFunctionParamDescriptor(type: $0.type.toModel(), isTake: $0.isTake) }, returnType: (__p1).toModel(), effects: (__p2).toModel())
         case .invocation(returnType: let __p0, effects: let __p1):
             return .invocation(returnType: (__p0).toModel(), effects: (__p1).toModel())
         case .threadHandle(returnType: let __p0):

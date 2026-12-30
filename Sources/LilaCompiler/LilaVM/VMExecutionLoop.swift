@@ -104,6 +104,8 @@ struct RegionGCMarker {
                     worklist.append(.value(elem))
                 }
             }
+        case .function:
+            break
         case .closure(_, let captures):
             for cell in captures {
                 if visitedCells.insert(ObjectIdentifier(cell)).inserted {
@@ -318,7 +320,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .ref, .captureCell,
+             .syncObject, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo:
             return false
@@ -424,10 +426,14 @@ extension LilaVM {
                 }
 
             case .makeClosure(let dst, let funcID, let capRegs):
-                let cells: [VMCaptureCell] = try capRegs.map { r in
-                    try requireCaptureCell(frame.registers[r], message: "expected capture cell for closure")
+                if case .function = frame.localType(at: dst) {
+                    frame.registers[dst] = .function(funcID: funcID)
+                } else {
+                    let cells: [VMCaptureCell] = try capRegs.map { r in
+                        try requireCaptureCell(frame.registers[r], message: "expected capture cell for closure")
+                    }
+                    frame.registers[dst] = .closure(funcID: funcID, captures: cells)
                 }
-                frame.registers[dst] = .closure(funcID: funcID, captures: cells)
 
             case .loadCapture(let dst, let index):
                 guard index >= 0 && index < frame.captures.count else {
@@ -919,13 +925,20 @@ extension LilaVM {
         frame: VMCallFrame
     ) throws {
         let rawCallee = frame.registers[calleeReg]
-        let calleeVal: VMValue
-        if case .pointer(_, let target) = rawCallee {
+        var calleeVal = rawCallee
+        while case .pointer(_, let target) = calleeVal {
             calleeVal = try Self.readPointerTarget(target)
-        } else {
-            calleeVal = rawCallee
         }
-        guard case .closure(let calleeID, let caps) = calleeVal else {
+        let calleeID: IRFuncID
+        let caps: [VMCaptureCell]
+        switch calleeVal {
+        case .function(let fid):
+            calleeID = fid
+            caps = []
+        case .closure(let fid, let c):
+            calleeID = fid
+            caps = c
+        default:
             throw LilaRuntimeError.typeMismatch(expected: "function", actual: rawCallee.typeName(in: module))
         }
         let args = argRegs.map { frame.registers[$0] }
@@ -1192,7 +1205,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell,
+             .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo:
             return false
@@ -1324,6 +1337,8 @@ extension LilaVM {
             for cell in captures {
                 enqueueDrop(cell.value)
             }
+            return false
+        case .function:
             return false
         }
     }

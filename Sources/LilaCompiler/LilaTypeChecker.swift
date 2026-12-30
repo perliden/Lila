@@ -420,11 +420,17 @@ public enum LilaTypeChecker {
         var whereCaptureGuard: WhereCaptureGuard? = nil
         var whereCheckContext: WhereCheckContext? = nil
         var isCheckingLocalClosureArg: Bool = false
+        var isCheckingTakeCallArg: Bool = false
         var unboxedCallableHint: UnboxedCallableHint? = nil
         var selfRecursiveClosure: SelfRecursiveClosureInfo? = nil
         var isCheckingUnannotatedUnboxedClosureBody: Bool = false
         var isCheckingUnboxedClosureBody: Bool = false
         var closureCapturedVarNames: Set<String> = []
+        var closureCopyCaptureNames: Set<String> = []
+        var closureMutableCaptureNames: Set<String> = []
+        var closureTakeableCaptureNames: Set<String> = []
+        var closureMutatedCaptureNames: Set<String> = []
+        var closureConsumedCaptureNames: Set<String> = []
         var closureCapturedPaths: [[String]: String] = [:]
         var closureInferredImpure: Bool = false
         var closureInferredReturnTypes: [LilaType]? = nil
@@ -612,6 +618,11 @@ public enum LilaTypeChecker {
                 ctx.whereCaptureGuard = nil
                 ctx.whereCheckContext = nil
                 ctx.closureCapturedVarNames = []
+                ctx.closureCopyCaptureNames = []
+                ctx.closureMutableCaptureNames = []
+                ctx.closureTakeableCaptureNames = []
+                ctx.closureMutatedCaptureNames = []
+                ctx.closureConsumedCaptureNames = []
                 ctx.isCheckingUnboxedClosureBody = false
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
@@ -1655,7 +1666,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .associated, .function, .constant,
+             .selfType, .associated, .function, .erasedClosure, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return type
         }

@@ -186,7 +186,17 @@ final class LilaConcurrencyTests: LilaTestCase {
             println(execute(take invCopy))
         }
         """
-        await assertPointerError(copyAttempt, containing: "cannot copy single pointer without 'take'")
+        await assertPointerError(copyAttempt, containing: "cannot copy non-copyable")
+
+        let copyErasedAttempt = """
+        @effects(Pure) fn work() -> Int { return 1 }
+        fn main() {
+            let inv: single const ptr @effects(Pure) Invocation<Int> := invocation work()
+            let invCopy := inv
+            println(execute(take invCopy))
+        }
+        """
+        await assertPointerError(copyErasedAttempt, containing: "cannot copy single pointer without 'take'")
 
         let multiplePtrInv = """
         @effects(Pure) fn work() -> Int { return 1 }
@@ -242,7 +252,12 @@ final class LilaConcurrencyTests: LilaTestCase {
             guard case .pureViolation(let reason) = err.kind else {
                 return XCTFail("Expected pureViolation, got \(err)")
             }
-            XCTAssertTrue(reason.contains("via executing invocation") || reason.contains("cannot own local variable 'inv'"), "reason: \(reason)")
+            XCTAssertTrue(
+                reason.contains("via executing invocation")
+                    || reason.contains("cannot own local variable 'inv'")
+                    || reason.contains("via calling 'std.prelude.execute'"),
+                "reason: \(reason)"
+            )
             XCTAssertTrue(reason.contains("IO.Console"), "reason: \(reason)")
         }
 
@@ -301,11 +316,11 @@ final class LilaConcurrencyTests: LilaTestCase {
         fn makeLocalInv() -> single const ptr Invocation<Int> {
             let x := Box(val: 21)
             let inv := invocation read(x)
-            return inv
+            return take inv
         }
         fn main() {}
         """
-        await assertPointerError(returnLocalInvocation, containing: "local access")
+        await assertPointerError(returnLocalInvocation, containing: "local callable")
     }
 
     func testInvocationEqualityPrintingAndIsolationBan() async throws {
@@ -322,7 +337,7 @@ final class LilaConcurrencyTests: LilaTestCase {
                 return XCTFail("Expected typeMismatch, got \(err)")
             }
             XCTAssertEqual(expected, "comparable value (function equality is not supported)")
-            XCTAssertTrue(actual.contains("Invocation<Int64>"), "actual: \(actual)")
+            XCTAssertTrue(actual.contains("() -> Int64"), "actual: \(actual)")
         }
 
         let printRejected = """
@@ -333,11 +348,11 @@ final class LilaConcurrencyTests: LilaTestCase {
         }
         """
         await assertCompileError(printRejected) { err in
-            guard case .pointerError(let message) = err.kind else {
-                return XCTFail("Expected pointerError, got \(err)")
+            guard case .typeMismatch(let expected, let actual) = err.kind else {
+                return XCTFail("Expected typeMismatch, got \(err)")
             }
-            XCTAssertTrue(message.contains("call-site marker mismatch for parameter 'value'"), "message: \(message)")
-            XCTAssertTrue(message.contains("expected 'take'"), "message: \(message)")
+            XCTAssertEqual(expected, "printable value")
+            XCTAssertTrue(actual.contains("() -> Int64"), "actual: \(actual)")
         }
 
         let isolatedBanned = """
@@ -386,8 +401,8 @@ final class LilaConcurrencyTests: LilaTestCase {
         }
 
         fn main() {
-            let j1 := invocation add(10, 20)
-            let j2 := invocation square(7)
+            let j1: single const ptr @effects(Pure) Invocation<Int> := invocation add(10, 20)
+            let j2: single const ptr @effects(Pure) Invocation<Int> := invocation square(7)
             println(logAndExec(take j1))
             println(logAndExec(take j2))
         }
@@ -425,7 +440,7 @@ final class LilaConcurrencyTests: LilaTestCase {
             return execute(take job)
         }
         fn runBranch(cond: Bool) -> Int {
-            var inv := invocation f1()
+            var inv: single const ptr @effects(Pure) Invocation<Int> := invocation f1()
             if cond {
                 inv := invocation f2()
             }
@@ -517,13 +532,18 @@ final class LilaConcurrencyTests: LilaTestCase {
             }
         }
 
+        @effects(Contained) fn calcEscapable(take v: single const ptr Pair, mul: multiple const ptr Int, u: UserId) -> Choice {
+            return Choice.One(v.a)
+        }
+
         fn inspectInv(take comptime inv: single const ptr Invocation<Choice>) -> String {
             let argCnt := comptime reflect.args(inv).count()
             let rName := comptime reflect.returnType(inv).name()
             let a0Access := comptime reflect.args(inv).get(0).access()
             let a0Trans := comptime reflect.args(inv).get(0).isTransferred()
+            let a1Access := comptime reflect.args(inv).get(1).access()
             let a2Access := comptime reflect.args(inv).get(2).access()
-            if argCnt == 3 and a0Trans and a0Access == ReflectParamAccess.Single and a2Access == ReflectParamAccess.Local {
+            if argCnt == 3 and a0Trans and a0Access == ReflectParamAccess.Single and a1Access == ReflectParamAccess.Multiple and a2Access == ReflectParamAccess.Value {
                 return "3->" ++ rName
             }
             return "bad"
@@ -533,7 +553,7 @@ final class LilaConcurrencyTests: LilaTestCase {
             var p: single const ptr Pair := Pair(a: 1, b: "ok")
             let m: multiple const ptr Int := 2
             let u: UserId := UserId(9)
-            let inv := invocation calc(take p, m, u)
+            let inv: single const ptr Invocation<Choice> := invocation calcEscapable(take p, m, u)
             println(inspectInv(take inv))
         }
         """
@@ -640,11 +660,11 @@ final class LilaConcurrencyTests: LilaTestCase {
         """
         await assertThrowsAsync(try await run(stateRejected)) { err in
             guard let compileErr = err as? LilaCompileError,
-                  case .typeMismatch(let expected, let actual) = compileErr.kind else {
-                XCTFail("expected typeMismatch from @banEffects(Globals) on std.threads.launch, got \(err)")
+                  case .constraintNotSatisfied(_, let constraint, _) = compileErr.kind else {
+                XCTFail("expected constraintNotSatisfied from @banEffects(Globals) on std.threads.launch, got \(err)")
                 return
             }
-            XCTAssertTrue(actual.contains("Globals"), "expected Globals in actual type, got expected='\(expected)' actual='\(actual)'")
+            XCTAssertTrue(constraint.contains("@banEffects(Globals)") && constraint.contains("CallableOnce"), "constraint: \(constraint)")
         }
 
         let globalsReadRejected = """
@@ -656,11 +676,11 @@ final class LilaConcurrencyTests: LilaTestCase {
         """
         await assertThrowsAsync(try await run(globalsReadRejected)) { err in
             guard let compileErr = err as? LilaCompileError,
-                  case .typeMismatch(_, let actual) = compileErr.kind else {
-                XCTFail("expected typeMismatch for Globals.Read invocation, got \(err)")
+                  case .constraintNotSatisfied(_, let constraint, _) = compileErr.kind else {
+                XCTFail("expected constraintNotSatisfied for Globals.Read invocation, got \(err)")
                 return
             }
-            XCTAssertTrue(actual.contains("Globals.Read"), "actual: \(actual)")
+            XCTAssertTrue(constraint.contains("@banEffects(Globals)") && constraint.contains("CallableOnce"), "constraint: \(constraint)")
         }
 
         let globalsWriteRejected = """
@@ -672,11 +692,11 @@ final class LilaConcurrencyTests: LilaTestCase {
         """
         await assertThrowsAsync(try await run(globalsWriteRejected)) { err in
             guard let compileErr = err as? LilaCompileError,
-                  case .typeMismatch(_, let actual) = compileErr.kind else {
-                XCTFail("expected typeMismatch for Globals.Write invocation, got \(err)")
+                  case .constraintNotSatisfied(_, let constraint, _) = compileErr.kind else {
+                XCTFail("expected constraintNotSatisfied for Globals.Write invocation, got \(err)")
                 return
             }
-            XCTAssertTrue(actual.contains("Globals.Write"), "actual: \(actual)")
+            XCTAssertTrue(constraint.contains("@banEffects(Globals)") && constraint.contains("CallableOnce"), "constraint: \(constraint)")
         }
 
         let localRejected = """
@@ -689,10 +709,10 @@ final class LilaConcurrencyTests: LilaTestCase {
         }
         """
         await assertCompileError(localRejected) { err in
-            guard case .comptimeError(let message) = err.kind else {
-                return XCTFail("Expected comptimeError, got \(err)")
+            guard case .pointerError(let message) = err.kind else {
+                return XCTFail("Expected pointerError, got \(err)")
             }
-            XCTAssertEqual(message, "type 'view Box' cannot cross threads: local borrow cannot cross threads")
+            XCTAssertTrue(message.contains("escapable-only type parameter 'F' of 'std.threads.launch'"), "message: \(message)")
         }
 
         let mutableMulRejected = """
@@ -736,10 +756,10 @@ final class LilaConcurrencyTests: LilaTestCase {
         }
         """
         await assertCompileError(cyclicUnionNonTransferable) { err in
-            guard case .comptimeError(let message) = err.kind else {
-                return XCTFail("Expected comptimeError, got \(err)")
+            guard case .pointerError(let message) = err.kind else {
+                return XCTFail("Expected pointerError, got \(err)")
             }
-            XCTAssertEqual(message, "type 'view BadList' cannot cross threads: local borrow cannot cross threads")
+            XCTAssertTrue(message.contains("escapable-only type parameter 'F' of 'std.threads.launch'"), "message: \(message)")
         }
 
         let bareIsoInUnionAllowed = """

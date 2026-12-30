@@ -258,13 +258,13 @@ public enum IRVerifier {
              .float32, .float64, .string, .bool, .void,
              .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             break
-        case .buffer, .channelHandle, .pointer, .function, .invocation, .threadHandle, .ref, .captureCell:
+        case .buffer, .channelHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle, .ref, .captureCell:
             var children: [IRType] = []
             switch type {
             case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
                  .ref(let elem), .captureCell(let elem):
                 children = [elem]
-            case .function(let sig), .invocation(let sig), .threadHandle(let sig):
+            case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
                 children = sig.params + [sig.returnType] + sig.captures.map(\.type)
             default:
                 break
@@ -1381,7 +1381,8 @@ public enum IRVerifier {
              (.ref(let actualElem), .ref(let expectedElem)),
              (.captureCell(let actualElem), .captureCell(let expectedElem)):
             return typesCompatible(actualElem, expectedElem)
-        case (.function(let actualSig), .function(let expectedSig)):
+        case (.function(let actualSig), .function(let expectedSig)),
+             (.erasedClosure(let actualSig), .erasedClosure(let expectedSig)):
             guard actualSig.params.count == expectedSig.params.count else { return false }
             guard zip(actualSig.params, expectedSig.params).allSatisfy({ typesCompatible($0.0, $0.1) }),
                   typesCompatible(actualSig.returnType, expectedSig.returnType),
@@ -1566,8 +1567,20 @@ public enum IRVerifier {
                     throw fail("makeClosure capture #\(idx) must be a captureCell register, got \(local(reg).displayName)")
                 }
             }
-            let expected: IRType = .function(fn.signature)
-            try expect(local(dst), expected, "makeClosure result")
+            let erasedSig = IRFunctionSignature(
+                params: fn.signature.params,
+                paramIsTake: fn.signature.paramIsTake,
+                returnType: fn.signature.returnType,
+                effects: fn.signature.effects,
+                captures: []
+            )
+            if fn.captureCount > 0 {
+                try expect(local(dst), .erasedClosure(erasedSig), "makeClosure result")
+            } else if case .erasedClosure = local(dst) {
+                try expect(local(dst), .erasedClosure(erasedSig), "makeClosure result")
+            } else {
+                try expect(local(dst), .function(erasedSig), "makeClosure result")
+            }
 
         case .loadCapture(let dst, let index):
             guard fn.captures.indices.contains(index) else {
@@ -1865,7 +1878,13 @@ public enum IRVerifier {
             for (idx, reg) in args.enumerated() {
                 try expect(local(reg), callee.params[idx].irType, "createInvocation '\(callee.name)' arg '\(callee.params[idx].name)'")
             }
-            let expected: IRType = .pointer(.single(isMutable: false), .invocation(callee.signature))
+            let expectedSig = IRFunctionSignature(
+                params: [],
+                returnType: callee.signature.returnType,
+                effects: callee.signature.effects,
+                captures: []
+            )
+            let expected: IRType = .pointer(.single(isMutable: false), .invocation(expectedSig))
             try expect(local(dst), expected, "createInvocation result")
 
         case .intrinsic(let dst, let op, _, let args):
@@ -1927,7 +1946,7 @@ public enum IRVerifier {
 
     private static func callableSignatureForType(_ type: IRType) -> IRFunctionSignature? {
         switch type {
-        case .function(let sig), .invocation(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig):
             return sig
         case .pointer(_, let inner), .ref(let inner), .captureCell(let inner):
             return callableSignatureForType(inner)

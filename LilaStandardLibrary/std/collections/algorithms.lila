@@ -29,24 +29,26 @@ public fn indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
     return None
 }
 
-@effects(Contained)
-public fn map<T, U>(items: Array<T>, f: view @effects(Pure) (T) -> U) -> Array<U> {
+@effects(Contained, Adapts)
+public fn map<T, U, local? F: CallableMut(T) -> U>(items: Array<T>, take f: F) -> Array<U> {
+    var fMut := take f
     var out := arrayWithCapacity<U>(items.count())
     var i := 0
     while i < items.count() {
-        out.add(f(items.get(i)))
+        out.add(fMut(items.get(i)))
         i := i + 1
     }
     return out
 }
 
-@effects(Contained)
-public fn filter<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Array<T> {
+@effects(Contained, Adapts)
+public fn filter<T, local? F: CallableMut(T) -> Bool>(items: Array<T>, take pred: F) -> Array<T> {
+    var predMut := take pred
     var out := Array<T>()
     var i := 0
     while i < items.count() {
         let item := items.get(i)
-        let matched := pred(item)
+        let matched := predMut(item)
         if matched {
             out.add(item)
         }
@@ -55,22 +57,24 @@ public fn filter<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> A
     return out
 }
 
-@effects(Pure)
-public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: view @effects(Pure) (Acc, T) -> Acc) -> Acc {
+@effects(Contained, Adapts)
+public fn fold<T, Acc, local? F: CallableMut(Acc, T) -> Acc>(items: Array<T>, initial: Acc, take combine: F) -> Acc {
+    var combineMut := take combine
     var acc := initial
     var i := 0
     while i < items.count() {
-        acc := combine(acc, items.get(i))
+        acc := combineMut(acc, items.get(i))
         i := i + 1
     }
     return acc
 }
 
-@effects(Pure)
-public fn any<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Bool {
+@effects(Contained, Adapts)
+public fn any<T, local? F: CallableMut(T) -> Bool>(items: Array<T>, take pred: F) -> Bool {
+    var predMut := take pred
     var i := 0
     while i < items.count() {
-        let matched := pred(items.get(i))
+        let matched := predMut(items.get(i))
         if matched {
             return true
         }
@@ -79,11 +83,12 @@ public fn any<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Bool
     return false
 }
 
-@effects(Pure)
-public fn all<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Bool {
+@effects(Contained, Adapts)
+public fn all<T, local? F: CallableMut(T) -> Bool>(items: Array<T>, take pred: F) -> Bool {
+    var predMut := take pred
     var i := 0
     while i < items.count() {
-        let matched := pred(items.get(i))
+        let matched := predMut(items.get(i))
         if not matched {
             return false
         }
@@ -92,12 +97,13 @@ public fn all<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Bool
     return true
 }
 
-@effects(Pure)
-public fn find<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Optional<T> {
+@effects(Contained, Adapts)
+public fn find<T, local? F: CallableMut(T) -> Bool>(items: Array<T>, take pred: F) -> Optional<T> {
+    var predMut := take pred
     var i := 0
     while i < items.count() {
         let item := items.get(i)
-        let matched := pred(item)
+        let matched := predMut(item)
         if matched {
             return Some(item)
         }
@@ -106,12 +112,13 @@ public fn find<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Opt
     return None
 }
 
-@effects(Pure)
-public fn countWhere<T>(items: Array<T>, pred: view @effects(Pure) (T) -> Bool) -> Int {
+@effects(Contained, Adapts)
+public fn countWhere<T, local? F: CallableMut(T) -> Bool>(items: Array<T>, take pred: F) -> Int {
+    var predMut := take pred
     var n := 0
     var i := 0
     while i < items.count() {
-        let matched := pred(items.get(i))
+        let matched := predMut(items.get(i))
         if matched {
             n := n + 1
         }
@@ -175,8 +182,9 @@ public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
     return arr
 }
 
-@effects(Contained)
-public fn sortBy<T>(items: Array<T>, cmp: @effects(Pure) (T, T) -> Int) -> Array<T> {
+@effects(Contained, Adapts)
+public fn sortBy<T, local? F: CallableMut(T, T) -> Int>(items: Array<T>, take cmp: F) -> Array<T> {
+    var cmpMut := take cmp
     var arr := items.clone()
     let n := arr.count()
     if n <= 1 {
@@ -188,13 +196,13 @@ public fn sortBy<T>(items: Array<T>, cmp: @effects(Pure) (T, T) -> Int) -> Array
         while root * 2 + 1 < n {
             let left := root * 2 + 1
             var swapIdx := root
-            let leftCmp := cmp(arr.get(swapIdx), arr.get(left))
+            let leftCmp := cmpMut(arr.get(swapIdx), arr.get(left))
             if leftCmp < 0 {
                 swapIdx := left
             }
             let right := left + 1
             if right < n {
-                let rightCmp := cmp(arr.get(swapIdx), arr.get(right))
+                let rightCmp := cmpMut(arr.get(swapIdx), arr.get(right))
                 if rightCmp < 0 {
                     swapIdx := right
                 }
@@ -214,13 +222,13 @@ public fn sortBy<T>(items: Array<T>, cmp: @effects(Pure) (T, T) -> Int) -> Array
         while root * 2 + 1 < end {
             let left := root * 2 + 1
             var swapIdx := root
-            let leftCmp := cmp(arr.get(swapIdx), arr.get(left))
+            let leftCmp := cmpMut(arr.get(swapIdx), arr.get(left))
             if leftCmp < 0 {
                 swapIdx := left
             }
             let right := left + 1
             if right < end {
-                let rightCmp := cmp(arr.get(swapIdx), arr.get(right))
+                let rightCmp := cmpMut(arr.get(swapIdx), arr.get(right))
                 if rightCmp < 0 {
                     swapIdx := right
                 }

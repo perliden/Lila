@@ -78,7 +78,8 @@ extension LilaTypeChecker {
             return elements.contains {
                 containsChannelEndpointType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited)
             }
-        case .function(let params, let returnType, _):
+        case .function(let params, let returnType, _),
+             .erasedClosure(let params, let returnType, _):
             return params.contains {
                 containsChannelEndpointType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
             } || containsChannelEndpointType(returnType, env: env, activeTypeParams: activeTypeParams, visited: &visited)
@@ -208,7 +209,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
-             .tuple, .function, .invocation, .threadHandle,
+             .tuple, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred:
             return nil
         }

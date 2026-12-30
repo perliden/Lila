@@ -7,17 +7,23 @@ import Foundation
 
 public struct ReflectUnboxedCallableMeta: Equatable, Sendable {
     public let kind: UnboxedCallableKind
+    public let tier: CallableTier
     public let effects: LilaEffectSet
     public let annotations: LilaAnnotations
+    public let captureFieldMutabilities: [Bool]
 
     public init(
         kind: UnboxedCallableKind,
+        tier: CallableTier = .call,
         effects: LilaEffectSet,
-        annotations: LilaAnnotations = .empty
+        annotations: LilaAnnotations = .empty,
+        captureFieldMutabilities: [Bool] = []
     ) {
         self.kind = kind
+        self.tier = tier
         self.effects = effects
         self.annotations = annotations
+        self.captureFieldMutabilities = captureFieldMutabilities
     }
 }
 
@@ -317,8 +323,10 @@ extension LilaTypeEnv {
                 callableInfo: s.callableInfo.map {
                     ReflectUnboxedCallableMeta(
                         kind: $0.kind,
+                        tier: $0.tier,
                         effects: $0.effects,
-                        annotations: $0.annotations
+                        annotations: $0.annotations,
+                        captureFieldMutabilities: $0.captureFieldMutabilities
                     )
                 }
             )

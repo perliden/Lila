@@ -12,7 +12,7 @@ enum LilaLoweredProgramIdentity {
     static func compute(_ program: LoweredProgram) -> String {
         LilaPerformanceProfiler.shared.measure(.loweredIdentity) {
             var hasher = LilaSHA256Hasher()
-            hasher.update("lowered-v4\n")
+            hasher.update("lowered-v6\n")
             hasher.update("main=")
             hasher.update(program.mainName ?? "<none>")
             hasher.update("\nreturn=")
@@ -25,7 +25,9 @@ enum LilaLoweredProgramIdentity {
                 hasher.update(name)
                 hasher.update("->")
                 hasher.update(target.funcName)
-                hasher.update(target.takesSelf ? ":self\n" : ":noself\n")
+                hasher.update(target.takesSelf ? ":self:" : ":noself:")
+                hasher.update(target.tier.rawValue)
+                hasher.update("\n")
             }
             hasher.update("statements=")
             hasher.update(String(program.statements.count))

@@ -1,0 +1,78 @@
+# Implementation Report: Callables & Invocations Specification (v2)
+
+- **Prompt:** [`Prompts/callables_and_invocations_v2.md`](../Prompts/callables_and_invocations_v2.md) (*LILA Callables & Invocations Specification (v2)*, v0.0.2, 2026-12-28)
+- **Date:** 2026-12-29
+- **Branch:** `main`
+
+## Summary of Changes
+
+Implemented the v2 Callables & Invocations specification across the compiler frontend, IR lowerer, IR verifier, LilaVM, C backend/runtime, standard library, test suite, and living language documentation:
+
+1. **Three-tier unboxed callable hierarchy:**
+   - Added `CallableTier` (`.call`, `.mut`, `.once`) supporting `Callable(P...) -> R <: CallableMut(P...) -> R <: CallableOnce(P...) -> R`.
+   - Synthesized `fn __call`, `mutating fn __call`, and `take fn __call` with unconditional `!Copyable` and `!Frozen` for `.mut`/`.once`.
+   - Implemented `Callable*(view P)` compatibility for concrete by-value/auto-borrowed `P` when `P: Escapable` and non-sync-bearing.
+   - Enforced call-site rules (`let` vs `var`/`mut` for `CallableMut`; `(take f)(...)` or fresh rvalue for `CallableOnce`).
+
+2. **Extended unboxed closure captures & receiver inference:**
+   - Added `[var x]`, `[var alias := expr]`, `[alias := expr]`, `[mut path]`, mutable `[take x]` captures, and `sync (const | mut) ptr` exemptions on unboxed closures.
+   - Implemented automatic `__call` receiver inference from closure body mutation/move usage.
+   - Added `FunctionLowerer.unpackOnceClosureSelfPrologue` and matching `LoweredASTBuilder.convertFuncDecl` field bindings for `CallableOnce` `.__call` functions.
+
+3. **Unboxed `invocation` & explicit type erasure:**
+   - Desugared `invocation target(args...)` into unboxed `__LilaInvocation_N` (`CallableOnce() -> R`) structs supporting named functions, instantiated `Adapts` generics, and `Callable`/`CallableMut`/`CallableOnce` values.
+   - Preserved direct erased `single const ptr Invocation<R>` lowering in the 5 expected-type contexts with explicit `take job` boxing and `E_allowed` deinit-effect ceiling checks.
+   - Narrowed plain `(P...) -> R` to strictly non-capturing 1-word function pointers (`Frozen` & `NoDeinit` when non-ambient; bare C `R (*)(P...)` via `LilaFnPtr_<key>` and `lila_raw_thunk_<fid>`; VM `.function(funcID:)`).
+   - Aligned `single const ptr (P...) -> R` and `view (P...) -> R` with `IRType.erasedClosure(sig)` (`!NoDeinit`/`!Frozen`, reverse-order non-atomic `lila_closure_release_unique`, generalized `[take]`, explicit `@effects(Globals*)` opt-in, and explicit boxing).
+   - Kept `take comptime` syntax/machinery accepted and deprecated while removing all stdlib concurrency usages.
+
+4. **Stdlib migration:**
+   - Added `std.prelude.execute<R, local? F: CallableOnce() -> R>(take job: F) -> R`.
+   - Migrated `std.collections` (8 helpers) to `CallableMut` + `@effects(Contained, Adapts)`.
+   - Migrated `std.optional` (5 helpers, consuming `filter`) and `std.result` (5 helpers) to `CallableOnce` + `@effects(Contained, Adapts)`, with frontend method desugaring for `Optional.{unwrapOrElse, orElse, filter}` and `Result.unwrapOrElse`.
+   - Reworked `withSlice`/`withMutSlice` to unboxed `CallableOnce` with direct `.call` dispatch.
+   - Migrated `std.parallel.pipe.forEach` to `CallableMut(take T) -> Void`.
+   - Migrated `std.threads.launch` and `std.parallel` (`offload`, `join2..4`, `scopedJoin2..4`, `scopedRun2..4`) to `CallableOnce() -> R` (`local? F` for scoped).
+   - Added C runtime task helpers (`lila_thread_spawn_task`, `lila_parallel_create_task`, `lila_parallel_offload_task`, `lila_parallel_run_inline_task`) and C backend `GenericTaskTrampoline` / `emitParallelScopedTasks`.
+
+## Key Bugs Discovered & Fixed During Verification
+
+1. **`LoweredASTBuilder.convertFuncDecl` missing unpacked field bindings** ([`LoweredASTBuilder.swift`](../Sources/LilaCompiler/LilaAST/LoweredASTBuilder.swift)): `CallableOnce` `.__call` functions reference unpacked fields as bare identifiers (`__arg0`, captured fields) matching `FunctionLowerer.unpackOnceClosureSelfPrologue`. Fixed by binding `structDef.fields` (erased) into the lowered function scope.
+2. **`checkWithSliceMethodCall` emitting `.callValue` on unboxed callable structs** ([`MemberAndOperatorChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/MemberAndOperatorChecking.swift)): Fixed by emitting direct `.call` to `info.callTargetCanonicalName` when `unboxedCallableInfo` is present.
+3. **`take` rejected on Copyable substituted generic values in deferred comptime specializations** ([`ExpressionChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/ExpressionChecking.swift)): e.g. `var sinkMut := take sink` inside `std.parallel.pipe.forEach`. Fixed by treating `isDeferredComptimeTemplateSpecialization` alongside `isCheckingMonomorphizedCopy`.
+4. **`resolveCallableStructTargets` called too late in comptime lowering** ([`LilaIRLowerer.swift`](../Sources/LilaCompiler/LilaIRLowerer.swift), [`ComptimeElaborator.swift`](../Sources/LilaCompiler/LilaTypeChecker/ComptimeElaborator.swift), [`LilaVMComptimeEvaluator.swift`](../Sources/LilaCompiler/LilaVMComptimeEvaluator.swift)): Moved `resolveCallableStructTargets` inside `registerComptimeEnvironment` before `lowerAllPending()`.
+5. **`lowerPointerTypedArg` lowering closure literals as `.function` instead of `.erasedClosure`** ([`ExpressionLowering.swift`](../Sources/LilaCompiler/LilaIRLowerer/ExpressionLowering.swift)): Extracted shared `lowerPointerPointeeExpr` helper used by both `lowerAllocPointer` and `lowerPointerTypedArg`.
+6. **`std.threads.launch` losing `callerAllowedEffects` for `reflect.callerPermitsSideEffect`** ([`CallChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/CallChecking.swift)): Preserved `callerAllowedEffects` when `sig.canonicalName == "std.threads.launch"`.
+7. **Double-free of moved `CallableOnce` closure inside `__LilaInvocation` constructor passed to `std.threads.launch`** ([`ExpressionLowering.swift`](../Sources/LilaCompiler/LilaIRLowerer/ExpressionLowering.swift)): Fixed by passing `recordIfTemp: false` in `lowerArgValue`, passing `passMode: .ownedTransfer` in `lowerStructConstructorArgs`, checking `needsDropForIRType(valType)` in `.ownedTransfer`, and isolating `callArgTempCollector` inside `orderNamedOrPositionalArgs`.
+8. **Cache-dependent `shouldSkipBuiltInUnionMethod` causing `LilaPortableIRChunkTests` mismatch** ([`GenericMonomorphization.swift`](../Sources/LilaCompiler/LilaTypeChecker/GenericMonomorphization.swift)): Always skip legacy built-in `Optional.{unwrapOrElse, orElse, filter}` and `Result.unwrapOrElse` deterministically regardless of compilation cache state.
+9. **Pure-Read Condition diagnostic for `Optional`/`Result` consuming methods on `sync` pointers** ([`MemberAndOperatorChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/MemberAndOperatorChecking.swift)): Restored specific `pureReadConditionViolation` message naming the method and `sync` pointer type.
+
+## Documentation & Code Health Updates
+
+- Updated [`docs/language/CLOSURES.md`](../docs/language/CLOSURES.md), [`docs/language/INVOCATIONS_AND_THREADS.md`](../docs/language/INVOCATIONS_AND_THREADS.md), [`docs/language/TYPESPECS_AND_GENERICS.md`](../docs/language/TYPESPECS_AND_GENERICS.md), and [`docs/language/STANDARD_LIBRARY.md`](../docs/language/STANDARD_LIBRARY.md).
+- Logged 3 concrete code-health items in [`docs/CODE_HEALTH.md`](../docs/CODE_HEALTH.md).
+
+## Follow-Up Pass: Debt Resolution, Doc Parity & §9 Conformance Suite (2026-12-29)
+
+1. **Resolved all 3 logged `[Debt]` items** (marked resolved in [`docs/CODE_HEALTH.md`](../docs/CODE_HEALTH.md)):
+   - **Debt 1 (`IRLayoutTable.typeNeedsDrop`):** Aligned the `LilaType` overload in [`LilaIR.swift`](../Sources/LilaCompiler/LilaIR.swift) with the `IRType` overload so plain 1-word `.function` pointers return `false` (`NoDeinit`) and `.erasedClosure` returns `true`.
+   - **Debt 2 (`LilaType.erasedClosure` / `IRTypeDescriptor.erasedClosure`):** Introduced distinct `.erasedClosure` cases across AST, IR descriptors, bridge, cache DTOs (bumped `LilaCacheConfig.schemaVersion` to `13`), parser (`view (...) -> R` / `single const ptr (...) -> R` vs parenthesized `view ((...) -> R)` / `single const ptr ((...) -> R)`), type checker, pointer checker, reflection (`kind` -> `"erasedClosure"`, `isFunction` strictly plain 1-word `.function`), VM comptime evaluator, IR lowerer (`lowerPointerPointeeExpr(wantsErasedPointee:)`), C backend (`CFunctionEmitter`, `CIntrinsicEmitter`), and stdlib transferability checks (`transfer.lila`, `parallel.lila`). Also updated `tryCoerceUnboxedCallableToErased` to use `ctx.freshSyntheticName(for: "__coerced_fn")`.
+   - **Debt 3 (`CallerEffectsReflectDetector` & specialization cache keying):** Added `CallerEffectsReflectDetector` in [`ComptimeElaborator.swift`](../Sources/LilaCompiler/LilaTypeChecker/ComptimeElaborator.swift) to scan bodies transitively through `comptime fn` callees (with cycle guard) for `reflect.callerSideEffects` / `reflect.callerPermitsSideEffect`, replaced the hardcoded `std.threads.launch` check in [`CallChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/CallChecking.swift) with generic `__eff<...>` mangling, and keyed [`LilaCacheKeys.functionSpecializationKey`](../Sources/LilaCompiler/LilaCompilationCache.swift) on `callerEff:...`.
+2. **Living documentation parity:**
+   - Updated [`docs/LANGUAGE_REFERENCE.md`](../docs/LANGUAGE_REFERENCE.md) (`Frozen`, `Callable`/`CallableMut`/`CallableOnce`, 5 expected-type contexts, unboxed `invocation`/`execute`, deprecated `take comptime`, `std.threads.launch`, `std.parallel`, `std.parallel.pipe`, `reflect.*` table, and roadmap cleanup).
+   - Updated [`docs/language/PARALLEL.md`](../docs/language/PARALLEL.md), [`docs/language/PARALLEL_PIPE.md`](../docs/language/PARALLEL_PIPE.md), [`docs/language/SIDE_EFFECTS.md`](../docs/language/SIDE_EFFECTS.md), and [`docs/language/POINTERS_AND_OWNERSHIP.md`](../docs/language/POINTERS_AND_OWNERSHIP.md).
+3. **§9 conformance & debt-regression tests:**
+   - Added [`Tests/LilaCallablesAndInvocationsV2Tests.swift`](../Tests/LilaCallablesAndInvocationsV2Tests.swift) covering all §9 positive and negative checklist items plus Debt 2 (`LilaFnPtr_` emission for `view ((Int) -> Int)`) and Debt 3 (multi-caller `reflect.callerPermitsSideEffect` positive & negative specialization tests).
+4. **Bugs discovered & fixed during conformance & full-suite verification:**
+   - **Comptime declaration isolation (`comptimeDecl` v3):** Added `LilaComptimeStdlibDeclarationIsolation` in [`LilaVMComptimeEvaluator.swift`](../Sources/LilaCompiler/LilaVMComptimeEvaluator.swift) and bumped the `comptimeDecl` cache key version from `"v2"` to `"v3"` in [`LilaComptimeCache.swift`](../Sources/LilaCompiler/LilaComptimeCache.swift) so synthetic unboxed callable structs and user nominals never reuse stale stdlib cache entries.
+   - **Provenance & `take` call-arg boxing:** Extended `transfersCallableOrInvocation` in [`PointerConversionAndCalls.swift`](../Sources/LilaCompiler/LilaPointerChecker/PointerConversionAndCalls.swift) to preserve `.read` provenance roots on taken unboxed callables, and propagated `isCheckingTakeCallArg` across [`LilaTypeChecker.swift`](../Sources/LilaCompiler/LilaTypeChecker.swift), [`PointerConversionAndCalls.swift`](../Sources/LilaCompiler/LilaPointerChecker/PointerConversionAndCalls.swift), [`GenericMonomorphization.swift`](../Sources/LilaCompiler/LilaTypeChecker/GenericMonomorphization.swift), [`CallChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/CallChecking.swift), and [`ExpressionChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/ExpressionChecking.swift) to prevent spurious double-`take` errors when boxing into erased `Invocation<R>`.
+   - **`[mut path]` captures & `CallableMut` assignment:** Inferred `mut T` in `checkMutBorrowAlias(..., targetType: nil)` and allowed mutating `[mut path]` captures inside unboxed closure bodies ([`StatementChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/StatementChecking.swift), [`ClosuresAndWhere.swift`](../Sources/LilaCompiler/LilaTypeChecker/ClosuresAndWhere.swift)), deref-stored through `mut T` fields in `lowerMemberAssignment`, auto-derefed matching returns in `lowerReturnStmt` / `checkReturnStatement`, and spilled rvalue unboxed callable structs in `lowerMutBorrow` ([`ExpressionLowering.swift`](../Sources/LilaCompiler/LilaIRLowerer/ExpressionLowering.swift), [`StatementLowering.swift`](../Sources/LilaCompiler/LilaIRLowerer/StatementLowering.swift)).
+   - **Parallel map callback & `CallerEffectsReflectDetector`:** Added `scopedMapCallbackWantsPointer` in [`VMParallel.swift`](../Sources/LilaCompiler/LilaVM/VMParallel.swift) to read elements by value for `Callable(view P)` callbacks, and updated `CallerEffectsReflectDetector` in [`ComptimeElaborator.swift`](../Sources/LilaCompiler/LilaTypeChecker/ComptimeElaborator.swift) to inspect `rawBody ?? comptimeBody`.
+   - **C backend retain/drop & detached thread cleanup:** Restricted closure retain in [`CFunctionEmitter.swift`](../Sources/LilaCompiler/LilaCBackend/CFunctionEmitter.swift) to `.erasedClosure`, and added `dropResultFn` trampoline emission in [`CIntrinsicEmitter.swift`](../Sources/LilaCompiler/LilaCBackend/CIntrinsicEmitter.swift) (`lila_task_res_drop_*`) for `lila_thread_spawn_task` and `emitParallelLaunch` so orphaned detached thread results are properly dropped.
+   - **Nested pointer unwrapping & erased IR signatures:** Added nested `.pointeeType` unwrapping loops for calling `view (single const ptr (...) -> R)` across `CallChecking`, `ExpressionChecking`, `LoweredASTBuilder`, `VMExecutionLoop`, and `CFunctionEmitter`. Erased `captures: []` (and `params: []` for invocations) consistently in `LoweredASTBuilder.createInvocation`, `ExpressionLowering.functionIRType` / `lowerLoweredClosure` / `lowerCreateInvocation`, `FunctionLowerer.setupCapturePrologue` (`selfFnReg`), and `IRVerifier` (`makeClosure` / `createInvocation`).
+   - **REPL, generic `Invocation<R>` inference & unboxed `reflect.*`:** Passed `callableStructTargets` into `LilaIRLowerer.lowerInteractiveTurn` from `LilaREPLSession.runTurn` / `executeTurn` ([`LilaIRLowerer.swift`](../Sources/LilaCompiler/LilaIRLowerer.swift), [`LilaRuntime.swift`](../Sources/LilaCompiler/LilaRuntime.swift)), unified zero-arg unboxed callable structs against `single const ptr Invocation<R>` in [`ConstructorAndInferenceChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/ConstructorAndInferenceChecking.swift), and resolved unboxed callable/invocation variable bindings in `checkReflectAnnotationCall` ([`MemberAndOperatorChecking.swift`](../Sources/LilaCompiler/LilaTypeChecker/MemberAndOperatorChecking.swift)).
+   - **Outdated v1 test migration:** Updated 11 existing test suites (`GenericsAndReflectionTests`, `LilaCBackendTests`, `LilaChannelsTests`, `LilaComptimeControlFlowTests`, `LilaConcurrencyTests`, `LilaDiagnosticSpanPrecisionTests`, `LilaExternalIteratorsTests`, `LilaIRBackendHardeningTests`, `LilaIsolationTests`, `LilaLinkPointerTests`, `LilaParserRegressionTests`) plus `LilaParallelPipeTests`, `LilaParallelTests`, `LilaPointerModelV2Tests`, and `TakeAndControlFlowTests` to match v2 semantics and Debt 1/2 rules.
+5. **Verification:**
+   - `swift build --build-tests`: **0 errors, 0 warnings** across all library, executable, and test targets.
+   - Full debug (`-Onone`) `swift test` suite (run in 2 disjoint `--filter` halves with `--skip-build --parallel`): **1,101 / 1,101 passed (0 failures)** — Half 1: **480 / 480 passed**, Half 2: **621 / 621 passed** (including `LilaCallablesAndInvocationsV2Tests` 15/15).
+

@@ -128,6 +128,7 @@ public final class LilaVM {
         case parallelWait(task: VMParallelTaskBox, dstReg: IRReg)
         case parallelPendingDrop(task: VMParallelTaskBox, dstReg: IRReg)
         case parallelScoped(request: VMParallelScopedRequest, dstReg: IRReg)
+        case parallelScopedTasks(jobs: [(VMValue, LilaType)], returnTypes: [LilaType]?, dstReg: IRReg)
     }
 
     enum StepResult {
@@ -294,6 +295,11 @@ public final class LilaVM {
             }
         case .parallelScoped(let request, let dstReg):
             let result = try await executeParallelScopedSuspension(request: request)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .parallelScopedTasks(let jobs, let returnTypes, let dstReg):
+            let result = try await executeParallelScopedTasksSuspension(jobs: jobs, returnTypes: returnTypes)
             if let frame = callStack.last {
                 frame.registers[dstReg] = result
             }

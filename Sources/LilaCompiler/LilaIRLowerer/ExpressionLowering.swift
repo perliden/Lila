@@ -202,7 +202,15 @@ extension FunctionLowerer {
         guard lowerer.module.functions.indices.contains(fid) else {
             return .function(IRFunctionSignature(params: [], returnType: .void))
         }
-        return .function(lowerer.module.functions[fid].signature)
+        let fn = lowerer.module.functions[fid]
+        let erasedSig = IRFunctionSignature(
+            params: fn.signature.params,
+            paramIsTake: fn.signature.paramIsTake,
+            returnType: fn.signature.returnType,
+            effects: fn.signature.effects,
+            captures: []
+        )
+        return fn.captureCount > 0 ? .erasedClosure(erasedSig) : .function(erasedSig)
     }
 
     private func lowerFunctionRef(_ canonical: String) throws -> (reg: IRReg, irType: IRType) {
@@ -380,12 +388,56 @@ extension FunctionLowerer {
             let (baseReg, baseType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: false)
             return emitConvertPointer(src: baseReg, pointeeIR: Self.pointeeIRType(of: baseType), kind: ptrKind)
         }
+        if !Self.isAddressableExpr(inner),
+           let innerType = exprLilaType(inner),
+           case .custom(let sName) = innerType,
+           let sid = lowerer.module.structIDByName[sName],
+           lowerer.module.structs[sid].callableTarget != nil {
+            let (valReg, valIR) = try lowerExpr(inner, recordIfTemp: true)
+            return emitMakeLocalPtrFromValue(reg: valReg, irType: valIR, kind: ptrKind)
+        }
         let (refReg, targetIR, _) = try resolveMutableRefTyped(inner)
         return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: ptrKind)
     }
 
+    private func lowerPointerPointeeExpr(
+        wantsErasedPointee: Bool,
+        inner: LoweredExpr
+    ) throws -> (reg: IRReg, irType: IRType) {
+        if wantsErasedPointee,
+           case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body) = inner.kind {
+            return try lowerLoweredClosure(
+                name: name,
+                annotations: annotations,
+                captures: captures,
+                params: params,
+                returnType: ret,
+                body: body,
+                asErasedClosure: true,
+                recordIfTemp: false
+            )
+        }
+        if wantsErasedPointee, case .functionRef(let canonical) = inner.kind,
+           let fid = lowerer.module.funcIDByName[canonical] {
+            let erasedType: IRType = .erasedClosure(lowerer.module.functions[fid].signature)
+            let r = allocReg(type: erasedType)
+            emit(.makeClosure(dst: r, funcID: fid, captures: []))
+            return (r, erasedType)
+        }
+        return try lowerExpr(inner)
+    }
+
     private func lowerAllocPointer(kind: LilaPointerKind, inner: LoweredExpr, recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
-        let (innerReg, innerType) = try lowerExpr(inner)
+        let isErasedKind = (kind == .single(isMutable: false) || kind == .local(isMutable: false))
+        let isClosureOrErased: Bool = {
+            if case .loweredClosure = inner.kind { return true }
+            if case .erasedClosure = exprLilaType(inner) { return true }
+            return false
+        }()
+        let (innerReg, innerType) = try lowerPointerPointeeExpr(
+            wantsErasedPointee: isErasedKind && isClosureOrErased,
+            inner: inner
+        )
         // Non-single pointers (`multiple`/`isolated`) only borrow/share the closure wrapper;
         // if it has owned-move captures, record `innerReg` in the current temp frame so the temporary closure is cleaned up.
         if !kind.isSingle, case .loweredClosure(_, _, let captures, _, _, _) = inner.kind,
@@ -702,7 +754,7 @@ extension FunctionLowerer {
 
     private func callableSignature(from irType: IRType) -> IRFunctionSignature? {
         switch irType {
-        case .function(let sig), .invocation(let sig):
+        case .function(let sig), .erasedClosure(let sig), .invocation(let sig):
             return sig
         case .pointer(_, let inner), .ref(let inner), .captureCell(let inner):
             return callableSignature(from: inner)
@@ -1026,7 +1078,7 @@ extension FunctionLowerer {
             paramTypes = lowerer.module.functions[fid].params.map { $0.type.toLilaType() }
         case .variable(let v):
             let baseType = v.lilaType.pointeeType ?? v.lilaType
-            if case .function = baseType {
+            if baseType.functionSignature != nil {
                 throw LilaIRLowererError.unsupportedConstruct(
                     "invocation target '\(fnName)' is a captured function value; only directly declared nested or top-level functions are supported"
                 )
@@ -1128,7 +1180,13 @@ extension FunctionLowerer {
         }
 
         let targetSignature = lowerer.module.functions[fid].signature
-        let invPtrType: IRType = .pointer(.single(isMutable: false), .invocation(targetSignature))
+        let erasedInvSig = IRFunctionSignature(
+            params: [],
+            returnType: targetSignature.returnType,
+            effects: targetSignature.effects,
+            captures: []
+        )
+        let invPtrType: IRType = .pointer(.single(isMutable: false), .invocation(erasedInvSig))
         let dst = allocReg(type: invPtrType)
         emit(.createInvocation(dst: dst, funcID: fid, captures: captureRegs, args: preparedRegs))
         if recordIfTemp { recordTemp(dst, needsDrop: true) }
@@ -1142,6 +1200,7 @@ extension FunctionLowerer {
         params: [LilaParam],
         returnType: LilaType,
         body: [LoweredStmt],
+        asErasedClosure: Bool = false,
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
         let hoistedName = "\(lowerer.module.functions[funcID].name).\(name)"
@@ -1187,7 +1246,17 @@ extension FunctionLowerer {
             ))
         }
 
-        let closureType = functionIRType(for: hoistedID)
+        let fnSig = lowerer.module.functions[hoistedID].signature
+        let erasedSig = IRFunctionSignature(
+            params: fnSig.params,
+            paramIsTake: fnSig.paramIsTake,
+            returnType: fnSig.returnType,
+            effects: fnSig.effects,
+            captures: []
+        )
+        let closureType: IRType = (asErasedClosure || !captures.isEmpty)
+            ? .erasedClosure(erasedSig)
+            : .function(erasedSig)
         let closureReg = allocReg(name: name, type: closureType)
         emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
 
@@ -1331,11 +1400,26 @@ extension FunctionLowerer {
         if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
             return try lowerPointerTypedArg(arg, paramKind: paramKind, paramPt: paramPt, pushPartial: pushPartial)
         }
-        let (valReg, valType) = try lowerExpr(arg.expr)
+        let (rawValReg, rawValType) = try lowerExpr(arg.expr, recordIfTemp: false)
+        let valReg: IRReg
+        let valType: IRType
+        if let paramType, !paramType.isPointer,
+           case .pointer(.local(isMutable: false), let innerIR) = rawValType {
+            // `Callable*(view P)` compatibility: dereference read-only view for by-value/auto-borrowed `P`
+            // without registering a drop so `!Copyable` borrowed values are never double-dropped.
+            let derefReg = allocReg(type: innerIR)
+            emit(.derefPointer(dst: derefReg, ptr: rawValReg))
+            return derefReg
+        } else {
+            valReg = rawValReg
+            valType = rawValType
+        }
         let paramOwnsValue: Bool = {
             if let passMode {
+                let isPointerParam = paramType?.isPointer ?? false
                 return passMode == .ownedTransfer
-                    && (paramType.map { !$0.isPointer && lowerer.module.typeNeedsDrop($0) } ?? false)
+                    && !isPointerParam
+                    && needsDropForIRType(valType)
             }
             return paramType.map { paramConsumesFreshValue($0) } ?? false
         }()
@@ -1461,7 +1545,11 @@ extension FunctionLowerer {
                 let (refReg, targetIR, _) = try resolveMutableRefTyped(arg.expr, allowShallowPointerDeref: false)
                 return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: paramKind).0
             } else {
-                let (rawReg, rawType) = try lowerExpr(arg.expr)
+                let wantsErasedPointee: Bool = {
+                    if case .erasedClosure = paramPt { return true }
+                    return false
+                }()
+                let (rawReg, rawType) = try lowerPointerPointeeExpr(wantsErasedPointee: wantsErasedPointee, inner: arg.expr)
                 if case .pointer = rawType {
                     return forwardExistingPointerArg(
                         arg, rawReg: rawReg, rawType: rawType,
@@ -1711,7 +1799,7 @@ extension FunctionLowerer {
         return refReg
     }
 
-    func resolveMemberRef(target: LoweredExpr, member: String) throws -> (refReg: IRReg, fieldLilaType: LilaType?) {
+    func resolveMemberRef(target: LoweredExpr, member: String) throws -> (refReg: IRReg, fieldIRType: IRType, fieldLilaType: LilaType?) {
         let (baseRef, baseIRType, _) = try resolveMutableRefTypedForContainer(target)
         let fieldInfo = try lookupAggregateField(
             in: baseIRType,
@@ -1720,7 +1808,7 @@ extension FunctionLowerer {
         )
         let dst = allocReg(type: .ref(fieldInfo.layout.irType))
         emit(.refField(dst: dst, baseRef: baseRef, fieldIndex: fieldInfo.index, autoDerefPointer: false))
-        return (dst, fieldInfo.layout.type)
+        return (dst, fieldInfo.layout.irType, fieldInfo.layout.type)
     }
 
     func resolveMutableRefTyped(
@@ -1972,8 +2060,8 @@ extension FunctionLowerer {
     func inferFunctionSignature(of expr: LoweredExpr) -> (params: [LilaType], ret: LilaType)? {
         if let recorded = lowerer.exprTypes[expr.id] {
             let base = recorded.pointeeType ?? recorded
-            if case .function(let pTypes, let rType, _) = base {
-                return (pTypes.map(\.type), rType)
+            if let sig = base.functionSignature {
+                return (sig.params.map(\.type), sig.returnType)
             }
         }
         switch expr.kind {
@@ -1994,8 +2082,8 @@ extension FunctionLowerer {
                 return (fn.params.map { $0.type.toLilaType() }, fn.returnType.toLilaType())
             case .variable(let v):
                 let base = v.lilaType.pointeeType ?? v.lilaType
-                if case .function(let pTypes, let rType, _) = base {
-                    return (pTypes.map(\.type), rType)
+                if let sig = base.functionSignature {
+                    return (sig.params.map(\.type), sig.returnType)
                 }
                 return nil
             case nil:
@@ -2004,8 +2092,8 @@ extension FunctionLowerer {
             if let gid = lowerer.module.globalIDByName[name] {
                 let g = lowerer.module.globals[gid]
                 let base = g.type.toLilaType().pointeeType ?? g.type.toLilaType()
-                if case .function(let pTypes, let rType, _) = base {
-                    return (pTypes.map(\.type), rType)
+                if let sig = base.functionSignature {
+                    return (sig.params.map(\.type), sig.returnType)
                 }
             }
             return nil
@@ -2045,7 +2133,7 @@ extension FunctionLowerer {
         case .pipeControlHandle: return .pipeControlHandle
         case .pendingHandle: return .pendingHandle
         case .pointer(let k, let p): return .pointer(k.lilaPointerKind, inferLilaType(from: p))
-        case .function(let sig):
+        case .function(let sig), .erasedClosure(let sig):
             return .function(
                 params: sig.params.enumerated().map { idx, pType in
                     let isTake = sig.paramIsTake.indices.contains(idx) ? sig.paramIsTake[idx] : false
@@ -2078,7 +2166,7 @@ extension FunctionLowerer {
         case .uint64: return .uint64(1)
         case .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
+             .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
         }
@@ -2119,8 +2207,8 @@ extension FunctionLowerer {
     ) throws -> (reg: IRReg, irType: IRType) {
         let calleeSig: IRFunctionSignature? = {
             switch localType(calleeReg) {
-            case .function(let sig): return sig
-            case .pointer(_, .function(let sig)): return sig
+            case .function(let sig), .erasedClosure(let sig): return sig
+            case .pointer(_, .function(let sig)), .pointer(_, .erasedClosure(let sig)): return sig
             default: return nil
             }
         }()
@@ -2198,7 +2286,7 @@ extension FunctionLowerer {
             return (deref, inner)
         case .void, .structType, .objectType, .syncObjectType, .unionType,
              .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
-             .pointer, .function, .invocation, .threadHandle,
+             .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return (reg, irType)
         }
@@ -2238,7 +2326,7 @@ extension FunctionLowerer {
             return (fIdx, (f.type.toLilaType(), f.irType))
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
-             .function, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
+             .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)
         }
@@ -2249,14 +2337,19 @@ extension FunctionLowerer {
         items: [Field],
         name: (Field) -> String,
         type: (Field) -> LilaType,
+        passMode: IRParamPassMode? = nil,
         unknownLabelError: (String) -> String
     ) throws -> [IRReg?] {
         let savedPartial = activePartialTemps.count
+        let savedCollector = callArgTempCollector
+        callArgTempCollector = nil
+        defer { callArgTempCollector = savedCollector }
         let ordered = try lowerOrderedArgsGuarded(
             args,
             items: items,
             name: name,
             type: type,
+            passMode: passMode,
             unknownLabelError: unknownLabelError
         )
         popPartialTemps(downTo: savedPartial)
@@ -2271,11 +2364,17 @@ extension FunctionLowerer {
         items: [Field],
         name: (Field) -> String,
         type: (Field) -> LilaType,
+        passMode: IRParamPassMode? = nil,
         unknownLabelError: (String) -> String
     ) throws -> [IRReg?] {
         var ordered = Array<IRReg?>(repeating: nil, count: items.count)
         let hasLabels = args.contains { $0.label != nil }
-        for (i, arg) in args.enumerated() {
+        let hasDefaults = args.contains(where: \.isDefault)
+        let evalIndices: [Int] = hasDefaults
+            ? (args.indices.filter { !args[$0].isDefault } + args.indices.filter { args[$0].isDefault })
+            : Array(args.indices)
+        for i in evalIndices {
+            let arg = args[i]
             let fIdx: Int
             if hasLabels {
                 guard let label = arg.label, let idx = items.firstIndex(where: { name($0) == label }) else {
@@ -2288,14 +2387,14 @@ extension FunctionLowerer {
                 }
                 fIdx = i
             }
-            ordered[fIdx] = try lowerArgValue(arg, paramType: type(items[fIdx]), pushPartial: true)
+            ordered[fIdx] = try lowerArgValue(arg, paramType: type(items[fIdx]), passMode: passMode, pushPartial: true)
         }
         return ordered
     }
 
     private static func extractCallableSignature(from type: LilaType) -> (params: [LilaType]?, ret: LilaType) {
-        if case .function(let pTypes, let rType, _) = (type.pointeeType ?? type) {
-            return (pTypes.map(\.type), rType)
+        if let sig = (type.pointeeType ?? type).functionSignature {
+            return (sig.params.map(\.type), sig.returnType)
         }
         return (nil, .void)
     }

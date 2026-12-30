@@ -432,7 +432,7 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
         }
 
         @effects(Contained)
-        fn callerAware(take comptime job: single const ptr Invocation<Int>) -> Int {
+        fn callerAware(take comptime job: single const ptr @effects(Pure) Invocation<Int>) -> Int {
             comptime if reflect.callerPermitsSideEffect(ReflectSideEffect.IOConsole) {
                 return 1
             } else {
@@ -445,13 +445,13 @@ final class LilaComptimeControlFlowTests: LilaTestCase {
 
         @effects(Contained)
         fn callPure() -> Int {
-            var job: single const ptr Invocation<Int> := invocation pureJob()
+            var job: single const ptr @effects(Pure) Invocation<Int> := invocation pureJob()
             return callerAware(take job)
         }
 
         @effects(IO.Console)
         fn callIO() -> Int {
-            var job: single const ptr Invocation<Int> := invocation pureJob()
+            var job: single const ptr @effects(Pure) Invocation<Int> := invocation pureJob()
             return callerAware(take job)
         }
 
