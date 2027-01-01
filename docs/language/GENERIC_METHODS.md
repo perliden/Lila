@@ -162,7 +162,7 @@ let d := Box<Int>.useT(5, true)  // U inferred
 - Explicit `<...>` after `Type.method` binds the method's own type parameters, not the owner's. Owner arguments come from `Owner<Args>` or are inferred from the method signature.
 - `Owner<Args>.method<MethodArgs>(...)` uses a dedicated qualified generic call AST node and supports module-qualified owner paths.
 - First-class generic static method items still require a non-generic expected function type to infer/bind remaining parameters (`let f: (String) -> String := Box<Int>.id`).
-- Interface static requirements/typespec defaults remain Tier 2 (generic requirements on behavioral typespecs are not supported in Tier 1).
+- Generic static requirements and generic typespec method requirements/defaults are specified in Tier 2: see [TYPESPECS_AND_GENERICS.md](TYPESPECS_AND_GENERICS.md#generic-typespec-method-requirements-tier-2). Constrained static calls such as `F.build<Int>(42)` and inferred `F.build(42)` are supported, while `invocation Type.method<...>(...)` (including static requirement targets) remains unsupported.
 
 ---
 

@@ -19,6 +19,7 @@ struct ResolvedTypespecDefault: Equatable, Sendable {
     let kind: Kind
     let memberName: String
     let annotations: LilaAnnotations
+    let methodTypeParams: [LilaTypeParam]
     let params: [LilaParam]
     let returnType: LilaType
 
@@ -457,7 +458,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, let defaultImpl):
                     guard let helper = defaultImpl?.helperName else { continue }
                     let def = ResolvedTypespecDefault(
                         helperName: helper,
@@ -466,6 +467,7 @@ extension LilaTypeChecker {
                         kind: .method(isMutating: isMutating, isConsuming: isConsuming),
                         memberName: name,
                         annotations: annotations,
+                        methodTypeParams: typeParams,
                         params: params,
                         returnType: ret
                     )
@@ -479,11 +481,12 @@ extension LilaTypeChecker {
                         kind: .operatorReq(op, arity: params.count),
                         memberName: "operator \(op.rawValue)",
                         annotations: annotations,
+                        methodTypeParams: [],
                         params: params,
                         returnType: ret
                     )
                     result.insert(.operatorReq(OperatorKey(op: op, arity: params.count)), def)
-                case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
+                case .staticMethod(let annotations, let name, let typeParams, let params, let ret, let defaultImpl):
                     guard let helper = defaultImpl?.helperName else { continue }
                     let def = ResolvedTypespecDefault(
                         helperName: helper,
@@ -492,6 +495,7 @@ extension LilaTypeChecker {
                         kind: .staticMethod,
                         memberName: name,
                         annotations: annotations,
+                        methodTypeParams: typeParams,
                         params: params,
                         returnType: ret
                     )
@@ -694,6 +698,14 @@ struct SynchronizedDefaultBodyRewriter: LilaASTRewriter {
             return try LilaExpr.call(name: "Self", args: args).mapChildren(&self)
         case .genericCall("__LilaDefaultSelf", let typeArgs, let args):
             return try LilaExpr.genericCall(name: "Self", typeArgs: typeArgs, args: args).mapChildren(&self)
+        case .genericCall(let name, let typeArgs, let args) where name.hasPrefix("__LilaDefaultSelf."):
+            let member = String(name.dropFirst("__LilaDefaultSelf.".count))
+            return try LilaExpr.genericMethodCall(
+                target: .variable("Self"),
+                method: member,
+                typeArgs: typeArgs,
+                args: args
+            ).mapChildren(&self)
         case .qualifiedVariant("__LilaDefaultSelf", let typeArgs, let variant, let args):
             return try LilaExpr.qualifiedVariant(typeName: "Self", typeArgs: typeArgs, variant: variant, args: args).mapChildren(&self)
         case .qualifiedGenericCall("__LilaDefaultSelf", let typeArgs, let method, let methodTypeArgs, let args):
@@ -761,6 +773,9 @@ extension LilaTypeChecker {
             for (key, value) in defaults.values.sorted(by: { $0.key.displayName < $1.key.displayName }) {
                 if isExplicitlyImplemented(key, on: item.type, ctx: ctx) { continue }
                 let def = try chooseDefault(value, member: key.displayName, type: item.type)
+                // Generic method defaults are specialized per call-site method
+                // arguments; their template header is validated at declaration.
+                if !def.methodTypeParams.isEmpty { continue }
                 guard let helper = ctx.program.env.lookupFunctionByCanonical(def.helperName) else { continue }
                 var validationCtx = ctx
                 validationCtx.callable.allowedEffects = item.headerBound

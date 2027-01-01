@@ -857,10 +857,15 @@ extension LilaTypeChecker {
                     }
                     return .field(isMutable: isMutable, name: name, type: resType)
 
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, let defaultImpl):
                     guard seenMembers.insert(name).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
+                    try LilaTypeChecker.validateTypespecMethodTypeParamNames(
+                        typeParams,
+                        enclosingTypeParamNames: typeParamNames,
+                        assocNames: assocNames
+                    )
                     try LilaTypeChecker.validateAnnotations(
                         annotations,
                         context: "typespec method '\(name)'",
@@ -868,12 +873,19 @@ extension LilaTypeChecker {
                         allowLifetime: true,
                         allowForbidSideEffects: true
                     )
+                    let resTypeParams = try resolveTypeParams(
+                        typeParams,
+                        enclosingTypeParamNames: typeParamNames,
+                        assocNames: assocNames,
+                        ctx: ctx
+                    )
+                    let memberTypeParamNames = typeParamNames.union(resTypeParams.map(\.name))
                     let contextDesc = "typespec method '\(name)'"
                     var seenP = Set<String>()
                     let resParams = try params.map { p in
                         let pt = try resolveTypespecMemberParam(
                             p,
-                            typeParamNames: typeParamNames,
+                            typeParamNames: memberTypeParamNames,
                             assocNames: assocNames,
                             contextDesc: contextDesc,
                             seen: &seenP,
@@ -884,11 +896,12 @@ extension LilaTypeChecker {
                             type: pt,
                             isTake: p.isTake,
                             isComptime: p.isComptime,
-                            isMutable: p.isMutable
+                            isMutable: p.isMutable,
+                            isGenericTake: p.isTake && LilaTypeChecker.containsAnyTypeParam(pt, memberTypeParamNames)
                         )
                     }
                     let resRet = try resolveType(
-                        ret, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
+                        ret, typeParamNames: memberTypeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
                     )
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resRet, contextDesc: contextDesc)
                     return .method(
@@ -896,6 +909,7 @@ extension LilaTypeChecker {
                         isMutating: isMutating,
                         isConsuming: isConsuming,
                         name: name,
+                        typeParams: resTypeParams,
                         params: resParams,
                         returnType: resRet,
                         defaultImpl: defaultImpl
@@ -965,22 +979,34 @@ extension LilaTypeChecker {
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resType, contextDesc: "static constant '\(name)'")
                     return .staticConstant(name: name, type: resType)
 
-                case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
+                case .staticMethod(let annotations, let name, let typeParams, let params, let ret, let defaultImpl):
                     guard seenMembers.insert(name).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
+                    try LilaTypeChecker.validateTypespecMethodTypeParamNames(
+                        typeParams,
+                        enclosingTypeParamNames: typeParamNames,
+                        assocNames: assocNames
+                    )
                     try LilaTypeChecker.validateAnnotations(
                         annotations,
                         context: "typespec static method '\(name)'",
                         allowLifetime: true,
                         allowForbidSideEffects: true
                     )
+                    let resTypeParams = try resolveTypeParams(
+                        typeParams,
+                        enclosingTypeParamNames: typeParamNames,
+                        assocNames: assocNames,
+                        ctx: ctx
+                    )
+                    let memberTypeParamNames = typeParamNames.union(resTypeParams.map(\.name))
                     let contextDesc = "typespec static method '\(name)'"
                     var seenP = Set<String>()
                     let resParams = try params.map { p in
                         let pt = try resolveTypespecMemberParam(
                             p,
-                            typeParamNames: typeParamNames,
+                            typeParamNames: memberTypeParamNames,
                             assocNames: assocNames,
                             contextDesc: contextDesc,
                             seen: &seenP,
@@ -991,19 +1017,22 @@ extension LilaTypeChecker {
                             type: pt,
                             isTake: p.isTake,
                             isComptime: p.isComptime,
-                            isMutable: p.isMutable
+                            isMutable: p.isMutable,
+                            isGenericTake: p.isTake && LilaTypeChecker.containsAnyTypeParam(pt, memberTypeParamNames)
                         )
                     }
                     let resRet = try resolveType(
-                        ret, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
+                        ret, typeParamNames: memberTypeParamNames, assocNames: assocNames, allowSelf: true, ctx: ctx
                     )
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resRet, contextDesc: contextDesc)
                     return .staticMethod(
                         annotations: annotations,
                         name: name,
+                        typeParams: resTypeParams,
                         params: resParams,
-                        returnType: resRet
-                    , defaultImpl: defaultImpl)
+                        returnType: resRet,
+                        defaultImpl: defaultImpl
+                    )
                 }
             }
             return resolvedMembers
@@ -1034,11 +1063,18 @@ extension LilaTypeChecker {
             return pt
         }
 
-        func resolveTypeParams(_ rawParams: [LilaTypeParam], ctx: CheckContext) throws -> [LilaTypeParam] {
+        func resolveTypeParams(
+            _ rawParams: [LilaTypeParam],
+            enclosingTypeParamNames: Set<String> = [],
+            assocNames: Set<String> = [],
+            ctx: CheckContext
+        ) throws -> [LilaTypeParam] {
             var seen = Set<String>()
             // Register every type parameter before resolving constraints so each
             // constraint may reference sibling parameters regardless of order.
-            let allNames = Set(rawParams.map(\.name)).union(ctx.callable.activeTypeParams.keys)
+            let allNames = Set(rawParams.map(\.name))
+                .union(enclosingTypeParamNames)
+                .union(ctx.callable.activeTypeParams.keys)
             return try rawParams.map { tp in
                 guard seen.insert(tp.name).inserted else {
                     throw LilaCompileError.duplicateTypeParameter(tp.name)
@@ -1047,7 +1083,7 @@ extension LilaTypeChecker {
                 case .type:
                     break
                 case .comptimeValue(let declared):
-                    let rt = try resolveType(declared, typeParamNames: allNames, ctx: ctx)
+                    let rt = try resolveType(declared, typeParamNames: allNames, assocNames: assocNames, ctx: ctx)
                     guard rt.isInteger || rt == .bool || rt == .string else {
                         throw LilaCompileError.invalidComptimeParameter(
                             name: tp.name,
@@ -1056,11 +1092,11 @@ extension LilaTypeChecker {
                     }
                     return LilaTypeParam(name: tp.name, kind: .comptimeValue(rt))
                 case .comptimeFunction(let declared):
-                    let rt = try resolveType(declared, typeParamNames: allNames, ctx: ctx)
+                    let rt = try resolveType(declared, typeParamNames: allNames, assocNames: assocNames, ctx: ctx)
                     return LilaTypeParam(name: tp.name, kind: .comptimeFunction(rt))
                 }
                 let resConstraint = try tp.constraint.map {
-                    try resolveTypespecExpr($0, typeParamNames: allNames, allowBehavioral: false, ctx: ctx)
+                    try resolveTypespecExpr($0, typeParamNames: allNames, allowBehavioral: false, assocNames: assocNames, ctx: ctx)
                 }
                 return LilaTypeParam(name: tp.name, constraint: resConstraint, allowsLocal: tp.allowsLocal)
             }

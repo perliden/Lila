@@ -207,6 +207,7 @@ extension LilaTypeChecker {
     static func validateGenericTypeArguments(
         sig: CheckedFunctionSig,
         typeArgs: [LilaType],
+        selfType: LilaType? = nil,
         ctx: inout CheckContext
     ) throws {
         try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
@@ -215,7 +216,7 @@ extension LilaTypeChecker {
             name: sig.canonicalName,
             typeParams: sig.typeParams,
             args: typeArgs,
-            selfType: nil,
+            selfType: selfType,
             allowVoidForParams: allowVoidParams,
             ctx: ctx
         )

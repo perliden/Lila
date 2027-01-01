@@ -110,7 +110,8 @@ extension LilaTypeChecker {
                 params: def.params,
                 returnType: def.returnType,
                 body: body,
-                isStatic: false
+                isStatic: false,
+                typeParams: def.methodTypeParams
             )
             obj.methods[def.memberName] = method
             obj.rawMethods.append(method)
@@ -267,6 +268,27 @@ extension LilaTypeChecker {
         .conformanceViolation(type: type.descriptionName, typespec: typespec, reason: reason)
     }
 
+    /// A requirement's generic `take T` parameter normalizes to by-value when
+    /// `T` is substituted with a concrete `Copyable` type, matching generic
+    /// `take` call-site rules.
+    private static func genericTakeRequirementNormalizesToCopyable(
+        _ reqParam: LilaParam,
+        requirementTypeParams: [LilaTypeParam],
+        ctx: CheckContext
+    ) -> Bool {
+        guard reqParam.isTake, reqParam.isGenericTake else { return false }
+        let methodTypeParamNames = Set(requirementTypeParams.map(\.name))
+        guard !LilaTypeChecker.containsAnyTypeParam(reqParam.type, methodTypeParamNames) else {
+            return false
+        }
+        return LilaTypeChecker.satisfiesCopyable(
+            reqParam.type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+    }
+
     private static func verifySingleConformance(
         type: LilaType,
         specDef: CheckedTypespecDef,
@@ -322,6 +344,7 @@ extension LilaTypeChecker {
         // 3. Verify methods
         try verifyMethodRequirements(
             reqs.methods,
+            assocMap: assocMap,
             on: type,
             typespecDisplay: typespecDisplay,
             ctx: ctx
@@ -345,6 +368,7 @@ extension LilaTypeChecker {
         )
         try verifyStaticMethodRequirements(
             reqs.staticMethods,
+            assocMap: assocMap,
             on: type,
             typespecDisplay: typespecDisplay,
             ctx: ctx
@@ -399,14 +423,15 @@ extension LilaTypeChecker {
     }
 
     private static func verifyStaticMethodRequirements(
-        _ requirements: [(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)],
+        _ requirements: [(annotations: LilaAnnotations, name: String, typeParams: [LilaTypeParam], params: [LilaParam], returnType: LilaType)],
+        assocMap: [String: LilaType],
         on type: LilaType,
         typespecDisplay: String,
         ctx: CheckContext
     ) throws {
         for req in requirements {
-            guard let impl = lookupStaticMemberForConformance(name: req.name, on: type, ctx: ctx),
-                  !impl.isStaticConstant else {
+            guard let lookupImpl = lookupStaticMemberForConformance(name: req.name, on: type, ctx: ctx),
+                  !lookupImpl.isStaticConstant else {
                 if try inheritedDefaultStaticMethod(named: req.name, on: type, ctx: ctx) != nil {
                     continue
                 }
@@ -416,6 +441,7 @@ extension LilaTypeChecker {
                     reason: "missing static function '\(req.name)'"
                 )
             }
+            let impl = lookupImpl
             if !impl.isStatic {
                 throw conformanceError(
                     type: type,
@@ -430,16 +456,26 @@ extension LilaTypeChecker {
                     reason: "static function '\(req.name)' must be 'public'"
                 )
             }
-            if impl.params.count != req.params.count {
+            let normalizedImpl = try normalizeImplementationMethodForGenericRequirement(
+                requirementKind: "static function",
+                requirementName: req.name,
+                requirementTypeParams: req.typeParams,
+                implementation: impl,
+                on: type,
+                assocMap: assocMap,
+                typespecDisplay: typespecDisplay,
+                ctx: ctx
+            )
+            if normalizedImpl.params.count != req.params.count {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "static function '\(req.name)' expects \(req.params.count) parameter(s), found \(impl.params.count)"
+                    reason: "static function '\(req.name)' expects \(req.params.count) parameter(s), found \(normalizedImpl.params.count)"
                 )
             }
             for (i, reqParam) in req.params.enumerated() {
-                let implParam = impl.params[i]
-                if implParam.isTake != reqParam.isTake {
+                let implParam = normalizedImpl.params[i]
+                if implParam.isTake != reqParam.isTake && !genericTakeRequirementNormalizesToCopyable(reqParam, requirementTypeParams: req.typeParams, ctx: ctx) {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
@@ -468,11 +504,11 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: req.returnType) {
+            if !LilaTypeChecker.isTypeAssignable(normalizedImpl.returnType, to: req.returnType) {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "static function '\(req.name)' returns '\(impl.returnType.descriptionName)', expected '\(req.returnType.descriptionName)'"
+                    reason: "static function '\(req.name)' returns '\(normalizedImpl.returnType.descriptionName)', expected '\(req.returnType.descriptionName)'"
                 )
             }
             try verifyCallableLifetime(
@@ -482,17 +518,17 @@ extension LilaTypeChecker {
                 requirementReturnType: req.returnType,
                 requirementName: req.name,
                 requirementKind: "static function",
-                implementationAnnotations: impl.annotations,
+                implementationAnnotations: normalizedImpl.annotations,
                 implementationIsMutating: false,
-                implementationParams: impl.params,
-                implementationReturnType: impl.returnType,
+                implementationParams: normalizedImpl.params,
+                implementationReturnType: normalizedImpl.returnType,
                 implementationIsMethod: false,
                 on: type,
                 typespecDisplay: typespecDisplay,
                 ctx: ctx
             )
             if let reqConstraint = req.annotations.typespecEffectConstraint {
-                let implEffects = impl.annotations.effectiveEffects(default: .unannotatedDefault)
+                let implEffects = normalizedImpl.annotations.effectiveEffects(default: .unannotatedDefault)
                 if reqConstraint.isPure && !implEffects.isPure {
                     throw conformanceError(
                         type: type,
@@ -576,13 +612,14 @@ extension LilaTypeChecker {
     }
 
     private static func verifyMethodRequirements(
-        _ requirements: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)],
+        _ requirements: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, typeParams: [LilaTypeParam], params: [LilaParam], returnType: LilaType)],
+        assocMap: [String: LilaType],
         on type: LilaType,
         typespecDisplay: String,
         ctx: CheckContext
     ) throws {
         for methodReq in requirements {
-            guard let (impl, implEffects) = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
+            guard let (lookupImpl, implEffects) = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
                 if try inheritedDefaultInstanceMethod(named: methodReq.name, on: type, ctx: ctx) != nil {
                     continue
                 }
@@ -592,6 +629,7 @@ extension LilaTypeChecker {
                     reason: "missing method '\(methodReq.name)'"
                 )
             }
+            let impl = lookupImpl
             if impl.visibility != .public {
                 throw conformanceError(
                     type: type,
@@ -616,46 +654,56 @@ extension LilaTypeChecker {
                     reason: "method '\(methodReq.name)' cannot be 'mutating'"
                 )
             }
-            if impl.params.count != methodReq.params.count {
+            let normalizedImpl = try normalizeImplementationMethodForGenericRequirement(
+                requirementKind: "method",
+                requirementName: methodReq.name,
+                requirementTypeParams: methodReq.typeParams,
+                implementation: impl,
+                on: type,
+                assocMap: assocMap,
+                typespecDisplay: typespecDisplay,
+                ctx: ctx
+            )
+            if normalizedImpl.params.count != methodReq.params.count {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' expects \(methodReq.params.count) parameter(s), found \(impl.params.count)"
+                    reason: "method '\(methodReq.name)' expects \(methodReq.params.count) parameter(s), found \(normalizedImpl.params.count)"
                 )
             }
             for (i, reqP) in methodReq.params.enumerated() {
-                if impl.params[i].isTake != reqP.isTake {
+                if normalizedImpl.params[i].isTake != reqP.isTake && !genericTakeRequirementNormalizesToCopyable(reqP, requirementTypeParams: methodReq.typeParams, ctx: ctx) {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
                         reason: "parameter \(i + 1) of method '\(methodReq.name)' 'take' modifier does not match requirement"
                     )
                 }
-                if impl.params[i].isMutable != reqP.isMutable {
+                if normalizedImpl.params[i].isMutable != reqP.isMutable {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
                         reason: "parameter \(i + 1) of method '\(methodReq.name)' 'var' modifier does not match requirement"
                     )
                 }
-                if !LilaTypeChecker.isTypeAssignable(reqP.type, to: impl.params[i].type) && impl.params[i].type != reqP.type {
+                if !LilaTypeChecker.isTypeAssignable(reqP.type, to: normalizedImpl.params[i].type) && normalizedImpl.params[i].type != reqP.type {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
-                        reason: "parameter \(i + 1) of method '\(methodReq.name)' has type '\(impl.params[i].type.descriptionName)', expected '\(reqP.type.descriptionName)'"
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' has type '\(normalizedImpl.params[i].type.descriptionName)', expected '\(reqP.type.descriptionName)'"
                     )
                 }
             }
-            if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: methodReq.returnType) {
+            if !LilaTypeChecker.isTypeAssignable(normalizedImpl.returnType, to: methodReq.returnType) {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' returns '\(impl.returnType.descriptionName)', expected '\(methodReq.returnType.descriptionName)'"
+                    reason: "method '\(methodReq.name)' returns '\(normalizedImpl.returnType.descriptionName)', expected '\(methodReq.returnType.descriptionName)'"
                 )
             }
             try verifyMethodLifetime(
                 requirement: methodReq,
-                implementation: impl,
+                implementation: normalizedImpl,
                 on: type,
                 typespecDisplay: typespecDisplay,
                 ctx: ctx
@@ -680,7 +728,7 @@ extension LilaTypeChecker {
     }
 
     private static func verifyMethodLifetime(
-        requirement methodReq: (annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType),
+        requirement methodReq: (annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, typeParams: [LilaTypeParam], params: [LilaParam], returnType: LilaType),
         implementation impl: LilaObjectMethod,
         on type: LilaType,
         typespecDisplay: String,
@@ -998,6 +1046,28 @@ extension LilaTypeChecker {
             let sub = substituteTypeRaw(raw, map: map, selfType: selfType)
             return resolveAssocWithMap(sub, selfType: selfType, assocMap: assocMap)
         }
+        func resolveReqTypeParams(_ rawTypeParams: [LilaTypeParam]) -> [LilaTypeParam] {
+            let substituted = substituteMethodRequirementTypeParams(rawTypeParams, map: map, selfType: selfType)
+            return substituted.map { tp in
+                switch tp.kind {
+                case .type:
+                    let constraint = tp.constraint.map {
+                        resolveAssociatedTypes(inTypespecExpr: $0, selfType: selfType, assocMap: assocMap)
+                    }
+                    return LilaTypeParam(name: tp.name, constraint: constraint, kind: .type, allowsLocal: tp.allowsLocal)
+                case .comptimeValue(let t):
+                    return LilaTypeParam(
+                        name: tp.name,
+                        kind: .comptimeValue(resolveAssocWithMap(t, selfType: selfType, assocMap: assocMap))
+                    )
+                case .comptimeFunction(let t):
+                    return LilaTypeParam(
+                        name: tp.name,
+                        kind: .comptimeFunction(resolveAssocWithMap(t, selfType: selfType, assocMap: assocMap))
+                    )
+                }
+            }
+        }
 
         switch expr {
         case .behavioral(let members):
@@ -1011,10 +1081,11 @@ extension LilaTypeChecker {
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, _):
-                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
+                case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, _):
+                    let resolvedTypeParams = resolveReqTypeParams(typeParams)
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable, isGenericTake: $0.isGenericTake) }
                     let resolvedRet = resolveReqType(ret)
-                    reqs.methods.append((annotations, isMutating, isConsuming, name, resolvedParams, resolvedRet))
+                    reqs.methods.append((annotations, isMutating, isConsuming, name, resolvedTypeParams, resolvedParams, resolvedRet))
                 case .operatorReq(let annotations, let op, let params, let ret, _):
                     let resolvedParams = params.map {
                         LilaParam(
@@ -1022,24 +1093,27 @@ extension LilaTypeChecker {
                             type: resolveReqType($0.type),
                             isTake: $0.isTake,
                             isComptime: $0.isComptime,
-                            isMutable: $0.isMutable
+                            isMutable: $0.isMutable,
+                            isGenericTake: $0.isGenericTake
                         )
                     }
                     let resolvedRet = resolveReqType(ret)
                     reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
                 case .staticConstant(let name, let type):
                     reqs.staticConstants.append((name, resolveReqType(type)))
-                case .staticMethod(let annotations, let name, let params, let ret, _):
+                case .staticMethod(let annotations, let name, let typeParams, let params, let ret, _):
+                    let resolvedTypeParams = resolveReqTypeParams(typeParams)
                     let resolvedParams = params.map {
                         LilaParam(
                             name: $0.name,
                             type: resolveReqType($0.type),
                             isTake: $0.isTake,
                             isComptime: $0.isComptime,
-                            isMutable: $0.isMutable
+                            isMutable: $0.isMutable,
+                            isGenericTake: $0.isGenericTake
                         )
                     }
-                    reqs.staticMethods.append((annotations, name, resolvedParams, resolveReqType(ret)))
+                    reqs.staticMethods.append((annotations, name, resolvedTypeParams, resolvedParams, resolveReqType(ret)))
                 }
             }
 
@@ -1106,7 +1180,7 @@ extension LilaTypeChecker {
         return false
     }
 
-    private static func resolveAssociatedTypes(
+    static func resolveAssociatedTypes(
         inTypespecExpr expr: LilaTypespecExpr,
         selfType: LilaType,
         assocMap: [String: LilaType]
@@ -1156,19 +1230,23 @@ extension LilaTypeChecker {
                         name: name,
                         type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
                     )
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, let defaultImpl):
                     return .method(
                         annotations: annotations,
                         isMutating: isMutating,
                         isConsuming: isConsuming,
                         name: name,
+                        typeParams: typeParams.map { tp in
+                            rewriteTypeParamAssociated(tp, selfType: selfType, assocMap: assocMap)
+                        },
                         params: params.map {
                             LilaParam(
                                 name: $0.name,
                                 type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
                                 isTake: $0.isTake,
                                 isComptime: $0.isComptime,
-                                isMutable: $0.isMutable
+                                isMutable: $0.isMutable,
+                                isGenericTake: $0.isGenericTake
                             )
                         },
                         returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
@@ -1184,7 +1262,8 @@ extension LilaTypeChecker {
                                 type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
                                 isTake: $0.isTake,
                                 isComptime: $0.isComptime,
-                                isMutable: $0.isMutable
+                                isMutable: $0.isMutable,
+                                isGenericTake: $0.isGenericTake
                             )
                         },
                         returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
@@ -1195,17 +1274,21 @@ extension LilaTypeChecker {
                         name: name,
                         type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
                     )
-                case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
+                case .staticMethod(let annotations, let name, let typeParams, let params, let ret, let defaultImpl):
                     return .staticMethod(
                         annotations: annotations,
                         name: name,
+                        typeParams: typeParams.map { tp in
+                            rewriteTypeParamAssociated(tp, selfType: selfType, assocMap: assocMap)
+                        },
                         params: params.map {
                             LilaParam(
                                 name: $0.name,
                                 type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
                                 isTake: $0.isTake,
                                 isComptime: $0.isComptime,
-                                isMutable: $0.isMutable
+                                isMutable: $0.isMutable,
+                                isGenericTake: $0.isGenericTake
                             )
                         },
                         returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
@@ -1216,7 +1299,31 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func resolveAssocWithMap(
+    private static func rewriteTypeParamAssociated(
+        _ tp: LilaTypeParam,
+        selfType: LilaType,
+        assocMap: [String: LilaType]
+    ) -> LilaTypeParam {
+        switch tp.kind {
+        case .type:
+            let constraint = tp.constraint.map {
+                resolveAssociatedTypes(inTypespecExpr: $0, selfType: selfType, assocMap: assocMap)
+            }
+            return LilaTypeParam(name: tp.name, constraint: constraint, kind: .type, allowsLocal: tp.allowsLocal)
+        case .comptimeValue(let t):
+            return LilaTypeParam(
+                name: tp.name,
+                kind: .comptimeValue(resolveAssocWithMap(t, selfType: selfType, assocMap: assocMap))
+            )
+        case .comptimeFunction(let t):
+            return LilaTypeParam(
+                name: tp.name,
+                kind: .comptimeFunction(resolveAssocWithMap(t, selfType: selfType, assocMap: assocMap))
+            )
+        }
+    }
+
+    static func resolveAssocWithMap(
         _ type: LilaType,
         selfType: LilaType,
         assocMap: [String: LilaType]
@@ -1360,13 +1467,19 @@ extension LilaTypeChecker {
         selfType: LilaType
     ) -> LilaObjectMethod {
         let subMap = typeParamSubstitutionMap(typeParams, args: args)
+        let subTypeParams = substituteMethodRequirementTypeParams(
+            method.typeParams,
+            map: subMap,
+            selfType: selfType
+        )
         let subParams = method.params.map {
             LilaParam(
                 name: $0.name,
                 type: substituteTypeRaw($0.type, map: subMap, selfType: selfType),
                 isTake: $0.isTake,
                 isComptime: $0.isComptime,
-                isMutable: $0.isMutable
+                isMutable: $0.isMutable,
+                isGenericTake: $0.isGenericTake
             )
         }
         let subRet = substituteTypeRaw(method.returnType, map: subMap, selfType: selfType)
@@ -1378,7 +1491,8 @@ extension LilaTypeChecker {
             name: method.name,
             params: subParams,
             returnType: subRet,
-            body: method.body
+            body: method.body,
+            typeParams: subTypeParams
         )
     }
 

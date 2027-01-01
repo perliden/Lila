@@ -881,12 +881,13 @@ final class ModuleResolutionContext {
                 switch member {
                 case .associatedType, .field, .staticConstant:
                     return member
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let returnType, let defaultImpl):
                     let updated = try materializeDefault(
                         defaultImpl,
                         annotations: annotations,
                         specCanonicalName: specCanonicalName,
                         specTypeParams: specTypeParams,
+                        memberTypeParams: typeParams,
                         params: params,
                         returnType: returnType,
                         includeSelf: true,
@@ -897,13 +898,14 @@ final class ModuleResolutionContext {
                         activeTypeParams: activeTypeParams,
                         assocNames: assocNames
                     )
-                    return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType, defaultImpl: updated)
+                    return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, typeParams: typeParams, params: params, returnType: returnType, defaultImpl: updated)
                 case .operatorReq(let annotations, let op, let params, let returnType, let defaultImpl):
                     let updated = try materializeDefault(
                         defaultImpl,
                         annotations: annotations,
                         specCanonicalName: specCanonicalName,
                         specTypeParams: specTypeParams,
+                        memberTypeParams: [],
                         params: params,
                         returnType: returnType,
                         includeSelf: false,
@@ -915,12 +917,13 @@ final class ModuleResolutionContext {
                         assocNames: assocNames
                     )
                     return .operatorReq(annotations: annotations, op: op, params: params, returnType: returnType, defaultImpl: updated)
-                case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+                case .staticMethod(let annotations, let name, let typeParams, let params, let returnType, let defaultImpl):
                     let updated = try materializeDefault(
                         defaultImpl,
                         annotations: annotations,
                         specCanonicalName: specCanonicalName,
                         specTypeParams: specTypeParams,
+                        memberTypeParams: typeParams,
                         params: params,
                         returnType: returnType,
                         includeSelf: false,
@@ -931,7 +934,7 @@ final class ModuleResolutionContext {
                         activeTypeParams: activeTypeParams,
                         assocNames: assocNames
                     )
-                    return .staticMethod(annotations: annotations, name: name, params: params, returnType: returnType, defaultImpl: updated)
+                    return .staticMethod(annotations: annotations, name: name, typeParams: typeParams, params: params, returnType: returnType, defaultImpl: updated)
                 }
             }
             return .behavioral(members: newMembers)
@@ -943,6 +946,7 @@ final class ModuleResolutionContext {
         annotations: LilaAnnotations,
         specCanonicalName: String,
         specTypeParams: [LilaTypeParam],
+        memberTypeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
         includeSelf: Bool,
@@ -954,15 +958,18 @@ final class ModuleResolutionContext {
         assocNames: Set<String>
     ) throws -> LilaTypespecDefaultBody? {
         guard let defaultImpl, defaultImpl.helperName == nil else { return defaultImpl }
-        var localNames = Set(params.map(\.name))
+        let memberComptimeNames = Set(memberTypeParams.filter(\.isComptime).map(\.name))
+        var localNames = Set(params.map(\.name)).union(memberComptimeNames)
         if includeSelf { localNames.insert("self") }
         let localScope = localNames.isEmpty ? [] : [LocalScope(valueLocals: localNames)]
+        var resolvedBodyActiveTypeParams = activeTypeParams
+        for tp in memberTypeParams { resolvedBodyActiveTypeParams.insert(tp.name) }
         let resolvedBody = try resolveBlockStatements(
             defaultImpl.body,
             in: context.moduleID,
             openScopeID: context.openScopeID,
             localScopes: localScope,
-            activeTypeParams: activeTypeParams,
+            activeTypeParams: resolvedBodyActiveTypeParams,
             activeAssocNames: assocNames,
             strictness: context.strictness,
             allowedWarnings: context.allowedWarnings.union(annotations.allowedWarnings)
@@ -998,7 +1005,8 @@ final class ModuleResolutionContext {
                 isTake: p.isTake,
                 isComptime: p.isComptime,
                 isMutable: p.isMutable,
-                defaultValue: p.defaultValue
+                defaultValue: p.defaultValue,
+                isGenericTake: p.isGenericTake
             )
         })
 
@@ -1006,6 +1014,9 @@ final class ModuleResolutionContext {
         let rewrittenParams = try helperParams.map { try rewriter.rewriteParam($0) }
         let rewrittenReturn = try rewriter.rewriteType(returnType)
         let rewrittenBody = try rewriter.rewriteStmts(resolvedBody)
+        let rewrittenMemberTypeParams = try memberTypeParams.map {
+            try rewriter.rewriteTypeParam($0)
+        }
 
         let helperAnnotations = helperAnnotationsForDefault(
             annotations,
@@ -1020,7 +1031,7 @@ final class ModuleResolutionContext {
             annotations: helperAnnotations,
             isComptime: false,
             name: helperName,
-            typeParams: specTypeParams + [selfParam],
+            typeParams: specTypeParams + [selfParam] + rewrittenMemberTypeParams,
             params: rewrittenParams,
             returnType: rewrittenReturn,
             isSingleExprBody: defaultImpl.isSingleExprBody,
@@ -1234,16 +1245,16 @@ final class ModuleResolutionContext {
             guard case .funcDecl(let visibility, let annotations, let isComptime, let name, let typeParams, let params, let ret, let isSingle, let body, let whereDecls) = item.stmt,
                   let specName = defaultHelperSpecNames[name],
                   let specBody = bodies[specName],
-                  let lastIdx = typeParams.lastIndex(where: { $0.name == "__LilaDefaultSelf" }) else {
+                  let selfIdx = typeParams.firstIndex(where: { $0.name == "__LilaDefaultSelf" }) else {
                 return item
             }
-            let shouldAllowLocal = typeParams[lastIdx].allowsLocal && !impliesEscapable(specBody, visited: [])
-            if typeParams[lastIdx].allowsLocal == shouldAllowLocal { return item }
+            let shouldAllowLocal = typeParams[selfIdx].allowsLocal && !impliesEscapable(specBody, visited: [])
+            if typeParams[selfIdx].allowsLocal == shouldAllowLocal { return item }
             var newTPs = typeParams
-            newTPs[lastIdx] = LilaTypeParam(
-                name: typeParams[lastIdx].name,
-                constraint: typeParams[lastIdx].constraint,
-                kind: typeParams[lastIdx].kind,
+            newTPs[selfIdx] = LilaTypeParam(
+                name: typeParams[selfIdx].name,
+                constraint: typeParams[selfIdx].constraint,
+                kind: typeParams[selfIdx].kind,
                 allowsLocal: shouldAllowLocal
             )
             let updated = LilaStmt.funcDecl(
@@ -1444,6 +1455,14 @@ private struct DefaultSelfRewriter: LilaASTRewriter {
             return try LilaExpr.call(name: replacement, args: args).mapChildren(&self)
         case .genericCall("Self", let typeArgs, let args):
             return try LilaExpr.genericCall(name: replacement, typeArgs: typeArgs, args: args).mapChildren(&self)
+        case .genericCall(let name, let typeArgs, let args) where name.hasPrefix("Self."):
+            let member = String(name.dropFirst("Self.".count))
+            return try LilaExpr.genericMethodCall(
+                target: .variable(replacement),
+                method: member,
+                typeArgs: typeArgs,
+                args: args
+            ).mapChildren(&self)
         case .qualifiedVariant("Self", let typeArgs, let variant, let args):
             return try LilaExpr.qualifiedVariant(typeName: replacement, typeArgs: typeArgs, variant: variant, args: args).mapChildren(&self)
         case .qualifiedGenericCall("Self", let typeArgs, let method, let methodTypeArgs, let args):

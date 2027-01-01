@@ -159,7 +159,7 @@ typespec Addable = object {
 ```
 
 - Inside `= object { ... }`, `Self` denotes the conforming type.
-- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating]` / `take` `fn` signatures (no `:=` default parameter values), `static let`/`static fn` signatures (`static` functions cannot be `mutating` or `take`), and `operator` signatures. `fn` / `mutating fn` / `take fn` / `static fn` / `operator` requirements may optionally carry a default implementation (see below). `private`, `isolated`, and `init` are forbidden.
+- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating]` / `take` `fn` signatures (no `:=` default parameter values), `static let`/`static fn` signatures (`static` functions cannot be `mutating` or `take`), and `operator` signatures. `fn` / `mutating fn` / `take fn` / `static fn` requirements may declare trailing method type/`comptime` parameters (see **Generic Typespec Method Requirements (Tier 2)** below); `operator` requirements remain non-generic. `fn` / `mutating fn` / `take fn` / `static fn` / `operator` requirements may optionally carry a default implementation (see below). `private`, `isolated`, and `init` are forbidden.
 - Static requirements are satisfied by matching `public` static members on objects and unions (a `static let` requirement requires a `static let`; a `static fn` requirement requires a static function with matching parameter modes/types, return covariance, lifetime contract, and explicit effect contract where present). Static functions follow free-function effect and ownership rules rather than inheriting the owner's receiver effects. Generic code dispatches through type-parameter qualification (`T.make(value: v)`, `T.tag`) and resolves to the concrete owner's static member during monomorphization:
 
   ```lila
@@ -185,6 +185,42 @@ typespec Addable = object {
 - A consuming `take fn` requirement matches **exactly**: `take fn` must be implemented by `take fn`, and non-consuming `fn`/`mutating fn` requirements cannot be implemented by `take fn`.
 - Generic `take` parameters (`fn f<T>(take x: T)`) allow `Copyable` call sites with or without `take` (copying, leaving the binding `Live`), require `take` or a fresh rvalue for `!Copyable` call sites, and normalize `(take T) -> R` to `(T) -> R` when `T` is monomorphized to a concrete `Copyable` type.
 - All requirements must be satisfied by `public` members (`isolated` methods cannot satisfy typespec requirements).
+
+### Generic Typespec Method Requirements (Tier 2)
+
+Behavioral (and sealed) `typespec` declarations may declare generic `fn`, `mutating fn`, `take fn`, and `static fn` requirements:
+
+```lila
+typespec Sink<In> = object {
+    @effects(Contained)
+    mutating fn accept(take item: In) -> Bool
+}
+
+typespec Step<In, Out> = object {
+    @effects(Contained)
+    fn push<Down: Sink<Out>>(take item: In, down: mut Down) -> Bool
+}
+
+typespec BatchSource<Elem> = object {
+    @effects(Contained)
+    mutating fn drainBatch<S: Sink<Elem>, comptime BatchSize: Int>(sink: mut S) -> Bool
+}
+
+typespec Factory = object {
+    static fn build<T: Formattable>(value: T) -> Self
+}
+```
+
+- **Declaration rules:** Method generic parameters follow the method name and `TypeResolution`/parser rules for Tier 1: type parameters precede `comptime` parameters; `<local? U>` accepts no bound equal to or implying `Escapable`; explicit `view U`/`mut U` on a bare `<local? U>` is rejected; generic typespec requirements cannot declare default parameter values; method generic parameter names may not shadow the enclosing typespec's parameters, associated types, `Self`, or built-in type/typespec names; `operator` requirements cannot be generic. Later method type parameters may bound-reference earlier ones (`<T, S: Sink<T>>`), and method signatures/bounds may reference enclosing typespec parameters, `Self`, and `Self.Assoc`.
+- **Exact alpha-equivalent conformance:** An implementing method satisfies a generic requirement iff, after substituting `Self`, enclosing typespec type arguments, and associated-type bindings, it matches:
+  - receiver/static mode (`mutating fn` still accepts non-mutating `fn`; `take fn` and `static fn` match exactly);
+  - generic parameter count/order/kind layout, `<local?>` polarity, and comptime parameter types;
+  - canonical alpha-equivalent bounds after transparent alias expansion, `&`/`|` reordering, Callable effect normalization, and `Self`/enclosing substitution (renaming implementation parameters positionally to requirement parameters, including inside self-referential bounds);
+  - value parameter types, ownership modes, return type, `@lifetime` sub-contracting, and explicit effect contracts (`implEffects ⊆ reqEffects`, including generic `take U` normalization to by-value when `U` is concretely `Copyable`).
+  Contravariant bound-weakening is deferred: implementing `<T: Comparable>` as `<T>` or vice versa is rejected in v1. Type-kind invariants (synchronized monitor rules, `!Escapable` returns, `!Copyable` containsSync unions, etc.) continue to apply.
+- **Composition & diamonds:** Same-name generic requirements in `A & B` must be alpha-equivalent (receiver/static mode, parameter lists/bounds, value/return signatures), otherwise the intersection is a declaration-time conflict; matching contracts combine as usual. A union bound `T: A | B` permits a generic method call only when both branches declare alpha-equivalent generic requirements (effect-agnostic if either is; otherwise unions combine contracts).
+- **Constrained dispatch:** Calls through constrained type parameters (`s.push<...>(...)`, `T.build<...>(...)`) infer/bind method type arguments against the requirement signature (inference, explicit, and partial leading explicit arguments; comptime arguments must be explicit), validate bounds parametrically, resolve argument labels against requirement parameter names, and work through `|>` and `invocation`. After monomorphization the call resolves directly to the concrete specialized method/static function with zero vtables or runtime dispatch; recursive specialization uses the existing 32-level depth limit. Calling a constrained generic requirement method is Adapting Category (2) under `@effects(<Base>, Adapts)`; explicit requirement contracts are enforced parametrically and concrete Adapts specializations are additionally checked against explicit requirement contracts at each specialization.
+- **Defaults:** Generic requirements may carry optional default bodies following Default Implementations below; default helpers carry the method's generic parameters and dispatch through the hidden generic helper with method type arguments forwarded at call sites.
 
 ### Default Implementations
 
@@ -216,7 +252,7 @@ struct Rect implements HasArea { width: Int; height: Int } // gains area()
 newtype UserId = UInt64 implements Equatable             // built-in ==/!= satisfy Equatable
 ```
 
-- **Syntax & v1 scope:** `fn`, `mutating fn`, `take fn`, `static fn`, and `operator` requirements accept either a block body `{ ... }` or an expression body `-> Ret = expr` (expression bodies require an explicit return type). Field requirements, `static let`, `init`, `deinit`, default parameter values, `private`/`isolated` modifiers, and method-level `where` clauses are not allowed on defaults in v1. Default bodies cannot declare their own method type parameters.
+- **Syntax & v1 scope:** `fn`, `mutating fn`, `take fn`, `static fn`, and `operator` requirements accept either a block body `{ ... }` or an expression body `-> Ret = expr` (expression bodies require an explicit return type). Field requirements, `static let`, `init`, `deinit`, default parameter values, `private`/`isolated` modifiers, and method-level `where` clauses are not allowed on defaults in v1. Generic `fn` / `static fn` requirements with method type/`comptime` parameters may carry default bodies; calls infer/supply method type arguments and dispatch to the hidden generic default helper with those arguments.
 - **Interface contract & annotations:** `@effects`/`@banEffects` and `@lifetime` on a defaulted requirement belong to the requirement, not just the body: every override and the inherited default must satisfy them, and generic callers may rely on them. An unannotated default is effect-agnostic at the interface; on a concrete implementor its effective effects are the union of the body's direct effects and the effects of requirements it calls (with `Pure` preserved only when all invoked requirements on the implementor are `Pure`/allowable local `Contained`). A default annotated `@effects(Pure)` may call an effect-agnostic requirement; implementors that inherit the default must then provide a sufficiently pure implementation, while an explicit override may avoid the call. Implementor header bounds and requirement contracts are checked even if the inherited default is never called.
 - **Encapsulation & resolution:** A default body may access only `Self` members declared by its own typespec or refined parent typespecs—never private/isolated fields, `link T` internals, or implementor `where` types. Free functions, constants, and types in a default body resolve in the `typespec`'s declaring module (matching default parameter expressions), so private helpers of that module are usable and module opens at the implementor are irrelevant. `Self` must satisfy `Copyable` before a non-`take` `Self` value can be returned or copied; parameter ownership and `take` rules are those of ordinary generic code.
 - **Overriding:** No `override` keyword is required. An explicit matching `public` member on the conforming type (in `fn`/`mutating fn`/`take fn`/`static fn`/`operator` form) replaces the inherited default and must satisfy normal conformance rules. Structs and newtypes inherit defaults but do not gain author-written methods in v1, so they cannot explicitly override; conflicts on them are resolved by a refining typespec.
@@ -265,8 +301,8 @@ A `sealed typespec` with no `for` list permits no user conformances.
 
 - **Unannotated requirement:** Effect-agnostic—no effect check occurs at `implements` time. Calls inside generic bodies are deferred parametrically and effect-checked at monomorphization against the concrete implementation (including enclosing `@effects`/`Pure` bounds, Pure-Read Conditions, mutable-global borrow locks, `synchronized object` ceilings, and `comptime`).
 - **Explicit requirement (`@effects(...)` or `@banEffects(...)`):** Hard contract verified both at `implements` time (`implEffects ⊆ reqEffects`, plus `Pure` when required) and parametrically inside generic bodies. When a conforming method is declared `@effects(<Base>, Adapts)` and its concrete specialization exceeds the contract, the violation is reported lazily on first contract use; instantiating any generic declaration whose type-parameter bound requires that explicit contract with such a specialization is rejected immediately at instantiation.
-- **Combination under `&`:** An explicit contract overrides an effect-agnostic requirement. Two explicit contracts intersect (`reqA ∩ reqB`, requiring `Pure` if either specifies `Pure`).
-- **Combination under `|`:** If either branch is effect-agnostic, the combined requirement is effect-agnostic. If both are explicit, allowed sets union (`reqA ∪ reqB`, `Pure` only if both are `Pure`).
+- **Combination under `&`:** An explicit contract overrides an effect-agnostic requirement. Two explicit contracts intersect (`reqA ∩ reqB`, requiring `Pure` if either specifies `Pure`). Same-name generic method requirements must be alpha-equivalent on both branches; otherwise the intersection is rejected at declaration time.
+- **Combination under `|`:** If either branch is effect-agnostic, the combined requirement is effect-agnostic. If both are explicit, allowed sets union (`reqA ∪ reqB`, `Pure` only if both are `Pure`). Generic method requirements are callable through a union bound only when every branch declares alpha-equivalent generic signatures.
 
 ### `@lifetime` Sub-Contracting
 
@@ -290,7 +326,7 @@ A `sealed typespec` with no `for` list permits no user conformances.
 In addition to generic declarations (`object`, `union`, `struct`, generic `fn`), instance methods on `object`/`local object`/`isolated object`/`synchronized object` and `union` declarations may declare trailing method type/comptime parameters after the method name: `fn map<U>(f: ...) -> ...`, `mutating fn add<U>(...)`, `take fn consume<U>(...)`, `fn repeat<comptime N: Int>(...)`. Method parameters cannot shadow enclosing/owner type parameters, associated types, `Self`, or built-in type names. Full rules, call syntax, monomorphization, receiver modes, `invocation`, reflection, and interactions with `Adapts`/`@lifetime`/sync/isolated/`containsSync` live in [GENERIC_METHODS.md](GENERIC_METHODS.md).
 
 - Allowed: object/local/isolated/synchronized instance `fn`, `mutating fn`, `take fn` (union `fn`/`take fn`); generic and non-generic owners; local types; method-level `where` helpers; `comptime` control flow; inference, explicit and partial leading explicit type args, pipes, and invocation targets; static generic methods with explicit method args (`Type.method<T>`, `Owner<Args>.method<T>`); reflection on templates.
-- Forbidden (Tier 1/Tier 2): generic `fn init`, `deinit`, custom `operator`; generic behavioral `typespec` requirements/default implementations; first-class bound generic method values.
+- Forbidden: generic `fn init`, `deinit`, custom `operator`, and generic `operator` requirements in typespecs; first-class bound generic method values. Generic behavioral/sealed typespec method requirements and default implementations are specified in **Generic Typespec Method Requirements (Tier 2)** above.
 
 ```lila
 object Box<T> {
@@ -345,7 +381,7 @@ object BoxedKey<T: Comparable> implements Comparable {
 ```
 
 * **Positions & genericity:** Allowed on generic top-level/nested `fn`, generic `where` helpers declaring their own type parameter, and methods/`fn init`/operators on generic `object`/`local object`/`isolated object`/`union`. Rejected on non-generic declarations, `fn main()`, `deinit`, `comptime fn`, `synchronized object` members, type headers, typespec requirements/`Callable` bounds/function types, and closures. `Adapts` is a contextual token only inside `@effects(...)`/`@banEffects(...)` (inside `@banEffects` it is an `invalidAnnotation` error; bare `@effects(Adapts)` and combining `Pure`/`Contained` with ambient effects alongside `Adapts` are `invalidAnnotation` errors).
-* **Deferred operations only:** Declaration-time checking enforces ownership/borrow/Pure structural rules and all non-deferred effects against `<Base>`. Only effect-allowance checking defers for the four adapting categories: generic `Callable` invocations (and callback intrinsics such as `__pipeCallSinkGuarded<T,F>`), behavioral typespec method/operator dispatches, nested Adapts calls with open type arguments, and T-dependent generic drop deinit effects. Concrete called Adapts specializations (all type arguments concrete) are ordinary concrete operations.
+* **Deferred operations only:** Declaration-time checking enforces ownership/borrow/Pure structural rules and all non-deferred effects against `<Base>`. Only effect-allowance checking defers for the four adapting categories: generic `Callable` invocations (and callback intrinsics such as `__pipeCallSinkGuarded<T,F>`), behavioral typespec method/operator dispatches (including Tier 2 generic method requirements), nested Adapts calls with open type arguments, and T-dependent generic drop deinit effects. Concrete called Adapts specializations (all type arguments concrete) are ordinary concrete operations; generic method specializations that are Adapts are checked against explicit requirement contracts when instantiated.
 * **Where helpers & nested fns:** Unannotated `where` helpers and unannotated nested non-generic functions inside an Adapts declaration inherit `<Base>` without `Adapts`; generic `where` helpers may explicitly opt into `<Base> ⊆ enclosingBound`. Generic object/union methods with `Adapts` must satisfy the header bound at declaration; concrete specialization header violations fail lazily on first member use (`[methodExceedsObjectEffects]`), not when merely naming/constructing the generic type. Generic wrapper `Box<T>.deinit` keeps its explicit body check under its own fixed bound while structural `T` field teardown propagates `effectiveDeinitEffects(T)` at drop sites (with shallow `reflect.deinitSideEffects` reporting only direct effects).
 * **Summary & callers:** Each specialization computes `effectiveEffects`/`isPure`, signature-conservative mutation indices/self mutation plus actual body mutation sets, and effect origins. `Pure` callers allow `Pure` specializations, or `Contained` specializations whose mutated/taken targets map to caller-local roots (matching existing direct-`Contained` local-target rules). Pure-Read Conditions reject specializations with actual mutated parameters/self. No new Pure sync/channel restriction is introduced. `pure-deinit` reuses existing rules verbatim.
 * **Closures/defaults:** Closure literal bodies inherit the enclosing Adapts deferral context (constructing/returning does not widen; invoking contributes concrete `__call` effects). Adapting operations in omitted default expressions are excluded from callee summaries/stamped function-item effects and checked against the caller only when omitted.

@@ -556,7 +556,8 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        outerTypeParams: Set<String>
+        outerTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> ([LilaTypeParam], Set<String>) {
         // Register every type parameter before resolving constraints so each
         // constraint may reference sibling parameters regardless of order.
@@ -568,14 +569,14 @@ extension ModuleResolutionContext {
             switch tp.kind {
             case .type:
                 let resC = try tp.constraint.map {
-                    try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams)
+                    try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: assocNames)
                 }
                 return LilaTypeParam(name: tp.name, constraint: resC, kind: .type, allowsLocal: tp.allowsLocal)
             case .comptimeValue(let declared):
-                let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
+                let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: assocNames)
                 return LilaTypeParam(name: tp.name, kind: .comptimeValue(rt))
             case .comptimeFunction(let declared):
-                let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
+                let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: assocNames)
                 return LilaTypeParam(name: tp.name, kind: .comptimeFunction(rt))
             }
         }
@@ -687,10 +688,33 @@ extension ModuleResolutionContext {
                     name: fName,
                     type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
-            case .method(let ann, let isMut, let isCons, let mName, let params, let ret, let defaultImpl):
-                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .method(annotations: ann, isMutating: isMut, isConsuming: isCons, name: mName, params: resP, returnType: resR, defaultImpl: defaultImpl)
+            case .method(let ann, let isMut, let isCons, let mName, let typeParams, let params, let ret, let defaultImpl):
+                try LilaTypeChecker.validateTypespecMethodTypeParamNames(
+                    typeParams,
+                    enclosingTypeParamNames: activeTypeParams,
+                    assocNames: assocNames
+                )
+                let (resTPs, methodTypeParams) = try resolveTypeParams(
+                    typeParams,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    outerTypeParams: activeTypeParams,
+                    assocNames: assocNames
+                )
+                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: methodTypeParams, assocNames: assocNames).map { p in
+                    LilaParam(
+                        name: p.name,
+                        type: p.type,
+                        isTake: p.isTake,
+                        isComptime: p.isComptime,
+                        isMutable: p.isMutable,
+                        defaultValue: p.defaultValue,
+                        isGenericTake: p.isTake && LilaTypeChecker.containsAnyTypeParam(p.type, methodTypeParams)
+                    )
+                }
+                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: methodTypeParams, assocNames: assocNames)
+                return .method(annotations: ann, isMutating: isMut, isConsuming: isCons, name: mName, typeParams: resTPs, params: resP, returnType: resR, defaultImpl: defaultImpl)
             case .operatorReq(let ann, let op, let params, let ret, let defaultImpl):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
@@ -700,10 +724,33 @@ extension ModuleResolutionContext {
                     name: name,
                     type: try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
-            case .staticMethod(let ann, let name, let params, let ret, let defaultImpl):
-                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .staticMethod(annotations: ann, name: name, params: resP, returnType: resR, defaultImpl: defaultImpl)
+            case .staticMethod(let ann, let name, let typeParams, let params, let ret, let defaultImpl):
+                try LilaTypeChecker.validateTypespecMethodTypeParamNames(
+                    typeParams,
+                    enclosingTypeParamNames: activeTypeParams,
+                    assocNames: assocNames
+                )
+                let (resTPs, methodTypeParams) = try resolveTypeParams(
+                    typeParams,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    outerTypeParams: activeTypeParams,
+                    assocNames: assocNames
+                )
+                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: methodTypeParams, assocNames: assocNames).map { p in
+                    LilaParam(
+                        name: p.name,
+                        type: p.type,
+                        isTake: p.isTake,
+                        isComptime: p.isComptime,
+                        isMutable: p.isMutable,
+                        defaultValue: p.defaultValue,
+                        isGenericTake: p.isTake && LilaTypeChecker.containsAnyTypeParam(p.type, methodTypeParams)
+                    )
+                }
+                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: methodTypeParams, assocNames: assocNames)
+                return .staticMethod(annotations: ann, name: name, typeParams: resTPs, params: resP, returnType: resR, defaultImpl: defaultImpl)
             }
         }
     }

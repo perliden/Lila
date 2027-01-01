@@ -1753,7 +1753,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let annotations, _, _, _, _, _, _), .operatorReq(let annotations, _, _, _, _), .staticMethod(let annotations, _, _, _, _):
+                case .method(let annotations, _, _, _, _, _, _, _), .operatorReq(let annotations, _, _, _, _), .staticMethod(let annotations, _, _, _, _, _):
                     ctx.program.strictness.checkRedundantSideEffects(
                         annotations: annotations,
                         level: level,
@@ -2880,6 +2880,60 @@ extension LilaTypeChecker {
         return loweredStatements + remainingMonos
     }
 
+    private static func validateTypespecRequirementMethodGenerics(
+        annotations: LilaAnnotations,
+        name: String,
+        typeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        isStatic: Bool,
+        isMutating: Bool,
+        ctx: inout CheckContext
+    ) throws {
+        let savedActive = ctx.callable.activeTypeParams
+        let savedLocal = ctx.callable.localTypeParams
+        defer {
+            ctx.callable.activeTypeParams = savedActive
+            ctx.callable.localTypeParams = savedLocal
+        }
+        try validateLocalTypeParamConstraints(typeParams, env: ctx.program.env)
+        if !typeParams.isEmpty {
+            ctx.bindTypeParams(typeParams)
+            try validateTypeParamBounds(typeParams, ctx: &ctx)
+        }
+        let kind = isStatic ? "static method" : "method"
+        let display = "typespec \(kind) '\(name)'"
+        for p in params {
+            try validatePointerType(
+                p.type,
+                position: .param(callable: display, name: p.name),
+                isTake: p.isTake,
+                isComptime: p.isComptime,
+                isMutable: p.isMutable,
+                ctx: ctx
+            )
+            try ensureTypeReady(p.type, ctx: &ctx)
+        }
+        let hasLifetime = effectiveLifetimeSources(
+            explicit: annotations.lifetime,
+            isMethod: !isStatic,
+            isMutatingMethod: isMutating,
+            returnType: returnType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) != nil
+        try validatePointerType(
+            returnType,
+            position: hasLifetime
+                ? .returnTypeWithLifetime(callable: display)
+                : .returnType(callable: display),
+            isTake: false,
+            ctx: ctx
+        )
+        try ensureTypeReady(returnType, ctx: &ctx)
+    }
+
     static func validateTypeParamBounds(
         _ typeParams: [LilaTypeParam],
         ctx: inout CheckContext
@@ -2938,17 +2992,33 @@ extension LilaTypeChecker {
                         }
                     case .field(_, _, let t):
                         try ensureTypeReady(t, ctx: &ctx)
-                    case .method(_, _, _, _, let params, let ret, _):
-                        for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
-                        try ensureTypeReady(ret, ctx: &ctx)
+                    case .method(let annotations, let isMutating, _, let name, let typeParams, let params, let ret, _):
+                        try validateTypespecRequirementMethodGenerics(
+                            annotations: annotations,
+                            name: name,
+                            typeParams: typeParams,
+                            params: params,
+                            returnType: ret,
+                            isStatic: false,
+                            isMutating: isMutating,
+                            ctx: &ctx
+                        )
                     case .operatorReq(_, _, let params, let ret, _):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     case .staticConstant(_, let type):
                         try ensureTypeReady(type, ctx: &ctx)
-                    case .staticMethod(_, _, let params, let ret, _):
-                        for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
-                        try ensureTypeReady(ret, ctx: &ctx)
+                    case .staticMethod(let annotations, let name, let typeParams, let params, let ret, _):
+                        try validateTypespecRequirementMethodGenerics(
+                            annotations: annotations,
+                            name: name,
+                            typeParams: typeParams,
+                            params: params,
+                            returnType: ret,
+                            isStatic: true,
+                            isMutating: false,
+                            ctx: &ctx
+                        )
                     }
                 }
             }
@@ -2991,6 +3061,7 @@ extension LilaTypeChecker {
         case .intersection(let l, let r):
             try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
             try validateTypespecExprGenerics(r, activeTypeParams: activeTypeParams, ctx: &ctx)
+            try validateIntersectionGenericMethodConflicts(l, r, ctx: ctx)
             var leftSigs: [(tier: CallableTier, params: [LilaFunctionParam], returnType: LilaType)] = []
             var rightSigs: [(tier: CallableTier, params: [LilaFunctionParam], returnType: LilaType)] = []
             collectCallableSignatures(in: l, env: ctx.program.env, into: &leftSigs)

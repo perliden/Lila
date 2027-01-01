@@ -245,6 +245,40 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func substituteMethodTypeParamsRaw(
+        _ typeParams: [LilaTypeParam],
+        map: [String: LilaType],
+        selfType: LilaType?
+    ) -> (params: [LilaTypeParam], innerMap: [String: LilaType]) {
+        var innerMap = map
+        for tp in typeParams { innerMap.removeValue(forKey: tp.name) }
+        let params = typeParams.map { tp -> LilaTypeParam in
+            switch tp.kind {
+            case .type:
+                let subConstraint = tp.constraint.map {
+                    substituteTypespecExprRaw($0, map: innerMap, selfType: selfType)
+                }
+                return LilaTypeParam(
+                    name: tp.name,
+                    constraint: subConstraint,
+                    kind: .type,
+                    allowsLocal: tp.allowsLocal
+                )
+            case .comptimeValue(let t):
+                return LilaTypeParam(
+                    name: tp.name,
+                    kind: .comptimeValue(substituteTypeRaw(t, map: innerMap, selfType: selfType))
+                )
+            case .comptimeFunction(let t):
+                return LilaTypeParam(
+                    name: tp.name,
+                    kind: .comptimeFunction(substituteTypeRaw(t, map: innerMap, selfType: selfType))
+                )
+            }
+        }
+        return (params, innerMap)
+    }
+
     private static func substituteTypespecMemberRaw(
         _ member: LilaTypespecMember,
         map: [String: LilaType],
@@ -256,12 +290,13 @@ extension LilaTypeChecker {
             return .associatedType(name: name, constraint: subConstraint)
         case .field(let isMutable, let name, let type):
             return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, let defaultImpl):
+            let (subTPs, innerMap) = substituteMethodTypeParamsRaw(typeParams, map: map, selfType: selfType)
             let subParams = params.map {
-                LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: innerMap, selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable, isGenericTake: $0.isGenericTake)
             }
-            let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
+            let subRet = substituteTypeRaw(ret, map: innerMap, selfType: selfType)
+            return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, typeParams: subTPs, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
         case .operatorReq(let annotations, let op, let params, let ret, let defaultImpl):
             let subParams = params.map {
                 LilaParam(
@@ -269,25 +304,28 @@ extension LilaTypeChecker {
                     type: substituteTypeRaw($0.type, map: map, selfType: selfType),
                     isTake: $0.isTake,
                     isComptime: $0.isComptime,
-                    isMutable: $0.isMutable
+                    isMutable: $0.isMutable,
+                    isGenericTake: $0.isGenericTake
                 )
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
             return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
         case .staticConstant(let name, let type):
             return .staticConstant(name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-        case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
+        case .staticMethod(let annotations, let name, let typeParams, let params, let ret, let defaultImpl):
+            let (subTPs, innerMap) = substituteMethodTypeParamsRaw(typeParams, map: map, selfType: selfType)
             let subParams = params.map {
                 LilaParam(
                     name: $0.name,
-                    type: substituteTypeRaw($0.type, map: map, selfType: selfType),
+                    type: substituteTypeRaw($0.type, map: innerMap, selfType: selfType),
                     isTake: $0.isTake,
                     isComptime: $0.isComptime,
-                    isMutable: $0.isMutable
+                    isMutable: $0.isMutable,
+                    isGenericTake: $0.isGenericTake
                 )
             }
-            let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .staticMethod(annotations: annotations, name: name, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
+            let subRet = substituteTypeRaw(ret, map: innerMap, selfType: selfType)
+            return .staticMethod(annotations: annotations, name: name, typeParams: subTPs, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
         }
     }
 
@@ -692,6 +730,93 @@ extension LilaTypeChecker {
                 return .methodCall(
                     target: try rewriteExpr(target),
                     method: method,
+                    args: subArgs
+                )
+            }
+            if case .genericCall(let name, let typeArgs, let args) = expr,
+               let dot = name.firstIndex(of: ".") {
+                let ownerName = String(name[..<dot])
+                let member = String(name[name.index(after: dot)...])
+                let subArgs = try args.map { try rewriteCallArg($0) }
+                let subTypeArgs = try typeArgs.map { try rewriteType($0) }
+                let ownerSubstitution: LilaType? = {
+                    if ownerName == "Self" { return selfType }
+                    return map[ownerName]
+                }()
+                if let substituted = ownerSubstitution {
+                    switch substituted {
+                    case .generic(let base, let ownerArgs):
+                        return .qualifiedGenericCall(
+                            typeName: base,
+                            typeArgs: ownerArgs,
+                            method: member,
+                            methodTypeArgs: subTypeArgs,
+                            args: subArgs
+                        )
+                    case .custom(let newName):
+                        return .genericMethodCall(
+                            target: .variable(newName),
+                            method: member,
+                            typeArgs: subTypeArgs,
+                            args: subArgs
+                        )
+                    default:
+                        break
+                    }
+                }
+                return .genericCall(name: name, typeArgs: subTypeArgs, args: subArgs)
+            }
+            if case .genericMethodCall(let target, let method, let typeArgs, let args) = expr {
+                let subArgs = try args.map { try rewriteCallArg($0) }
+                let subTypeArgs = try typeArgs.map { try rewriteType($0) }
+                if case .variable(let name) = target {
+                    if name == "Self", let selfType {
+                        switch selfType {
+                        case .generic(let base, let ownerArgs):
+                            return .qualifiedGenericCall(
+                                typeName: base,
+                                typeArgs: ownerArgs,
+                                method: method,
+                                methodTypeArgs: subTypeArgs,
+                                args: subArgs
+                            )
+                        case .custom(let concreteName):
+                            return .genericMethodCall(
+                                target: .variable(concreteName),
+                                method: method,
+                                typeArgs: subTypeArgs,
+                                args: subArgs
+                            )
+                        default:
+                            break
+                        }
+                    }
+                    if let substituted = map[name] {
+                        switch substituted {
+                        case .generic(let base, let ownerArgs):
+                            return .qualifiedGenericCall(
+                                typeName: base,
+                                typeArgs: ownerArgs,
+                                method: method,
+                                methodTypeArgs: subTypeArgs,
+                                args: subArgs
+                            )
+                        case .custom(let newName):
+                            return .genericMethodCall(
+                                target: .variable(newName),
+                                method: method,
+                                typeArgs: subTypeArgs,
+                                args: subArgs
+                            )
+                        default:
+                            break
+                        }
+                    }
+                }
+                return .genericMethodCall(
+                    target: try rewriteExpr(target),
+                    method: method,
+                    typeArgs: subTypeArgs,
                     args: subArgs
                 )
             }

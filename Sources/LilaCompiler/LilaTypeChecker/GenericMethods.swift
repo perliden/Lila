@@ -105,7 +105,7 @@ extension LilaTypeChecker {
             }
             throw LilaCompileError.cannotInferTypeArgument(param: tp.name, target: displayName)
         }
-        try validateGenericTypeArguments(sig: pseudoSig, typeArgs: typeArgs, ctx: &ctx)
+        try validateGenericTypeArguments(sig: pseudoSig, typeArgs: typeArgs, selfType: ownerType, ctx: &ctx)
 
         let map = withComptimeValueTypes(bindings, typeParams: method.typeParams)
         let subParams: [LilaParam] = try method.params.map { p in
@@ -175,6 +175,19 @@ extension LilaTypeChecker {
             owner: owner,
             bindings: map,
             ctx: &ctx
+        )
+        let ownerCallGraphID: String
+        switch owner {
+        case .object(let def): ownerCallGraphID = def.callGraphID
+        case .union(let def): ownerCallGraphID = def.callGraphID
+        }
+        try verifySpecializedGenericMethodExplicitContracts(
+            specializedMethod: specialized,
+            originalMethodName: methodName,
+            methodTypeParamCount: method.typeParams.count,
+            ownerType: ownerType,
+            ownerCallGraphID: ownerCallGraphID,
+            ctx: ctx
         )
         return GenericMethodCallPreparation(
             method: specialized,

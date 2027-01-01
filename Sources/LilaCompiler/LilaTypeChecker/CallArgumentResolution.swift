@@ -437,17 +437,28 @@ extension LilaTypeChecker {
 
         mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
             let isTarget: Bool
-            if case .methodCall = expr {
+            switch expr {
+            case .methodCall, .genericMethodCall:
                 isTarget = targetCalls.contains(expr)
-            } else {
+            default:
                 isTarget = false
             }
             let mapped = try expr.mapChildren(&self)
-            if isTarget, case .methodCall(let target, let method, let args) = mapped {
-                let sanitized = args.map {
-                    LilaCallArg(label: nil, marker: $0.marker, expr: $0.expr, origin: .typespecResolved)
+            if isTarget {
+                switch mapped {
+                case .methodCall(let target, let method, let args):
+                    let sanitized = args.map {
+                        LilaCallArg(label: nil, marker: $0.marker, expr: $0.expr, origin: .typespecResolved)
+                    }
+                    return .methodCall(target: target, method: method, args: sanitized)
+                case .genericMethodCall(let target, let method, let typeArgs, let args):
+                    let sanitized = args.map {
+                        LilaCallArg(label: nil, marker: $0.marker, expr: $0.expr, origin: .typespecResolved)
+                    }
+                    return .genericMethodCall(target: target, method: method, typeArgs: typeArgs, args: sanitized)
+                default:
+                    break
                 }
-                return .methodCall(target: target, method: method, args: sanitized)
             }
             return mapped
         }

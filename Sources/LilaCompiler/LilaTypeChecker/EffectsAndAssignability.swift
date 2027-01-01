@@ -138,11 +138,13 @@ private struct PublicSignatureVisibilityChecker {
                     }
                 case .field(_, _, let type):
                     try checkType(type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                case .method(_, _, _, _, let params, let returnType, _):
+                case .method(_, _, _, _, let typeParams, let params, let returnType, _):
+                    let methodIgnored = ignoredTypeParams.union(typeParams.map(\.name))
+                    try checkTypeParams(typeParams, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                     for param in params {
-                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                     }
-                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                 case .operatorReq(_, _, let params, let returnType, _):
                     for param in params {
                         try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
@@ -150,11 +152,13 @@ private struct PublicSignatureVisibilityChecker {
                     try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 case .staticConstant(_, let type):
                     try checkType(type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                case .staticMethod(_, _, let params, let returnType, _):
+                case .staticMethod(_, _, let typeParams, let params, let returnType, _):
+                    let methodIgnored = ignoredTypeParams.union(typeParams.map(\.name))
+                    try checkTypeParams(typeParams, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                     for param in params {
-                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                     }
-                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: methodIgnored)
                 }
             }
         case .callable(_, _, let params, let returnType):

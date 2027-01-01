@@ -340,11 +340,11 @@ public struct LilaTypespecDefaultBody: Equatable, Sendable {
 }
 
 public enum LilaTypespecMember: Equatable, Sendable {
-    case method(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
+    case method(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, typeParams: [LilaTypeParam] = [], params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case field(isMutable: Bool, name: String, type: LilaType)
     case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case associatedType(name: String, constraint: LilaTypespecExpr?)
-    case staticMethod(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
+    case staticMethod(annotations: LilaAnnotations, name: String, typeParams: [LilaTypeParam] = [], params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case staticConstant(name: String, type: LilaType)
 
     public static func method(
@@ -354,7 +354,7 @@ public enum LilaTypespecMember: Equatable, Sendable {
         params: [LilaParam],
         returnType: LilaType
     ) -> LilaTypespecMember {
-        .method(annotations: .empty, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType, defaultImpl: nil)
+        .method(annotations: .empty, isMutating: isMutating, isConsuming: isConsuming, name: name, typeParams: [], params: params, returnType: returnType, defaultImpl: nil)
     }
 
     public static func operatorReq(
@@ -371,12 +371,13 @@ extension LilaTypespecMember: Hashable {
     // requirement identity stable while Equatable still compares the full member.
     public func hash(into hasher: inout Hasher) {
         switch self {
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, _):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let returnType, _):
             hasher.combine(0)
             hasher.combine(annotations)
             hasher.combine(isMutating)
             hasher.combine(isConsuming)
             hasher.combine(name)
+            hasher.combine(typeParams)
             hasher.combine(params)
             hasher.combine(returnType)
         case .field(let isMutable, let name, let type):
@@ -394,10 +395,11 @@ extension LilaTypespecMember: Hashable {
             hasher.combine(3)
             hasher.combine(name)
             hasher.combine(constraint)
-        case .staticMethod(let annotations, let name, let params, let returnType, _):
+        case .staticMethod(let annotations, let name, let typeParams, let params, let returnType, _):
             hasher.combine(4)
             hasher.combine(annotations)
             hasher.combine(name)
+            hasher.combine(typeParams)
             hasher.combine(params)
             hasher.combine(returnType)
         case .staticConstant(let name, let type):

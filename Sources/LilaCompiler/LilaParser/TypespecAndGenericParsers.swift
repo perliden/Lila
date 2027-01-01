@@ -467,6 +467,7 @@ private struct TypespecBodyParser: Parser {
         )
         let headerStart = kwProbe.startIndex
         let headerMark = recorder?.mark() ?? 0
+        let typeParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: true)
         let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
         let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
         recorder?.recordDeclarationHeader(
@@ -484,6 +485,7 @@ private struct TypespecBodyParser: Parser {
         return .staticMethod(
             annotations: annotations,
             name: name,
+            typeParams: typeParams,
             params: params,
             returnType: returnType,
             defaultImpl: defaultImpl
@@ -545,6 +547,7 @@ private struct TypespecBodyParser: Parser {
         )
         let headerStart = kwProbe.startIndex
         let headerMark = recorder?.mark() ?? 0
+        let typeParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: true)
         let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
         let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
         recorder?.recordDeclarationHeader(
@@ -564,6 +567,7 @@ private struct TypespecBodyParser: Parser {
             isMutating: isMutating,
             isConsuming: isConsuming,
             name: methodName,
+            typeParams: typeParams,
             params: params,
             returnType: returnType,
             defaultImpl: defaultImpl
@@ -586,6 +590,14 @@ private struct TypespecBodyParser: Parser {
             from: opStart,
             to: input.startIndex
         )
+        var genericProbe = input
+        try Spaces(includesLineBreaks: false).parse(&genericProbe)
+        if genericProbe.first == "<" {
+            throw LilaSyntaxError(
+                "typespec operator requirement '\(op.rawValue)' cannot declare generic type parameters",
+                at: genericProbe
+            )
+        }
         let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
         try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
         let key = ParserOperatorKey(op: op, arity: params.count)

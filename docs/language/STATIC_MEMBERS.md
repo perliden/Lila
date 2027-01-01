@@ -113,6 +113,25 @@ fn tagOf<F: Factory<Int>>() -> Int { return F.tag }
 
 Static requirement dispatch is checked parametrically at declaration time and resolved to the concrete owner's static member during monomorphization. Intersections combine static capabilities and unions retain only static members guaranteed by both branches.
 
+Static `fn` requirements may declare method type/`comptime` parameters (Tier 2):
+
+```lila
+typespec Factory = object {
+    static fn build<T: Formattable>(value: T) -> Self
+}
+
+object Box implements Factory {
+    public let v: String
+    public fn init(v: String) { self.v := v }
+    public static fn build<U: Formattable>(value: U) -> Box = Box(v: "ok")
+}
+
+fn makeExplicit<F: Factory>(x: String) -> F = F.build<String>(x)
+fn makeInferred<F: Factory>(x: String) -> F = F.build(x)
+```
+
+Conforming static methods must match the requirement's generic parameter count/order/kinds, `<local?>` polarity, canonical bounds, parameter/ownership modes, return type, `@lifetime`, and explicit effect contract (exact alpha-equivalent conformance). Constrained calls support explicit, inferred, and partial leading method type arguments, and resolve to the concrete static function specialization with zero runtime dispatch. Generic static requirement dispatch via `T.build<...>(...)` is supported; first-class/invocation targets for generic static methods remain subject to the Tier 1 limits.
+
 ## Constrained-type numeric constants
 
 Numeric constants are available through constrained type parameters as well as concrete type names. A numeric constraint (`Number`, `Integer`, `SignedInt`, `UnsignedInt`, `FloatingPoint`, or a typespec alias/composition implying them) exposes `zero`, `one`, `min`, `max`, and `bitWidth`; floating-point constraints additionally expose `infinity` and `nan`:

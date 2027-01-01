@@ -37,10 +37,10 @@ extension LilaTypeChecker {
 
     struct FlattenedRequirements {
         var associatedTypes: [(name: String, constraint: LilaTypespecExpr?)] = []
-        var methods: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
+        var methods: [(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, typeParams: [LilaTypeParam], params: [LilaParam], returnType: LilaType)] = []
         var fields: [(isMutable: Bool, name: String, type: LilaType)] = []
         var operators: [(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)] = []
-        var staticMethods: [(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)] = []
+        var staticMethods: [(annotations: LilaAnnotations, name: String, typeParams: [LilaTypeParam], params: [LilaParam], returnType: LilaType)] = []
         var staticConstants: [(name: String, type: LilaType)] = []
         var unions: [LilaTypespecExpr] = []
     }
@@ -1008,7 +1008,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(_, let isMutating, _, _, _, _, _) where isMutating:
+                case .method(_, let isMutating, _, _, _, _, _, _) where isMutating:
                     return true
                 case .field(let isMutable, _, _) where isMutable:
                     return true
@@ -1238,13 +1238,15 @@ extension LilaTypeChecker {
         case .intersection(let lhs, let rhs):
             return joinCapabilities(
                 capabilities(forConstraint: lhs, selfType: selfType, ctx: ctx, visited: visited),
-                capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited)
+                capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited),
+                env: ctx.program.env
             )
 
         case .union(let lhs, let rhs):
             return meetCapabilities(
                 capabilities(forConstraint: lhs, selfType: selfType, ctx: ctx, visited: visited),
-                capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited)
+                capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited),
+                env: ctx.program.env
             )
         }
     }
@@ -1261,11 +1263,16 @@ extension LilaTypeChecker {
             case .field(let isMutable, let name, let type):
                 let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
                 caps.fields[name] = (isMutable, subType)
-            case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, _):
+            case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let ret, _):
                 let subParams = params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable, isGenericTake: $0.isGenericTake)
                 }
                 let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
+                let subTypeParams = substituteMethodRequirementTypeParams(
+                    typeParams,
+                    map: [:],
+                    selfType: selfType
+                )
                 let method = LilaObjectMethod(
                     annotations: annotations,
                     visibility: .public,
@@ -1274,7 +1281,8 @@ extension LilaTypeChecker {
                     name: name,
                     params: subParams,
                     returnType: subRet,
-                    body: []
+                    body: [],
+                    typeParams: subTypeParams
                 )
                 caps.methods[name, default: []].append(method)
             case .operatorReq(let annotations, let op, let params, let ret, _):
@@ -1295,17 +1303,23 @@ extension LilaTypeChecker {
                     isStatic: true,
                     isStaticConstant: true
                 )
-            case .staticMethod(let annotations, let name, let params, let ret, _):
+            case .staticMethod(let annotations, let name, let typeParams, let params, let ret, _):
                 let subParams = params.map {
                     LilaParam(
                         name: $0.name,
                         type: substituteTypeRaw($0.type, map: [:], selfType: selfType),
                         isTake: $0.isTake,
                         isComptime: $0.isComptime,
-                        isMutable: $0.isMutable
+                        isMutable: $0.isMutable,
+                        isGenericTake: $0.isGenericTake
                     )
                 }
                 let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
+                let subTypeParams = substituteMethodRequirementTypeParams(
+                    typeParams,
+                    map: [:],
+                    selfType: selfType
+                )
                 caps.staticMembers[name] = LilaObjectMethod(
                     annotations: annotations,
                     visibility: .public,
@@ -1313,7 +1327,8 @@ extension LilaTypeChecker {
                     params: subParams,
                     returnType: subRet,
                     body: [],
-                    isStatic: true
+                    isStatic: true,
+                    typeParams: subTypeParams
                 )
             }
         }
@@ -1381,7 +1396,7 @@ extension LilaTypeChecker {
     }
 
     /// Intersection (`&`): capabilities are combined from both branches.
-    private static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
+    private static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, env ctxEnv: LilaTypeEnv) -> TypeCapabilities {
         var res = a
         res.isSignedInteger = a.isSignedInteger || b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger || b.isUnsignedInteger
@@ -1398,8 +1413,13 @@ extension LilaTypeChecker {
             var mergedList = res.methods[name] ?? []
             for incoming in methods {
                 if let idx = mergedList.firstIndex(where: { existing in
-                    existing.params.map(\.type) == incoming.params.map(\.type) &&
-                    existing.returnType == incoming.returnType
+                    let hasGenericParams = !existing.typeParams.isEmpty || !incoming.typeParams.isEmpty
+                    if hasGenericParams {
+                        return LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, env: ctxEnv)
+                            == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, env: ctxEnv)
+                    }
+                    return existing.params.map(\.type) == incoming.params.map(\.type) &&
+                        existing.returnType == incoming.returnType
                 }) {
                     let existing = mergedList[idx]
                     guard existing.isConsuming == incoming.isConsuming else { continue }
@@ -1411,7 +1431,8 @@ extension LilaTypeChecker {
                         name: existing.name,
                         params: existing.params,
                         returnType: existing.returnType,
-                        body: existing.body
+                        body: existing.body,
+                        typeParams: existing.typeParams
                     )
                 } else {
                     mergedList.append(incoming)
@@ -1422,9 +1443,17 @@ extension LilaTypeChecker {
         res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .join)
         for (name, incoming) in b.staticMembers {
             if let existing = res.staticMembers[name] {
-                if existing.isStaticConstant == incoming.isStaticConstant
-                    && existing.params.map(\.type) == incoming.params.map(\.type)
-                    && existing.returnType == incoming.returnType {
+                let hasGenericParams = !existing.typeParams.isEmpty || !incoming.typeParams.isEmpty
+                let matches: Bool
+                if hasGenericParams {
+                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, env: ctxEnv)
+                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, env: ctxEnv)
+                } else {
+                    matches = existing.isStaticConstant == incoming.isStaticConstant
+                        && existing.params.map(\.type) == incoming.params.map(\.type)
+                        && existing.returnType == incoming.returnType
+                }
+                if matches {
                     res.staticMembers[name] = LilaObjectMethod(
                         annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
                         visibility: existing.visibility,
@@ -1433,7 +1462,8 @@ extension LilaTypeChecker {
                         returnType: existing.returnType,
                         body: existing.body,
                         isStatic: true,
-                        isStaticConstant: existing.isStaticConstant
+                        isStaticConstant: existing.isStaticConstant,
+                        typeParams: existing.typeParams
                     )
                 }
             } else {
@@ -1501,7 +1531,7 @@ extension LilaTypeChecker {
     }
 
     /// Union (`|`): only capabilities guaranteed by both branches are kept.
-    private static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
+    private static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, env: LilaTypeEnv) -> TypeCapabilities {
         var res = TypeCapabilities()
         res.isSignedInteger = a.isSignedInteger && b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger && b.isUnsignedInteger
@@ -1520,9 +1550,14 @@ extension LilaTypeChecker {
                 var common: [LilaObjectMethod] = []
                 for am in aMethods {
                     if let bm = bMethods.first(where: { bm in
-                        am.isMutating == bm.isMutating &&
-                        am.params.map(\.type) == bm.params.map(\.type) &&
-                        am.returnType == bm.returnType
+                        let hasGenericParams = !am.typeParams.isEmpty || !bm.typeParams.isEmpty
+                        if hasGenericParams {
+                            return LilaTypeChecker.abstractRequirementMethodSignatureKey(am, env: env)
+                                == LilaTypeChecker.abstractRequirementMethodSignatureKey(bm, env: env)
+                        }
+                        return am.isMutating == bm.isMutating &&
+                            am.params.map(\.type) == bm.params.map(\.type) &&
+                            am.returnType == bm.returnType
                     }) {
                         guard am.isConsuming == bm.isConsuming else { continue }
                         common.append(LilaObjectMethod(
@@ -1533,7 +1568,8 @@ extension LilaTypeChecker {
                             name: am.name,
                             params: am.params,
                             returnType: am.returnType,
-                            body: am.body
+                            body: am.body,
+                            typeParams: am.typeParams
                         ))
                     }
                 }
@@ -1544,20 +1580,30 @@ extension LilaTypeChecker {
         }
         res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .meet)
         for (name, aMember) in a.staticMembers {
-            if let bMember = b.staticMembers[name],
-               aMember.isStaticConstant == bMember.isStaticConstant,
-               aMember.params.map(\.type) == bMember.params.map(\.type),
-               aMember.returnType == bMember.returnType {
-                res.staticMembers[name] = LilaObjectMethod(
-                    annotations: unionRequirementAnnotations(aMember.annotations, bMember.annotations),
-                    visibility: aMember.visibility,
-                    name: aMember.name,
-                    params: aMember.params,
-                    returnType: aMember.returnType,
-                    body: aMember.body,
-                    isStatic: true,
-                    isStaticConstant: aMember.isStaticConstant
-                )
+            if let bMember = b.staticMembers[name] {
+                let hasGenericParams = !aMember.typeParams.isEmpty || !bMember.typeParams.isEmpty
+                let matches: Bool
+                if hasGenericParams {
+                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(aMember, env: env)
+                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(bMember, env: env)
+                } else {
+                    matches = aMember.isStaticConstant == bMember.isStaticConstant
+                        && aMember.params.map(\.type) == bMember.params.map(\.type)
+                        && aMember.returnType == bMember.returnType
+                }
+                if matches {
+                    res.staticMembers[name] = LilaObjectMethod(
+                        annotations: unionRequirementAnnotations(aMember.annotations, bMember.annotations),
+                        visibility: aMember.visibility,
+                        name: aMember.name,
+                        params: aMember.params,
+                        returnType: aMember.returnType,
+                        body: aMember.body,
+                        isStatic: true,
+                        isStaticConstant: aMember.isStaticConstant,
+                        typeParams: aMember.typeParams
+                    )
+                }
             }
         }
         for (key, aSigs) in a.operators {

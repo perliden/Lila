@@ -130,11 +130,11 @@ struct LilaCacheLilaTypespecDefaultBodyDTO: Codable, Equatable, Hashable, Sendab
 }
 
 indirect enum LilaCacheLilaTypespecMemberDTO: Codable, Equatable, Hashable, Sendable {
-    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
+    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, isConsuming: Bool, name: String, typeParams: [LilaCacheLilaTypeParamDTO], params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case field(isMutable: Bool, name: String, type: LilaCacheLilaTypeDTO)
     case operatorReq(annotations: LilaCacheLilaAnnotationsDTO, op: LilaCacheLilaOperatorSymbolDTO, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case associatedType(name: String, constraint: LilaCacheLilaTypespecExprDTO?)
-    case staticMethod(annotations: LilaCacheLilaAnnotationsDTO, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
+    case staticMethod(annotations: LilaCacheLilaAnnotationsDTO, name: String, typeParams: [LilaCacheLilaTypeParamDTO], params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case staticConstant(name: String, type: LilaCacheLilaTypeDTO)
 }
 
@@ -633,12 +633,13 @@ extension LilaCacheLilaTypespecDefaultBodyDTO {
 extension LilaTypespecMember {
     func toCacheDTO() -> LilaCacheLilaTypespecMemberDTO {
         switch self {
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let returnType, let defaultImpl):
             return .method(
                 annotations: annotations.toCacheDTO(),
                 isMutating: isMutating,
                 isConsuming: isConsuming,
                 name: name,
+                typeParams: typeParams.map { $0.toCacheDTO() },
                 params: params.map { $0.toCacheDTO() },
                 returnType: returnType.toCacheDTO(),
                 defaultImpl: defaultImpl?.toCacheDTO()
@@ -655,10 +656,11 @@ extension LilaTypespecMember {
             )
         case .associatedType(let name, let constraint):
             return .associatedType(name: name, constraint: constraint?.toCacheDTO())
-        case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+        case .staticMethod(let annotations, let name, let typeParams, let params, let returnType, let defaultImpl):
             return .staticMethod(
                 annotations: annotations.toCacheDTO(),
                 name: name,
+                typeParams: typeParams.map { $0.toCacheDTO() },
                 params: params.map { $0.toCacheDTO() },
                 returnType: returnType.toCacheDTO(),
                 defaultImpl: defaultImpl?.toCacheDTO()
@@ -672,12 +674,13 @@ extension LilaTypespecMember {
 extension LilaCacheLilaTypespecMemberDTO {
     func toModel() -> LilaTypespecMember {
         switch self {
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let typeParams, let params, let returnType, let defaultImpl):
             return .method(
                 annotations: annotations.toModel(),
                 isMutating: isMutating,
                 isConsuming: isConsuming,
                 name: name,
+                typeParams: typeParams.map { $0.toModel() },
                 params: params.map { $0.toModel() },
                 returnType: returnType.toModel(),
                 defaultImpl: defaultImpl?.toModel()
@@ -694,10 +697,11 @@ extension LilaCacheLilaTypespecMemberDTO {
             )
         case .associatedType(let name, let constraint):
             return .associatedType(name: name, constraint: constraint?.toModel())
-        case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+        case .staticMethod(let annotations, let name, let typeParams, let params, let returnType, let defaultImpl):
             return .staticMethod(
                 annotations: annotations.toModel(),
                 name: name,
+                typeParams: typeParams.map { $0.toModel() },
                 params: params.map { $0.toModel() },
                 returnType: returnType.toModel(),
                 defaultImpl: defaultImpl?.toModel()

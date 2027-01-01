@@ -409,6 +409,18 @@ extension ModuleResolutionContext {
         let resolvedName: String
         if name.contains(".") {
             let parts = name.split(separator: ".").map(String.init)
+            if let first = parts.first, activeTypeParams.contains(first) {
+                var target: LilaExpr = .variable(first)
+                for segment in parts.dropFirst().dropLast() {
+                    target = .memberAccess(target: target, member: segment)
+                }
+                return .genericMethodCall(
+                    target: target,
+                    method: String(parts.last ?? ""),
+                    typeArgs: resTypeArgs,
+                    args: resArgs
+                )
+            }
             if let first = parts.first, !activeTypeParams.contains(first) {
                 let firstLookup = try LilaModuleSystem.lookupUnqualified(
                     first,

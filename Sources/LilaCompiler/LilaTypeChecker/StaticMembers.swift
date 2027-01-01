@@ -208,7 +208,8 @@ extension LilaTypeChecker {
                 params: defaultMethod.params,
                 returnType: defaultMethod.returnType,
                 body: [],
-                isStatic: true
+                isStatic: true,
+                typeParams: defaultMethod.methodTypeParams
             )
             return ResolvedStaticMember(
                 method: method,
@@ -370,6 +371,51 @@ extension LilaTypeChecker {
         }
         let callExplicit: [LilaType]?
         let callPrebound: [String: LilaType]
+        if let defaultHelperArgs = member.defaultExplicitTypeArgs {
+            let displayName = "\(owner.baseName).\(member.method.name)"
+            let methodTypeArgs: [LilaType]
+            if !member.method.typeParams.isEmpty {
+                let prep = try prepareAbstractGenericMethodCall(
+                    method: member.method,
+                    methodName: member.method.name,
+                    args: args,
+                    expectedType: expectedType,
+                    ownerType: owner.ownerType ?? .custom(owner.baseName),
+                    displayName: displayName,
+                    explicitTypeArgs: explicitTypeArgs,
+                    ctx: &ctx
+                )
+                methodTypeArgs = prep.abstractTypeArgs ?? []
+            } else {
+                if let explicit = explicitTypeArgs, !explicit.isEmpty {
+                    throw LilaCompileError.genericArgumentCountMismatch(
+                        name: displayName,
+                        expected: 0,
+                        actual: explicit.count
+                    )
+                }
+                methodTypeArgs = []
+            }
+            let (expr, type) = try checkCall(
+                name: member.functionCanonical,
+                explicitTypeArgs: defaultHelperArgs + methodTypeArgs,
+                args: args,
+                expectedType: expectedType,
+                tryErrorHint: tryErrorHint,
+                preboundTypeArgs: [:],
+                ctx: &ctx
+            )
+            if case .call(let monoName, _) = expr {
+                try verifySpecializedStaticFunctionExplicitContracts(
+                    specializedFunctionName: monoName,
+                    originalMethodName: member.method.name,
+                    methodTypeParamCount: member.method.typeParams.count,
+                    ownerType: owner.ownerType,
+                    ctx: ctx
+                )
+            }
+            return (expr, type, nil)
+        }
         if explicitTypeArgs != nil, member.defaultExplicitTypeArgs == nil {
             // Explicit `<...>` on `Type.method<...>` binds the method's own
             // generic parameters; owner type parameters come from `Owner<...>`
@@ -405,6 +451,15 @@ extension LilaTypeChecker {
             preboundTypeArgs: callPrebound,
             ctx: &ctx
         )
+        if case .call(let monoName, _) = expr {
+            try verifySpecializedStaticFunctionExplicitContracts(
+                specializedFunctionName: monoName,
+                originalMethodName: member.method.name,
+                methodTypeParamCount: member.method.typeParams.count,
+                ownerType: owner.ownerType,
+                ctx: ctx
+            )
+        }
         return (expr, type, nil)
     }
 

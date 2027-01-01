@@ -2376,7 +2376,8 @@ extension LilaTypeChecker {
                 )
             }
             if let constraint = tp.constraint {
-                let subConstraint = substituteTypespecExprRaw(constraint, map: map, selfType: selfType)
+                var subConstraint = substituteTypespecExprRaw(constraint, map: map, selfType: selfType)
+                subConstraint = try resolveAssociatedTypesInConstraint(subConstraint, ctx: ctx)
                 if !typeSatisfies(args[i], subConstraint, ctx: ctx) {
                     throw LilaCompileError.constraintNotSatisfied(
                         type: args[i].descriptionName,
