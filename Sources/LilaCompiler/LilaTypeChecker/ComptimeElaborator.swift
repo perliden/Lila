@@ -94,7 +94,7 @@ extension LilaTypeChecker {
                     return false
                 }
                 return true
-            case .methodCall(let target, let method, _):
+            case .methodCall(let target, let method, _), .genericMethodCall(let target, let method, _, _):
                 if case .variable("reflect") = target,
                    method == "callerSideEffects" || method == "callerPermitsSideEffect" {
                     found = true
@@ -355,6 +355,8 @@ extension LilaTypeChecker {
                 typeNames.insert(n)
             case .qualifiedVariant(let tn, let tArgs, _, _):
                 typeNames.insert(tn)
+                for a in tArgs { collectType(a) }
+            case .genericMethodCall(_, _, let tArgs, _):
                 for a in tArgs { collectType(a) }
             case .constructUnion(let tn, _, _), .constructObjectDirect(let tn, _):
                 typeNames.insert(tn)

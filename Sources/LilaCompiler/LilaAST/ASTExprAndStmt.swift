@@ -41,6 +41,12 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case genericCall(name: String, typeArgs: [LilaType], args: [LilaCallArg])
     case memberAccess(target: LilaExpr, member: String)
     case methodCall(target: LilaExpr, method: String, args: [LilaCallArg])
+    /// Generic method call `target.method<TypeArgs>(args...)` before type checking /
+    /// specialization. A concrete generic method call is lowered to a specialized
+    /// `methodCall`; an abstract/generic template retains this node until substitution.
+    case genericMethodCall(target: LilaExpr, method: String, typeArgs: [LilaType], args: [LilaCallArg])
+    /// Type-qualified generic call `Owner<OwnerArgs>.method<MethodArgs>(args...)`.
+    case qualifiedGenericCall(typeName: String, typeArgs: [LilaType], method: String, methodTypeArgs: [LilaType], args: [LilaCallArg])
     /// Call of a function-valued expression, e.g. `getOperation()(1, 2)` or `handler.callback(1)`.
     case callValue(callee: LilaExpr, args: [LilaCallArg])
     /// Lowered reference to a named function by canonical name (produced by the type checker).

@@ -22,6 +22,42 @@ private struct MonomorphizedObjectMembers {
     var staticConstantMethods: [LilaObjectMethod]
 }
 
+/// Mutable handoff from method-call checking into invocation construction when
+/// an `invocation receiver.method<...>(args...)` target is lowered.
+final class InvocationMethodCaptureBox {
+    var method: LilaObjectMethod?
+    var methodName: String = ""
+    var receiverExpr: LilaExpr?
+    var rawTargetExpr: LilaExpr?
+    var rawTargetType: LilaType = .void
+    var targetType: LilaType = .void
+    var receiverProvenance = LilaTypeChecker.TwoComponentProvenance.empty
+    var receiverPath: LilaTypeChecker.AccessPath?
+    var loweredArgs: [LilaCallArg] = []
+    var rawArgExprs: [LilaExpr] = []
+    var argProvenances: [LilaTypeChecker.TwoComponentProvenance] = []
+    var returnType: LilaType = .void
+    var effects: LilaEffectSet = .pure
+    var isMutating = false
+    var isConsuming = false
+    var genericTypeArgs: [LilaType]?
+    var ownerName: String = ""
+    var isObject = true
+    var isLocalOwner = false
+}
+
+private enum InvocationMethodBodyReceiver {
+    case value
+    case take
+    case mutBorrow
+}
+
+private struct InvocationMethodBody {
+    let name: String
+    let typeArgs: [LilaType]?
+    let receiver: InvocationMethodBodyReceiver
+}
+
 private struct ResolvedInvocationCall {
     var targetCanonical: String
     var loweredArgs: [LilaCallArg]
@@ -214,7 +250,7 @@ extension LilaTypeChecker {
         return map
     }
 
-    private static func withScopedWhereOwners<T>(
+    static func withScopedWhereOwners<T>(
         owners: [String],
         definingScopeDepth: Int,
         ctx: inout CheckContext,
@@ -697,6 +733,7 @@ extension LilaTypeChecker {
     ) throws -> [LilaObjectMethod] {
         var methodsOut: [LilaObjectMethod] = []
         for m in methods {
+            if !m.typeParams.isEmpty { continue }
             let methodKey = "method:\(mangled).\(m.name)"
             let isDeferred = containsComptimeControlFlow(m.body) || containsComptimeControlFlow(m.whereDecls)
             let methodDisplay = "\(type.descriptionName).\(m.name)"
@@ -1664,6 +1701,7 @@ extension LilaTypeChecker {
         let skipCopyMethodsForNonCopyable = skippedCopyMethodsForContainer(baseName: baseName, args: args, ctx: ctx)
         var methodsOut: [LilaObjectMethod] = []
         for m in methods {
+            if !m.typeParams.isEmpty { continue }
             if skipCopyMethodsForNonCopyable.contains(m.name) {
                 // The typechecker still exposes this signature for diagnostics via
                 // `instantiatedObjects`, but it is not callable for this element type;
@@ -1998,6 +2036,126 @@ extension LilaTypeChecker {
         return args[0] == .void || ctx.program.env.eraseToRuntimeType(args[0]) == .void
     }
 
+    private static func collectCustomTypeNames(_ type: LilaType, into names: inout Set<String>) {
+        switch type {
+        case .custom(let name):
+            names.insert(name)
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred,
+             .pipeControlHandle, .pendingHandle:
+            break
+        case .generic(_, let args), .tuple(let args):
+            for arg in args { collectCustomTypeNames(arg, into: &names) }
+        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+            collectCustomTypeNames(elem, into: &names)
+        case .pointer(_, let pointee):
+            collectCustomTypeNames(pointee, into: &names)
+        case .associated(let base, _):
+            collectCustomTypeNames(base, into: &names)
+        case .function(let params, let ret, _),
+             .erasedClosure(let params, let ret, _):
+            for p in params { collectCustomTypeNames(p.type, into: &names) }
+            collectCustomTypeNames(ret, into: &names)
+        case .invocation(let ret, _), .threadHandle(let ret):
+            collectCustomTypeNames(ret, into: &names)
+        }
+    }
+
+    private static func alphaRenameCollidingMethodTypeParams(
+        _ m: LilaObjectMethod,
+        ownerMap: [String: LilaType],
+        selfType: LilaType,
+        ctx: CheckContext
+    ) throws -> LilaObjectMethod {
+        guard !m.typeParams.isEmpty else { return m }
+        var reserved = Set<String>()
+        for value in ownerMap.values {
+            var names = Set<String>()
+            collectCustomTypeNames(value, into: &names)
+            reserved.formUnion(names)
+        }
+        var selfNames = Set<String>()
+        collectCustomTypeNames(selfType, into: &selfNames)
+        reserved.formUnion(selfNames)
+        let methodNames = Set(m.typeParams.map(\.name))
+        let collisions = methodNames.intersection(reserved)
+        guard !collisions.isEmpty else { return m }
+        var rename: [String: String] = [:]
+        for name in collisions.sorted() {
+            var fresh = "__LilaMethodTP_\(m.name)_\(name)"
+            while reserved.contains(fresh) || methodNames.contains(fresh) {
+                fresh += "_"
+            }
+            reserved.insert(fresh)
+            rename[name] = fresh
+        }
+        let typeMap = rename.mapValues { LilaType.custom($0) }
+        let subParams = try m.params.map { p in
+            LilaParam(
+                name: p.name,
+                type: try substituteType(p.type, map: typeMap, selfType: selfType, ctx: ctx),
+                isTake: p.isTake,
+                isComptime: p.isComptime,
+                isMutable: p.isMutable,
+                defaultValue: try p.defaultValue.map {
+                    try substituteExpr($0, map: typeMap, selfType: selfType, ctx: ctx)
+                },
+                isGenericTake: p.isGenericTake
+            )
+        }
+        let subRet = try substituteType(m.returnType, map: typeMap, selfType: selfType, ctx: ctx)
+        let subBody = try m.body.map {
+            try substituteStmt($0, map: typeMap, selfType: selfType, ctx: ctx)
+        }
+        let subWhere = try m.whereDecls.map {
+            try substituteStmt($0, map: typeMap, selfType: selfType, ctx: ctx)
+        }
+        let subTypeParams = try m.typeParams.map { tp -> LilaTypeParam in
+            let newName = rename[tp.name] ?? tp.name
+            switch tp.kind {
+            case .type:
+                return LilaTypeParam(
+                    name: newName,
+                    constraint: tp.constraint.map {
+                        substituteTypespecExprRaw($0, map: typeMap, selfType: selfType)
+                    },
+                    kind: .type,
+                    allowsLocal: tp.allowsLocal
+                )
+            case .comptimeValue(let t):
+                return LilaTypeParam(
+                    name: newName,
+                    constraint: nil,
+                    kind: .comptimeValue(try substituteType(t, map: typeMap, selfType: selfType, ctx: ctx))
+                )
+            case .comptimeFunction(let t):
+                return LilaTypeParam(
+                    name: newName,
+                    constraint: nil,
+                    kind: .comptimeFunction(try substituteType(t, map: typeMap, selfType: selfType, ctx: ctx))
+                )
+            }
+        }
+        return LilaObjectMethod(
+            annotations: m.annotations,
+            visibility: m.visibility,
+            isMutating: m.isMutating,
+            isConsuming: m.isConsuming,
+            name: m.name,
+            params: subParams,
+            returnType: subRet,
+            isSingleExprBody: m.isSingleExprBody,
+            body: subBody,
+            whereDecls: subWhere,
+            docComment: m.docComment,
+            isStatic: m.isStatic,
+            isStaticConstant: m.isStaticConstant,
+            typeParams: subTypeParams
+        )
+    }
+
     private static func substituteMonomorphizedMethod(
         _ m: LilaObjectMethod,
         ownerName: String,
@@ -2007,6 +2165,7 @@ extension LilaTypeChecker {
         selfType: LilaType,
         ctx: CheckContext
     ) throws -> LilaObjectMethod {
+        let m = try alphaRenameCollidingMethodTypeParams(m, ownerMap: map, selfType: selfType, ctx: ctx)
         let oldPrefix = "\(ownerName).\(m.name).where"
         let newPrefix = "\(mangled).\(m.name).where"
         let (subTypeParams, innerMap) = try substituteTypeParams(
@@ -2083,7 +2242,7 @@ extension LilaTypeChecker {
         )
     }
 
-    private static func eraseParamTypes(_ params: [LilaParam], env: LilaTypeEnv) -> [LilaParam] {
+    static func eraseParamTypes(_ params: [LilaParam], env: LilaTypeEnv) -> [LilaParam] {
         params.map {
             LilaParam(
                 name: $0.name,
@@ -2841,7 +3000,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .variable,
-             .unary, .binary, .methodCall, .functionRef, .qualifiedVariant,
+             .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef, .qualifiedVariant,
              .variantCandidates, .constructUnion, .arrayLiteral, .unopenedArrayLiteral,
              .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -2877,6 +3036,7 @@ extension LilaTypeChecker {
         isTargetCallValue: Bool,
         targetTakesSelf: Bool,
         targetTier: CallableTier,
+        invocationMethod: InvocationMethodBody? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType) {
         let allFields: [InvocationCapturedField] = (targetField.map { [$0] } ?? []) + argFields
@@ -2946,7 +3106,27 @@ extension LilaTypeChecker {
             bodyCallArgs.append(LilaCallArg(marker: af.callArgMarker, expr: af.callArgExpr))
         }
         let bodyCallExpr: LilaExpr
-        if targetCanonical.isEmpty, let tf = targetField {
+        if let invocationMethod, let tf = targetField {
+            let receiverRef: LilaExpr
+            switch invocationMethod.receiver {
+            case .value:
+                receiverRef = .variable(tf.name)
+            case .take:
+                receiverRef = .take(.variable(tf.name))
+            case .mutBorrow:
+                receiverRef = .mutBorrow(.variable(tf.name))
+            }
+            if let typeArgs = invocationMethod.typeArgs {
+                bodyCallExpr = .genericMethodCall(
+                    target: receiverRef,
+                    method: invocationMethod.name,
+                    typeArgs: typeArgs,
+                    args: bodyCallArgs
+                )
+            } else {
+                bodyCallExpr = .methodCall(target: receiverRef, method: invocationMethod.name, args: bodyCallArgs)
+            }
+        } else if targetCanonical.isEmpty, let tf = targetField {
             // Plain/erased function pointer target
             let calleeExpr: LilaExpr = (targetTier == .once) ? .take(.variable(tf.name)) : .variable(tf.name)
             bodyCallExpr = .callValue(callee: calleeExpr, args: bodyCallArgs)
@@ -3017,7 +3197,7 @@ extension LilaTypeChecker {
             rawArgs = args
         case .genericCall, .closureExpr, .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64, .numericConvert, .string,
-             .boolean, .selfRef, .variable, .unary, .binary, .methodCall, .functionRef,
+             .boolean, .selfRef, .variable, .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion, .arrayLiteral,
              .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -3357,6 +3537,257 @@ extension LilaTypeChecker {
         return (.createInvocation(functionName: info.callTargetCanonicalName, args: callArgs, movedVars: [], defaultArgIndices: []), resultType, nil)
     }
 
+    private static func checkInvocationMethodCall(
+        target: LilaExpr,
+        method: String,
+        rawTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        directErasedExp: (ret: LilaType, effects: LilaEffectSet)?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let resolvedTypeArgs = try rawTypeArgs?.map {
+            try resolveCallGenericArg($0, ctx: &ctx)
+        }
+        let box = InvocationMethodCaptureBox()
+        _ = try checkMethodCallExpr(
+            targetExpr: target,
+            methodName: method,
+            args: args,
+            expectedType: nil,
+            tryErrHint: nil,
+            explicitMethodTypeArgs: resolvedTypeArgs,
+            invocationCaptureBox: box,
+            ctx: &ctx
+        )
+        guard let resolvedMethod = box.method, let receiverExpr = box.receiverExpr else {
+            throw LilaCompileError.invalidInvocation(
+                "invocation target '\(method)' must resolve to an object or union method"
+            )
+        }
+        if containsLocalType(resolvedMethod.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError(
+                "local type '\(resolvedMethod.returnType.descriptionName)' cannot be returned from an invocation"
+            )
+        }
+        for param in resolvedMethod.params {
+            if let linkHit = containsLinkPtr(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.isolationError(
+                    "'link' pointer '\(linkHit)' cannot be captured in an invocation"
+                )
+            }
+        }
+        if let linkHit = containsLinkPtr(box.rawTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.isolationError(
+                "'link' pointer '\(linkHit)' cannot be captured in an invocation"
+            )
+        }
+
+        let rawTargetExpr = box.rawTargetExpr ?? target
+        let rawTargetType = box.rawTargetType
+        let unwrappedTargetType = box.targetType
+        var receiverField: InvocationCapturedField
+        var receiverBody: InvocationMethodBodyReceiver = .value
+        var receiverNeedsLocalBorrow = false
+
+        if resolvedMethod.isConsuming {
+            receiverField = InvocationCapturedField(
+                name: "__target",
+                semanticType: rawTargetType,
+                erasedType: ctx.program.env.eraseToRuntimeType(rawTargetType),
+                initExpr: receiverExpr,
+                isMutable: false,
+                isDefault: false,
+                callArgExpr: .variable("__target"),
+                callArgMarker: .take,
+                isOwnedCapture: true
+            )
+            receiverBody = .take
+        } else if resolvedMethod.isMutating {
+            if rawTargetType.isPointer {
+                receiverField = InvocationCapturedField(
+                    name: "__target",
+                    semanticType: rawTargetType,
+                    erasedType: ctx.program.env.eraseToRuntimeType(rawTargetType),
+                    initExpr: receiverExpr,
+                    isMutable: false,
+                    isDefault: false,
+                    callArgExpr: .variable("__target"),
+                    callArgMarker: .none,
+                    isOwnedCapture: isNonCopyable(rawTargetType, ctx: ctx)
+                )
+                receiverBody = .value
+            } else if isAddressablePath(rawTargetExpr, ctx: ctx) {
+                let borrowedType: LilaType = .pointer(.local(isMutable: true), unwrappedTargetType)
+                let borrowInit: LilaExpr
+                if case .mutBorrow = receiverExpr {
+                    borrowInit = receiverExpr
+                } else {
+                    borrowInit = .mutBorrow(receiverExpr)
+                }
+                receiverField = InvocationCapturedField(
+                    name: "__target",
+                    semanticType: borrowedType,
+                    erasedType: ctx.program.env.eraseToRuntimeType(borrowedType),
+                    initExpr: borrowInit,
+                    isMutable: true,
+                    isDefault: false,
+                    callArgExpr: .variable("__target"),
+                    callArgMarker: .none,
+                    isOwnedCapture: false
+                )
+                receiverBody = .value
+                receiverNeedsLocalBorrow = true
+            } else {
+                receiverField = InvocationCapturedField(
+                    name: "__target",
+                    semanticType: unwrappedTargetType,
+                    erasedType: ctx.program.env.eraseToRuntimeType(unwrappedTargetType),
+                    initExpr: receiverExpr,
+                    isMutable: true,
+                    isDefault: false,
+                    callArgExpr: .variable("__target"),
+                    callArgMarker: .none,
+                    isOwnedCapture: isNonCopyable(unwrappedTargetType, ctx: ctx)
+                )
+                receiverBody = .mutBorrow
+            }
+        } else if rawTargetType.isPointer {
+            receiverField = InvocationCapturedField(
+                name: "__target",
+                semanticType: rawTargetType,
+                erasedType: ctx.program.env.eraseToRuntimeType(rawTargetType),
+                initExpr: receiverExpr,
+                isMutable: false,
+                isDefault: false,
+                callArgExpr: .variable("__target"),
+                callArgMarker: .none,
+                isOwnedCapture: isNonCopyable(rawTargetType, ctx: ctx)
+            )
+            receiverBody = .value
+        } else if isNonCopyable(unwrappedTargetType, ctx: ctx) && isAddressablePath(rawTargetExpr, ctx: ctx) {
+            let borrowedType: LilaType = .pointer(.local(isMutable: false), unwrappedTargetType)
+            receiverField = InvocationCapturedField(
+                name: "__target",
+                semanticType: borrowedType,
+                erasedType: ctx.program.env.eraseToRuntimeType(borrowedType),
+                initExpr: receiverExpr,
+                isMutable: false,
+                isDefault: false,
+                callArgExpr: .variable("__target"),
+                callArgMarker: .none,
+                isOwnedCapture: false
+            )
+            receiverBody = .value
+            receiverNeedsLocalBorrow = true
+        } else {
+            let owned = isNonCopyable(unwrappedTargetType, ctx: ctx)
+            receiverField = InvocationCapturedField(
+                name: "__target",
+                semanticType: unwrappedTargetType,
+                erasedType: ctx.program.env.eraseToRuntimeType(unwrappedTargetType),
+                initExpr: receiverExpr,
+                isMutable: false,
+                isDefault: false,
+                callArgExpr: .variable("__target"),
+                callArgMarker: .none,
+                isOwnedCapture: owned
+            )
+            receiverBody = .value
+        }
+
+        var argFields: [InvocationCapturedField] = []
+        var argProvRoots: [ProvenanceRoot] = []
+        var allCursorLocks = box.receiverProvenance.cursorLocks
+        argProvRoots.append(contentsOf: box.receiverProvenance.inherited)
+        if receiverNeedsLocalBorrow,
+           let path = box.receiverPath ?? resolveAccessPath(for: rawTargetExpr, ctx: ctx) {
+            argProvRoots.append(ProvenanceRoot(
+                path: path,
+                mode: resolvedMethod.isMutating ? .exclusive : .read
+            ))
+        }
+        var anyArgLocal = receiverNeedsLocalBorrow
+            || rawTargetType.pointerKind?.isLocal == true
+            || containsLocalType(rawTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            || containsLocalType(unwrappedTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            || box.isLocalOwner
+        for (i, param) in resolvedMethod.params.enumerated() where i < box.loweredArgs.count {
+            let field = makeInvocationArgField(
+                index: i,
+                param: param,
+                loweredArg: box.loweredArgs[i],
+                rawArgExpr: i < box.rawArgExprs.count ? box.rawArgExprs[i] : box.loweredArgs[i].expr,
+                ctx: ctx
+            )
+            if i < box.argProvenances.count {
+                argProvRoots.append(contentsOf: box.argProvenances[i].inherited)
+                allCursorLocks.append(contentsOf: box.argProvenances[i].cursorLocks)
+            }
+            if field.semanticType.pointerKind?.isLocal == true
+                || containsLocalType(field.semanticType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                anyArgLocal = true
+                if i < box.rawArgExprs.count,
+                   let argPath = resolveAccessPath(for: box.rawArgExprs[i], ctx: ctx) {
+                    let mode: BorrowLockMode = (field.semanticType.pointerKind?.isMutable == true) ? .exclusive : .read
+                    argProvRoots.append(ProvenanceRoot(path: argPath, mode: mode))
+                }
+            }
+            argFields.append(field)
+        }
+
+        if ctx.callable.isPure {
+            let ownedFields = [receiverField] + argFields
+            for field in ownedFields where field.isOwnedCapture {
+                try checkLocalValuePureDeinit(field.semanticType, context: "invocation capture '\(field.name)'", ctx: &ctx)
+            }
+        }
+
+        let finalLocal = anyArgLocal
+            || resolvedMethod.params.contains {
+                $0.type.pointerKind?.isLocal == true
+                    || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+            }
+        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let provenance = TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(argProvRoots),
+            cursorLocks: mergeProvenanceRoots(allCursorLocks)
+        )
+        let (ctorExpr, structType) = try synthesizeUnboxedInvocationStruct(
+            structName: structName,
+            targetCanonical: "",
+            targetField: receiverField,
+            argFields: argFields,
+            resolvedRet: resolvedMethod.returnType,
+            fnEff: box.effects,
+            isLocalStruct: finalLocal,
+            provenance: provenance,
+            isTargetCallValue: false,
+            targetTakesSelf: false,
+            targetTier: .once,
+            invocationMethod: InvocationMethodBody(
+                name: box.methodName,
+                typeArgs: box.genericTypeArgs,
+                receiver: receiverBody
+            ),
+            ctx: &ctx
+        )
+        if let erasedExp = directErasedExp {
+            return try boxUnboxedCallableIntoErasedInvocation(
+                loweredJob: ctorExpr,
+                jobType: structType,
+                jobIsLocal: finalLocal,
+                expectedRet: erasedExp.ret,
+                expectedEffects: erasedExp.effects,
+                ctx: &ctx
+            )
+        }
+        ctx.lastExprProvenance = provenance
+        ctx.lastExprContainsLocalAccess = finalLocal
+        ctx.lastExprIsAbstractComptimeInvocation = false
+        ctx.lastExprInvocationOrigin = nil
+        return (ctorExpr, structType, nil)
+    }
+
     static func checkInvocationExpr(
         _ inner: LilaExpr,
         expectedType: LilaType?,
@@ -3389,6 +3820,24 @@ extension LilaTypeChecker {
             fnName = name
             rawExplicitTypeArgs = typeArgs
             rawArgs = args
+        case .methodCall(let target, let method, let args):
+            return try checkInvocationMethodCall(
+                target: target,
+                method: method,
+                rawTypeArgs: nil,
+                args: args,
+                directErasedExp: directErasedExp,
+                ctx: &ctx
+            )
+        case .genericMethodCall(let target, let method, let typeArgs, let args):
+            return try checkInvocationMethodCall(
+                target: target,
+                method: method,
+                rawTypeArgs: typeArgs,
+                args: args,
+                directErasedExp: directErasedExp,
+                ctx: &ctx
+            )
         case .closureExpr:
             throw LilaCompileError.invalidInvocation("expected a call expression after 'invocation'; wrap closure literal as '(fn [...] (...) = ...)(...)'")
         default:

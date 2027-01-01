@@ -301,27 +301,15 @@ extension LilaTypeChecker {
                    let memberRes = try staticMember(memberName, in: owner, ctx: ctx),
                    !memberRes.method.isStaticConstant {
                     try requireStaticMemberAccess(memberRes.method, owner: owner, ctx: ctx)
-                    let (e, t): (LilaExpr, LilaType)
-                    if owner.baseTypeParams.isEmpty {
-                        (e, t) = try checkCall(
-                            name: memberRes.functionCanonical,
-                            explicitTypeArgs: typeArgs,
-                            args: args,
-                            expectedType: expectedType,
-                            tryErrorHint: tryErrHint,
-                            ctx: &ctx
-                        )
-                    } else {
-                        let (expr, ret, _) = try checkResolvedStaticFunctionCall(
-                            member: memberRes,
-                            owner: owner,
-                            args: args,
-                            expectedType: expectedType,
-                            tryErrorHint: tryErrHint,
-                            ctx: &ctx
-                        )
-                        (e, t) = (expr, ret)
-                    }
+                    let (e, t, _) = try checkResolvedStaticFunctionCall(
+                        member: memberRes,
+                        owner: owner,
+                        args: args,
+                        expectedType: expectedType,
+                        tryErrorHint: tryErrHint,
+                        explicitTypeArgs: typeArgs,
+                        ctx: &ctx
+                    )
                     return try maybeBoxForExpectedErasedInvocation((e, t, nil), expectedType: expectedType, isAddressableWithoutTake: false, ctx: &ctx)
                 }
             }
@@ -345,6 +333,32 @@ extension LilaTypeChecker {
                 args: args,
                 expectedType: expectedType,
                 tryErrHint: tryErrHint,
+                ctx: &ctx
+            )
+
+        case .genericMethodCall(let targetExpr, let methodName, let rawTypeArgs, let args):
+            let resolvedTypeArgs = try rawTypeArgs.map {
+                try resolveCallGenericArg($0, ctx: &ctx)
+            }
+            return try checkMethodCallExpr(
+                targetExpr: targetExpr,
+                methodName: methodName,
+                args: args,
+                expectedType: expectedType,
+                tryErrHint: tryErrHint,
+                explicitMethodTypeArgs: resolvedTypeArgs,
+                ctx: &ctx
+            )
+
+        case .qualifiedGenericCall(let typeName, let rawOwnerTypeArgs, let method, let rawMethodTypeArgs, let args):
+            return try checkQualifiedGenericCallExpr(
+                typeName: typeName,
+                rawOwnerTypeArgs: rawOwnerTypeArgs,
+                method: method,
+                rawMethodTypeArgs: rawMethodTypeArgs,
+                args: args,
+                expectedType: expectedType,
+                tryErrorHint: tryErrHint,
                 ctx: &ctx
             )
 

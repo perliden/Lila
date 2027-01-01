@@ -736,7 +736,7 @@ extension LilaTypeChecker {
                 return isImmortalAccessPath(p, ctx: ctx)
             }
             return false
-        case .selfRef, .unary, .binary, .call, .genericCall, .methodCall, .callValue,
+        case .selfRef, .unary, .binary, .call, .genericCall, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue,
              .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -1126,7 +1126,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary,
-             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .call, .genericCall, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -1174,7 +1174,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
-             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .call, .genericCall, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,

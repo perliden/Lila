@@ -28,6 +28,8 @@ This document specifies LILA's static, zero-overhead isolation model: `isolated`
 
 ## 2. Whole-Object `isolated object`
 
+Generic instance methods on isolated objects follow the same `isolated`/`public` visibility, `link T` confinement, `@lifetime`, and receiver rules as non-generic methods; specialized generic methods are validated after type substitution (see [GENERIC_METHODS.md](GENERIC_METHODS.md)).
+
 - **Non-copyable & stack-movable by default:** Every `isolated object` is `!Copyable` and `!Frozen` (satisfies `NoDeinit` iff it declares no `deinit` and all fields satisfy `NoDeinit`). Whole `isolated object` values move directly via `take` (return via `return take g`, box via `let p: single mut ptr Graph := take g`, pass into `invocation`, channels, or `std.threads.launch` without requiring a `single mut ptr` wrapper when all fields are transferable).
 - **Single per-instance isolation domain:** All `isolated` fields of one instance share one `RegionHeap` and one isolation domain. Other instances (`other`) are accessible only via `public` methods and lock-free deeply immutable `public let` (`Frozen`) fields.
 - **Explicit `fn init`:** Any object whose field references a `where`-declared type or `link T` must declare an explicit `fn init` (preventing an auto-generated public constructor from exposing internal types).

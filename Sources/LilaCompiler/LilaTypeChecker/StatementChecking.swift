@@ -2161,7 +2161,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary, .call, .genericCall,
-             .methodCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates,
+             .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates,
              .constructUnion, .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral,
              .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
@@ -2805,7 +2805,7 @@ extension LilaTypeChecker {
 
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .numericConvert, .string, .boolean, .unary, .binary, .call, .genericCall,
-             .methodCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
+             .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError, .reflectCall, .take,
              .mutBorrow, .allocPointer, .convertPointer, .invocation, .createInvocation, .tryExpr,

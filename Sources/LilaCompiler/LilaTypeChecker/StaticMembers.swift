@@ -315,21 +315,94 @@ extension LilaTypeChecker {
         )
     }
 
+    static func checkQualifiedGenericCallExpr(
+        typeName: String,
+        rawOwnerTypeArgs: [LilaType],
+        method: String,
+        rawMethodTypeArgs: [LilaType],
+        args: [LilaCallArg],
+        expectedType: LilaType?,
+        tryErrorHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let resolvedMethodTypeArgs = try rawMethodTypeArgs.map {
+            try resolveCallGenericArg($0, ctx: &ctx)
+        }
+        guard let staticOwner = try resolveStaticOwner(
+            .variable(typeName),
+            rawTypeArgs: rawOwnerTypeArgs,
+            ctx: &ctx
+        ), let memberRes = try staticMember(method, in: staticOwner, ctx: ctx) else {
+            throw LilaCompileError.undefinedType(typeName)
+        }
+        try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+        guard !memberRes.method.isStaticConstant else {
+            throw LilaCompileError.undefinedMember(type: typeName, member: method)
+        }
+        return try checkResolvedStaticFunctionCall(
+            member: memberRes,
+            owner: staticOwner,
+            args: args,
+            expectedType: expectedType,
+            tryErrorHint: tryErrorHint,
+            explicitTypeArgs: resolvedMethodTypeArgs,
+            ctx: &ctx
+        )
+    }
+
     static func checkResolvedStaticFunctionCall(
         member: ResolvedStaticMember,
         owner: StaticOwnerRef,
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrorHint: LilaType?,
+        explicitTypeArgs: [LilaType]? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let effectiveExplicit = explicitTypeArgs ?? member.defaultExplicitTypeArgs
+        let prebound: [String: LilaType]
+        if effectiveExplicit == nil {
+            prebound = owner.preboundTypeArgs
+        } else if member.defaultExplicitTypeArgs != nil {
+            prebound = [:]
+        } else {
+            prebound = owner.preboundTypeArgs
+        }
+        let callExplicit: [LilaType]?
+        let callPrebound: [String: LilaType]
+        if explicitTypeArgs != nil, member.defaultExplicitTypeArgs == nil {
+            // Explicit `<...>` on `Type.method<...>` binds the method's own
+            // generic parameters; owner type parameters come from `Owner<...>`
+            // or are inferred from the method signature.
+            let methodTypeParams = member.method.typeParams
+            let displayName = "\(owner.baseName).\(member.method.name)"
+            guard let explicit = explicitTypeArgs, explicit.count <= methodTypeParams.count else {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: displayName,
+                    expected: methodTypeParams.count,
+                    actual: explicitTypeArgs?.count ?? 0
+                )
+            }
+            var bound = owner.preboundTypeArgs
+            for (tp, arg) in zip(methodTypeParams, explicit) {
+                bound[tp.name] = arg
+            }
+            callExplicit = nil
+            callPrebound = bound
+        } else if let effectiveExplicit {
+            callExplicit = effectiveExplicit
+            callPrebound = prebound
+        } else {
+            callExplicit = nil
+            callPrebound = prebound
+        }
         let (expr, type) = try checkCall(
             name: member.functionCanonical,
-            explicitTypeArgs: member.defaultExplicitTypeArgs,
+            explicitTypeArgs: callExplicit,
             args: args,
             expectedType: expectedType,
             tryErrorHint: tryErrorHint,
-            preboundTypeArgs: member.defaultExplicitTypeArgs == nil ? owner.preboundTypeArgs : [:],
+            preboundTypeArgs: callPrebound,
             ctx: &ctx
         )
         return (expr, type, nil)

@@ -2051,7 +2051,7 @@ extension LilaTypeChecker {
         case .selfRef:
             return .unknown
 
-        case .constructUnion, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+        case .genericMethodCall, .qualifiedGenericCall, .constructUnion, .intrinsicCall, .constructBuffer, .constructObjectDirect,
              .compileError, .reflectCall, .allocPointer, .convertPointer,
              .createInvocation, .closureExpr, .loweredClosure, .optionalTake:
             try inferWalkUnknownResultExprChildren(

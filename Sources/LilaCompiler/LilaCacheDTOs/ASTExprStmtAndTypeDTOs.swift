@@ -31,6 +31,8 @@ indirect enum LilaCacheLilaExprDTO: Codable, Equatable, Hashable, Sendable {
     case genericCall(name: String, typeArgs: [LilaCacheLilaTypeDTO], args: [LilaCacheLilaCallArgDTO])
     case memberAccess(target: LilaCacheLilaExprDTO, member: String)
     case methodCall(target: LilaCacheLilaExprDTO, method: String, args: [LilaCacheLilaCallArgDTO])
+    case genericMethodCall(target: LilaCacheLilaExprDTO, method: String, typeArgs: [LilaCacheLilaTypeDTO], args: [LilaCacheLilaCallArgDTO])
+    case qualifiedGenericCall(typeName: String, typeArgs: [LilaCacheLilaTypeDTO], method: String, methodTypeArgs: [LilaCacheLilaTypeDTO], args: [LilaCacheLilaCallArgDTO])
     case callValue(callee: LilaCacheLilaExprDTO, args: [LilaCacheLilaCallArgDTO])
     case functionRef(String)
     case qualifiedVariant(typeName: String, typeArgs: [LilaCacheLilaTypeDTO], variant: String, args: [LilaCacheLilaCallArgDTO]?)
@@ -375,6 +377,10 @@ extension LilaExpr {
             return .memberAccess(target: (__p0).toCacheDTO(), member: __p1)
         case .methodCall(target: let __p0, method: let __p1, args: let __p2):
             return .methodCall(target: (__p0).toCacheDTO(), method: __p1, args: (__p2).map { __v88 in (__v88).toCacheDTO() })
+        case .genericMethodCall(target: let __p0, method: let __p1, typeArgs: let __p2, args: let __p3):
+            return .genericMethodCall(target: (__p0).toCacheDTO(), method: __p1, typeArgs: (__p2).map { (__v0) in (__v0).toCacheDTO() }, args: (__p3).map { (__v1) in (__v1).toCacheDTO() })
+        case .qualifiedGenericCall(typeName: let __p0, typeArgs: let __p1, method: let __p2, methodTypeArgs: let __p3, args: let __p4):
+            return .qualifiedGenericCall(typeName: __p0, typeArgs: (__p1).map { (__v0) in (__v0).toCacheDTO() }, method: __p2, methodTypeArgs: (__p3).map { (__v1) in (__v1).toCacheDTO() }, args: (__p4).map { (__v2) in (__v2).toCacheDTO() })
         case .callValue(callee: let __p0, args: let __p1):
             return .callValue(callee: (__p0).toCacheDTO(), args: (__p1).map { __v89 in (__v89).toCacheDTO() })
         case .functionRef(let __p0):
@@ -489,6 +495,10 @@ extension LilaCacheLilaExprDTO {
             return .memberAccess(target: (__p0).toModel(), member: __p1)
         case .methodCall(target: let __p0, method: let __p1, args: let __p2):
             return .methodCall(target: (__p0).toModel(), method: __p1, args: (__p2).map { __v119 in (__v119).toModel() })
+        case .genericMethodCall(target: let __p0, method: let __p1, typeArgs: let __p2, args: let __p3):
+            return .genericMethodCall(target: (__p0).toModel(), method: __p1, typeArgs: (__p2).map { (__v0) in (__v0).toModel() }, args: (__p3).map { (__v1) in (__v1).toModel() })
+        case .qualifiedGenericCall(typeName: let __p0, typeArgs: let __p1, method: let __p2, methodTypeArgs: let __p3, args: let __p4):
+            return .qualifiedGenericCall(typeName: __p0, typeArgs: (__p1).map { (__v0) in (__v0).toModel() }, method: __p2, methodTypeArgs: (__p3).map { (__v1) in (__v1).toModel() }, args: (__p4).map { (__v2) in (__v2).toModel() })
         case .callValue(callee: let __p0, args: let __p1):
             return .callValue(callee: (__p0).toModel(), args: (__p1).map { __v120 in (__v120).toModel() })
         case .functionRef(let __p0):

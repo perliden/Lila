@@ -145,6 +145,12 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
         case .qualifiedVariant(let typeName, let typeArgs, _, _):
             refs.insert(typeName)
             for typeArg in typeArgs { collectType(typeArg) }
+        case .qualifiedGenericCall(let typeName, let typeArgs, _, let methodTypeArgs, _):
+            refs.insert(typeName)
+            for typeArg in typeArgs { collectType(typeArg) }
+            for typeArg in methodTypeArgs { collectType(typeArg) }
+        case .genericMethodCall(_, _, let typeArgs, _):
+            for typeArg in typeArgs { collectType(typeArg) }
         case .variantCandidates(let unionNames, _, _):
             for unionName in unionNames { refs.insert(unionName) }
         case .constructUnion(let typeName, _, _):
@@ -433,7 +439,8 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             calls.insert(name)
         case .createInvocation(let functionName, _, _, _):
             calls.insert(functionName)
-        case .qualifiedVariant(let typeName, _, _, _):
+        case .qualifiedVariant(let typeName, _, _, _),
+             .qualifiedGenericCall(let typeName, _, _, _, _):
             vars.insert(typeName)
         case .variantCandidates(let unionNames, _, _):
             for unionName in unionNames { vars.insert(unionName) }
@@ -458,7 +465,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
-             .memberAccess, .methodCall, .callValue, .arrayLiteral,
+             .memberAccess, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .arrayLiteral,
              .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
@@ -501,6 +508,8 @@ extension LilaModuleSystem {
         switch expr {
         case .variable(let n):
             return [n]
+        case .genericMethodCall, .qualifiedGenericCall:
+            return nil
         case .memberAccess(let target, let member):
             guard let prefix = extractDottedExprChain(target) else { return nil }
             return prefix + [member]

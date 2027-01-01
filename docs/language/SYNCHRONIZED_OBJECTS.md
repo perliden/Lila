@@ -47,6 +47,8 @@ synchronized object Counter {
 
 ## 3. Visibility, Fields & Members
 
+Generic instance methods on synchronized objects follow the same visibility, monitor effect ceiling, no-borrow/`@lifetime` return, and non-consuming rules; `Adapts` remains forbidden on synchronized members, and unspecialized generic templates are not injected as runtime methods (see [GENERIC_METHODS.md](GENERIC_METHODS.md)).
+
 | Member | Rule |
 | :--- | :--- |
 | Visibility | `private` is **forbidden** everywhere. Fields and methods default to `isolated` (`isolated` or `public` allowed). `fn init` defaults to `public` and is `public`-only. |

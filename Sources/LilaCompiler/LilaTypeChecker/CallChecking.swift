@@ -204,7 +204,7 @@ extension LilaTypeChecker {
         LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
     ]
 
-    private static func validateGenericTypeArguments(
+    static func validateGenericTypeArguments(
         sig: CheckedFunctionSig,
         typeArgs: [LilaType],
         ctx: inout CheckContext
@@ -2466,6 +2466,8 @@ struct LocalNominalRenamer: LilaASTRewriter {
             return .genericCall(name: rename(name), typeArgs: typeArgs, args: args)
         case .qualifiedVariant(let tn, let typeArgs, let variant, let args):
             return .qualifiedVariant(typeName: rename(tn), typeArgs: typeArgs, variant: variant, args: args)
+        case .qualifiedGenericCall(let tn, let typeArgs, let method, let methodTypeArgs, let args):
+            return .qualifiedGenericCall(typeName: rename(tn), typeArgs: typeArgs, method: method, methodTypeArgs: methodTypeArgs, args: args)
         case .variantCandidates(let unionNames, let variant, let args):
             return .variantCandidates(unionNames: unionNames.map(rename), variant: variant, args: args)
         case .constructUnion(let tn, let variant, let args):

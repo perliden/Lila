@@ -174,6 +174,13 @@ extension ModuleResolutionContext {
         case .genericCall(let name, let typeArgs, let args):
             return try resolveGenericCallExpr(name, typeArgs: typeArgs, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
+        case .qualifiedGenericCall(let typeName, let typeArgs, let method, let methodTypeArgs, let args):
+            let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            let resMethodTypeArgs = try resolveTypeArguments(methodTypeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            let resolvedOwner = try resolveNamedTypeOrTypespec(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
+            return .qualifiedGenericCall(typeName: resolvedOwner, typeArgs: resTypeArgs, method: method, methodTypeArgs: resMethodTypeArgs, args: resArgs)
+
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
             let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             let resArgs = try args.map {
@@ -187,6 +194,19 @@ extension ModuleResolutionContext {
 
         case .methodCall(let target, let method, let args):
             return try resolveMethodCallExpr(target: target, method: method, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+
+        case .genericMethodCall(let target, let method, let typeArgs, let args):
+            return try resolveGenericMethodCallExpr(
+                target: target,
+                method: method,
+                typeArgs: typeArgs,
+                args: args,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames
+            )
 
         case .callValue(let callee, let args):
             return .callValue(
@@ -388,6 +408,44 @@ extension ModuleResolutionContext {
         let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         let resolvedName: String
         if name.contains(".") {
+            let parts = name.split(separator: ".").map(String.init)
+            if let first = parts.first, !activeTypeParams.contains(first) {
+                let firstLookup = try LilaModuleSystem.lookupUnqualified(
+                    first,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    ignoreValueLocals: false,
+                    tree: tree,
+                    openTracker: openTracker
+                )
+                if case .localBinding = firstLookup, parts.count >= 2 {
+                    var target: LilaExpr = .variable(first)
+                    for segment in parts.dropFirst().dropLast() {
+                        target = .memberAccess(target: target, member: segment)
+                    }
+                    return .genericMethodCall(
+                        target: target,
+                        method: String(parts.last ?? ""),
+                        typeArgs: resTypeArgs,
+                        args: resArgs
+                    )
+                }
+                if case .module = firstLookup {
+                    resolvedName = try LilaModuleSystem.resolveDottedDeclName(
+                        parts,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        localScopes: localScopes,
+                        asType: false,
+                        ignoreValueLocals: false,
+                        tree: tree,
+                        openTracker: openTracker
+                    )
+                    return .genericCall(name: resolvedName, typeArgs: resTypeArgs, args: resArgs)
+                }
+                return .genericCall(name: name, typeArgs: resTypeArgs, args: resArgs)
+            }
             resolvedName = try LilaModuleSystem.resolveDottedDeclName(
                 name.split(separator: ".").map(String.init),
                 in: moduleID,
@@ -452,6 +510,36 @@ extension ModuleResolutionContext {
         return .methodCall(
             target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
             method: method,
+            args: resArgs
+        )
+    }
+
+    private func resolveGenericMethodCallExpr(
+        target: LilaExpr,
+        method: String,
+        typeArgs: [LilaType],
+        args: [LilaCallArg],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
+    ) throws -> LilaExpr {
+        let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
+           let resolved = try resolveModulePrefixedExprChain(prefixChain + [method], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
+            if resolved.remaining.isEmpty {
+                return .genericCall(name: resolved.canonicalName, typeArgs: resTypeArgs, args: resArgs)
+            }
+            let chainTarget = buildMemberChainExpr(from: resolved.canonicalName, members: resolved.remaining.dropLast())
+            let lastMember = resolved.remaining.last ?? method
+            return .genericMethodCall(target: chainTarget, method: lastMember, typeArgs: resTypeArgs, args: resArgs)
+        }
+        return .genericMethodCall(
+            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+            method: method,
+            typeArgs: resTypeArgs,
             args: resArgs
         )
     }

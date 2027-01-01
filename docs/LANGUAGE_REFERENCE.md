@@ -1383,6 +1383,23 @@ fn maxVal<T: Comparable>(a: T, b: T) -> T {
 ```
 
 * **Type Inference & Monomorphization:** Type arguments can be passed explicitly or inferred from arguments, expected types, and constrained type parameters. Generic bodies are checked parametrically at declaration time and monomorphized statically at compile time. Calls to **effect-agnostic** typespec requirements are deferred parametrically and effect-checked at monomorphization against the concrete implementation; generic `isolated` fields of unconstrained `T` and containsSync checks are likewise finalized at monomorphization. `struct`/`local struct`/`union` generic instantiations permit substituted fields/variants containing sync (structural least-fixed-point `containsSync` over concrete substituted fields, cycle-safe; phantom arguments that never occur in stored fields do not contribute), while generic object fields, `Deque`/`Map`/`Set` object collections, `single const ptr T`, and `newtype` (direct, alias, or generic instantiation) reject containsSync substitutions at monomorphization. `alias` is transparent.
+* **Generic Instance Methods (Tier 1):** Object/local/isolated/synchronized `fn`/`mutating fn`/`take fn` and union `fn`/`take fn` methods may declare method type/comptime parameters after the method name (`public fn map<U>(...) -> U`, `fn repeat<comptime N: Int>(...)`). Call-site type arguments are inferred or supplied explicitly (`receiver.method<T>(...)`; partial leading explicit arguments infer the rest), work through `|>`, and may target `invocation receiver.method<T>(...)`. Generic `init`, `deinit`, custom `operator`, and generic typespec requirements/defaults are forbidden, as are first-class bound generic method values. Method bodies are checked parametrically and monomorphized per concrete receiver/method type arguments; `@effects(..., Adapts)`, `@lifetime`, `where` helpers, local object/union types, receiver auto-deref, synchronized monitor rules, and `containsSync` union checks apply to each specialization. Static generic methods support explicit `<...>` (`Type.method<T>`, `Box<Int>.method<T>`) and reflection. See [docs/language/GENERIC_METHODS.md](language/GENERIC_METHODS.md).
+
+```lila
+object Box<T> {
+    public let value: T
+    public fn init(value: T) { self.value := value }
+    @effects(Pure)
+    public fn map<U>(f: @effects(Pure) (T) -> U) -> Box<U> = Box<U>(f(self.value))
+    public fn repeat<comptime N: Int>(x: Int) -> Int = x + N
+}
+fn main() {
+    let b := Box<Int>(value: 4)
+    println(b.map<String>(fn (x: Int) -> String = "v").value) // v
+    println(b.repeat<3>(10))                                  // 13
+}
+```
+
 * **Typespec Requirement Labels & Default Parameters:** Behavioral `typespec` method requirements may not declare default parameter values. Conforming methods must match exact parameter arity (extra defaulted parameters do **not** satisfy a shorter requirement), though matching-arity conforming methods may declare defaults on requirement-matching parameters. Calls through a constrained generic parameter (`fn run<P: Parser>(p: P)`) resolve argument labels against the **`typespec` requirement's** parameter names, while concrete calls resolve against the concrete method's parameter names and defaults.
 * **Locality-Polymorphic Generics (`<local? T>`):**
   * Unannotated `<T>` implicitly requires `T: Escapable`.

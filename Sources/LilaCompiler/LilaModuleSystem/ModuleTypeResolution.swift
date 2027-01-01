@@ -410,7 +410,8 @@ extension ModuleResolutionContext {
             for arg in args {
                 try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
             }
-        case .methodCall(let target, _, let args):
+        case .methodCall(let target, _, let args),
+             .genericMethodCall(let target, _, _, let args):
             try scanDefaultExprForParamOrSelf(target, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
             for arg in args {
                 try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
@@ -425,6 +426,10 @@ extension ModuleResolutionContext {
                 for arg in args {
                     try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
                 }
+            }
+        case .qualifiedGenericCall(_, _, _, _, let args):
+            for arg in args {
+                try scanDefaultExprForParamOrSelf(arg.expr, paramName: paramName, allParamNames: allParamNames, shadowed: &shadowed)
             }
         case .tupleLiteral(let elems), .arrayLiteral(let elems), .unopenedArrayLiteral(let elems),
              .constructBuffer(let elems, _), .intrinsicCall(_, _, let elems),

@@ -1446,6 +1446,8 @@ private struct DefaultSelfRewriter: LilaASTRewriter {
             return try LilaExpr.genericCall(name: replacement, typeArgs: typeArgs, args: args).mapChildren(&self)
         case .qualifiedVariant("Self", let typeArgs, let variant, let args):
             return try LilaExpr.qualifiedVariant(typeName: replacement, typeArgs: typeArgs, variant: variant, args: args).mapChildren(&self)
+        case .qualifiedGenericCall("Self", let typeArgs, let method, let methodTypeArgs, let args):
+            return try LilaExpr.qualifiedGenericCall(typeName: replacement, typeArgs: typeArgs, method: method, methodTypeArgs: methodTypeArgs, args: args).mapChildren(&self)
         default:
             return try expr.mapChildren(&self)
         }

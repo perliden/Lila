@@ -468,7 +468,7 @@ extension LilaTypeChecker {
             }
             if !allowAdapts {
                 throw LilaCompileError.invalidAnnotation(
-                    "'Adapts' is only valid on generic functions and methods of generic types"
+                    "'Adapts' is only valid on generic functions, generic methods, and methods of generic types"
                 )
             }
             if annotations.sideEffects == nil {
@@ -599,7 +599,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary,
-             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .call, .genericCall, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef,
              .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,

@@ -588,22 +588,43 @@ private struct PostfixParser: Parser {
     /// Parses `<TypeArgs>(...)` or `<TypeArgs>.Variant(...)` postfix forms. Returns `nil`
     /// without consuming `input` when the `<` is a comparison operator instead.
     private static func parseGenericPostfix(target: LilaExpr, input: inout Substring) throws -> LilaExpr? {
-        guard let pathSegments = extractDottedPath(target),
-              looksLikePostfixGenericArgs(input) else {
+        guard looksLikePostfixGenericArgs(input) else {
             return nil
         }
-        let name = pathSegments.joined(separator: ".")
+        let pathSegments = extractDottedPath(target)
         var genericProbe = input
         guard let typeArgs = try? TypeArgListParser().parse(&genericProbe),
               LilaLexicon.skipSpacesNonThrowing(&genericProbe) else {
             return nil
         }
         if genericProbe.first == "(" {
-            input = genericProbe
-            let args = try CallArgsParser().parse(&input)
-            return .genericCall(name: name, typeArgs: typeArgs, args: args)
+            if case .qualifiedVariant(let typeName, let ownerTypeArgs, let method, let existingArgs) = target,
+               existingArgs == nil {
+                input = genericProbe
+                let args = try CallArgsParser().parse(&input)
+                return .qualifiedGenericCall(
+                    typeName: typeName,
+                    typeArgs: ownerTypeArgs,
+                    method: method,
+                    methodTypeArgs: typeArgs,
+                    args: args
+                )
+            }
+            if let pathSegments {
+                let name = pathSegments.joined(separator: ".")
+                input = genericProbe
+                let args = try CallArgsParser().parse(&input)
+                return .genericCall(name: name, typeArgs: typeArgs, args: args)
+            }
+            if case .memberAccess(let receiver, let member) = target {
+                input = genericProbe
+                let args = try CallArgsParser().parse(&input)
+                return .genericMethodCall(target: receiver, method: member, typeArgs: typeArgs, args: args)
+            }
+            return nil
         }
-        if genericProbe.first == "." && !genericProbe.hasPrefix("..") {
+        if genericProbe.first == "." && !genericProbe.hasPrefix(".."), let pathSegments {
+            let name = pathSegments.joined(separator: ".")
             genericProbe = genericProbe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&genericProbe)
             let variant = try Name(role: "variant name").parse(&genericProbe)
@@ -1009,6 +1030,10 @@ private struct PipeForwardParser: Parser {
             return .genericCall(name: name, typeArgs: typeArgs, args: [pipedArg] + args)
         case .methodCall(let target, let method, let args):
             return .methodCall(target: target, method: method, args: [pipedArg] + args)
+        case .genericMethodCall(let target, let method, let typeArgs, let args):
+            return .genericMethodCall(target: target, method: method, typeArgs: typeArgs, args: [pipedArg] + args)
+        case .qualifiedGenericCall(let typeName, let typeArgs, let method, let methodTypeArgs, let args):
+            return .qualifiedGenericCall(typeName: typeName, typeArgs: typeArgs, method: method, methodTypeArgs: methodTypeArgs, args: [pipedArg] + args)
         case .callValue(let callee, let args):
             return .callValue(callee: callee, args: [pipedArg] + args)
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args?):

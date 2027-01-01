@@ -944,10 +944,17 @@ extension LilaTypeChecker {
                 allowLifetime: true,
                 allowAdapts: !rawUnion.typeParams.isEmpty || !method.typeParams.isEmpty
             )
+            let resolvedMethodTypeParams = try rawLookup.resolveTypeParams(method.typeParams, ctx: ctx)
+            try validateLocalTypeParamConstraints(resolvedMethodTypeParams, env: ctx.program.env)
+            try validateTypeParamBounds(resolvedMethodTypeParams, ctx: &ctx)
             let savedStaticTypeParams = ctx.callable.activeTypeParams
-            if !method.typeParams.isEmpty { ctx.bindTypeParams(method.typeParams) }
-            defer { ctx.callable.activeTypeParams = savedStaticTypeParams }
-            var seenParams = Set<String>()
+            let savedStaticLocalTypeParams = ctx.callable.localTypeParams
+            if !resolvedMethodTypeParams.isEmpty { ctx.bindTypeParams(resolvedMethodTypeParams) }
+            defer {
+                ctx.callable.activeTypeParams = savedStaticTypeParams
+                ctx.callable.localTypeParams = savedStaticLocalTypeParams
+            }
+            var seenParams = Set(resolvedMethodTypeParams.filter(\.isComptime).map(\.name))
             let resolvedParams = try method.params.map { param in
                 try resolveMemberParam(
                     param,
@@ -980,7 +987,7 @@ extension LilaTypeChecker {
                 docComment: method.docComment,
                 isStatic: method.isStatic,
                 isStaticConstant: method.isStaticConstant,
-                typeParams: method.typeParams
+                typeParams: resolvedMethodTypeParams
             )
             if method.isStatic { staticMap[method.name] = m } else { methodMap[method.name] = m }
             resolvedRawMethods.append(m)
@@ -1443,12 +1450,19 @@ extension LilaTypeChecker {
                 objectIsPure: rawObj.annotations.isPure,
                 isMutating: method.isMutating,
                 allowLifetime: true,
-                allowAdapts: !rawObj.typeParams.isEmpty || !method.typeParams.isEmpty
+                allowAdapts: !rawObj.isSynchronized && (!rawObj.typeParams.isEmpty || !method.typeParams.isEmpty)
             )
+            let resolvedMethodTypeParams = try rawLookup.resolveTypeParams(method.typeParams, ctx: ctx)
+            try validateLocalTypeParamConstraints(resolvedMethodTypeParams, env: ctx.program.env)
+            try validateTypeParamBounds(resolvedMethodTypeParams, ctx: &ctx)
             let savedStaticTypeParams = ctx.callable.activeTypeParams
-            if !method.typeParams.isEmpty { ctx.bindTypeParams(method.typeParams) }
-            defer { ctx.callable.activeTypeParams = savedStaticTypeParams }
-            var seenParams = Set<String>()
+            let savedStaticLocalTypeParams = ctx.callable.localTypeParams
+            if !resolvedMethodTypeParams.isEmpty { ctx.bindTypeParams(resolvedMethodTypeParams) }
+            defer {
+                ctx.callable.activeTypeParams = savedStaticTypeParams
+                ctx.callable.localTypeParams = savedStaticLocalTypeParams
+            }
+            var seenParams = Set(resolvedMethodTypeParams.filter(\.isComptime).map(\.name))
             let resolvedParams = try method.params.map { param in
                 try resolveMemberParam(
                     param,
@@ -1481,7 +1495,7 @@ extension LilaTypeChecker {
                 docComment: method.docComment,
                 isStatic: method.isStatic,
                 isStaticConstant: method.isStaticConstant,
-                typeParams: method.typeParams
+                typeParams: resolvedMethodTypeParams
             )
             if method.isStatic { staticMap[method.name] = m } else { methodMap[method.name] = m }
             resolvedRawMethods.append(m)
@@ -1911,43 +1925,7 @@ extension LilaTypeChecker {
             }
         }
         for m in u.rawMethods {
-            if unionContainsSync {
-                let sources = effectiveLifetimeSources(
-                    explicit: m.annotations.lifetime,
-                    isMethod: true,
-                    isMutatingMethod: m.isMutating,
-                    returnType: m.returnType,
-                    env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams,
-                    localTypeParams: ctx.callable.localTypeParams
-                )
-                if sources?.contains(where: { $0.paramName == "self" }) == true {
-                    throw LilaCompileError.pointerError(
-                        "union method '\(unionName).\(m.name)' with sync-bearing union cannot declare or derive '@lifetime(self)'"
-                    )
-                }
-            }
-            for p in m.params {
-                try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
-                try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
-                try ensureTypeReady(p.type, ctx: &ctx)
-            }
-            try validateLifetimeAnnotation(
-                m.annotations,
-                params: m.params,
-                isMethod: true,
-                isMutating: m.isMutating,
-                returnType: m.returnType,
-                callableName: "\(unionName).\(m.name)",
-                ctx: ctx
-            )
-            try validateResolvedMethodReturn(
-                annotations: m.annotations,
-                isMutating: m.isMutating,
-                returnType: m.returnType,
-                callableName: "\(unionName).\(m.name)",
-                ctx: &ctx
-            )
+            try validateResolvedUnionMethod(unionName, m, unionContainsSync: unionContainsSync, ctx: &ctx)
         }
         for op in u.rawOperators {
             for p in op.params {
@@ -2061,34 +2039,7 @@ extension LilaTypeChecker {
             }
         }
         for m in obj.rawMethods {
-            let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
-            ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
-            defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
-            for p in m.params {
-                try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
-                try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
-                try ensureTypeReady(p.type, ctx: &ctx)
-            }
-            if obj.isSynchronized {
-                try validateSynchronizedMethodNoBorrows(objectName: objectName, method: m, ctx: ctx)
-            }
-            try validateLifetimeAnnotation(
-                m.annotations,
-                params: m.params,
-                isMethod: true,
-                isMutating: m.isMutating,
-                selfIsLocal: obj.isLocal,
-                returnType: m.returnType,
-                callableName: "\(objectName).\(m.name)",
-                ctx: ctx
-            )
-            try validateResolvedMethodReturn(
-                annotations: m.annotations,
-                isMutating: m.isMutating,
-                returnType: m.returnType,
-                callableName: "\(objectName).\(m.name)",
-                ctx: &ctx
-            )
+            try validateResolvedObjectMethod(objectName, m, obj: obj, ctx: &ctx)
         }
         for op in obj.rawOperators {
             for p in op.params {
@@ -2114,6 +2065,101 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
         }
+    }
+
+    private static func validateResolvedUnionMethod(
+        _ unionName: String,
+        _ m: LilaObjectMethod,
+        unionContainsSync: Bool,
+        ctx: inout CheckContext
+    ) throws {
+        let savedActive = ctx.callable.activeTypeParams
+        let savedLocal = ctx.callable.localTypeParams
+        if !m.typeParams.isEmpty { ctx.bindTypeParams(m.typeParams) }
+        defer {
+            ctx.callable.activeTypeParams = savedActive
+            ctx.callable.localTypeParams = savedLocal
+        }
+        if unionContainsSync {
+            let sources = effectiveLifetimeSources(
+                explicit: m.annotations.lifetime,
+                isMethod: true,
+                isMutatingMethod: m.isMutating,
+                returnType: m.returnType,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            )
+            if sources?.contains(where: { $0.paramName == "self" }) == true {
+                throw LilaCompileError.pointerError(
+                    "union method '\(unionName).\(m.name)' with sync-bearing union cannot declare or derive '@lifetime(self)'"
+                )
+            }
+        }
+        for p in m.params {
+            try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
+            try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
+            try ensureTypeReady(p.type, ctx: &ctx)
+        }
+        try validateLifetimeAnnotation(
+            m.annotations,
+            params: m.params,
+            isMethod: true,
+            isMutating: m.isMutating,
+            returnType: m.returnType,
+            callableName: "\(unionName).\(m.name)",
+            ctx: ctx
+        )
+        try validateResolvedMethodReturn(
+            annotations: m.annotations,
+            isMutating: m.isMutating,
+            returnType: m.returnType,
+            callableName: "\(unionName).\(m.name)",
+            ctx: &ctx
+        )
+    }
+
+    private static func validateResolvedObjectMethod(
+        _ objectName: String,
+        _ m: LilaObjectMethod,
+        obj: CheckedObjectDef,
+        ctx: inout CheckContext
+    ) throws {
+        let savedActive = ctx.callable.activeTypeParams
+        let savedLocal = ctx.callable.localTypeParams
+        if !m.typeParams.isEmpty { ctx.bindTypeParams(m.typeParams) }
+        defer {
+            ctx.callable.activeTypeParams = savedActive
+            ctx.callable.localTypeParams = savedLocal
+        }
+        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+        ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
+        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
+        for p in m.params {
+            try validateDefaultParamPosition(p, isTopLevelEntryMain: false)
+            try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
+            try ensureTypeReady(p.type, ctx: &ctx)
+        }
+        if obj.isSynchronized {
+            try validateSynchronizedMethodNoBorrows(objectName: objectName, method: m, ctx: ctx)
+        }
+        try validateLifetimeAnnotation(
+            m.annotations,
+            params: m.params,
+            isMethod: true,
+            isMutating: m.isMutating,
+            selfIsLocal: obj.isLocal,
+            returnType: m.returnType,
+            callableName: "\(objectName).\(m.name)",
+            ctx: ctx
+        )
+        try validateResolvedMethodReturn(
+            annotations: m.annotations,
+            isMutating: m.isMutating,
+            returnType: m.returnType,
+            callableName: "\(objectName).\(m.name)",
+            ctx: &ctx
+        )
     }
 
     private static func resolveFunctionSignatures(
@@ -2486,6 +2532,13 @@ extension LilaTypeChecker {
                         for f in v.fields { try ensureTypeReady(f.type, ctx: &ctx) }
                     }
                     for m in u.rawMethods {
+                        let savedActive = ctx.callable.activeTypeParams
+                        let savedLocal = ctx.callable.localTypeParams
+                        if !m.typeParams.isEmpty { ctx.bindTypeParams(m.typeParams) }
+                        defer {
+                            ctx.callable.activeTypeParams = savedActive
+                            ctx.callable.localTypeParams = savedLocal
+                        }
                         for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(m.returnType, ctx: &ctx)
                     }
@@ -2511,6 +2564,13 @@ extension LilaTypeChecker {
                         for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
                     }
                     for m in obj.rawMethods {
+                        let savedActive = ctx.callable.activeTypeParams
+                        let savedLocal = ctx.callable.localTypeParams
+                        if !m.typeParams.isEmpty { ctx.bindTypeParams(m.typeParams) }
+                        defer {
+                            ctx.callable.activeTypeParams = savedActive
+                            ctx.callable.localTypeParams = savedLocal
+                        }
                         for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(m.returnType, ctx: &ctx)
                     }

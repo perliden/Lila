@@ -309,9 +309,11 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrHint: LilaType?,
+        explicitMethodTypeArgs: [LilaType]? = nil,
         preCheckedTarget: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?, provenance: TwoComponentProvenance)? = nil,
         preCheckedArgs: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
         preCheckedArgProvenances: [TwoComponentProvenance]? = nil,
+        invocationCaptureBox: InvocationMethodCaptureBox? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if preCheckedTarget == nil,
@@ -352,6 +354,7 @@ extension LilaTypeChecker {
                     args: args,
                     expectedType: expectedType,
                     tryErrorHint: tryErrHint,
+                    explicitTypeArgs: explicitMethodTypeArgs,
                     ctx: &ctx
                 )
             }
@@ -487,9 +490,36 @@ extension LilaTypeChecker {
 
         // 2. Concrete or generic object own method
         if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx), let method = objDef.methods[methodName] {
+            var effectiveMethod = method
+            var genericCallTypeArgs: [LilaType]? = nil
+            var effectivePreCheckedArgs = preCheckedArgs
+            var effectivePreCheckedProvs = preCheckedArgProvenances
+            if method.typeParams.isEmpty, let explicit = explicitMethodTypeArgs {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: "\(targetType.descriptionName).\(methodName)",
+                    expected: 0,
+                    actual: explicit.count
+                )
+            }
             let (effLowered, effRawType, effProv) = method.isConsuming
                 ? (loweredTarget, rawTargetType, receiverProvenance)
                 : try finalizeNonConsumingTakeIfNeeded()
+            if !method.typeParams.isEmpty {
+                let prep = try prepareGenericMethodCall(
+                    method: method,
+                    methodName: methodName,
+                    args: args,
+                    expectedType: expectedType,
+                    ownerType: targetType,
+                    owner: .object(objDef),
+                    explicitTypeArgs: explicitMethodTypeArgs,
+                    ctx: &ctx
+                )
+                effectiveMethod = prep.method
+                genericCallTypeArgs = prep.abstractTypeArgs
+                if let pre = prep.preCheckedArgs { effectivePreCheckedArgs = pre }
+                if let prov = prep.preCheckedProvenances { effectivePreCheckedProvs = prov }
+            }
             return try checkConcreteObjectMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
@@ -498,10 +528,12 @@ extension LilaTypeChecker {
                 loweredTarget: effLowered,
                 args: args,
                 objDef: objDef,
-                method: method,
-                preCheckedArgs: preCheckedArgs,
-                preCheckedArgProvenances: preCheckedArgProvenances,
+                method: effectiveMethod,
+                preCheckedArgs: effectivePreCheckedArgs,
+                preCheckedArgProvenances: effectivePreCheckedProvs,
                 receiverProvenance: effProv,
+                genericMethodCallTypeArgs: genericCallTypeArgs,
+                invocationCaptureBox: invocationCaptureBox,
                 ctx: &ctx
             )
         }
@@ -558,9 +590,36 @@ extension LilaTypeChecker {
 
         // 2c. Concrete or generic union own method
         if let uInfo = checkedUnionInfo, let method = uInfo.def.methods[methodName] {
+            var effectiveMethod = method
+            var genericCallTypeArgs: [LilaType]? = nil
+            var effectivePreCheckedArgs = preCheckedArgs
+            var effectivePreCheckedProvs = preCheckedArgProvenances
+            if method.typeParams.isEmpty, let explicit = explicitMethodTypeArgs {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: "\(targetType.descriptionName).\(methodName)",
+                    expected: 0,
+                    actual: explicit.count
+                )
+            }
             let (effLowered, effRawType, effProv) = method.isConsuming
                 ? (loweredTarget, rawTargetType, receiverProvenance)
                 : try finalizeNonConsumingTakeIfNeeded()
+            if !method.typeParams.isEmpty {
+                let prep = try prepareGenericMethodCall(
+                    method: method,
+                    methodName: methodName,
+                    args: args,
+                    expectedType: expectedType,
+                    ownerType: targetType,
+                    owner: .union(uInfo.def),
+                    explicitTypeArgs: explicitMethodTypeArgs,
+                    ctx: &ctx
+                )
+                effectiveMethod = prep.method
+                genericCallTypeArgs = prep.abstractTypeArgs
+                if let pre = prep.preCheckedArgs { effectivePreCheckedArgs = pre }
+                if let prov = prep.preCheckedProvenances { effectivePreCheckedProvs = prov }
+            }
             return try checkUnionOwnMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
@@ -569,10 +628,12 @@ extension LilaTypeChecker {
                 loweredTarget: effLowered,
                 args: args,
                 unionDef: uInfo.def,
-                method: method,
-                preCheckedArgs: preCheckedArgs,
-                preCheckedArgProvenances: preCheckedArgProvenances,
+                method: effectiveMethod,
+                preCheckedArgs: effectivePreCheckedArgs,
+                preCheckedArgProvenances: effectivePreCheckedProvs,
                 receiverProvenance: effProv,
+                genericMethodCallTypeArgs: genericCallTypeArgs,
+                invocationCaptureBox: invocationCaptureBox,
                 ctx: &ctx
             )
         }
@@ -622,6 +683,14 @@ extension LilaTypeChecker {
             default:
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
             }
+        }
+
+        if let explicit = explicitMethodTypeArgs, !explicit.isEmpty {
+            throw LilaCompileError.genericArgumentCountMismatch(
+                name: "\(targetType.descriptionName).\(methodName)",
+                expected: 0,
+                actual: explicit.count
+            )
         }
 
         // Synchronized objects acquire their monitor lock through ordinary
@@ -1449,8 +1518,11 @@ extension LilaTypeChecker {
         preCheckedArgs: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]?,
         preCheckedArgProvenances: [TwoComponentProvenance]?,
         receiverProvenance: TwoComponentProvenance,
+        genericMethodCallTypeArgs: [LilaType]? = nil,
+        invocationCaptureBox: InvocationMethodCaptureBox? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let isInvocationCapture = invocationCaptureBox != nil
         if case .generic(let colBase, let colArgs) = targetType,
            [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(colBase),
            let elemType = colArgs.first {
@@ -1507,7 +1579,7 @@ extension LilaTypeChecker {
             && !method.annotations.hasExplicitEffectAnnotation
             && !objDef.annotations.hasExplicitEffectAnnotation
             && !objDef.isSynchronized
-        let methodKey = "method:\(objDef.callGraphID).\(methodName)"
+        let methodKey = "method:\(objDef.callGraphID).\(method.name)"
         let adaptsSummary = method.annotations.adaptsEffects
             ? ctx.program.adaptsSummaries[methodKey]
             : nil
@@ -1532,42 +1604,44 @@ extension LilaTypeChecker {
                 context: ctx.readOnlyConditionContext!.description
             )
         }
-        if method.annotations.adaptsEffects && adaptsScope {
-            ctx.callable.sawAdaptingOperation = true
-            try ctx.withAdaptingOperation { inner in
+        if !isInvocationCapture {
+            if method.annotations.adaptsEffects && adaptsScope {
+                ctx.callable.sawAdaptingOperation = true
+                try ctx.withAdaptingOperation { inner in
+                    try requireEffects(
+                        callEffects,
+                        operation: "method '\(targetType.descriptionName).\(methodName)'",
+                        recordUsage: !isSelfRecursion,
+                        isUnannotatedCalleeDefault: isUnannotatedDefault,
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                    if !allowContainedLocal {
+                        try requirePureCall(
+                            calleeIsPure: callEffects.isPure,
+                            operation: "method '\(targetType.descriptionName).\(methodName)'",
+                            recordUsage: !isSelfRecursion,
+                            ctx: &inner
+                        )
+                    }
+                }
+            } else {
                 try requireEffects(
                     callEffects,
                     operation: "method '\(targetType.descriptionName).\(methodName)'",
                     recordUsage: !isSelfRecursion,
                     isUnannotatedCalleeDefault: isUnannotatedDefault,
                     allowContainedLocalCallInPure: allowContainedLocal,
-                    ctx: &inner
+                    ctx: &ctx
                 )
                 if !allowContainedLocal {
                     try requirePureCall(
                         calleeIsPure: callEffects.isPure,
                         operation: "method '\(targetType.descriptionName).\(methodName)'",
                         recordUsage: !isSelfRecursion,
-                        ctx: &inner
+                        ctx: &ctx
                     )
                 }
-            }
-        } else {
-            try requireEffects(
-                callEffects,
-                operation: "method '\(targetType.descriptionName).\(methodName)'",
-                recordUsage: !isSelfRecursion,
-                isUnannotatedCalleeDefault: isUnannotatedDefault,
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
-            if !allowContainedLocal {
-                try requirePureCall(
-                    calleeIsPure: callEffects.isPure,
-                    operation: "method '\(targetType.descriptionName).\(methodName)'",
-                    recordUsage: !isSelfRecursion,
-                    ctx: &ctx
-                )
             }
         }
         if method.visibility == .isolated {
@@ -1654,8 +1728,22 @@ extension LilaTypeChecker {
         if let moveKey = consumingRecv?.moveKey {
             ctx.flow.markMoved(moveKey)
         }
-        if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
-            && !isContainedDirectCallLocalSafe(
+        if !isInvocationCapture {
+            if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
+                && !isContainedDirectCallLocalSafe(
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    receiverIsMutating: method.isMutating || method.isConsuming,
+                    ctx: ctx
+                ) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+                )
+            }
+            recordAdaptsCallMutationTargets(
                 params: method.params,
                 args: fullArgs,
                 argProvenances: argProvenances,
@@ -1663,20 +1751,8 @@ extension LilaTypeChecker {
                 receiverProvenance: receiverProvenance,
                 receiverIsMutating: method.isMutating || method.isConsuming,
                 ctx: ctx
-            ) {
-            throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
             )
         }
-        recordAdaptsCallMutationTargets(
-            params: method.params,
-            args: fullArgs,
-            argProvenances: argProvenances,
-            receiverExpr: targetExpr,
-            receiverProvenance: receiverProvenance,
-            receiverIsMutating: method.isMutating || method.isConsuming,
-            ctx: ctx
-        )
         if method.annotations.adaptsEffects, let summary = adaptsSummary {
             let objectDisplay = baseNominalDisplayName(objDef.name)
             let headerBound = adaptsObjectHeaderBound(objDef)
@@ -1687,31 +1763,33 @@ extension LilaTypeChecker {
                 memberEffects: summary.effectiveEffects,
                 objectBound: headerBound
             )
-            if adaptsScope {
-                propagateAdaptsSummary(
-                    summary,
-                    calleeKey: methodKey,
-                    params: method.params,
-                    args: fullArgs,
-                    argProvenances: argProvenances,
-                    receiverExpr: targetExpr,
-                    receiverProvenance: receiverProvenance,
-                    ctx: ctx
-                )
-            } else {
-                try enforceAdaptsSpecializationAtCallSite(
-                    summary: summary,
-                    calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
-                    params: method.params,
-                    args: fullArgs,
-                    argProvenances: argProvenances,
-                    receiverExpr: targetExpr,
-                    receiverProvenance: receiverProvenance,
-                    receiverIsMutating: method.isMutating || method.isConsuming,
-                    ctx: &ctx
-                )
+            if !isInvocationCapture {
+                if adaptsScope {
+                    propagateAdaptsSummary(
+                        summary,
+                        calleeKey: methodKey,
+                        params: method.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        receiverExpr: targetExpr,
+                        receiverProvenance: receiverProvenance,
+                        ctx: ctx
+                    )
+                } else {
+                    try enforceAdaptsSpecializationAtCallSite(
+                        summary: summary,
+                        calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
+                        params: method.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        receiverExpr: targetExpr,
+                        receiverProvenance: receiverProvenance,
+                        receiverIsMutating: method.isMutating || method.isConsuming,
+                        ctx: &ctx
+                    )
+                }
             }
-        } else if method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+        } else if !isInvocationCapture && method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
             registerAdaptsDependencyEdge(
                 calleeKey: methodKey,
                 args: fullArgs,
@@ -1751,7 +1829,32 @@ extension LilaTypeChecker {
             argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
-        return (.methodCall(target: consumingRecv?.loweredTarget ?? loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
+        let resolvedTarget = consumingRecv?.loweredTarget ?? loweredTarget
+        if let box = invocationCaptureBox {
+            box.method = method
+            box.methodName = method.name
+            box.receiverExpr = resolvedTarget
+            box.rawTargetExpr = targetExpr
+            box.rawTargetType = rawTargetType
+            box.targetType = targetType
+            box.receiverProvenance = receiverProvenance
+            box.receiverPath = recvPath
+            box.loweredArgs = loweredArgs
+            box.rawArgExprs = fullArgs.map(\.expr)
+            box.argProvenances = argProvenances
+            box.returnType = method.returnType
+            box.effects = (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? callEffects
+            box.isMutating = method.isMutating
+            box.isConsuming = method.isConsuming
+            box.genericTypeArgs = genericMethodCallTypeArgs
+            box.ownerName = objDef.name
+            box.isObject = true
+            box.isLocalOwner = objDef.isLocal
+        }
+        if let genericTypeArgs = genericMethodCallTypeArgs {
+            return (.genericMethodCall(target: resolvedTarget, method: method.name, typeArgs: genericTypeArgs, args: loweredArgs), method.returnType, nil)
+        }
+        return (.methodCall(target: resolvedTarget, method: method.name, args: loweredArgs), method.returnType, nil)
     }
 
     private static func checkOptionalOrResultSpecialMethodCall(
@@ -1850,8 +1953,11 @@ extension LilaTypeChecker {
         preCheckedArgs: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]?,
         preCheckedArgProvenances: [TwoComponentProvenance]?,
         receiverProvenance: TwoComponentProvenance,
+        genericMethodCallTypeArgs: [LilaType]? = nil,
+        invocationCaptureBox: InvocationMethodCaptureBox? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        let isInvocationCapture = invocationCaptureBox != nil
         if method.visibility == .private && ctx.callable.objectType != unionDef.name {
             throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
         }
@@ -1894,48 +2000,50 @@ extension LilaTypeChecker {
         }
         let allowContainedLocal = ctx.callable.isPure && mEffects == .contained
         let isUnannotatedDefault = !method.annotations.hasExplicitEffectAnnotation && !unionDef.annotations.hasExplicitEffectAnnotation
-        let unionMethodKey = "method:\(unionDef.callGraphID).\(methodName)"
+        let unionMethodKey = "method:\(unionDef.callGraphID).\(method.name)"
         let adaptsSummary = method.annotations.adaptsEffects
             ? ctx.program.adaptsSummaries[unionMethodKey]
             : nil
         let adaptsScope = ctx.callable.isAdaptsScope
         let isSelfRecursion = (unionMethodKey == ctx.callable.key)
-        if method.annotations.adaptsEffects && adaptsScope {
-            ctx.callable.sawAdaptingOperation = true
-            try ctx.withAdaptingOperation { inner in
+        if !isInvocationCapture {
+            if method.annotations.adaptsEffects && adaptsScope {
+                ctx.callable.sawAdaptingOperation = true
+                try ctx.withAdaptingOperation { inner in
+                    try requireEffects(
+                        mEffects,
+                        operation: "method '\(targetType.descriptionName).\(methodName)'",
+                        recordUsage: !isSelfRecursion,
+                        isUnannotatedCalleeDefault: isUnannotatedDefault,
+                        allowContainedLocalCallInPure: allowContainedLocal,
+                        ctx: &inner
+                    )
+                    if !allowContainedLocal {
+                        try requirePureCall(
+                            calleeIsPure: mEffects.isPure,
+                            operation: "method '\(targetType.descriptionName).\(methodName)'",
+                            recordUsage: !isSelfRecursion,
+                            ctx: &inner
+                        )
+                    }
+                }
+            } else {
                 try requireEffects(
                     mEffects,
                     operation: "method '\(targetType.descriptionName).\(methodName)'",
                     recordUsage: !isSelfRecursion,
                     isUnannotatedCalleeDefault: isUnannotatedDefault,
                     allowContainedLocalCallInPure: allowContainedLocal,
-                    ctx: &inner
+                    ctx: &ctx
                 )
                 if !allowContainedLocal {
                     try requirePureCall(
                         calleeIsPure: mEffects.isPure,
                         operation: "method '\(targetType.descriptionName).\(methodName)'",
                         recordUsage: !isSelfRecursion,
-                        ctx: &inner
+                        ctx: &ctx
                     )
                 }
-            }
-        } else {
-            try requireEffects(
-                mEffects,
-                operation: "method '\(targetType.descriptionName).\(methodName)'",
-                recordUsage: !isSelfRecursion,
-                isUnannotatedCalleeDefault: isUnannotatedDefault,
-                allowContainedLocalCallInPure: allowContainedLocal,
-                ctx: &ctx
-            )
-            if !allowContainedLocal {
-                try requirePureCall(
-                    calleeIsPure: mEffects.isPure,
-                    operation: "method '\(targetType.descriptionName).\(methodName)'",
-                    recordUsage: !isSelfRecursion,
-                    ctx: &ctx
-                )
             }
         }
         let consumingRecv: ConsumingReceiverResolution?
@@ -2003,8 +2111,22 @@ extension LilaTypeChecker {
         if let moveKey = consumingRecv?.moveKey {
             ctx.flow.markMoved(moveKey)
         }
-        if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
-            && !isContainedDirectCallLocalSafe(
+        if !isInvocationCapture {
+            if (allowContainedLocal || (method.annotations.adaptsEffects && adaptsScope && ctx.callable.adaptsBaseEffects.isPure))
+                && !isContainedDirectCallLocalSafe(
+                    params: method.params,
+                    args: fullArgs,
+                    argProvenances: argProvenances,
+                    receiverExpr: targetExpr,
+                    receiverProvenance: receiverProvenance,
+                    receiverIsMutating: method.isConsuming,
+                    ctx: ctx
+                ) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+                )
+            }
+            recordAdaptsCallMutationTargets(
                 params: method.params,
                 args: fullArgs,
                 argProvenances: argProvenances,
@@ -2012,20 +2134,8 @@ extension LilaTypeChecker {
                 receiverProvenance: receiverProvenance,
                 receiverIsMutating: method.isConsuming,
                 ctx: ctx
-            ) {
-            throw LilaCompileError.pureViolation(
-                reason: "pure function cannot call '@effects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
             )
         }
-        recordAdaptsCallMutationTargets(
-            params: method.params,
-            args: fullArgs,
-            argProvenances: argProvenances,
-            receiverExpr: targetExpr,
-            receiverProvenance: receiverProvenance,
-            receiverIsMutating: method.isConsuming,
-            ctx: ctx
-        )
         if method.annotations.adaptsEffects, let summary = adaptsSummary {
             let objectDisplay = baseNominalDisplayName(unionDef.name)
             let headerBound = adaptsUnionHeaderBound(unionDef)
@@ -2036,31 +2146,33 @@ extension LilaTypeChecker {
                 memberEffects: summary.effectiveEffects,
                 objectBound: headerBound
             )
-            if adaptsScope {
-                propagateAdaptsSummary(
-                    summary,
-                    calleeKey: unionMethodKey,
-                    params: method.params,
-                    args: fullArgs,
-                    argProvenances: argProvenances,
-                    receiverExpr: targetExpr,
-                    receiverProvenance: receiverProvenance,
-                    ctx: ctx
-                )
-            } else {
-                try enforceAdaptsSpecializationAtCallSite(
-                    summary: summary,
-                    calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
-                    params: method.params,
-                    args: fullArgs,
-                    argProvenances: argProvenances,
-                    receiverExpr: targetExpr,
-                    receiverProvenance: receiverProvenance,
-                    receiverIsMutating: method.isConsuming,
-                    ctx: &ctx
-                )
+            if !isInvocationCapture {
+                if adaptsScope {
+                    propagateAdaptsSummary(
+                        summary,
+                        calleeKey: unionMethodKey,
+                        params: method.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        receiverExpr: targetExpr,
+                        receiverProvenance: receiverProvenance,
+                        ctx: ctx
+                    )
+                } else {
+                    try enforceAdaptsSpecializationAtCallSite(
+                        summary: summary,
+                        calleeDisplayName: "\(targetType.descriptionName).\(methodName)",
+                        params: method.params,
+                        args: fullArgs,
+                        argProvenances: argProvenances,
+                        receiverExpr: targetExpr,
+                        receiverProvenance: receiverProvenance,
+                        receiverIsMutating: method.isConsuming,
+                        ctx: &ctx
+                    )
+                }
             }
-        } else if method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
+        } else if !isInvocationCapture && method.annotations.adaptsEffects && adaptsScope, adaptsSummary == nil {
             registerAdaptsDependencyEdge(
                 calleeKey: unionMethodKey,
                 args: fullArgs,
@@ -2100,7 +2212,32 @@ extension LilaTypeChecker {
             argExprs: fullArgs.map(\.expr),
             ctx: ctx
         )
-        return (.methodCall(target: consumingRecv?.loweredTarget ?? loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
+        let resolvedTarget = consumingRecv?.loweredTarget ?? loweredTarget
+        if let box = invocationCaptureBox {
+            box.method = method
+            box.methodName = method.name
+            box.receiverExpr = resolvedTarget
+            box.rawTargetExpr = targetExpr
+            box.rawTargetType = rawTargetType
+            box.targetType = targetType
+            box.receiverProvenance = receiverProvenance
+            box.receiverPath = recvPath
+            box.loweredArgs = loweredArgs
+            box.rawArgExprs = fullArgs.map(\.expr)
+            box.argProvenances = argProvenances
+            box.returnType = method.returnType
+            box.effects = (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? mEffects
+            box.isMutating = method.isMutating
+            box.isConsuming = method.isConsuming
+            box.genericTypeArgs = genericMethodCallTypeArgs
+            box.ownerName = unionDef.name
+            box.isObject = false
+            box.isLocalOwner = false
+        }
+        if let genericTypeArgs = genericMethodCallTypeArgs {
+            return (.genericMethodCall(target: resolvedTarget, method: method.name, typeArgs: genericTypeArgs, args: loweredArgs), method.returnType, nil)
+        }
+        return (.methodCall(target: resolvedTarget, method: method.name, args: loweredArgs), method.returnType, nil)
     }
 
     static func effectiveEffects(for sig: CheckedFunctionSig) -> LilaEffectSet {
@@ -2506,8 +2643,15 @@ extension LilaTypeChecker {
         default:
             return nil
         }
-        let obj = ctx.program.env.lookupObject(typeName)
-        let union = obj == nil ? ctx.program.env.lookupUnion(typeName) : nil
+        let obj: CheckedObjectDef?
+        let union: CheckedUnionDef?
+        if case .generic = base {
+            obj = try lookupCheckedObject(for: base, ctx: &ctx)
+            union = obj == nil ? try lookupCheckedUnionInfo(for: base, ctx: &ctx)?.def : nil
+        } else {
+            obj = ctx.program.env.lookupObject(typeName)
+            union = obj == nil ? ctx.program.env.lookupUnion(typeName) : nil
+        }
         let structDef = (obj == nil && union == nil) ? ctx.program.env.lookupStruct(typeName) : nil
         let newtypeDef = (obj == nil && union == nil && structDef == nil) ? ctx.program.env.lookupNewtype(typeName) : nil
         guard obj != nil || union != nil || structDef != nil || newtypeDef != nil else { return nil }
@@ -2523,10 +2667,15 @@ extension LilaTypeChecker {
         }
 
         if let methodDef = obj?.methods[member] ?? union?.methods[member] {
-            let canonical = "\(obj?.name ?? union?.name ?? typeName).\(member)"
+            let ownerKey: String = {
+                if case .generic = base { return mangleType(base) }
+                return obj?.name ?? union?.name ?? typeName
+            }()
+            let canonical = "\(ownerKey).\(member)"
             let sig = CheckedFunctionSig(
                 annotations: methodDef.annotations,
                 canonicalName: canonical,
+                typeParams: methodDef.typeParams,
                 params: methodDef.params,
                 returnType: methodDef.returnType
             )
@@ -2535,9 +2684,30 @@ extension LilaTypeChecker {
             ctx.program.env.instantiatedFunctions[alias] = CheckedFunctionSig(
                 annotations: methodDef.annotations,
                 canonicalName: alias,
+                typeParams: methodDef.typeParams,
                 params: methodDef.params,
                 returnType: methodDef.returnType
             )
+            if !methodDef.typeParams.isEmpty {
+                let alreadyEmitted = ctx.program.emittedMonoDeclsByDepth.values.contains { stmts in
+                    stmts.contains { if case .funcDecl(_, _, _, let name, _, _, _, _, _, _) = $0 { return name == alias } else { return false } }
+                }
+                if !alreadyEmitted {
+                    let stub: LilaStmt = .funcDecl(
+                        visibility: .private,
+                        annotations: .empty,
+                        isComptime: false,
+                        name: alias,
+                        typeParams: [],
+                        params: [],
+                        returnType: .void,
+                        isSingleExprBody: false,
+                        body: [],
+                        whereDecls: []
+                    )
+                    ctx.program.emittedMonoDeclsByDepth[0, default: []].append(stub)
+                }
+            }
             let effect = effectiveEffects(for: sig)
             let fnType = LilaType.function(
                 params: methodDef.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },

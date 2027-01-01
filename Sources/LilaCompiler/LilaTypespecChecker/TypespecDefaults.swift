@@ -633,7 +633,7 @@ extension LilaTypeChecker {
             if isSynchronized, let def = env.lookupObject(name) {
                 let existing = Set(methods.filter { !$0.isStatic }.map(\.name))
                 let extras = def.methods.values
-                    .filter { !$0.isStatic && !existing.contains($0.name) }
+                    .filter { !$0.isStatic && $0.typeParams.isEmpty && !existing.contains($0.name) }
                     .sorted { $0.name < $1.name }
                 mergedMethods.append(contentsOf: extras)
             }
@@ -696,6 +696,8 @@ struct SynchronizedDefaultBodyRewriter: LilaASTRewriter {
             return try LilaExpr.genericCall(name: "Self", typeArgs: typeArgs, args: args).mapChildren(&self)
         case .qualifiedVariant("__LilaDefaultSelf", let typeArgs, let variant, let args):
             return try LilaExpr.qualifiedVariant(typeName: "Self", typeArgs: typeArgs, variant: variant, args: args).mapChildren(&self)
+        case .qualifiedGenericCall("__LilaDefaultSelf", let typeArgs, let method, let methodTypeArgs, let args):
+            return try LilaExpr.qualifiedGenericCall(typeName: "Self", typeArgs: typeArgs, method: method, methodTypeArgs: methodTypeArgs, args: args).mapChildren(&self)
         default:
             return try expr.mapChildren(&self)
         }

@@ -856,8 +856,14 @@ extension LilaExpr {
                 }
             }
 
-        case .methodCall(let target, _, let args):
+        case .methodCall(let target, _, let args),
+             .genericMethodCall(let target, _, _, let args):
             try visitor.walk(target)
+            for arg in args {
+                try visitor.walk(arg.expr)
+            }
+
+        case .qualifiedGenericCall(_, _, _, _, let args):
             for arg in args {
                 try visitor.walk(arg.expr)
             }
@@ -937,6 +943,23 @@ extension LilaExpr {
             return .methodCall(
                 target: try rewriter.rewriteExpr(target),
                 method: method,
+                args: try rewriter.rewriteCallArgs(args)
+            )
+
+        case .genericMethodCall(let target, let method, let typeArgs, let args):
+            return .genericMethodCall(
+                target: try rewriter.rewriteExpr(target),
+                method: method,
+                typeArgs: try rewriter.rewriteTypes(typeArgs),
+                args: try rewriter.rewriteCallArgs(args)
+            )
+
+        case .qualifiedGenericCall(let typeName, let typeArgs, let method, let methodTypeArgs, let args):
+            return .qualifiedGenericCall(
+                typeName: typeName,
+                typeArgs: try rewriter.rewriteTypes(typeArgs),
+                method: method,
+                methodTypeArgs: try rewriter.rewriteTypes(methodTypeArgs),
                 args: try rewriter.rewriteCallArgs(args)
             )
 

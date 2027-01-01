@@ -1317,6 +1317,11 @@ private func parseOperatorDeclarationMember(
         from: opStart,
         to: input.startIndex
     )
+    var genericProbe = input
+    try Spaces().parse(&genericProbe)
+    if genericProbe.first == "<" {
+        throw LilaSyntaxError("custom operators cannot declare generic type parameters", at: genericProbe)
+    }
     let params = try ParamListParser(defaultDisallowedContext: "operators").parse(&input)
     try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
     let key = ParserOperatorKey(op: op, arity: params.count)
@@ -1581,6 +1586,11 @@ private func parseObjectCallableMember(
             to: restAfterInit.startIndex
         )
         input = restAfterInit
+        var genericProbe = input
+        try Spaces().parse(&genericProbe)
+        if genericProbe.first == "<" {
+            throw LilaSyntaxError("'init' cannot declare generic type parameters", at: genericProbe)
+        }
         let params = try ParamListParser().parse(&input)
         recorder?.recordDeclarationHeader(
             kind: "init",
@@ -1618,6 +1628,7 @@ private func parseObjectCallableMember(
     }
     seenMembers.insert(methodName)
     let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
+    let methodTypeParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: true)
     let params = try ParamListParser().parse(&input)
     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
     recorder?.recordDeclarationHeader(
@@ -1640,7 +1651,8 @@ private func parseObjectCallableMember(
         isSingleExprBody: isSingleExprBody,
         body: body,
         whereDecls: whereDecls,
-        docComment: docComment
+        docComment: docComment,
+        typeParams: methodTypeParams
     ))
 }
 
@@ -1667,6 +1679,9 @@ private func parseObjectDeinitMember(
     }
     input = kwProbe
     try Spaces().parse(&input)
+    if input.first == "<" {
+        throw LilaSyntaxError("'deinit' cannot declare generic type parameters", at: input)
+    }
     if input.first == "(" {
         throw LilaSyntaxError("'deinit' takes no parameters", at: input)
     }
@@ -2279,6 +2294,7 @@ private func parseUnionMethodMember(
         throw LilaSyntaxError("duplicate member name '\(methodName)' in union '\(unionName)'", at: memberPos, end: input.startIndex)
     }
     seenMembers.insert(methodName)
+    let methodTypeParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: true)
     let params = try ParamListParser().parse(&input)
     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
     let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
@@ -2294,7 +2310,8 @@ private func parseUnionMethodMember(
         isSingleExprBody: isSingleExprBody,
         body: body,
         whereDecls: whereDecls,
-        docComment: docComment
+        docComment: docComment,
+        typeParams: methodTypeParams
     )
 }
 

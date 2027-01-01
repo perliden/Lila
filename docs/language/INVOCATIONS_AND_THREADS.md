@@ -27,6 +27,8 @@ fn main() {
 }
 ```
 
+- **Generic instance methods:** `invocation receiver.method<TypeArgs>(args...)` captures the receiver and arguments eagerly and stamps the specialization's concrete effects (including `Adapts` summaries); read-only receivers capture by value/borrow, mutating receivers capture an exclusive borrow, and consuming receivers transfer ownership. See [GENERIC_METHODS.md](GENERIC_METHODS.md#invocation-targets).
+
 ### Evaluation & Semantics
 
 - Arguments evaluate **eagerly left-to-right** when the `invocation` expression runs. Labeled arguments and omitted default parameter expressions are supported on named-function `invocation f(...)`; explicit arguments evaluate left-to-right first, followed by omitted defaults left-to-right in declaration order. For `Optional<single (const | mut) ptr T>`, destructive `take opt` writes `None` back immediately during argument evaluation.

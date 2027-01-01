@@ -102,7 +102,7 @@ private struct AdaptingSyntaxDetector: LilaASTVisitor {
     mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
         if found { return false }
         switch expr {
-        case .methodCall, .call, .genericCall, .callValue, .take, .optionalTake, .binary, .unary:
+        case .methodCall, .genericMethodCall, .call, .genericCall, .callValue, .take, .optionalTake, .binary, .unary:
             found = true
             return false
         case .interpolatedString(let parts):

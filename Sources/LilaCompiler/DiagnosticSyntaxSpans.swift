@@ -378,6 +378,10 @@ enum LilaSyntaxSignature {
             return "member(\(exprSignature(target, cache: cache)).\(member))"
         case .methodCall(_, let method, let args):
             return "invoke(\(shortName(method)),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
+        case .genericMethodCall(_, let method, let typeArgs, let args):
+            return "gmethod(\(shortName(method)),\(typeArgs.count),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
+        case .qualifiedGenericCall(let typeName, let typeArgs, let method, let methodTypeArgs, let args):
+            return "qgmethod(\(shortName(typeName)),\(typeArgs.count),\(shortName(method)),\(methodTypeArgs.count),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .callValue(let callee, let args):
             return "callValue(\(exprSignature(callee, cache: cache)),[\(args.map { exprSignature($0.expr, cache: cache) }.joined(separator: ","))])"
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):

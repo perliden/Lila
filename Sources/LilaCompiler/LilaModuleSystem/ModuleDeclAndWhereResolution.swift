@@ -177,22 +177,52 @@ extension ModuleResolutionContext {
         strictness: LilaStrictnessLevel,
         ownerAllowedWarnings: LilaAllowedWarnings = .empty
     ) throws -> LilaObjectMethod {
+        for tp in m.typeParams {
+            let shadows = tp.name == "Self"
+                || objTypeParams.contains(tp.name)
+                || objComptimeNames.contains(tp.name)
+                || assocNames.contains(tp.name)
+                || LilaType.builtInTypeNames.contains(tp.name)
+                || LilaType.builtInTypespecNames.contains(tp.name)
+            if shadows {
+                throw LilaCompileError.duplicateTypeParameter(tp.name)
+            }
+        }
+        let (resolvedMethodTypeParams, methodTypeParamSet) = try resolveTypeParams(
+            m.typeParams,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: signatureScopes,
+            outerTypeParams: objTypeParams
+        )
+        let methodComptimeNames = objComptimeNames.union(resolvedMethodTypeParams.filter(\.isComptime).map(\.name))
+        var methodBodyScopes = bodyScopes
+        if !methodComptimeNames.isEmpty {
+            methodBodyScopes.append(LocalScope(valueLocals: methodComptimeNames))
+        }
         // Isolated member signatures resolve against body scopes, which include
         // the enclosing type's `where` declarations.
-        let methodSigScopes = (m.visibility == .isolated) ? bodyScopes : signatureScopes
-        let resParams = try resolveParams(m.params, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
-        let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+        var methodSigScopes = (m.visibility == .isolated) ? bodyScopes : signatureScopes
+        if !resolvedMethodTypeParams.filter(\.isComptime).map(\.name).isEmpty {
+            methodSigScopes.append(LocalScope(valueLocals: Set(resolvedMethodTypeParams.filter(\.isComptime).map(\.name))))
+        }
+        let resParams = try resolveParams(m.params, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: methodTypeParamSet, assocNames: assocNames)
+        let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: methodTypeParamSet, assocNames: assocNames)
+        var methodWhereOuterScopes = whereOuterScopes
+        if !resolvedMethodTypeParams.filter(\.isComptime).map(\.name).isEmpty {
+            methodWhereOuterScopes.append(LocalScope(valueLocals: Set(resolvedMethodTypeParams.filter(\.isComptime).map(\.name))))
+        }
         let resolved = try resolveCallableBody(
             whereDecls: m.whereDecls,
             whereEnclosingCanonical: "\(canonicalName).\(m.name)",
             enclosingDisplayName: m.name,
             paramNames: Set(m.params.map(\.name)),
-            enclosingComptimeNames: objComptimeNames,
-            enclosingTypeParamNames: objTypeParams,
+            enclosingComptimeNames: methodComptimeNames,
+            enclosingTypeParamNames: methodTypeParamSet,
             enclosingAssocNames: assocNames,
             enclosingBody: m.body,
-            whereOuterScopes: whereOuterScopes,
-            bodyBaseScopes: bodyScopes,
+            whereOuterScopes: methodWhereOuterScopes,
+            bodyBaseScopes: methodBodyScopes,
             in: moduleID,
             openScopeID: openScopeID,
             enclosingStrictness: strictness,
@@ -212,7 +242,7 @@ extension ModuleResolutionContext {
             docComment: m.docComment,
             isStatic: m.isStatic,
             isStaticConstant: m.isStaticConstant,
-            typeParams: m.typeParams
+            typeParams: resolvedMethodTypeParams
         )
     }
 

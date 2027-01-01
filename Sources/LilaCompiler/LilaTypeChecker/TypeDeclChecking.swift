@@ -464,11 +464,19 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
+        let isGenericMethod = !methodDef.typeParams.isEmpty
         let displayName = "\(name).\(methodDef.name)"
         let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
         let savedMemberAllow = ctx.callable.allowedWarnings
+        let savedActiveTypeParams = ctx.callable.activeTypeParams
+        let savedLocalTypeParams = ctx.callable.localTypeParams
         ctx.callable.allowedWarnings = savedMemberAllow.union(methodDef.annotations.allowedWarnings)
-        defer { ctx.callable.allowedWarnings = savedMemberAllow }
+        if isGenericMethod { ctx.bindTypeParams(methodDef.typeParams) }
+        defer {
+            ctx.callable.allowedWarnings = savedMemberAllow
+            ctx.callable.activeTypeParams = savedActiveTypeParams
+            ctx.callable.localTypeParams = savedLocalTypeParams
+        }
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
@@ -521,7 +529,8 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         ctx.callable.isCheckingAdaptsDefaultExpression = false
-        if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+        if (!def.typeParams.isEmpty || isGenericMethod)
+            && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
             recordAdaptsTemplateSyntaxIfNeeded(
                 templateKey: "unionMethod:\(name).\(methodDef.name)",
                 annotations: methodDef.annotations,
@@ -531,6 +540,9 @@ extension LilaTypeChecker {
             )
             return nil
         }
+        if isGenericMethod {
+            ctx.callable.isCheckingAbstractComptimeFunction = methodDef.params.contains(where: \.isComptime)
+        }
         ctx.callable.methodMutatedSelf = false
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
@@ -539,10 +551,12 @@ extension LilaTypeChecker {
             params: methodDef.params,
             returnType: methodDef.returnType,
             selfMode: ctx.callable.selfMode,
-            discardEmittedWhereDecls: !def.typeParams.isEmpty,
+            bindComptimeTypeParams: methodDef.typeParams,
+            forbidComptimeParamIsolation: isGenericMethod,
+            discardEmittedWhereDecls: !def.typeParams.isEmpty || isGenericMethod,
             ctx: &ctx
         )
-        if !def.typeParams.isEmpty && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+        if (!def.typeParams.isEmpty || isGenericMethod) && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
             try sanitizeGenericUnionMethodTemplate(
                 unionName: name,
                 methodName: methodDef.name,
@@ -558,6 +572,7 @@ extension LilaTypeChecker {
             combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
+        if isGenericMethod { return nil }
         return LilaObjectMethod(
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,
@@ -893,6 +908,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
+        let isGenericMethod = !methodDef.typeParams.isEmpty
         let displayName = "\(name).\(methodDef.name)"
         if methodDef.isConsuming && def.isSynchronized {
             throw LilaCompileError.synchronizedObjectError(
@@ -901,8 +917,15 @@ extension LilaTypeChecker {
         }
         let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
         let savedMemberAllow = ctx.callable.allowedWarnings
+        let savedActiveTypeParams = ctx.callable.activeTypeParams
+        let savedLocalTypeParams = ctx.callable.localTypeParams
         ctx.callable.allowedWarnings = savedMemberAllow.union(methodDef.annotations.allowedWarnings)
-        defer { ctx.callable.allowedWarnings = savedMemberAllow }
+        if isGenericMethod { ctx.bindTypeParams(methodDef.typeParams) }
+        defer {
+            ctx.callable.allowedWarnings = savedMemberAllow
+            ctx.callable.activeTypeParams = savedActiveTypeParams
+            ctx.callable.localTypeParams = savedLocalTypeParams
+        }
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = def.isSynchronized
         ctx.callable.syncObjectName = def.isSynchronized ? name : nil
@@ -957,7 +980,8 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         ctx.callable.isCheckingAdaptsDefaultExpression = false
-        if !def.typeParams.isEmpty && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
+        if (!def.typeParams.isEmpty || isGenericMethod)
+            && (containsComptimeControlFlow(methodDef.body) || containsComptimeControlFlow(methodDef.whereDecls)) {
             recordAdaptsTemplateSyntaxIfNeeded(
                 templateKey: "objMethod:\(name).\(methodDef.name)",
                 annotations: methodDef.annotations,
@@ -967,6 +991,9 @@ extension LilaTypeChecker {
             )
             return nil
         }
+        if isGenericMethod {
+            ctx.callable.isCheckingAbstractComptimeFunction = methodDef.params.contains(where: \.isComptime)
+        }
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -974,10 +1001,12 @@ extension LilaTypeChecker {
             params: methodDef.params,
             returnType: methodDef.returnType,
             selfMode: ctx.callable.selfMode,
-            discardEmittedWhereDecls: !def.typeParams.isEmpty,
+            bindComptimeTypeParams: methodDef.typeParams,
+            forbidComptimeParamIsolation: isGenericMethod,
+            discardEmittedWhereDecls: !def.typeParams.isEmpty || isGenericMethod,
             ctx: &ctx
         )
-        if !def.typeParams.isEmpty && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
+        if (!def.typeParams.isEmpty || isGenericMethod) && !ctx.callable.abstractTypespecMethodCalls.isEmpty {
             try sanitizeGenericObjectMethodTemplate(
                 objectName: name,
                 methodName: methodDef.name,
@@ -1011,6 +1040,7 @@ extension LilaTypeChecker {
                 allowedWarnings: ctx.callable.allowedWarnings
             )
         }
+        if isGenericMethod { return nil }
         return LilaObjectMethod(
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,

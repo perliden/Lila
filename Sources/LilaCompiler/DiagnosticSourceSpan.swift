@@ -432,9 +432,15 @@ final class DiagnosticSourceIndex: Sendable {
                 result.append(DiagnosticAnchor(.word(member)))
             }
             return result
-        case .methodCall(let target, let method, let args):
+        case .methodCall(let target, let method, let args),
+             .genericMethodCall(let target, let method, _, let args):
             var result = anchors(for: target)
             result.append(DiagnosticAnchor(.word(method)))
+            for arg in args { result.append(contentsOf: anchors(for: arg.expr)) }
+            if let last = result.indices.last { result[last] = DiagnosticAnchor(result[last].kind, closingDelimiter: true) }
+            return result
+        case .qualifiedGenericCall(let typeName, _, let method, _, let args):
+            var result = [DiagnosticAnchor(.word(typeName)), DiagnosticAnchor(.word(method))]
             for arg in args { result.append(contentsOf: anchors(for: arg.expr)) }
             if let last = result.indices.last { result[last] = DiagnosticAnchor(result[last].kind, closingDelimiter: true) }
             return result

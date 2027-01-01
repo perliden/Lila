@@ -179,6 +179,13 @@ public enum LilaTypeChecker {
         var comptimeMatchVMValues: [(name: String, type: LilaType, value: VMValue)] = []
         var templateStrictnessAggregates = LilaJournaledDictionary<String, TemplateStrictnessAggregate>(.templateStrictnessAggregates)
         var templateStrictnessOrder: [String] = []
+        /// Semantic signatures of specialized generic instance methods, keyed by
+        /// `method:<ownerCallGraphID>.<specializedMethodName>`. Populated before body
+        /// checking so recursive generic-method specializations terminate.
+        var genericMethodSemanticCache: [String: LilaObjectMethod] = [:]
+        /// Lowered specialized instance methods grouped by the emitted owner type name
+        /// (`object`/`union` declaration name) and specialized method name.
+        var genericMethodLoweredByOwner: [String: [String: LilaObjectMethod]] = [:]
         /// Per-compile memoized structural fingerprints for Tier 3 cache keys.
         var structuralFingerprintMemo: [String: String] = [:]
         /// Source/stdlib/config identity enabling comptime memo cache reuse.
@@ -565,7 +572,9 @@ public enum LilaTypeChecker {
                 closureCounter: program.closureCounter,
                 syntheticNameCounters: program.syntheticNameCounters,
                 capturedNestedFunctionCanonicals: program.capturedNestedFunctionCanonicals,
-                templateStrictnessOrder: program.templateStrictnessOrder
+                templateStrictnessOrder: program.templateStrictnessOrder,
+                genericMethodSemanticCache: program.genericMethodSemanticCache,
+                genericMethodLoweredByOwner: program.genericMethodLoweredByOwner
             )
         }
 
@@ -589,6 +598,8 @@ public enum LilaTypeChecker {
             program.syntheticNameCounters = snapshot.syntheticNameCounters
             program.capturedNestedFunctionCanonicals = snapshot.capturedNestedFunctionCanonicals
             program.templateStrictnessOrder = snapshot.templateStrictnessOrder
+            program.genericMethodSemanticCache = snapshot.genericMethodSemanticCache
+            program.genericMethodLoweredByOwner = snapshot.genericMethodLoweredByOwner
             program.typeQueryGeneration &+= 1
             program.typeQueryMemo.clear()
         }
@@ -678,6 +689,8 @@ public enum LilaTypeChecker {
         let syntheticNameCounters: [String: Int]
         let capturedNestedFunctionCanonicals: Set<String>
         let templateStrictnessOrder: [String]
+        let genericMethodSemanticCache: [String: LilaObjectMethod]
+        let genericMethodLoweredByOwner: [String: [String: LilaObjectMethod]]
     }
 
     static func persistWhereScopeSymbols(
@@ -1358,6 +1371,9 @@ public enum LilaTypeChecker {
                 sourceHash: cachedSourceHash
             )
             : nil
+        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
+            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
+        }
         do {
             let evaluation = try LilaVMComptimeEvaluator.evaluatePass(
                 statements: lowered,
@@ -1369,6 +1385,9 @@ public enum LilaTypeChecker {
                 configurationIdentity: comptimeConfigurationIdentity
             )
             lowered = evaluation.statements
+            if !ctx.program.genericMethodLoweredByOwner.isEmpty {
+                lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
+            }
             if evaluation.observedHostSensitiveState {
                 ctx.program.comptimeObservedHostSensitiveState = true
             }
@@ -1571,6 +1590,9 @@ public enum LilaTypeChecker {
             warnings: &warnings
         )
         lowered = preludeLowered + lowered
+        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
+            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
+        }
         // Capture comptime function declarations before `evaluatePass` removes them from
         // `lowered`, so later REPL turns' compile-time VM can still resolve them.
         for stmt in lowered {
@@ -1588,6 +1610,9 @@ public enum LilaTypeChecker {
                 ctx.program.entryStrictness.rawValue,
             ].joined(separator: "|")
         ).statements
+        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
+            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
+        }
         // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {
             switch stmt {

@@ -285,6 +285,30 @@ A `sealed typespec` with no `for` list permits no user conformances.
 - Inside generic bodies constrained only by `T: Number`, untyped literals default to `Int64`/`Float64` and unary `-` is rejected (because `Number` includes unsigned integers). Constrain by `SignedInt` or `FloatingPoint` for generic negation.
 - Generic `object`s with `isolated` fields of unconstrained `T` are validated provisionally at declaration time and finalized at monomorphization; similarly, reachable `sync (const | mut) ptr` behind generic `single const ptr T` and any `containsSync` stored via generic substitution are checked at monomorphization. `struct`/`local struct`/`union` generic instantiations allow substituted fields/variants eventually containing sync (least-fixed-point structural `containsSync` over concrete substituted field types, cycle-safe; phantom type arguments that do not occur in stored fields do not make a value containsSync), whereas generic `object`/`local object`/`isolated object`/`synchronized object` fields, stdlib object collections (`Deque`/`Map`/`Set`), and `newtype` underlying types (direct, via alias, or via generic instantiation) reject containsSync substitutions at monomorphization. Alias resolution is transparent and never hides sync fields.
 
+### Generic Instance Methods (Tier 1)
+
+In addition to generic declarations (`object`, `union`, `struct`, generic `fn`), instance methods on `object`/`local object`/`isolated object`/`synchronized object` and `union` declarations may declare trailing method type/comptime parameters after the method name: `fn map<U>(f: ...) -> ...`, `mutating fn add<U>(...)`, `take fn consume<U>(...)`, `fn repeat<comptime N: Int>(...)`. Method parameters cannot shadow enclosing/owner type parameters, associated types, `Self`, or built-in type names. Full rules, call syntax, monomorphization, receiver modes, `invocation`, reflection, and interactions with `Adapts`/`@lifetime`/sync/isolated/`containsSync` live in [GENERIC_METHODS.md](GENERIC_METHODS.md).
+
+- Allowed: object/local/isolated/synchronized instance `fn`, `mutating fn`, `take fn` (union `fn`/`take fn`); generic and non-generic owners; local types; method-level `where` helpers; `comptime` control flow; inference, explicit and partial leading explicit type args, pipes, and invocation targets; static generic methods with explicit method args (`Type.method<T>`, `Owner<Args>.method<T>`); reflection on templates.
+- Forbidden (Tier 1/Tier 2): generic `fn init`, `deinit`, custom `operator`; generic behavioral `typespec` requirements/default implementations; first-class bound generic method values.
+
+```lila
+object Box<T> {
+    public let value: T
+    public fn init(value: T) { self.value := value }
+    @effects(Pure)
+    public fn map<U>(f: @effects(Pure) (T) -> U) -> Box<U> = Box<U>(f(self.value))
+}
+union Maybe<T> = | Some(value: T) | None {
+    public fn map<U>(f: @effects(Pure) (T) -> U) -> Maybe<U> {
+        match self {
+            Some(x) => return Some<U>(f(x))
+            None => return None
+        }
+    }
+}
+```
+
 ### Locality-Polymorphic Generics (`<local? T>`)
 
 - Every unannotated `<T>` implicitly carries `T: Escapable`.

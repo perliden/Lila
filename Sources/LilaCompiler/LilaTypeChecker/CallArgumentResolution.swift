@@ -497,7 +497,10 @@ extension LilaTypeChecker {
                     isSingleExprBody: mDef.isSingleExprBody,
                     body: try sanitizer.rewriteStmts(mDef.body),
                     whereDecls: try sanitizer.rewriteStmts(mDef.whereDecls),
-                    docComment: mDef.docComment
+                    docComment: mDef.docComment,
+                    isStatic: mDef.isStatic,
+                    isStaticConstant: mDef.isStaticConstant,
+                    typeParams: mDef.typeParams
                 )
                 uDef.methods[methodName] = updated
                 if let rIdx = uDef.rawMethods.firstIndex(where: { $0.name == methodName }) {
@@ -555,7 +558,10 @@ extension LilaTypeChecker {
                     isSingleExprBody: mDef.isSingleExprBody,
                     body: try sanitizer.rewriteStmts(mDef.body),
                     whereDecls: try sanitizer.rewriteStmts(mDef.whereDecls),
-                    docComment: mDef.docComment
+                    docComment: mDef.docComment,
+                    isStatic: mDef.isStatic,
+                    isStaticConstant: mDef.isStaticConstant,
+                    typeParams: mDef.typeParams
                 )
                 oDef.methods[methodName] = updated
                 if let rIdx = oDef.rawMethods.firstIndex(where: { $0.name == methodName }) {
