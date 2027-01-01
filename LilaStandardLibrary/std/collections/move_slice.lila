@@ -1,0 +1,139 @@
+module std.collections
+
+@banEffects(Globals)
+public object MoveSlice<T> implements Iterator<T> {
+    private let root: __MoveRoot<T>
+    private var cursor: Int
+    private var end: Int
+
+    @effects(Pure)
+    public fn init(root: __MoveRoot<T>, cursor: Int, end: Int) {
+        self.root := root
+        self.cursor := cursor
+        self.end := end
+    }
+
+    @effects(Pure)
+    public fn remaining() -> Int {
+        return self.end - self.cursor
+    }
+
+    @effects(Pure)
+    public fn isEmpty() -> Bool {
+        return self.cursor >= self.end
+    }
+
+    @effects(Contained)
+    public mutating fn next() -> Optional<T> {
+        if self.cursor >= self.end {
+            return None
+        }
+        let idx := self.cursor
+        self.cursor := idx + 1
+        return Some(__moveRootTake<T>(self.root, idx))
+    }
+
+    @effects(Contained)
+    private mutating fn clearRemaining() {
+        while self.cursor < self.end {
+            self.end := self.end - 1
+            __moveRootClear<T>(self.root, self.end)
+        }
+    }
+
+    @effects(Contained)
+    deinit {
+        self.clearRemaining()
+    }
+
+    @effects(Contained, Adapts)
+    public take fn splitAt(mid: Int) -> (MoveSlice<T>, MoveSlice<T>) {
+        let n := self.end - self.cursor
+        if mid < 0 or mid > n {
+            self.clearRemaining()
+            __trap("MoveSlice splitAt index out of bounds")
+        }
+        let start := self.cursor
+        let totalEnd := self.end
+        self.cursor := totalEnd
+        return (
+            MoveSlice<T>(root: self.root, cursor: start, end: start + mid),
+            MoveSlice<T>(root: self.root, cursor: start + mid, end: totalEnd)
+        )
+    }
+
+    @effects(Contained, Adapts)
+    public take fn splitBalanced(parts: Int) -> Array<MoveSlice<T>> {
+        if parts <= 0 {
+            self.clearRemaining()
+            __trap("splitBalanced parts must be >= 1")
+        }
+        let n := self.end - self.cursor
+        var out := Array<MoveSlice<T>>()
+        if n == 0 {
+            self.cursor := self.end
+            return out
+        }
+        var k := n
+        if parts < n {
+            k := parts
+        }
+        let base := n div k
+        let rem := n mod k
+        out.reserve(k)
+        let start0 := self.cursor
+        let totalEnd := self.end
+        var offset := 0
+        var i := 0
+        while i < k {
+            var chunkLen := base
+            if i < rem {
+                chunkLen := chunkLen + 1
+            }
+            out.add(MoveSlice<T>(root: self.root, cursor: start0 + offset, end: start0 + offset + chunkLen))
+            offset := offset + chunkLen
+            i := i + 1
+        }
+        self.cursor := totalEnd
+        return out
+    }
+
+    @effects(Contained, Adapts)
+    public take fn consumeEachView<local? F: CallableMut(view T) -> Void>(take f: F) -> Void {
+        var fMut := take f
+        while self.cursor < self.end {
+            let idx := self.cursor
+            fMut(__moveRootAt<T>(self.root, idx))
+            __moveRootClear<T>(self.root, idx)
+            self.cursor := idx + 1
+        }
+    }
+}
+
+@effects(Contained)
+public fn takeMove<T>(items: mut Array<T>) -> MoveSlice<T> {
+    let n := items.count()
+    if n == 0 {
+        return MoveSlice<T>(root: __moveRootEmpty<T>(), cursor: 0, end: 0)
+    }
+    let root := __moveRootDetach<T>(mut items)
+    return MoveSlice<T>(root: root, cursor: 0, end: n)
+}
+
+@effects(Contained, Adapts)
+public fn splitAt<T>(take ms: MoveSlice<T>, mid: Int) -> (MoveSlice<T>, MoveSlice<T>) {
+    return (take ms).splitAt(mid)
+}
+
+@effects(Contained, Adapts)
+public fn splitBalanced<T>(take ms: MoveSlice<T>, parts: Int) -> Array<MoveSlice<T>> {
+    return (take ms).splitBalanced(parts)
+}
+
+@effects(Contained, Adapts)
+public fn consumeEachView<T, local? F: CallableMut(view T) -> Void>(
+    take ms: MoveSlice<T>,
+    take f: F
+) -> Void {
+    (take ms).consumeEachView(take f)
+}

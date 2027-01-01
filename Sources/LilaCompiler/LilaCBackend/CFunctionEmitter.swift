@@ -113,7 +113,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
+             .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("unsupported main() return type '\(mainFn.returnIRType.displayName)'")
@@ -181,6 +181,11 @@ final class CFunctionEmitter {
         let fn: IRFunction
         let hasGcFrame: Bool
         let hasIsoRegionPush: Bool
+        let hasTrapFrame: Bool
+        let guardCapacity: Int
+        let monitorCapacity: Int
+        let hasMonitorTracking: Bool
+        let usesRegionStack: Bool
         let rcCleanupRegs: [(reg: IRReg, type: IRType)]
         let paramPtrExpr: [IRReg: String]
 
@@ -195,11 +200,55 @@ final class CFunctionEmitter {
         lines.append("/* func \(fn.name) */")
         lines.append("static \(helper.functionSignature(fn, name: ctx.funcName(fn.id))) {")
 
+        let isoRegionPushExpr: String? = {
+            guard fn.isIsolatedObjectMethod, let selfReg = fn.paramRegs.first else { return nil }
+            return extractRegionPointerExpr(reg: selfReg, type: fn.locals[selfReg].type)
+        }()
+        let hasIsoRegionPush = isoRegionPushExpr != nil
+        var pushGuardSites = 0
+        var lockSites = 0
+        var hasRegionPushInst = false
+        for block in fn.blocks {
+            for inst in block.instructions {
+                switch inst {
+                case .pushDropGuard, .pushConditionalDropGuard:
+                    pushGuardSites += 1
+                case .lockMonitor:
+                    lockSites += 1
+                case .pushRegion:
+                    hasRegionPushInst = true
+                default:
+                    break
+                }
+            }
+        }
+        let usesRegionStack = hasIsoRegionPush || hasRegionPushInst
+        let gcLocals = fn.locals.filter { ctx.mayReachRegionSlot($0.type) }
+        let hasGcFrame = !gcLocals.isEmpty
+        let needsTrapFrame = pushGuardSites > 0 || lockSites > 0 || hasGcFrame || usesRegionStack
+        let guardCapacity = max(1, pushGuardSites)
+        let hasMonitorTracking = needsTrapFrame && lockSites > 0
+        let monitorCapacity = max(1, lockSites)
+
         // Declare all locals zero-initialized.
         for local in fn.locals {
             let ct = ctx.cTypeName(for: local.type)
             let zero = ctx.zeroExpr(for: local.type)
             lines.append("    \(ct) \(ctx.regName(local.reg)) = \(zero);")
+        }
+
+        if needsTrapFrame {
+            lines.append("    LilaDropGuard _lila_drop_guards[\(guardCapacity)];")
+            lines.append("    int64_t _lila_drop_guard_count = 0;")
+            lines.append("    LilaTrapFrame _lila_trap;")
+            lines.append("    char* _lila_trap_msg = NULL;")
+            if usesRegionStack {
+                lines.append("    int64_t _lila_region_depth = lila_region_stack_depth();")
+            }
+            if hasMonitorTracking {
+                lines.append("    void* _lila_monitors[\(monitorCapacity)];")
+                lines.append("    int64_t _lila_monitor_count = 0;")
+            }
         }
 
         // Bind C parameters to param registers, retaining C-managed RC params.
@@ -229,19 +278,12 @@ final class CFunctionEmitter {
         }
 
         // Isolated object method region push.
-        var hasIsoRegionPush = false
-        if fn.isIsolatedObjectMethod, let selfReg = fn.paramRegs.first {
-            let selfType = fn.locals[selfReg].type
-            if let regionExpr = extractRegionPointerExpr(reg: selfReg, type: selfType) {
-                hasIsoRegionPush = true
-                lines.append("    LilaRegion* _iso_region = \(regionExpr);")
-                lines.append("    lila_region_push(_iso_region);")
-            }
+        if let regionExpr = isoRegionPushExpr {
+            lines.append("    LilaRegion* _iso_region = \(regionExpr);")
+            lines.append("    lila_region_push(_iso_region);")
         }
 
         // Shadow-root frame (only for functions with locals that may reach region slots).
-        let gcLocals = fn.locals.filter { ctx.mayReachRegionSlot($0.type) }
-        let hasGcFrame = !gcLocals.isEmpty
         if hasGcFrame {
             lines.append("    LilaGcRootEntry _gc_entries[\(gcLocals.count)] = {")
             for local in gcLocals {
@@ -264,9 +306,19 @@ final class CFunctionEmitter {
             fn: fn,
             hasGcFrame: hasGcFrame,
             hasIsoRegionPush: hasIsoRegionPush,
+            hasTrapFrame: needsTrapFrame,
+            guardCapacity: guardCapacity,
+            monitorCapacity: monitorCapacity,
+            hasMonitorTracking: hasMonitorTracking,
+            usesRegionStack: usesRegionStack,
             rcCleanupRegs: rcCleanupRegs,
             paramPtrExpr: paramPtrExpr
         )
+
+        if needsTrapFrame {
+            lines.append("    lila_trap_push(&_lila_trap);")
+            lines.append("    if (setjmp(_lila_trap.env) == 0) {")
+        }
 
         for block in fn.blocks {
             lines.append("bb_\(block.id):")
@@ -277,8 +329,47 @@ final class CFunctionEmitter {
             emitTerminator(block.terminator, state: state, into: &lines)
         }
 
+        if needsTrapFrame {
+            lines.append("    } else {")
+            lines.append("        _lila_trap_msg = lila_trap_detach(&_lila_trap);")
+            lines.append("        lila_drop_guards_unwind(_lila_drop_guards, _lila_drop_guard_count);")
+            lines.append("        _lila_drop_guard_count = 0;")
+            if hasMonitorTracking {
+                lines.append("        for (int64_t _lmi = _lila_monitor_count - 1; _lmi >= 0; --_lmi) { lila_monitor_exit(_lila_monitors[_lmi]); }")
+                lines.append("        _lila_monitor_count = 0;")
+            }
+            if hasGcFrame {
+                lines.append("        lila_gc_pop_frame();")
+            }
+            if usesRegionStack {
+                lines.append("        lila_region_stack_restore(_lila_region_depth);")
+            }
+            lines.append("        lila_trap_raise_owned(_lila_trap_msg);")
+            lines.append("    }")
+        }
+
         lines.append("}")
         lines.append("")
+    }
+
+    private func emitDropGuardPush(
+        reg: IRReg,
+        flagReg: IRReg?,
+        state: FunctionEmitState,
+        into lines: inout [String]
+    ) {
+        let ty = state.localType(reg)
+        let needsDrop = ctx.module.typeNeedsDrop(ty)
+            || ctx.needsCRelease(ty)
+            || CBackendContext.isInvocationOrThreadHandle(ty)
+        let dropFn = needsDrop ? "lila_drop_void_\(ctx.typeKey(for: ty))" : "NULL"
+        let flagExpr = flagReg.map { "(bool*)&\(ctx.regName($0))" } ?? "NULL"
+        lines.append("    if (_lila_drop_guard_count < \(state.guardCapacity)) {")
+        lines.append("        _lila_drop_guards[_lila_drop_guard_count].slot = (void*)&\(ctx.regName(reg));")
+        lines.append("        _lila_drop_guards[_lila_drop_guard_count].drop_fn = \(dropFn);")
+        lines.append("        _lila_drop_guards[_lila_drop_guard_count].moved_flag = \(flagExpr);")
+        lines.append("        _lila_drop_guard_count += 1;")
+        lines.append("    }")
     }
 
     private func extractRegionPointerExpr(reg: IRReg, type: IRType) -> String? {
@@ -305,7 +396,7 @@ final class CFunctionEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .structType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .structType, .syncObjectType, .unionType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref:
             return nil
@@ -378,6 +469,9 @@ final class CFunctionEmitter {
         }
         if state.hasIsoRegionPush {
             lines.append("        lila_region_pop();")
+        }
+        if state.hasTrapFrame {
+            lines.append("        lila_trap_pop(&_lila_trap);")
         }
         if retType == .void {
             lines.append("        return;")
@@ -547,9 +641,15 @@ final class CFunctionEmitter {
             lines.append("    if (!\(ctx.regName(flag))) {")
             emitDropValue(src: src, dropType: drop.type, into: &lines, indent: "        ")
             lines.append("    }")
-        case .pushDropGuard, .pushConditionalDropGuard, .popDropGuard:
-            // v1 uses abort-on-panic semantics (see docs/C_CODEGEN_PLAN.md §2).
-            break
+        case .pushDropGuard(let reg):
+            emitDropGuardPush(reg: reg, flagReg: nil, state: state, into: &lines)
+        case .pushConditionalDropGuard(let reg, let flagReg):
+            emitDropGuardPush(reg: reg, flagReg: flagReg, state: state, into: &lines)
+        case .popDropGuard(let count):
+            if count > 0 {
+                lines.append("    _lila_drop_guard_count -= \(count);")
+                lines.append("    if (_lila_drop_guard_count < 0) _lila_drop_guard_count = 0;")
+            }
         case .pushRegion(let obj):
             if let regionExpr = extractRegionPointerExpr(reg: obj, type: state.localType(obj)) {
                 lines.append("    lila_region_push(\(regionExpr));")
@@ -562,8 +662,21 @@ final class CFunctionEmitter {
             emitCallIndirect(dst: dst, callee: callee, args: args, state: state, into: &lines)
         case .lockMonitor(let syncObjReg):
             lines.append("    lila_monitor_enter(\(ctx.regName(syncObjReg)));")
+            if state.hasMonitorTracking {
+                lines.append("    if (_lila_monitor_count < \(state.monitorCapacity)) { _lila_monitors[_lila_monitor_count++] = (void*)\(ctx.regName(syncObjReg)); }")
+            }
         case .unlockMonitor(let syncObjReg):
             lines.append("    lila_monitor_exit(\(ctx.regName(syncObjReg)));")
+            if state.hasMonitorTracking {
+                let monExpr = "(void*)\(ctx.regName(syncObjReg))"
+                lines.append("    for (int64_t _lmi = _lila_monitor_count - 1; _lmi >= 0; --_lmi) {")
+                lines.append("        if (_lila_monitors[_lmi] == \(monExpr)) {")
+                lines.append("            for (int64_t _lmj = _lmi; _lmj + 1 < _lila_monitor_count; ++_lmj) _lila_monitors[_lmj] = _lila_monitors[_lmj + 1];")
+                lines.append("            _lila_monitor_count -= 1;")
+                lines.append("            break;")
+                lines.append("        }")
+                lines.append("    }")
+            }
         case .createInvocation(let dst, let funcID, let capRegs, let argRegs):
             emitCreateInvocation(dst: dst, funcID: funcID, capRegs: capRegs, argRegs: argRegs, state: state, into: &lines)
         case .intrinsic(let dst, let op, _, let args):
@@ -935,6 +1048,10 @@ final class CFunctionEmitter {
         state: FunctionEmitState,
         into lines: inout [String]
     ) {
+        if elements.isEmpty && capacity == 0 {
+            emitAssign(dst: dst, expr: "lila_buffer_empty()", type: state.localType(dst), retainNew: false, into: &lines)
+            return
+        }
         let elemType: IRType
         if case .buffer(let inner) = state.localType(dst) {
             elemType = inner
@@ -1069,7 +1186,7 @@ final class CFunctionEmitter {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+             .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("refField on unsupported base type '\(baseType.displayName)'")
@@ -1197,6 +1314,14 @@ final class CFunctionEmitter {
         }
     }
 
+    private func emitDisarmDropGuard(reg: IRReg, state: FunctionEmitState, into lines: inout [String]) {
+        guard state.hasTrapFrame else { return }
+        let addr = "(void*)&\(ctx.regName(reg))"
+        lines.append("    for (int64_t _dgi = 0; _dgi < _lila_drop_guard_count; ++_dgi) {")
+        lines.append("        if (_lila_drop_guards[_dgi].slot == \(addr)) { _lila_drop_guards[_dgi].drop_fn = NULL; }")
+        lines.append("    }")
+    }
+
     private func emitCallDirect(
         dst: IRReg,
         funcID: IRFuncID,
@@ -1206,6 +1331,10 @@ final class CFunctionEmitter {
         into lines: inout [String]
     ) {
         let callee = ctx.module.functions[funcID]
+        for (idx, argReg) in args.enumerated()
+        where idx < callee.params.count && callee.params[idx].passMode == .ownedTransfer {
+            emitDisarmDropGuard(reg: argReg, state: state, into: &lines)
+        }
         let callArgs = args.enumerated().map { idx, argReg -> String in
             if idx < callee.params.count && ctx.isPassedByConstPtr(callee.params[idx]) {
                 return blockPtrExpr[argReg] ?? state.paramPtrExpr[argReg] ?? "&\(ctx.regName(argReg))"
@@ -1283,7 +1412,7 @@ final class CFunctionEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .invocation, .threadHandle,
+             .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             lines.append("    lila_panic(\"callIndirect on non-function value\");")
             return

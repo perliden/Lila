@@ -89,7 +89,28 @@ public final class VMHeapBox: @unchecked Sendable {
 public final class VMBufferIdentity: @unchecked Sendable {
     let lock = NSRecursiveLock()
 
+    /// Shared immutable identity for zero-capacity buffers created without backing storage.
+    static let empty = VMBufferIdentity()
+
     public init() {}
+}
+
+/// Shared mutable backing state for `MoveSlice<T>` ranges. Sendability is
+/// unchecked because all slot reads/writes are serialized by `lock` and disjoint
+/// ranges only drop their own slots.
+public final class VMMoveRootBox: @unchecked Sendable {
+    let lock = NSRecursiveLock()
+    var elements: [VMValue?]
+    var capacity: Int
+
+    init(elements: [VMValue?], capacity: Int) {
+        self.elements = elements
+        self.capacity = capacity
+    }
+
+    /// Shared read-only root for empty MoveSlice ranges. No indexed operation can
+    /// mutate it because cursor/end ranges over it are always empty.
+    static let empty = VMMoveRootBox(elements: [], capacity: 0)
 }
 
 /// Mutable cell captured by a closure. Sendability is unchecked because cells
@@ -437,6 +458,7 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
     case syncBoxField(box: VMSynchronizedBox, fieldIndex: Int)
     case field(parent: VMRef, fieldIndex: Int)
     case bufferElement(parent: VMRef, index: Int)
+    case moveRootElement(box: VMMoveRootBox, index: Int)
 
     public static func == (lhs: VMRef, rhs: VMRef) -> Bool {
         switch (lhs, rhs) {
@@ -456,6 +478,8 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
             return p1 == p2 && i1 == i2
         case (.bufferElement(let p1, let i1), .bufferElement(let p2, let i2)):
             return p1 == p2 && i1 == i2
+        case (.moveRootElement(let b1, let i1), .moveRootElement(let b2, let i2)):
+            return b1 === b2 && i1 == i2
         default:
             return false
         }
@@ -613,6 +637,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case syncObject(typeID: IRTypeID, box: VMSynchronizedBox)
     case unionVal(typeID: IRTypeID, variantIndex: Int, fields: [VMValue])
     case buffer(elements: [VMValue?], capacity: Int, identity: VMBufferIdentity = VMBufferIdentity())
+    case moveRoot(VMMoveRootBox)
     case channelHandle(VMChannelHandleBox)
     case pipeControlHandle(VMPipeControlBox)
     case pendingHandle(VMParallelTaskBox)
@@ -1264,6 +1289,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 ? LilaDiagnosticFormatting.displayName(module.unions[tid].name)
                 : "Union"
         case .buffer: return "Array"
+        case .moveRoot: return "MoveRoot"
         case .channelHandle(let box): return "ChannelHandle<\(box.elementType.descriptionName)>"
         case .pipeControlHandle: return "__PipeControlHandle"
         case .pendingHandle: return "__PendingHandle"
@@ -1367,6 +1393,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "\(variantName)(\(fieldStrs.joined(separator: ", ")))"
         case .buffer(_, let cap, _):
             return "<buffer capacity=\(cap)>"
+        case .moveRoot:
+            return "<move root>"
         case .channelHandle:
             return "<channel handle>"
         case .pipeControlHandle:

@@ -2251,6 +2251,7 @@ extension FunctionLowerer {
         case .unionType(let uid):
             return .custom(lowerer.module.unions.indices.contains(uid) ? lowerer.module.unions[uid].name : "Union#\(uid)")
         case .buffer(let e): return .buffer(inferLilaType(from: e))
+        case .moveRoot(let e): return .moveRoot(inferLilaType(from: e))
         case .channelHandle(let e): return .channelHandle(inferLilaType(from: e))
         case .pipeControlHandle: return .pipeControlHandle
         case .pendingHandle: return .pendingHandle
@@ -2287,7 +2288,7 @@ extension FunctionLowerer {
         case .uint32: return .uint32(1)
         case .uint64: return .uint64(1)
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("for-range loop requires integer IR type, got '\(irType)'")
@@ -2407,7 +2408,7 @@ extension FunctionLowerer {
             emit(.derefPointer(dst: deref, ptr: reg))
             return (deref, inner)
         case .void, .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return (reg, irType)
@@ -2447,7 +2448,7 @@ extension FunctionLowerer {
             let f = obj.fields[fIdx]
             return (fIdx, (f.type.toLilaType(), f.irType))
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+             .float32, .float64, .string, .bool, .void, .unionType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct(nonAggregateError)

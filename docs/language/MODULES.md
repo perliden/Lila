@@ -76,7 +76,7 @@ public open std.collections { Array, FixedArray }  // Re-export (used in std.pre
 
 Every module and entry file implicitly has `std.prelude` open at lower precedence than explicit local declarations and explicit `open` directives. In addition to compiler built-ins (`Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`), `std.prelude` publicly re-exports:
 
-- `std.collections`: `Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`
+- `std.collections`: `Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `MoveSlice`, `takeMove`, `splitAt`, `splitBalanced`, `consumeEachView`
 - `std.string`: `StringSlice`, `emptyStringSlice`
 - `std.ranges`: `Range`, `ClosedRange`
 - `std.assert`: `assert`, `assertEq`, `panic`

@@ -18,6 +18,17 @@ extension LilaTypeChecker {
         LilaStdlibNames.mpmcReceiver,
     ]
 
+    static func isMoveSliceType(_ type: LilaType) -> Bool {
+        switch type {
+        case .generic(let name, _):
+            return name == LilaStdlibNames.moveSlice
+        case .custom(let name):
+            return IRLayoutSpecialClassifier.matchesGenericName(name, base: LilaStdlibNames.moveSlice)
+        default:
+            return false
+        }
+    }
+
     static func channelEndpointBaseName(of type: LilaType) -> String? {
         let rawName: String
         switch type {
@@ -71,7 +82,7 @@ extension LilaTypeChecker {
             return true
         }
         switch type {
-        case .pointer(_, let inner), .buffer(let inner), .channelHandle(let inner),
+        case .pointer(_, let inner), .buffer(let inner), .moveRoot(let inner), .channelHandle(let inner),
              .localComposite(let inner), .invocation(let inner, _), .threadHandle(let inner):
             return containsChannelEndpointType(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
         case .tuple(let elements):
@@ -208,7 +219,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
+             .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
              .tuple, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred:
             return nil

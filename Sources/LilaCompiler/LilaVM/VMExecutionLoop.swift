@@ -104,6 +104,15 @@ struct RegionGCMarker {
                     worklist.append(.value(elem))
                 }
             }
+        case .moveRoot(let box):
+            box.lock.lock()
+            let elems = box.elements
+            box.lock.unlock()
+            for elem in elems {
+                if let elem {
+                    worklist.append(.value(elem))
+                }
+            }
         case .function:
             break
         case .closure(_, let captures):
@@ -181,6 +190,11 @@ struct RegionGCMarker {
             markSyncBox(box)
         case .field(let parent, _), .bufferElement(let parent, _):
             worklist.append(.ref(parent))
+        case .moveRootElement(let box, let idx):
+            box.lock.lock()
+            let val = idx >= 0 && idx < box.elements.count ? box.elements[idx] : nil
+            box.lock.unlock()
+            if let val { worklist.append(.value(val)) }
         }
     }
 
@@ -320,7 +334,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .ref, .captureCell, .function,
+             .syncObject, .moveRoot, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo, .methodReference:
             return false
@@ -1205,7 +1219,7 @@ extension LilaVM {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized,
-             .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .function,
+             .syncObject, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo, .methodReference:
             return false
@@ -1244,7 +1258,7 @@ extension LilaVM {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .methodReference, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectType, .invocationInfo, .methodReference, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
 

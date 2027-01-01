@@ -78,6 +78,8 @@ extension LilaTypeChecker {
             return false
         case .string, .buffer, .tuple:
             return true
+        case .moveRoot:
+            return false
         case .selfType, .associated, .localComposite:
             return true
         case .custom(let name):
@@ -552,7 +554,7 @@ extension LilaTypeChecker {
         case .tuple,
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
+             .string, .bool, .void, .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
              .function, .erasedClosure, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil
@@ -568,7 +570,7 @@ extension LilaTypeChecker {
         case .tuple,
              .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .bool, .void, .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
+             .string, .bool, .void, .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated,
              .function, .erasedClosure, .invocation, .threadHandle, .constant,
              .reflectDescriptor, .localComposite, .inferred:
             return nil

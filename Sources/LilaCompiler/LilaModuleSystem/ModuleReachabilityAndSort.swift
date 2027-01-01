@@ -217,7 +217,7 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             collectType(pointee)
         case .tuple(let elements):
             for element in elements { collectType(element) }
-        case .buffer(let element):
+        case .buffer(let element), .moveRoot(let element):
             collectType(element)
         case .channelHandle(let element):
             collectType(element)
@@ -505,7 +505,7 @@ extension LilaModuleSystem {
             return prefix + [member]
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType,
-             .generic, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
+             .generic, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
             return nil
         }

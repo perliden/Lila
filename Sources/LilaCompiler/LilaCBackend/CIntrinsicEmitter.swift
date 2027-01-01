@@ -101,7 +101,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
+             .buffer, .moveRoot, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             throw LilaCBackendError.unsupportedConstruct("expected channel endpoint handle, got '\(ty.displayName)'")
         }
@@ -131,7 +131,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
+             .buffer, .moveRoot, .pointer, .function, .erasedClosure, .invocation, .threadHandle,
              .reflectDescriptor, .invocationInfo, .ref, .captureCell:
             return .void
         }
@@ -145,7 +145,7 @@ final class CIntrinsicEmitter {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .structType, .objectType, .syncObjectType, .unionType,
-             .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
+             .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -311,6 +311,53 @@ final class CIntrinsicEmitter {
 
         case .bufEmpty:
             lines.append("    \(d) = lila_buffer_empty_ref();")
+
+        case .bufEmptyVal:
+            emitAssign(dst, "lila_buffer_empty()", dstType, false, &lines)
+
+        case .moveRootEmpty:
+            emitAssign(dst, "lila_buffer_empty()", dstType, false, &lines)
+
+        case .moveRootDetach:
+            let (arrPtr, obj) = try pipeArrayObjAddr(reg: args[0], in: fn)
+            guard let sIdx = obj.fieldIndex(named: "storage"),
+                  let lIdx = obj.fieldIndex(named: "len"),
+                  let cIdx = obj.fieldIndex(named: "cap") else {
+                throw LilaCBackendError.unsupportedConstruct("Array object '\(obj.name)' missing storage/len/cap fields")
+            }
+            guard case .moveRoot(let elem) = dstType else {
+                throw LilaCBackendError.unsupportedConstruct("moveRootDetach destination is not a move root")
+            }
+            let eKey = ctx.typeKey(for: elem)
+            let eCT = ctx.cTypeName(for: elem)
+            let retainFn = ctx.isCManagedRC(elem) ? "lila_retain_void_\(eKey)" : "NULL"
+            let dropFn = (ctx.module.typeNeedsDrop(elem) || ctx.needsCRelease(elem) || CBackendContext.isInvocationOrThreadHandle(elem)) ? "lila_drop_void_\(eKey)" : "NULL"
+            let traceFn = ctx.mayReachRegionSlot(elem) ? "lila_trace_\(eKey)" : "NULL"
+            let replacement = freshTmp()
+            let tmp = freshTmp()
+            lines.append("    LilaBuffer* \(replacement) = lila_buffer_alloc(0, sizeof(\(eCT)), \(retainFn), \(dropFn), \(traceFn));")
+            lines.append("    LilaBuffer* \(tmp) = lila_move_root_detach(&(\(arrPtr))->f\(sIdx), &(\(arrPtr))->f\(lIdx), &(\(arrPtr))->f\(cIdx), \(replacement));")
+            emitAssign(dst, tmp, dstType, false, &lines)
+
+        case .moveRootTake:
+            let root = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let tmp = freshTmp()
+            let ct = ctx.cTypeName(for: dstType)
+            lines.append("    \(ct) \(tmp) = \(ctx.zeroExpr(for: dstType));")
+            lines.append("    lila_move_root_take(\(root), \(idx), &\(tmp));")
+            emitAssign(dst, tmp, dstType, false, &lines)
+
+        case .moveRootClear:
+            let root = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            lines.append("    lila_move_root_clear(\(root), \(idx));")
+
+        case .moveRootAt:
+            let root = unwrapIfLocalPtr(reg: args[0], in: fn).expr
+            let idx = unwrapIfLocalPtr(reg: args[1], in: fn).expr
+            let ct = ctx.cTypeName(for: dstType)
+            lines.append("    \(d) = (\(ct))lila_move_root_at(\(root), \(idx));")
 
         // MARK: Invocations & Threads
         case .executeInvocation:
@@ -1339,9 +1386,18 @@ final class CIntrinsicEmitter {
         }
         let newCap = freshTmp()
         let vTmp = freshTmp()
+        let eKey = ctx.typeKey(for: elemType)
+        let eCT = ctx.cTypeName(for: elemType)
+        let retainFn = ctx.isCManagedRC(elemType) ? "lila_retain_void_\(eKey)" : "NULL"
+        let dropFn = (ctx.module.typeNeedsDrop(elemType) || ctx.needsCRelease(elemType) || CBackendContext.isInvocationOrThreadHandle(elemType)) ? "lila_drop_void_\(eKey)" : "NULL"
+        let traceFn = ctx.mayReachRegionSlot(elemType) ? "lila_trace_\(eKey)" : "NULL"
         lines.append("    if ((\(arrExpr))->f\(lIdx) >= (\(arrExpr))->f\(cIdx)) {")
         lines.append("        int64_t \(newCap) = (\(arrExpr))->f\(cIdx) < 4 ? 4 : (\(arrExpr))->f\(cIdx) * 2;")
-        lines.append("        lila_buffer_resize(&(\(arrExpr))->f\(sIdx), (\(arrExpr))->f\(lIdx), \(newCap));")
+        lines.append("        if ((\(arrExpr))->f\(cIdx) == 0) {")
+        lines.append("            (\(arrExpr))->f\(sIdx) = lila_buffer_alloc(\(newCap), sizeof(\(eCT)), \(retainFn), \(dropFn), \(traceFn));")
+        lines.append("        } else {")
+        lines.append("            lila_buffer_resize(&(\(arrExpr))->f\(sIdx), (\(arrExpr))->f\(lIdx), \(newCap));")
+        lines.append("        }")
         lines.append("        (\(arrExpr))->f\(cIdx) = \(newCap);")
         lines.append("    }")
         lines.append("    \(ctx.cTypeName(for: elemType)) \(vTmp) = \(valueExpr);")

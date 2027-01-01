@@ -667,7 +667,7 @@ extension LilaTypeChecker {
             return containsMutOrMultiplePtr(pointee, env: env, activeTypeParams: activeTypeParams, visited: &visited)
         case .localComposite(let inner):
             return containsMutOrMultiplePtr(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .buffer(let elem):
+        case .buffer(let elem), .moveRoot(let elem):
             return containsMutOrMultiplePtr(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
         case .tuple(let elements):
             return elements.contains { containsMutOrMultiplePtr($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }

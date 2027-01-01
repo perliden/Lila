@@ -133,6 +133,7 @@ extension LilaTypeChecker.FlowState {
     struct BranchSnapshot {
         let movedVariables: Set<LilaTypeChecker.VarKey>
         let definitelyMovedVariables: Set<LilaTypeChecker.VarKey>
+        let definitelyEmptiedCollections: Set<LilaTypeChecker.VarKey>
         let unexaminedResults: Set<LilaStrictnessTracker.ResultValueID>
         let initState: LilaTypeChecker.InitDefiniteState?
         let invocationVars: LilaTypeChecker.InvocationVarSnapshot
@@ -143,6 +144,7 @@ extension LilaTypeChecker.FlowState {
             BranchSnapshot(
                 movedVariables: movedVariables.filter { $0.scopeDepth < limit },
                 definitelyMovedVariables: definitelyMovedVariables.filter { $0.scopeDepth < limit },
+                definitelyEmptiedCollections: definitelyEmptiedCollections.filter { $0.scopeDepth < limit },
                 unexaminedResults: unexaminedResults.filter { $0.key.scopeDepth < limit },
                 initState: initState,
                 invocationVars: invocationVars,
@@ -156,6 +158,7 @@ extension LilaTypeChecker.FlowState {
         let bodyScopeDepth: Int
         let beforeMoved: Set<LilaTypeChecker.VarKey>
         let beforeDefMoved: Set<LilaTypeChecker.VarKey>
+        let beforeEmptied: Set<LilaTypeChecker.VarKey>
         let savedLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<LilaTypeChecker.VarKey>)?
         let beforeUnexamined: Set<LilaStrictnessTracker.ResultValueID>
         let savedLoopBodyDepth: Int?
@@ -166,6 +169,7 @@ extension LilaTypeChecker.FlowState {
         let beforeLocalProvenances: LilaTypeChecker.LocalProvenanceSnapshot
         let savedBreakMovedVariables: Set<LilaTypeChecker.VarKey>
         let savedBreakDefMovedVariables: Set<LilaTypeChecker.VarKey>
+        let savedBreakDefEmptiedCollections: Set<LilaTypeChecker.VarKey>
         let savedHasBreakEdge: Bool
         let savedBreakMaybeAssignedLetFields: Set<String>
     }
@@ -176,18 +180,21 @@ extension LilaTypeChecker.FlowState {
     ) -> BranchSnapshot {
         let moved: Set<LilaTypeChecker.VarKey>
         let defMoved: Set<LilaTypeChecker.VarKey>
+        let defEmptied: Set<LilaTypeChecker.VarKey>
         let unexamined: Set<LilaStrictnessTracker.ResultValueID>
         let locks: [LilaTypeChecker.ActiveBorrowLock]
         let provenances: LilaTypeChecker.LocalProvenanceSnapshot
         if let limit = filterBelowScopeCount {
             moved = movedVariables.filter { $0.scopeDepth < limit }
             defMoved = definitelyMovedVariables.filter { $0.scopeDepth < limit }
+            defEmptied = definitelyEmptiedCollections.filter { $0.scopeDepth < limit }
             unexamined = program.strictness.snapshotUnexaminedResults().filter { $0.key.scopeDepth < limit }
             locks = activeBorrowLocks.filter { $0.ownerScopeDepth < limit }
             provenances = LilaTypeChecker.snapshotLocalProvenances(in: program.env).filter { $0.key.scopeDepth < limit }
         } else {
             moved = movedVariables
             defMoved = definitelyMovedVariables
+            defEmptied = definitelyEmptiedCollections
             unexamined = program.strictness.snapshotUnexaminedResults()
             locks = activeBorrowLocks
             provenances = LilaTypeChecker.snapshotLocalProvenances(in: program.env)
@@ -195,6 +202,7 @@ extension LilaTypeChecker.FlowState {
         return BranchSnapshot(
             movedVariables: moved,
             definitelyMovedVariables: defMoved,
+            definitelyEmptiedCollections: defEmptied,
             unexaminedResults: unexamined,
             initState: initState,
             invocationVars: LilaTypeChecker.snapshotInvocationVarStates(in: program.env),
@@ -206,6 +214,7 @@ extension LilaTypeChecker.FlowState {
     mutating func restore(_ snapshot: BranchSnapshot, program: LilaTypeChecker.ProgramCheckState) {
         movedVariables = snapshot.movedVariables
         definitelyMovedVariables = snapshot.definitelyMovedVariables
+        definitelyEmptiedCollections = snapshot.definitelyEmptiedCollections
         program.strictness.restoreUnexaminedResults(snapshot.unexaminedResults)
         initState = snapshot.initState
         LilaTypeChecker.restoreInvocationVarStates(snapshot.invocationVars, into: &program.env)
@@ -220,6 +229,7 @@ extension LilaTypeChecker.FlowState {
     ) {
         var joinedMoved: Set<LilaTypeChecker.VarKey>? = nil
         var joinedDefMoved: Set<LilaTypeChecker.VarKey>? = nil
+        var joinedDefEmptied: Set<LilaTypeChecker.VarKey>? = nil
         var joinedUnexamined: Set<LilaStrictnessTracker.ResultValueID>? = nil
         var joinedDefInit: Set<String>? = nil
         var joinedMaybeLet: Set<String> = baseline.initState?.maybeAssignedLetFields ?? []
@@ -230,6 +240,7 @@ extension LilaTypeChecker.FlowState {
         for (state, exits) in arms where !exits {
             joinedMoved = joinedMoved?.union(state.movedVariables) ?? state.movedVariables
             joinedDefMoved = joinedDefMoved?.intersection(state.definitelyMovedVariables) ?? state.definitelyMovedVariables
+            joinedDefEmptied = joinedDefEmptied?.intersection(state.definitelyEmptiedCollections) ?? state.definitelyEmptiedCollections
             joinedUnexamined = joinedUnexamined?.union(state.unexaminedResults) ?? state.unexaminedResults
             if let armInit = state.initState {
                 joinedDefInit = joinedDefInit?.intersection(armInit.definitelyInitialized) ?? armInit.definitelyInitialized
@@ -244,10 +255,12 @@ extension LilaTypeChecker.FlowState {
         if nonExitingInv.isEmpty {
             var allExitingMoved: Set<LilaTypeChecker.VarKey>? = nil
             var allExitingDefMoved: Set<LilaTypeChecker.VarKey>? = nil
+            var allExitingDefEmptied: Set<LilaTypeChecker.VarKey>? = nil
             var allExitingUnexamined: Set<LilaStrictnessTracker.ResultValueID>? = nil
             for (state, _) in arms {
                 allExitingMoved = allExitingMoved?.intersection(state.movedVariables) ?? state.movedVariables
                 allExitingDefMoved = allExitingDefMoved?.intersection(state.definitelyMovedVariables) ?? state.definitelyMovedVariables
+                allExitingDefEmptied = allExitingDefEmptied?.intersection(state.definitelyEmptiedCollections) ?? state.definitelyEmptiedCollections
                 allExitingUnexamined = allExitingUnexamined?.union(state.unexaminedResults) ?? state.unexaminedResults
             }
             program.strictness.restoreUnexaminedResults(
@@ -256,6 +269,7 @@ extension LilaTypeChecker.FlowState {
             )
             movedVariables = allExitingMoved ?? baseline.movedVariables
             definitelyMovedVariables = allExitingDefMoved ?? baseline.definitelyMovedVariables
+            definitelyEmptiedCollections = allExitingDefEmptied ?? baseline.definitelyEmptiedCollections
             LilaTypeChecker.restoreInvocationVarStates(baseline.invocationVars, into: &program.env)
             activeBorrowLocks = baseline.activeBorrowLocks.filter { $0.ownerScopeDepth < scopeCount }
             LilaTypeChecker.restoreLocalProvenances(baseline.localProvenances, into: &program.env)
@@ -269,6 +283,7 @@ extension LilaTypeChecker.FlowState {
             )
             movedVariables = joinedMoved ?? baseline.movedVariables
             definitelyMovedVariables = joinedDefMoved ?? baseline.definitelyMovedVariables
+            definitelyEmptiedCollections = joinedDefEmptied ?? baseline.definitelyEmptiedCollections
             LilaTypeChecker.mergeInvocationVarStates(nonExitingInv, into: &program.env)
             activeBorrowLocks = LilaTypeChecker.deduplicatedBorrowLocks(nonExitingLocks, belowScopeCount: scopeCount)
             LilaTypeChecker.unionLocalProvenances(nonExitingProvs, into: &program.env)
@@ -288,6 +303,7 @@ extension LilaTypeChecker.FlowState {
             bodyScopeDepth: bodyScopeDepth,
             beforeMoved: movedVariables,
             beforeDefMoved: definitelyMovedVariables,
+            beforeEmptied: definitelyEmptiedCollections,
             savedLoopMovedCheck: activeLoopMovedCheck,
             beforeUnexamined: program.strictness.snapshotUnexaminedResults(),
             savedLoopBodyDepth: currentLoopBodyScopeDepth,
@@ -298,6 +314,7 @@ extension LilaTypeChecker.FlowState {
             beforeLocalProvenances: LilaTypeChecker.snapshotLocalProvenances(in: program.env),
             savedBreakMovedVariables: breakMovedVariables,
             savedBreakDefMovedVariables: breakDefinitelyMovedVariables,
+            savedBreakDefEmptiedCollections: breakDefinitelyEmptiedCollections,
             savedHasBreakEdge: hasBreakEdge,
             savedBreakMaybeAssignedLetFields: breakMaybeAssignedLetFields
         )
@@ -309,6 +326,7 @@ extension LilaTypeChecker.FlowState {
         activeLoopMovedCheck = (bodyScopeDepth: bodyScopeDepth, baseline: snapshot.beforeMoved)
         breakMovedVariables = []
         breakDefinitelyMovedVariables = []
+        breakDefinitelyEmptiedCollections = []
         hasBreakEdge = false
         breakMaybeAssignedLetFields = []
         return snapshot
@@ -318,11 +336,14 @@ extension LilaTypeChecker.FlowState {
         if let bodyDepth = currentLoopBodyScopeDepth {
             breakMovedVariables.formUnion(movedVariables.filter { $0.scopeDepth < bodyDepth })
             let curDef = definitelyMovedVariables.filter { $0.scopeDepth < bodyDepth }
+            let curEmptied = definitelyEmptiedCollections.filter { $0.scopeDepth < bodyDepth }
             if !hasBreakEdge {
                 breakDefinitelyMovedVariables = curDef
+                breakDefinitelyEmptiedCollections = curEmptied
                 hasBreakEdge = true
             } else {
                 breakDefinitelyMovedVariables.formIntersection(curDef)
+                breakDefinitelyEmptiedCollections.formIntersection(curEmptied)
             }
         }
         if let curInit = initState {
@@ -333,6 +354,7 @@ extension LilaTypeChecker.FlowState {
     mutating func restoreLoopNesting(_ saved: LoopSnapshot) {
         pendingExitBreakMoved = breakMovedVariables
         pendingExitBreakDefMoved = breakDefinitelyMovedVariables
+        pendingExitBreakDefEmptied = breakDefinitelyEmptiedCollections
         pendingExitHasBreakEdge = hasBreakEdge
         pendingExitBreakMaybeLet = breakMaybeAssignedLetFields
         currentLoopBodyScopeDepth = saved.savedLoopBodyDepth
@@ -340,6 +362,7 @@ extension LilaTypeChecker.FlowState {
         activeLoopInitCheck = saved.savedLoopInitCheck
         breakMovedVariables = saved.savedBreakMovedVariables
         breakDefinitelyMovedVariables = saved.savedBreakDefMovedVariables
+        breakDefinitelyEmptiedCollections = saved.savedBreakDefEmptiedCollections
         hasBreakEdge = saved.savedHasBreakEdge
         breakMaybeAssignedLetFields = saved.savedBreakMaybeAssignedLetFields
         loopDepth -= 1
@@ -352,10 +375,12 @@ extension LilaTypeChecker.FlowState {
     ) throws {
         let exitedBreakMoved = pendingExitBreakMoved
         let exitedBreakDefMoved = pendingExitBreakDefMoved
+        let exitedBreakDefEmptied = pendingExitBreakDefEmptied
         let exitedHasBreak = pendingExitHasBreakEdge
         let exitedBreakMaybeLet = pendingExitBreakMaybeLet
         pendingExitBreakMoved = []
         pendingExitBreakDefMoved = []
+        pendingExitBreakDefEmptied = []
         pendingExitHasBreakEdge = false
         pendingExitBreakMaybeLet = []
         program.strictness.restoreUnexaminedResults(
@@ -385,6 +410,12 @@ extension LilaTypeChecker.FlowState {
         definitelyMovedVariables = exitedHasBreak
             ? saved.beforeDefMoved.intersection(exitedBreakDefMoved)
             : saved.beforeDefMoved
+        let afterBodyEmptied = definitelyEmptiedCollections.filter { $0.scopeDepth < saved.bodyScopeDepth }
+        var postLoopEmptied = saved.beforeEmptied.intersection(afterBodyEmptied)
+        if exitedHasBreak {
+            postLoopEmptied.formIntersection(exitedBreakDefEmptied)
+        }
+        definitelyEmptiedCollections = postLoopEmptied
         activeBorrowLocks = LilaTypeChecker.deduplicatedBorrowLocks(
             [saved.beforeBorrowLocks, activeBorrowLocks],
             belowScopeCount: saved.bodyScopeDepth

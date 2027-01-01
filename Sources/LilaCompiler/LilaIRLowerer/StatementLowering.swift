@@ -1384,7 +1384,7 @@ extension FunctionLowerer {
         case .uint64:
             return try checkedIntPatternConst(v, for: irType, as: UInt64.self) { .uint64($0) }
         case .float32, .float64, .string, .bool, .void,
-             .structType, .objectType, .syncObjectType, .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .pointer, .function, .erasedClosure, .invocation, .threadHandle, .reflectDescriptor,
              .invocationInfo, .ref, .captureCell:
             throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")

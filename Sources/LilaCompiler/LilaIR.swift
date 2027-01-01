@@ -55,6 +55,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     case syncObjectType(IRTypeID)
     case unionType(IRTypeID)
     case buffer(IRType)
+    case moveRoot(IRType)
     case channelHandle(IRType)
     case pipeControlHandle
     case pendingHandle
@@ -90,6 +91,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .syncObjectType(let id): return "sync#\(id)"
         case .unionType(let id): return "union#\(id)"
         case .buffer(let elem): return "buf<\(elem.displayName)>"
+        case .moveRoot(let elem): return "move_root<\(elem.displayName)>"
         case .channelHandle(let elem): return "chan_handle<\(elem.displayName)>"
         case .pipeControlHandle: return "pipe_ctrl"
         case .pendingHandle: return "pending_handle"
@@ -119,6 +121,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .unionType(let id):
             return layouts.unions.indices.contains(id) ? layouts.unions[id].name : "union#\(id)"
         case .buffer(let elem): return "__Buffer<\(elem.displayName(in: layouts))>"
+        case .moveRoot(let elem): return "__MoveRoot<\(elem.displayName(in: layouts))>"
         case .channelHandle(let elem): return "__ChannelHandle<\(elem.displayName(in: layouts))>"
         case .pipeControlHandle: return "__PipeControlHandle"
         case .pendingHandle: return "__PendingHandle"
@@ -167,6 +170,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
         case .unionType(let id):
             return layouts.unions.indices.contains(id) ? layouts.unions[id].name : "union#\(id)"
         case .buffer(let elem): return "__Buffer$\(elem.mangledName(in: layouts))"
+        case .moveRoot(let elem): return "__MoveRoot$\(elem.mangledName(in: layouts))"
         case .channelHandle(let elem): return "__ChannelHandle$\(elem.mangledName(in: layouts))"
         case .pipeControlHandle: return "__PipeControlHandle"
         case .pendingHandle: return "__PendingHandle"
@@ -206,7 +210,7 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
     /// Recursive child types for validation and layout traversal.
     public func forEachChild(_ body: (IRType) throws -> Void) rethrows {
         switch self {
-        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem),
              .ref(let elem), .captureCell(let elem):
             try body(elem)
         case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
@@ -537,6 +541,7 @@ public struct IRBufferLayout: Equatable, Hashable, Sendable {
 public enum IRBuiltinLayoutKind: String, Equatable, Hashable, Sendable, CaseIterable {
     case string
     case buffer
+    case moveRoot
     case channelHandle
     case pipeControlHandle
     case pendingHandle
@@ -1066,6 +1071,12 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case bufShiftLeft = "__bufShiftLeft"
     case bufMutDup = "__bufMutDup"
     case bufEmpty = "__bufEmpty"
+    case bufEmptyVal = "__bufEmptyVal"
+    case moveRootDetach = "__moveRootDetach"
+    case moveRootEmpty = "__moveRootEmpty"
+    case moveRootTake = "__moveRootTake"
+    case moveRootClear = "__moveRootClear"
+    case moveRootAt = "__moveRootAt"
     case formatValue = "__formatValue"
     case builtinCompare = "__builtinCompare"
     case builtinHash = "__builtinHash"
@@ -1755,6 +1766,7 @@ public extension IRLayoutTable {
         builtinLayouts = [
             IRBuiltinLayout(kind: .string, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .stringValue, needsDrop: false, destructorABI: .none),
             IRBuiltinLayout(kind: .buffer, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .bufferStorage, needsDrop: true, destructorABI: .bufferElements),
+            IRBuiltinLayout(kind: .moveRoot, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: false, destructorABI: .none),
             IRBuiltinLayout(kind: .channelHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .channelHandle),
             IRBuiltinLayout(kind: .pipeControlHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .pipeControlHandle),
             IRBuiltinLayout(kind: .pendingHandle, size: IRABI.pointerSize, alignment: IRABI.pointerAlignment, representation: .sharedHandle, needsDrop: true, destructorABI: .pendingHandle),
@@ -1844,7 +1856,7 @@ public extension IRLayoutTable {
     ) {
         guard visited.insert(type).inserted else { return }
         switch type {
-        case .buffer(let elementType):
+        case .buffer(let elementType), .moveRoot(let elementType):
             types.insert(elementType)
             collectBufferElementTypes(in: elementType, into: &types, visited: &visited)
         case .channelHandle(let elementType), .pointer(_, let elementType),
@@ -1909,7 +1921,7 @@ public extension IRLayoutTable {
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
             case .erasedClosure:
                 return (IRABI.pointerSize * 2, IRABI.pointerAlignment)
-            case .buffer:
+            case .buffer, .moveRoot:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
             case .reflectDescriptor:
                 return (IRABI.pointerSize, IRABI.pointerAlignment)
@@ -2084,7 +2096,7 @@ public extension IRLayoutTable {
             return (unions[uid].size, unions[uid].alignment)
         case .erasedClosure:
             return (IRABI.pointerSize * 2, IRABI.pointerAlignment)
-        case .buffer, .pointer, .function, .invocation, .threadHandle,
+        case .buffer, .moveRoot, .pointer, .function, .invocation, .threadHandle,
              .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .reflectDescriptor, .invocationInfo, .string:
             return (IRABI.pointerSize, IRABI.pointerAlignment)
         }
@@ -2126,6 +2138,8 @@ public extension IRLayoutTable {
             return IRDestructorRecord(abi: .pointerBox, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .buffer:
             return IRDestructorRecord(abi: .bufferElements, deinitFunc: nil, dropsFieldsAfterDeinit: false)
+        case .moveRoot:
+            return .none
         case .erasedClosure:
             return IRDestructorRecord(abi: .closureCaptures, deinitFunc: nil, dropsFieldsAfterDeinit: false)
         case .captureCell:
@@ -2159,7 +2173,7 @@ public extension IRLayoutTable {
         case .syncObjectType:
             return .sharedHandle
         case .buffer: return .bufferStorage
-        case .channelHandle, .pipeControlHandle, .pendingHandle, .threadHandle: return .sharedHandle
+        case .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .threadHandle: return .sharedHandle
         case .erasedClosure: return .closureEnv
         case .function: return .value
         case .captureCell: return .captureCell
@@ -2186,6 +2200,7 @@ public extension IRLayoutTable {
         switch irType {
         case .string: return builtinLayout(for: .string)
         case .buffer: return builtinLayout(for: .buffer)
+        case .moveRoot: return builtinLayout(for: .moveRoot)
         case .channelHandle: return builtinLayout(for: .channelHandle)
         case .pipeControlHandle: return builtinLayout(for: .pipeControlHandle)
         case .pendingHandle: return builtinLayout(for: .pendingHandle)
@@ -2239,7 +2254,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
+             .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -2269,6 +2284,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return true
         case .buffer(let elem):
             return typeNeedsDrop(elem)
+        case .moveRoot:
+            return false
         case .tuple(let elements):
             return elements.contains(where: typeNeedsDrop)
         case .custom, .generic:
@@ -2312,6 +2329,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return kind.isSingle
         case .buffer(let elem):
             return typeNeedsDrop(elem, visited: &visited)
+        case .moveRoot:
+            return false
         case .structType(let sid):
             guard structs.indices.contains(sid) else { return false }
             return structs[sid].needsDrop
@@ -2337,7 +2356,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .pointer(let kind, let inner):
             if kind.isLink { return true }
             return containsLinkPointer(inner, visited: &visited)
-        case .buffer(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .ref(let elem), .captureCell(let elem):
             return containsLinkPointer(elem, visited: &visited)
         case .structType(let sid):
             guard structs.indices.contains(sid) else { return false }
@@ -2367,7 +2386,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         case .pointer(let kind, let inner):
             if kind.isLink { return true }
             return containsLinkPointer(inner)
-        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .localComposite(let elem):
             return containsLinkPointer(elem)
         case .tuple(let elements):
             return elements.contains(where: containsLinkPointer)
@@ -2421,6 +2440,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return false
         case .string, .buffer:
             return true
+        case .moveRoot:
+            return false
         case .structType, .unionType:
             return true
         case .objectType(let oid):
@@ -2443,7 +2464,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return true
         case .pointer(let kind, let inner):
             return kind.isSync || irTypeContainsSyncPointer(inner, visited: &visited)
-        case .buffer(let elem), .ref(let elem), .captureCell(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .ref(let elem), .captureCell(let elem):
             return irTypeContainsSyncPointer(elem, visited: &visited)
         case .channelHandle:
             return false
@@ -2493,6 +2514,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             }
         case .buffer(let elem):
             return irTypeIsCopyable(elem, visited: &visited)
+        case .moveRoot:
+            return true
         case .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
@@ -2524,7 +2547,7 @@ public struct IRLayoutTable: Equatable, Sendable {
         switch type {
         case .pointer(let kind, let inner):
             return kind.isSync || lilaTypeContainsSyncPtr(inner, visited: &visited)
-        case .buffer(let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .localComposite(let elem):
             return lilaTypeContainsSyncPtr(elem, visited: &visited)
         case .tuple(let elements):
             return elements.contains { lilaTypeContainsSyncPtr($0, visited: &visited) }
@@ -2558,7 +2581,7 @@ public struct IRLayoutTable: Equatable, Sendable {
             return true
         case .pointer(let kind, let inner):
             return kind.isLocal || lilaTypeContainsLocal(inner)
-        case .buffer(let inner), .channelHandle(let inner):
+        case .buffer(let inner), .moveRoot(let inner), .channelHandle(let inner):
             return lilaTypeContainsLocal(inner)
         case .tuple(let elements):
             return elements.contains(where: lilaTypeContainsLocal)
@@ -2595,6 +2618,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             return false
         case .string, .buffer, .tuple:
             return true
+        case .moveRoot:
+            return false
         case .custom, .generic:
             switch resolveNominal(lilaType) {
             case .objectType(let oid):
@@ -2678,6 +2703,8 @@ public struct IRLayoutTable: Equatable, Sendable {
             }
         case .buffer(let elem):
             return .buffer(try lowerType(elem))
+        case .moveRoot(let elem):
+            return .moveRoot(try lowerType(elem))
         case .channelHandle(let elem):
             return .channelHandle(try lowerType(elem))
         case .pipeControlHandle:
@@ -2908,7 +2935,7 @@ public struct IRModule: Equatable, Sendable {
             case .buffer(let elementType):
                 types.insert(elementType)
                 collect(elementType)
-            case .channelHandle(let elementType), .pointer(_, let elementType),
+            case .moveRoot(let elementType), .channelHandle(let elementType), .pointer(_, let elementType),
                  .ref(let elementType), .captureCell(let elementType):
                 collect(elementType)
             case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):

@@ -317,7 +317,8 @@ extension LilaTypeChecker {
         guard ctx.program.pendingLocalDeinitChecks.count > start else { return }
         let pending = Array(ctx.program.pendingLocalDeinitChecks[start...])
         ctx.program.pendingLocalDeinitChecks.removeSubrange(start...)
-        for item in pending where !ctx.flow.definitelyMovedVariables.contains(item.key) {
+        for item in pending where !ctx.flow.definitelyMovedVariables.contains(item.key)
+            && !ctx.flow.definitelyEmptiedCollections.contains(item.key) {
             try checkLocalValuePureDeinit(item.type, context: item.context, ctx: &ctx)
             if let binding = ctx.program.env.lookupVariable(item.key.name),
                case .unique(let desc) = binding.invocationOrigin,
@@ -418,7 +419,8 @@ extension LilaTypeChecker {
             try drainPendingLocalDeinitChecks(from: pendingDeinitStart, ctx: &ctx)
             for param in params where param.isTake {
                 let paramKey = VarKey(scopeDepth: bodyScopeIdx, name: param.name)
-                if !ctx.flow.definitelyMovedVariables.contains(paramKey) {
+                if !ctx.flow.definitelyMovedVariables.contains(paramKey)
+                    && !ctx.flow.definitelyEmptiedCollections.contains(paramKey) {
                     try checkLocalValuePureDeinit(param.type, context: "parameter '\(param.name)'", ctx: &ctx)
                 }
             }

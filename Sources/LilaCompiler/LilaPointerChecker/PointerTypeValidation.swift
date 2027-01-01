@@ -431,7 +431,7 @@ extension LilaTypeChecker {
                 case .int8, .int16, .int32, .int64,
                      .uint8, .uint16, .uint32, .uint64,
                      .float32, .float64, .string, .bool, .void,
-                     .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
+                     .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
                      .invocation, .threadHandle, .constant, .reflectDescriptor,
                      .localComposite, .inferred:
                     info = nil
@@ -514,7 +514,7 @@ extension LilaTypeChecker {
         _ body: (LilaType) -> Void
     ) {
         switch type {
-        case .buffer(let elem):
+        case .buffer(let elem), .moveRoot(let elem):
             body(elem)
         case .localComposite(let inner):
             if policy.descendsLocalComposites { body(inner) }
@@ -864,7 +864,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
+             .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure,
              .invocation, .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
             return nil
@@ -1031,7 +1031,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .erasedClosure, .invocation, .threadHandle,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .erasedClosure, .invocation, .threadHandle,
                  .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1102,7 +1102,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1172,7 +1172,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .associated,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .associated,
                  .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1218,7 +1218,7 @@ extension LilaTypeChecker {
         var worklist: [LilaType] = rootUnion.variants.flatMap { $0.fields.map(\.type) }
         while let current = worklist.popLast() {
             switch current {
-            case .buffer(let elem), .localComposite(let elem):
+            case .buffer(let elem), .moveRoot(let elem), .localComposite(let elem):
                 worklist.append(elem)
             case .tuple(let elements):
                 worklist.append(contentsOf: elements)
@@ -1281,7 +1281,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1321,7 +1321,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1353,7 +1353,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1385,7 +1385,7 @@ extension LilaTypeChecker {
                  .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .associated, .function, .erasedClosure, .invocation, .threadHandle,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .associated, .function, .erasedClosure, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .localComposite, .inferred:
                 return false
             }
@@ -1454,7 +1454,7 @@ extension LilaTypeChecker {
     /// Container borrow/iterator APIs gated when the element type contains sync state.
     static let syncGatedContainerBorrowMethods: Set<String> = [
         "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
-        "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
+        "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut", "consumeEachView"
     ]
 
     /// Single storage-only structural containment walker shared by sync-handle
@@ -1506,7 +1506,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -1602,6 +1602,8 @@ extension LilaTypeChecker {
             }
         case .buffer(let elem):
             try validatePointerType(elem, position: .other(context: "buffer element"), isTake: false, ctx: ctx)
+        case .moveRoot(let elem):
+            try validatePointerType(elem, position: .other(context: "move root element"), isTake: false, ctx: ctx)
         case .function(let params, let ret, _),
              .erasedClosure(let params, let ret, _):
             for p in params {
@@ -1886,6 +1888,8 @@ extension LilaTypeChecker {
                 return .stop("contains non-copyable 'LiThreadHandle' type")
             case .channelHandle:
                 return .stop("contains non-copyable channel handle type '\(current.descriptionName)'")
+            case .moveRoot:
+                return .stop("contains non-copyable move root handle type '\(current.descriptionName)'")
             case .pipeControlHandle, .pendingHandle:
                 return .stop("contains pipeline control handle type '\(current.descriptionName)'")
             case .tuple(let elements):
@@ -2000,7 +2004,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -2079,6 +2083,8 @@ extension LilaTypeChecker {
                     }
                     return .descend(fieldTypes)
                 }
+            case .moveRoot:
+                return .skip
             case .tuple(let elements):
                 return .descend(elements)
             case .int8, .int16, .int32, .int64,
@@ -2148,7 +2154,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .localComposite, .function, .erasedClosure, .invocation,
                  .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }
@@ -2215,7 +2221,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .associated, .constant,
+                 .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .associated, .constant,
                  .reflectDescriptor, .inferred:
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             }

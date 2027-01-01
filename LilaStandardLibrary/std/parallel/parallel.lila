@@ -124,6 +124,11 @@ fileprivate comptime fn validateParallelValueType(
         }
         return
     }
+    if reflect.isMoveSlice(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateParallelValueType(reflect.elementType(t), true, sealedIsolated, nextVisited, context)
+        return
+    }
     if reflect.isTuple(t) {
         let nextVisited := cloneAndAppend(visited, tName)
         var i := 0
@@ -262,6 +267,11 @@ fileprivate comptime fn validateScopedParallelType(
             validateScopedParallelType(fields[i].type(), allowBareIsolated, sealedIsolated, nextVisited, context)
             i := i + 1
         }
+        return
+    }
+    if reflect.isMoveSlice(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateScopedParallelType(reflect.elementType(t), true, sealedIsolated, nextVisited, context)
         return
     }
     if reflect.isTuple(t) {

@@ -263,6 +263,13 @@ extension LilaTypeChecker {
         )
         ctx.program.genericMethodLoweredByOwner[ownerName, default: [:]][specName] = lowered
         stampSpecializedMethodIntoOwnerDeclarations(lowered, ownerName: ownerName, ctx: &ctx)
+        if case .generic = ownerType {
+            stampSpecializedMethodIntoInstantiatedOwner(
+                lowered,
+                ownerType: ownerType,
+                ctx: &ctx
+            )
+        }
         return semanticMethod
     }
 
@@ -630,13 +637,107 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Keeps an already-instantiated generic owner in sync when one of its
+    /// generic methods is specialized after the owner was monomorphized.
+    private static func stampSpecializedMethodIntoInstantiatedOwner(
+        _ specialized: LilaObjectMethod,
+        ownerType: LilaType,
+        ctx: inout CheckContext
+    ) {
+        let mangled = ctx.program.env.eraseToRuntimeType(ownerType).mangledName
+        if var obj = ctx.program.env.instantiatedObjects[mangled] {
+            if obj.methods[specialized.name] == nil {
+                obj.methods[specialized.name] = specialized
+                obj.rawMethods.append(specialized)
+                ctx.program.env.instantiatedObjects[mangled] = obj
+            }
+        }
+        if var u = ctx.program.env.instantiatedUnions[mangled] {
+            if u.methods[specialized.name] == nil {
+                u.methods[specialized.name] = specialized
+                u.rawMethods.append(specialized)
+                ctx.program.env.instantiatedUnions[mangled] = u
+            }
+        }
+        func appending(_ stmt: LilaStmt) -> LilaStmt {
+            switch stmt {
+            case .objectDecl(
+                let visibility, let annotations, let isSynchronized, let isIsolated, let isLocal,
+                let name, let typeParams, let conformances, let associatedTypes, let fields,
+                let initializer, let deinitDecl, let methods, let operators, let whereDecls
+            ) where name == mangled:
+                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
+                return .objectDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    isSynchronized: isSynchronized,
+                    isIsolated: isIsolated,
+                    isLocal: isLocal,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    associatedTypes: associatedTypes,
+                    fields: fields,
+                    initializer: initializer,
+                    deinitDecl: deinitDecl,
+                    methods: methods + [specialized],
+                    operators: operators,
+                    whereDecls: whereDecls
+                )
+            case .unionDecl(
+                let visibility, let annotations, let name, let typeParams, let conformances,
+                let variants, let associatedTypes, let methods, let operators
+            ) where name == mangled:
+                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
+                return .unionDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    variants: variants,
+                    associatedTypes: associatedTypes,
+                    methods: methods + [specialized],
+                    operators: operators
+                )
+            default:
+                return stmt
+            }
+        }
+        if let cached = ctx.program.env.cachedMonoDecls[mangled] {
+            ctx.program.env.cachedMonoDecls[mangled] = appending(cached)
+        }
+        if let lowered = ctx.program.loweredTypeDeclsByCanonical[mangled] {
+            ctx.program.loweredTypeDeclsByCanonical[mangled] = appending(lowered)
+        }
+    }
+
     /// Appends lowered concrete generic-method specializations to their owning
     /// object/union declarations (including nested local type declarations).
     static func injectGenericMethodSpecializations(
         into statements: [LilaStmt],
         program: ProgramCheckState
     ) throws -> [LilaStmt] {
-        let byOwner = program.genericMethodLoweredByOwner
+        var byOwner = program.genericMethodLoweredByOwner
+        // Specialized generic methods can also arrive through replayed cache
+        // deltas (where only the instantiated owner is restored and the
+        // transient per-compilation injection map is empty). Pick up any
+        // specialized methods carried by instantiated owners so their bodies
+        // are present in the lowered program.
+        for (ownerName, def) in program.env.instantiatedObjects {
+            for (methodName, method) in def.methods where methodName.contains("__mono<") {
+                if byOwner[ownerName]?[methodName] == nil {
+                    byOwner[ownerName, default: [:]][methodName] = method
+                }
+            }
+        }
+        for (ownerName, def) in program.env.instantiatedUnions {
+            for (methodName, method) in def.methods where methodName.contains("__mono<") {
+                if byOwner[ownerName]?[methodName] == nil {
+                    byOwner[ownerName, default: [:]][methodName] = method
+                }
+            }
+        }
         guard !byOwner.isEmpty else { return statements }
         var rewriter = GenericMethodSpecializationInjector(byOwner: byOwner)
         return try rewriter.rewriteStmts(statements)

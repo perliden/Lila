@@ -604,6 +604,8 @@ typedef struct LilaGcGlobalRoot {
 LilaRegion* lila_region_create(void);
 void lila_region_push(LilaRegion* r);
 void lila_region_pop(void);
+int64_t lila_region_stack_depth(void);
+void lila_region_stack_restore(int64_t depth);
 LilaRegion* lila_region_top(void);
 LilaRegionSlotHeader* lila_region_alloc_slot(
     LilaRegion* r,
@@ -664,6 +666,12 @@ void lila_buffer_take(LilaBuffer** buf_ptr, int64_t idx, void* out_elem);
 void lila_buffer_shift_right(LilaBuffer** buf_ptr, int64_t from_idx, int64_t len);
 void lila_buffer_shift_left(LilaBuffer** buf_ptr, int64_t from_idx, int64_t len);
 LilaBuffer** lila_buffer_mut_dup(LilaBuffer** buf_ptr);
+
+/* Shared move-root range operations (disjoint MoveSlice ranges; no COW). */
+LilaBuffer* lila_move_root_detach(LilaBuffer** storage_ptr, int64_t* len_ptr, int64_t* cap_ptr, LilaBuffer* replacement);
+void lila_move_root_take(LilaBuffer* buf, int64_t idx, void* out_elem);
+void lila_move_root_clear(LilaBuffer* buf, int64_t idx);
+const void* lila_move_root_at(LilaBuffer* buf, int64_t idx);
 
 LilaString* lila_buffer_format_window(
     const LilaBuffer* buf,
@@ -852,7 +860,7 @@ void lila_channel_close_receiver(LilaChannelEndpoint* ep);
 bool lila_channel_sender_is_closed(LilaChannelEndpoint* ep);
 bool lila_channel_receiver_is_closed(LilaChannelEndpoint* ep);
 
-/* Thread-local trap frame (used by std.parallel.pipe worker & sink trap capture). */
+/* Thread-local trap frame (used by runtime trap capture and generated function unwinding). */
 typedef struct LilaTrapFrame {
     jmp_buf env;
     struct LilaTrapFrame* prev;
@@ -861,6 +869,17 @@ typedef struct LilaTrapFrame {
 
 void lila_trap_push(LilaTrapFrame* frame);
 void lila_trap_pop(LilaTrapFrame* frame);
+char* lila_trap_detach(LilaTrapFrame* frame);
+_Noreturn void lila_trap_raise_owned(char* message);
+
+/* Per-function guarded-drop stack entries used to unwind generated C frames on trap. */
+typedef struct LilaDropGuard {
+    void* slot;
+    void (*drop_fn)(void*);
+    bool* moved_flag;
+} LilaDropGuard;
+
+void lila_drop_guards_unwind(LilaDropGuard* guards, int64_t count);
 
 /* Parallel pipeline control (std.parallel.pipe). */
 typedef struct LilaPipeControl LilaPipeControl;

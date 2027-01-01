@@ -82,6 +82,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
 
     private func isArrayLikeType(_ type: LilaType, metadata: VMTypeMetadata) -> Bool {
         if case .buffer = type { return true }
+        if case .moveRoot = type { return true }
         if case .generic(let base, _) = type {
             return base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray
         }
@@ -93,13 +94,22 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
 
     private func arrayElementType(_ type: LilaType, metadata: VMTypeMetadata) -> LilaType? {
         if case .buffer(let elem) = type { return elem }
+        if case .moveRoot(let elem) = type { return elem }
         if case .generic(let base, let typeArgs) = type,
-           base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray {
+           base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray || base == LilaStdlibNames.moveSlice {
             return typeArgs.first
         }
         if case .custom(let n) = type {
             if let elem = metadata.arrayElementTypeByLayoutName[n] {
                 return elem
+            }
+            if IRLayoutSpecialClassifier.matchesGenericName(n, base: LilaStdlibNames.moveSlice),
+               let obj = lookupObjectMeta(type) {
+                for field in obj.fields {
+                    if case .moveRoot(let elem) = field.type {
+                        return elem
+                    }
+                }
             }
         }
         return nil
@@ -195,7 +205,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool,
              .void, .uninitialized, .structVal, .objectVal,
-             .syncObject, .unionVal, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+             .syncObject, .unionVal, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .invocation, .threadHandle, .ref, .captureCell,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType:
@@ -1499,7 +1509,7 @@ public enum LilaVMComptimeEvaluator {
                     return isStdlibIsolatedNominal(mangled, visiting: &visiting)
                 }
                 return true
-            case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem),
+            case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem),
                  .invocation(let elem, _), .threadHandle(let elem):
                 return isStdlibIsolatedType(elem, visiting: &visiting)
             case .associated(let base, _):
@@ -1624,6 +1634,9 @@ public enum LilaVMComptimeEvaluator {
 
         case .buffer(let elements, let capacity, _):
             return try bufferValueToExpr(elements: elements, capacity: capacity, module: module)
+
+        case .moveRoot:
+            throw LilaCompileError.comptimeUnsupportedOperation("move-root handle cannot escape compile time")
 
         case .unionVal(let tid, let vIdx, let fieldValues):
             return try unionValueToExpr(typeID: tid, variantIndex: vIdx, fields: fieldValues, module: module)

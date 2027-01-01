@@ -185,7 +185,7 @@ extension LilaTypeChecker {
         case .associated(let base, _):
             try ensureTypeReady(base, ctx: &ctx)
             return
-        case .buffer(let elem):
+        case .buffer(let elem), .moveRoot(let elem):
             try ensureTypeReady(elem, ctx: &ctx)
             return
         case .pipeControlHandle, .pendingHandle:
@@ -1467,7 +1467,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaObjectField] {
         let allowLocalHere = objDef.isLocal || objDef.typeParams.contains(where: \.allowsLocal)
-        let skipsSyncPtrCheck = [LilaStdlibNames.array, LilaStdlibNames.fixedArray].contains(baseName)
+        let skipsSyncPtrCheck = [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.moveSlice].contains(baseName)
         var fieldsOut: [LilaObjectField] = []
         for field in subFields {
             let pos: PointerTypePosition = allowLocalHere
@@ -1891,7 +1891,7 @@ extension LilaTypeChecker {
         args: [LilaType],
         ctx: CheckContext
     ) -> Set<String> {
-        guard [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName),
+        guard [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice, LilaStdlibNames.moveSlice].contains(baseName),
               let elemType = args.first else {
             return []
         }
@@ -1900,7 +1900,11 @@ extension LilaTypeChecker {
             skipped.formUnion(["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"])
         }
         if containsSyncPtr(elemType, ctx: ctx) != nil {
-            skipped.formUnion(syncGatedContainerBorrowMethods)
+            if baseName == LilaStdlibNames.moveSlice {
+                skipped.insert("consumeEachView")
+            } else {
+                skipped.formUnion(syncGatedContainerBorrowMethods)
+            }
         }
         return skipped
     }
@@ -2096,7 +2100,7 @@ extension LilaTypeChecker {
             break
         case .generic(_, let args), .tuple(let args):
             for arg in args { collectCustomTypeNames(arg, into: &names) }
-        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .localComposite(let elem):
             collectCustomTypeNames(elem, into: &names)
         case .pointer(_, let pointee):
             collectCustomTypeNames(pointee, into: &names)
@@ -2311,6 +2315,8 @@ extension LilaTypeChecker {
                 return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
+            case .moveRoot(let elem):
+                return !containsAnyTypeParam(elem, [tpName])
             case .channelHandle(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
@@ -2345,6 +2351,8 @@ extension LilaTypeChecker {
             case .tuple(let elements):
                 return elements.allSatisfy { !containsAnyTypeParam($0, [tpName]) }
             case .buffer(let elem):
+                return !containsAnyTypeParam(elem, [tpName])
+            case .moveRoot(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .channelHandle(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
@@ -2462,7 +2470,7 @@ extension LilaTypeChecker {
         case .uint32: return v >= 0 && v <= Int64(UInt32.max)
         case .uint64: return v >= 0
         case .float32, .float64, .string, .bool, .void, .selfType,
-             .custom(_), .generic(_, _), .tuple(_), .buffer(_), .channelHandle(_), .pointer(_, _),
+             .custom(_), .generic(_, _), .tuple(_), .buffer(_), .moveRoot(_), .channelHandle(_), .pointer(_, _),
              .associated(_, _), .function(_, _, _), .erasedClosure(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
              .localComposite(_), .inferred, .pipeControlHandle, .pendingHandle:

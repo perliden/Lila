@@ -302,7 +302,7 @@ private func collectTypeReferences(
         for arg in args {
             collectTypeReferences(arg, ignoring: ignoring, into: &refs)
         }
-    case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
+    case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
         collectTypeReferences(elem, ignoring: ignoring, into: &refs)
     case .associated(let base, _):
         collectTypeReferences(base, ignoring: ignoring, into: &refs)
@@ -420,6 +420,9 @@ extension LilaCacheKeys {
         case .buffer(let elem):
             guard let elemKey = structuralTypeKey(elem, ctx: ctx) else { return nil }
             return "buf:\(elemKey)"
+        case .moveRoot(let elem):
+            guard let elemKey = structuralTypeKey(elem, ctx: ctx) else { return nil }
+            return "mroot:\(elemKey)"
         case .channelHandle(let elem):
             guard let elemKey = structuralTypeKey(elem, ctx: ctx) else { return nil }
             return "ch:\(elemKey)"

@@ -25,6 +25,7 @@ indirect enum LilaCacheIRTypeDTO: Codable, Equatable, Hashable, Sendable {
     case syncObjectType(Int)
     case unionType(Int)
     case buffer(LilaCacheIRTypeDTO)
+    case moveRoot(LilaCacheIRTypeDTO)
     case channelHandle(LilaCacheIRTypeDTO)
     case pipeControlHandle
     case pendingHandle
@@ -189,6 +190,7 @@ struct LilaCacheIRBufferLayoutDTO: Codable, Equatable, Hashable, Sendable {
 indirect enum LilaCacheIRBuiltinLayoutKindDTO: Codable, Equatable, Hashable, Sendable {
     case string
     case buffer
+    case moveRoot
     case channelHandle
     case pipeControlHandle
     case pendingHandle
@@ -384,6 +386,8 @@ extension IRType {
             return .unionType(__p0)
         case .buffer(let __p0):
             return .buffer((__p0).toCacheDTO())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toCacheDTO())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
@@ -451,6 +455,8 @@ extension LilaCacheIRTypeDTO {
             return .unionType(__p0)
         case .buffer(let __p0):
             return .buffer((__p0).toModel())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toModel())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:
@@ -1008,6 +1014,8 @@ extension IRBuiltinLayoutKind {
             return .string
         case .buffer:
             return .buffer
+        case .moveRoot:
+            return .moveRoot
         case .channelHandle:
             return .channelHandle
         case .pipeControlHandle:
@@ -1039,6 +1047,8 @@ extension LilaCacheIRBuiltinLayoutKindDTO {
             return .string
         case .buffer:
             return .buffer
+        case .moveRoot:
+            return .moveRoot
         case .channelHandle:
             return .channelHandle
         case .pipeControlHandle:

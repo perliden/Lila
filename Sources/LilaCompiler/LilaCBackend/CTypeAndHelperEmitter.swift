@@ -318,7 +318,7 @@ final class CTypeAndHelperEmitter {
         switch ty {
         case .string:
             lines.append("    lila_string_retain(v);")
-        case .buffer:
+        case .buffer, .moveRoot:
             lines.append("    lila_buffer_retain(v);")
         case .captureCell:
             lines.append("    lila_cell_retain(&v->header);")
@@ -378,7 +378,7 @@ final class CTypeAndHelperEmitter {
         switch ty {
         case .string:
             lines.append("    lila_string_release(*v); *v = NULL;")
-        case .buffer:
+        case .buffer, .moveRoot:
             lines.append("    lila_buffer_release(*v); *v = NULL;")
         case .captureCell:
             lines.append("    lila_cell_release(&(*v)->header); *v = NULL;")
@@ -572,7 +572,7 @@ final class CTypeAndHelperEmitter {
             }
         case .string:
             lines.append("    lila_string_release(*v); *v = NULL;")
-        case .buffer:
+        case .buffer, .moveRoot:
             lines.append("    lila_buffer_release(*v); *v = NULL;")
         case .captureCell:
             lines.append("    lila_cell_release(&(*v)->header); *v = NULL;")
@@ -663,7 +663,7 @@ final class CTypeAndHelperEmitter {
             lines.append("    lila_closure_trace(v, target, epoch);")
         case .function:
             break
-        case .buffer:
+        case .buffer, .moveRoot:
             lines.append("    lila_buffer_trace(*v, target, epoch);")
         case .structType(let sid):
             for (idx, field) in ctx.module.structs[sid].fields.enumerated() where ctx.mayReachRegionSlot(field.irType) {
@@ -810,7 +810,7 @@ final class CTypeAndHelperEmitter {
             }
             lines.append("    default: return false;")
             lines.append("    }")
-        case .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell, .function:
+        case .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .syncObjectType, .invocation, .threadHandle, .ref, .captureCell, .function:
             lines.append("    return a == b;")
         case .erasedClosure:
             lines.append("    return a.fn == b.fn && a.env == b.env;")
@@ -826,7 +826,7 @@ final class CTypeAndHelperEmitter {
              .float32, .float64, .bool:
             return true
         case .string, .void, .structType, .objectType, .syncObjectType,
-             .unionType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
+             .unionType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle, .reflectDescriptor, .invocationInfo,
              .ref, .captureCell:
             return false
@@ -1000,6 +1000,8 @@ final class CTypeAndHelperEmitter {
             lines.append("    }")
         case .buffer:
             lines.append("    char _buf[64]; snprintf(_buf, sizeof(_buf), \"<buffer capacity=%\" PRId64 \">\", v ? v->capacity : (int64_t)0); return lila_string_from_cstr(_buf);")
+        case .moveRoot:
+            lines.append("    (void)v; return lila_string_from_cstr(\"<move root>\");")
         case .channelHandle:
             lines.append("    (void)v; return lila_string_from_cstr(\"<channel handle>\");")
         case .pipeControlHandle:

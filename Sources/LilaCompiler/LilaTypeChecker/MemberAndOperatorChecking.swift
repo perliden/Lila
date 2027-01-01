@@ -1765,9 +1765,11 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let isInvocationCapture = invocationCaptureBox != nil
         if case .generic(let colBase, let colArgs) = targetType,
-           [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(colBase),
+           [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice, LilaStdlibNames.moveSlice].contains(colBase),
            let elemType = colArgs.first {
-            if syncGatedContainerBorrowMethods.contains(methodName),
+            let moveSliceBorrowGate = colBase == LilaStdlibNames.moveSlice && methodName == "consumeEachView"
+            let standardBorrowGate = colBase != LilaStdlibNames.moveSlice && syncGatedContainerBorrowMethods.contains(methodName)
+            if (standardBorrowGate || moveSliceBorrowGate),
                let syncHit = containsSyncPtr(elemType, ctx: ctx) {
                 throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
                     type: targetType,

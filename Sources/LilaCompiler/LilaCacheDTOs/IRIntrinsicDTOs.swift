@@ -24,6 +24,12 @@ indirect enum LilaCacheIRIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
     case bufShiftLeft
     case bufMutDup
     case bufEmpty
+    case bufEmptyVal
+    case moveRootDetach
+    case moveRootEmpty
+    case moveRootTake
+    case moveRootClear
+    case moveRootAt
     case formatValue
     case builtinCompare
     case builtinHash
@@ -248,6 +254,18 @@ extension IRIntrinsic {
             return .bufMutDup
         case .bufEmpty:
             return .bufEmpty
+        case .bufEmptyVal:
+            return .bufEmptyVal
+        case .moveRootDetach:
+            return .moveRootDetach
+        case .moveRootEmpty:
+            return .moveRootEmpty
+        case .moveRootTake:
+            return .moveRootTake
+        case .moveRootClear:
+            return .moveRootClear
+        case .moveRootAt:
+            return .moveRootAt
         case .formatValue:
             return .formatValue
         case .builtinCompare:
@@ -541,6 +559,18 @@ extension LilaCacheIRIntrinsicDTO {
             return .bufMutDup
         case .bufEmpty:
             return .bufEmpty
+        case .bufEmptyVal:
+            return .bufEmptyVal
+        case .moveRootDetach:
+            return .moveRootDetach
+        case .moveRootEmpty:
+            return .moveRootEmpty
+        case .moveRootTake:
+            return .moveRootTake
+        case .moveRootClear:
+            return .moveRootClear
+        case .moveRootAt:
+            return .moveRootAt
         case .formatValue:
             return .formatValue
         case .builtinCompare:

@@ -81,7 +81,7 @@ private struct PublicSignatureVisibilityChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle:
             break
         case .pointer, .localComposite, .buffer, .function, .erasedClosure, .invocation, .threadHandle, .associated, .tuple:
             try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
@@ -662,7 +662,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .function,
-             .selfType, .associated, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
+             .selfType, .associated, .inferred, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle:
             return true
         case .localComposite(let inner):
             return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
@@ -707,6 +707,10 @@ extension LilaTypeChecker {
                     let deinitEff = effectiveMemberEffects(deinitDecl.annotations, on: obj)
                     if !deinitEff.isSubset(of: .contained) { return false }
                 }
+                if let elem = moveSliceElementType(of: type, env: ctx.program.env),
+                   !satisfiesPureDeinitInner(elem, visited: &visited, ctx: ctx) {
+                    return false
+                }
                 return obj.fields.allSatisfy { satisfiesPureDeinitInner($0.type, visited: &visited, ctx: ctx) }
             }
             if let u = ctx.program.env.lookupUnion(name) {
@@ -728,6 +732,10 @@ extension LilaTypeChecker {
                 if let deinitDecl = obj.deinitDecl {
                     let deinitEff = effectiveMemberEffects(deinitDecl.annotations, on: obj)
                     if !deinitEff.isSubset(of: .contained) { return false }
+                }
+                if baseName == LilaStdlibNames.moveSlice, let elem = args.first,
+                   !satisfiesPureDeinitInner(elem, visited: &visited, ctx: ctx) {
+                    return false
                 }
                 let map = typeParamSubstitutionMap(obj.typeParams, args: args)
                 return obj.fields.allSatisfy { satisfiesPureDeinitInner(substituteTypeRaw($0.type, map: map, selfType: type), visited: &visited, ctx: ctx) }
@@ -760,7 +768,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .function,
-             .selfType, .associated, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
+             .selfType, .associated, .inferred, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle:
             return .pure
         case .localComposite(let inner):
             return deinitEffectsInner(inner, visited: &visited, ctx: ctx)
@@ -819,6 +827,9 @@ extension LilaTypeChecker {
                 if let elemType = channelReceiverElementType(of: type, env: ctx.program.env) {
                     effects.formUnion(deinitEffectsInner(elemType, visited: &visited, ctx: ctx))
                 }
+                if let elemType = moveSliceElementType(of: type, env: ctx.program.env) {
+                    effects.formUnion(deinitEffectsInner(elemType, visited: &visited, ctx: ctx))
+                }
                 return effects
             }
             if let u = ctx.program.env.lookupUnion(name) {
@@ -872,6 +883,9 @@ extension LilaTypeChecker {
                 if LilaStdlibNames.channelReceiverTypeNames.contains(baseName), args.count == 1 {
                     effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
                 }
+                if baseName == LilaStdlibNames.moveSlice, args.count == 1 {
+                    effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
+                }
                 return effects
             }
             if let obj = ctx.program.env.lookupObject(baseName) {
@@ -886,6 +900,9 @@ extension LilaTypeChecker {
                     effects.formUnion(deinitEffectsInner(sub, visited: &visited, ctx: ctx))
                 }
                 if LilaStdlibNames.channelReceiverTypeNames.contains(baseName), args.count == 1 {
+                    effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
+                }
+                if baseName == LilaStdlibNames.moveSlice, args.count == 1 {
                     effects.formUnion(deinitEffectsInner(args[0], visited: &visited, ctx: ctx))
                 }
                 return effects
@@ -914,6 +931,39 @@ extension LilaTypeChecker {
                 result.formUnion(deinitEffectsInner(arg, visited: &visited, ctx: ctx))
             }
         }
+    }
+
+    static func moveSliceElementType(of type: LilaType, env: LilaTypeEnv) -> LilaType? {
+        switch type {
+        case .generic(let name, let args) where name == LilaStdlibNames.moveSlice:
+            return args.count == 1 ? args[0] : nil
+        case .custom(let name):
+            guard IRLayoutSpecialClassifier.matchesGenericName(name, base: LilaStdlibNames.moveSlice) else {
+                return nil
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(LilaStdlibNames.moveSlice) {
+                for field in obj.fields {
+                    if case .moveRoot(let elem) = field.type {
+                        return elem
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func moveSliceFreeCallExtraEffects(
+        canonicalName: String,
+        typeArgs: [LilaType],
+        ctx: CheckContext
+    ) -> LilaEffectSet {
+        guard canonicalName == LilaStdlibNames.consumeEachView,
+              let elem = typeArgs.first else {
+            return .pure
+        }
+        return deinitEffects(of: elem, ctx: ctx)
     }
 
     /// Transitive `T.deinit` effects propagated at call sites of channel receiver
@@ -989,6 +1039,9 @@ extension LilaTypeChecker {
             return extra
         case LilaStdlibNames.set:
             guard ["insert", "remove", "clear"].contains(methodName), let elem = args.first else { return .pure }
+            return deinitEffects(of: elem, ctx: ctx)
+        case LilaStdlibNames.moveSlice:
+            guard methodName == "consumeEachView", let elem = args.first else { return .pure }
             return deinitEffects(of: elem, ctx: ctx)
         default:
             return .pure
@@ -1234,6 +1287,9 @@ extension LilaTypeChecker {
             access: access,
             ctx: &ctx
         )
+        if access != .read {
+            ctx.flow.definitelyEmptiedCollections.remove(VarKey(scopeDepth: depth, name: name))
+        }
     }
 
     /// Shared mutable-root global effect check for mutation, borrow, and move paths.
@@ -1355,7 +1411,7 @@ extension LilaTypeChecker {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .constant, .reflectDescriptor, .inferred, .channelHandle, .pipeControlHandle, .pendingHandle:
+             .selfType, .constant, .reflectDescriptor, .inferred, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle:
             return nil
         case .pointer, .localComposite, .buffer, .function, .erasedClosure, .invocation, .threadHandle, .associated, .tuple:
             break

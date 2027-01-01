@@ -472,6 +472,7 @@ public indirect enum IRTypeDescriptor: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [IRTypeDescriptor])
     case buffer(IRTypeDescriptor)
+    case moveRoot(IRTypeDescriptor)
     case channelHandle(IRTypeDescriptor)
     case pipeControlHandle
     case pendingHandle

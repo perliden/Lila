@@ -25,7 +25,7 @@ enum LilaIRChunkPlanner {
         stdlibSnapshotID: String,
         buildKey: String
     ) -> String {
-        "plan|v4|\(stdlibSnapshotID)|\(buildKey)|\(kind)|\(name)"
+        "plan|v5|\(stdlibSnapshotID)|\(buildKey)|\(kind)|\(name)"
     }
 
     static func mergePlan(
@@ -66,9 +66,18 @@ enum LilaIRChunkPlanner {
             let origin = resolvedOrigins.indices.contains(idx) ? resolvedOrigins[idx] : nil
             guard let origin, origin.isStdlib else { continue }
             let name = origin.name ?? statementName(stmt)
-            let planCacheKey = name.map {
-                statementPlanCacheKey(
-                    name: $0,
+            // Monomorphized/specialized stdlib declarations can reuse the same
+            // canonical mangled name across compilations while differing in
+            // body (e.g. a generic method specialized for closures with
+            // different capture shapes), so their plan digest must be computed
+            // from the current statement rather than cached by name.
+            let isDynamicName = name.map {
+                $0.contains("__mono<") || $0.contains("#") || $0.contains("__closure")
+            } ?? false
+            let planCacheKey = name.flatMap { n -> String? in
+                guard !isDynamicName else { return nil }
+                return statementPlanCacheKey(
+                    name: n,
                     kind: origin.kind,
                     stdlibSnapshotID: program.stdlibSnapshotID,
                     buildKey: program.buildKey
@@ -454,7 +463,7 @@ private enum LilaDeclarationReferenceCollector {
             for arg in args { collectType(arg, into: &refs) }
         case .tuple(let elements):
             for element in elements { collectType(element, into: &refs) }
-        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
             collectType(elem, into: &refs)
         case .associated(let base, _):
             collectType(base, into: &refs)

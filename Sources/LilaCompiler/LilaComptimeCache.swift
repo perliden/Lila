@@ -357,7 +357,7 @@ enum LilaComptimeHash {
         case .reflectType(let type): return "rt:\(encode(type))"
         case .invocationInfo(let desc): return "ii:\(encode(desc))"
         case .methodReference(let key): return "mr:\(key)"
-        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
+        case .syncObject, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
              .invocation, .threadHandle, .ref, .captureCell:
             return nil
         }
@@ -385,7 +385,7 @@ enum LilaComptimeHash {
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized:
             return true
-        case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
+        case .syncObject, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
              .invocation, .threadHandle, .ref, .captureCell:
             return false
         }

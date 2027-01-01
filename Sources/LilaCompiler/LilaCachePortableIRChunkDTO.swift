@@ -30,6 +30,7 @@ indirect enum LilaCachePortableIRTypeDTO: Codable, Equatable, Hashable, Sendable
     case syncObjectType(String)
     case unionType(String)
     case buffer(LilaCachePortableIRTypeDTO)
+    case moveRoot(LilaCachePortableIRTypeDTO)
     case channelHandle(LilaCachePortableIRTypeDTO)
     case pipeControlHandle
     case pendingHandle
@@ -313,6 +314,8 @@ extension PortableIRType {
             return .unionType(name)
         case .buffer(let element):
             return .buffer(element.toCacheDTO())
+        case .moveRoot(let element):
+            return .moveRoot(element.toCacheDTO())
         case .channelHandle(let element):
             return .channelHandle(element.toCacheDTO())
         case .pipeControlHandle:
@@ -747,6 +750,8 @@ extension LilaCachePortableIRTypeDTO {
             return .unionType(name)
         case .buffer(let element):
             return .buffer(element.toModel())
+        case .moveRoot(let element):
+            return .moveRoot(element.toModel())
         case .channelHandle(let element):
             return .channelHandle(element.toModel())
         case .pipeControlHandle:

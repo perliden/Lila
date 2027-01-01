@@ -201,7 +201,8 @@ extension LilaTypeChecker {
 
     private static let syncBorrowHelperNames: Set<String> = [
         "std.collections.tryAt", "std.collections.tryAtMut",
-        LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
+        LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn,
+        LilaStdlibNames.consumeEachView
     ]
 
     static func validateGenericTypeArguments(
@@ -699,7 +700,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         }
         switch type {
-        case .function, .erasedClosure, .invocation, .threadHandle, .pipeControlHandle, .pendingHandle:
+        case .function, .erasedClosure, .invocation, .threadHandle, .moveRoot, .pipeControlHandle, .pendingHandle:
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
         case .pointer(let kind, let pointee):
             if kind.isLink {
@@ -1201,6 +1202,81 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             return (.intrinsicCall(name: name, typeArgs: [ta[0]], args: []), .pointer(.local(isMutable: false), .buffer(ta[0])))
 
+        case "__bufEmptyVal":
+            guard let ta = explicitTypeArgs, ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
+            }
+            guard args.isEmpty else {
+                throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+            }
+            ctx.lastExprProvenance = .empty
+            return (.intrinsicCall(name: name, typeArgs: [ta[0]], args: []), .buffer(ta[0]))
+
+        case "__moveRootEmpty":
+            guard let ta = explicitTypeArgs, ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
+            }
+            guard args.isEmpty else {
+                throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+            }
+            return (.intrinsicCall(name: name, typeArgs: [ta[0]], args: []), .moveRoot(ta[0]))
+
+        case "__moveRootDetach":
+            guard let ta = explicitTypeArgs, ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
+            }
+            guard args.count == 1 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+            }
+            let elemType = ta[0]
+            let expectedArr = LilaType.generic(name: LilaStdlibNames.array, args: [elemType])
+            let param = LilaParam(name: "items", type: .pointer(.local(isMutable: true), expectedArr))
+            let lowered = try checkPointerAwareCallArguments(
+                [args[0]],
+                params: [param],
+                calleeEffects: .contained,
+                ctx: &ctx
+            )
+            let rawExpr = lowered[0].expr
+            let arrExpr: LilaExpr
+            if lowered[0].marker == .mut {
+                if case .mutBorrow = rawExpr {
+                    arrExpr = rawExpr
+                } else {
+                    arrExpr = .mutBorrow(rawExpr)
+                }
+            } else {
+                arrExpr = rawExpr
+            }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [arrExpr]), .moveRoot(elemType))
+
+        case "__moveRootTake", "__moveRootClear", "__moveRootAt":
+            guard let ta = explicitTypeArgs, ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
+            }
+            guard args.count == 2 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
+            }
+            let elemType = ta[0]
+            let (rootExpr, rootType) = try checkExpr(args[0].expr, expectedType: .moveRoot(elemType), ctx: &ctx)
+            guard rootType == .moveRoot(elemType) else {
+                throw LilaCompileError.typeMismatch(
+                    expected: LilaType.moveRoot(elemType).descriptionName,
+                    actual: rootType.descriptionName
+                )
+            }
+            let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            let lowered = LilaExpr.intrinsicCall(name: name, typeArgs: [elemType], args: [rootExpr, idxExpr])
+            switch name {
+            case "__moveRootTake":
+                return (lowered, elemType)
+            case "__moveRootClear":
+                return (lowered, .void)
+            default:
+                ctx.lastExprProvenance = .empty
+                return (lowered, .pointer(.local(isMutable: false), elemType))
+            }
+
         default:
             throw LilaCompileError.undefinedFunction(name)
         }
@@ -1360,6 +1436,9 @@ extension LilaTypeChecker {
                 lifetimeSources: lifetimeSources,
                 ctx: &ctx
             )
+            if sig.canonicalName == LilaStdlibNames.takeMove {
+                recordTakeMoveSourceEmptied(args: fullArgs, ctx: &ctx)
+            }
             return (.call(name: sig.canonicalName, args: loweredArgs), sig.returnType)
         }
         var evalOrder: [Int] = []
@@ -1764,6 +1843,24 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             }
+            let moveSliceExtra = moveSliceFreeCallExtraEffects(
+                canonicalName: sig.canonicalName,
+                typeArgs: typeArgs,
+                ctx: ctx
+            )
+            if !moveSliceExtra.isPure {
+                let requiredMoveEffects = effectiveEffects(for: sig).union(moveSliceExtra)
+                try requireEffects(
+                    requiredMoveEffects,
+                    operation: "calling '\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+                try requirePureCall(
+                    calleeIsPure: false,
+                    operation: "'\(sig.canonicalName)'",
+                    ctx: &ctx
+                )
+            }
         }
 
         let subParams = try sig.params.map {
@@ -1880,7 +1977,39 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             ctx: &ctx
         )
+        if sig.canonicalName == LilaStdlibNames.takeMove {
+            recordTakeMoveSourceEmptied(args: fullArgs, ctx: &ctx)
+        }
         return (callExpr, finalRet, subParams, invMeta)
+    }
+
+    /// `takeMove(mut arr)` empties a local Array in place via a mutable borrow,
+    /// so the source binding remains usable/reassignable but its scope-exit drop
+    /// no longer owns any pre-detach elements. Track that fact in flow state and
+    /// invalidate it on any non-read access (reassignment, mutation, or mutable
+    /// borrow escape).
+    private static func recordTakeMoveSourceEmptied(args: [LilaCallArg], ctx: inout CheckContext) {
+        guard let first = args.first else { return }
+        let varName: String?
+        switch first.expr {
+        case .mutBorrow(let inner):
+            if case .variable(let name) = inner {
+                varName = name
+            } else {
+                varName = nil
+            }
+        case .variable(let name) where first.marker == .mut:
+            varName = name
+        default:
+            varName = nil
+        }
+        guard let name = varName,
+              let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name),
+              depth > 0,
+              binding.isMutable,
+              case .generic(let base, _) = binding.type,
+              base == LilaStdlibNames.array else { return }
+        ctx.flow.definitelyEmptiedCollections.insert(VarKey(scopeDepth: depth, name: name))
     }
 
     private static func invocationMeta(at index: Int, in invMeta: [ArgInvocationMeta]) -> ArgInvocationMeta {
@@ -2066,7 +2195,14 @@ extension LilaTypeChecker {
         }
         try ensureTypeReady(subRet, ctx: &ctx)
         for p in subParams {
-            try ensureTypeReady(p.type, ctx: &ctx)
+            if sig.canonicalName == LilaStdlibNames.takeMove,
+               case .pointer(.local(isMutable: true), let pointee) = p.type,
+               case .generic(let baseName, _) = pointee,
+               baseName == LilaStdlibNames.array {
+                try ensureTypeReady(pointee, ctx: &ctx)
+            } else {
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
         }
 
         let cacheKey = LilaCacheKeys.functionSpecializationKey(
@@ -2406,7 +2542,7 @@ struct LocalNominalRenamer: LilaASTRewriter {
              .float32, .float64, .string, .bool, .void,
              .selfType, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
-        case .buffer, .channelHandle, .pointer, .function, .erasedClosure, .invocation,
+        case .buffer, .moveRoot, .channelHandle, .pointer, .function, .erasedClosure, .invocation,
              .threadHandle, .associated, .localComposite, .tuple:
             return try type.mapChildren { try rewriteType($0) }
         }

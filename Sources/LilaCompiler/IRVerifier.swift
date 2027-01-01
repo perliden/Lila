@@ -258,10 +258,10 @@ public enum IRVerifier {
              .float32, .float64, .string, .bool, .void,
              .reflectDescriptor, .invocationInfo, .pipeControlHandle, .pendingHandle:
             break
-        case .buffer, .channelHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle, .ref, .captureCell:
+        case .buffer, .moveRoot, .channelHandle, .pointer, .function, .erasedClosure, .invocation, .threadHandle, .ref, .captureCell:
             var children: [IRType] = []
             switch type {
-            case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem),
+            case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem),
                  .ref(let elem), .captureCell(let elem):
                 children = [elem]
             case .function(let sig), .erasedClosure(let sig), .invocation(let sig), .threadHandle(let sig):
@@ -1140,6 +1140,8 @@ public enum IRVerifier {
                     try validateIRType(.pointer(kind, irPointee), context: "intrinsic in '\(fn.name)'", module: module)
                 } else if case .buffer(let elem) = arg, let irElem = elem.primitiveIRType {
                     try validateIRType(.buffer(irElem), context: "intrinsic in '\(fn.name)'", module: module)
+                } else if case .moveRoot(let elem) = arg, let irElem = elem.primitiveIRType {
+                    try validateIRType(.moveRoot(irElem), context: "intrinsic in '\(fn.name)'", module: module)
                 } else if case .channelHandle(let elem) = arg, let irElem = elem.primitiveIRType {
                     try validateIRType(.channelHandle(irElem), context: "intrinsic in '\(fn.name)'", module: module)
                 }
@@ -1377,6 +1379,7 @@ public enum IRVerifier {
             }
             return actualKind == expectedKind && typesCompatible(actualPointee, expectedPointee)
         case (.buffer(let actualElem), .buffer(let expectedElem)),
+             (.moveRoot(let actualElem), .moveRoot(let expectedElem)),
              (.channelHandle(let actualElem), .channelHandle(let expectedElem)),
              (.ref(let actualElem), .ref(let expectedElem)),
              (.captureCell(let actualElem), .captureCell(let expectedElem)):

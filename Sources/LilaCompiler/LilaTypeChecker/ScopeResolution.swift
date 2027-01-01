@@ -1632,7 +1632,7 @@ extension LilaTypeChecker {
                 typeName = n
                 typeArgs = args
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void, .selfType, .buffer,
+                 .float32, .float64, .string, .bool, .void, .selfType, .buffer, .moveRoot,
                  .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
                  .constant, .reflectDescriptor, .localComposite, .inferred, .tuple:
                 return
@@ -2417,6 +2417,8 @@ extension LilaTypeChecker {
             return .tuple(try elements.map {
                 try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
             })
+        case .moveRoot(let elem):
+            return .moveRoot(try resolveComptimeAliasArg(elem, visiting: &visiting, ctx: &ctx))
         case .channelHandle(let elem):
             return .channelHandle(try resolveComptimeAliasArg(elem, visiting: &visiting, ctx: &ctx))
         case .function(let params, let ret, let effects):

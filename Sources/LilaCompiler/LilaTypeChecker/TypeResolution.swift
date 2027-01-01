@@ -68,6 +68,12 @@ enum LilaTypeResolver {
             }
             return .buffer(try resolve(elem, options: options, lookup: &lookup))
 
+        case .moveRoot(let elem):
+            guard options.allowInternalBuffer else {
+                throw LilaCompileError.intrinsicRestrictedToStdlib("__MoveRoot")
+            }
+            return .moveRoot(try resolve(elem, options: options, lookup: &lookup))
+
         case .channelHandle(let elem):
             guard options.allowInternalBuffer else {
                 throw LilaCompileError.intrinsicRestrictedToStdlib("__ChannelHandle")
@@ -110,7 +116,7 @@ enum LilaTypeResolver {
                 return resolvedInner
             case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .constant, .reflectDescriptor,
-                 .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
+                 .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer, .associated, .function, .erasedClosure, .invocation, .threadHandle,
                  .localComposite, .inferred, .tuple:
                 throw DiagnosticBuilder.localModifierRequiresLocalType(found: resolvedInner)
             }
@@ -156,6 +162,20 @@ enum LilaTypeResolver {
                     throw LilaCompileError.voidVariable("Array element")
                 }
                 return .buffer(resolvedArgs[0])
+            }
+            if baseName == "__MoveRoot" {
+                guard options.allowInternalBuffer else {
+                    throw LilaCompileError.intrinsicRestrictedToStdlib("__MoveRoot")
+                }
+                guard resolvedArgs.count == 1 else {
+                    throw LilaCompileError.genericArgumentCountMismatch(
+                        name: "__MoveRoot", expected: 1, actual: resolvedArgs.count
+                    )
+                }
+                if resolvedArgs[0] == .void {
+                    throw LilaCompileError.voidVariable("move root element")
+                }
+                return .moveRoot(resolvedArgs[0])
             }
             if baseName == "__ChannelHandle" {
                 guard options.allowInternalBuffer else {

@@ -440,6 +440,13 @@ extension LilaVM {
                 for element in elements {
                     if let element { walk(element) }
                 }
+            case .moveRoot(let box):
+                box.lock.lock()
+                let elems = box.elements
+                box.lock.unlock()
+                for element in elems {
+                    if let element { walk(element) }
+                }
             case .pointer(_, let target):
                 if case .heapBox(let box) = target,
                    !box.isCleanedUp,

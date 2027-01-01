@@ -46,6 +46,10 @@ extension LilaTypeChecker {
             guard case .buffer(let cElem) = concrete else { return false }
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .moveRoot(let pElem):
+            guard case .moveRoot(let cElem) = concrete else { return false }
+            return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
+
         case .channelHandle(let pElem):
             guard case .channelHandle(let cElem) = concrete else { return false }
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
@@ -161,7 +165,7 @@ extension LilaTypeChecker {
              .float32, .float64, .string, .bool, .void,
              .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
-        case .generic, .tuple, .buffer, .channelHandle, .pointer, .associated,
+        case .generic, .tuple, .buffer, .moveRoot, .channelHandle, .pointer, .associated,
              .function, .erasedClosure, .invocation, .threadHandle, .localComposite:
             return type.mapChildren { substituteTypeRaw($0, map: map, selfType: selfType) }
         }
@@ -200,7 +204,7 @@ extension LilaTypeChecker {
                 returnType: normalizeFunctionParamTake(returnType, ctx: ctx),
                 effects: effects
             )
-        case .pointer, .generic, .tuple, .buffer, .channelHandle, .invocation, .threadHandle,
+        case .pointer, .generic, .tuple, .buffer, .moveRoot, .channelHandle, .invocation, .threadHandle,
              .localComposite, .associated:
             return type.mapChildren { normalizeFunctionParamTake($0, ctx: ctx) }
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
@@ -346,7 +350,7 @@ extension LilaTypeChecker {
              .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return type
 
-        case .generic, .tuple, .buffer, .channelHandle, .pointer, .function, .erasedClosure,
+        case .generic, .tuple, .buffer, .moveRoot, .channelHandle, .pointer, .function, .erasedClosure,
              .invocation, .threadHandle:
             return try type.mapChildren { try resolveAssociatedType($0, ctx: ctx) }
         }

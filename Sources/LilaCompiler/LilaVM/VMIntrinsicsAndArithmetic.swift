@@ -293,6 +293,24 @@ extension LilaVM {
                 target: .heapBox(VMHeapBox(.buffer(elements: [], capacity: 0)))
             )
 
+        case .bufEmptyVal:
+            frame.registers[dstReg] = .buffer(elements: [], capacity: 0, identity: VMBufferIdentity.empty)
+
+        case .moveRootDetach:
+            frame.registers[dstReg] = try moveRootDetach(args: args)
+
+        case .moveRootEmpty:
+            frame.registers[dstReg] = .moveRoot(VMMoveRootBox.empty)
+
+        case .moveRootTake:
+            frame.registers[dstReg] = try moveRootTake(args: args)
+
+        case .moveRootClear:
+            try moveRootClear(args: args, typeArgs: typeArgs)
+
+        case .moveRootAt:
+            frame.registers[dstReg] = try moveRootAt(args: args)
+
         case .formatValue:
             let str = try args[0].format(in: module, metadata: typeMetadata) { ref in
                 try Self.readRefStatic(ref)
@@ -396,6 +414,108 @@ extension LilaVM {
         return nil
     }
 
+    private func extractMoveRootBox(_ value: VMValue) throws -> VMMoveRootBox {
+        let unwrapped = try unwrapPointerOrSelf(value)
+        guard case .moveRoot(let box) = unwrapped else {
+            throw LilaRuntimeError.typeMismatch(expected: "__MoveRoot<T>", actual: unwrapped.typeName(in: module))
+        }
+        return box
+    }
+
+    private func moveRootDetach(args: [VMValue]) throws -> VMValue {
+        guard args.count == 1 else {
+            throw LilaRuntimeError.invalidControlFlow("__moveRootDetach expects one argument")
+        }
+        let target = try extractMutableArrayTarget(args[0])
+        let objVal = try Self.readPointerTarget(target)
+        let (tid, fields, region, storageIdx, lenIdx, capIdx) = try unpackArrayFields(objVal)
+        guard case .buffer(let elems, let cap, _) = fields[storageIdx] else {
+            throw LilaRuntimeError.invalidControlFlow("Array storage field is not a buffer")
+        }
+        var updated = fields
+        updated[storageIdx] = .buffer(elements: [], capacity: 0, identity: VMBufferIdentity())
+        updated[lenIdx] = .int64(0)
+        updated[capIdx] = .int64(0)
+        try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updated, region: region))
+        return .moveRoot(VMMoveRootBox(elements: elems, capacity: cap))
+    }
+
+    private func requireMoveRootIndex(_ idx: Int64, box: VMMoveRootBox) throws -> Int {
+        guard idx >= 0, idx < Int64(box.capacity), idx < Int64(box.elements.count) else {
+            throw trapOrComptime("move root index \(idx) out of bounds")
+        }
+        return Int(idx)
+    }
+
+    private func moveRootTake(args: [VMValue]) throws -> VMValue {
+        guard args.count == 2 else {
+            throw LilaRuntimeError.invalidControlFlow("__moveRootTake expects two arguments")
+        }
+        let box = try extractMoveRootBox(args[0])
+        guard case .int64(let rawIdx) = args[1] else {
+            throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: args[1].typeName(in: module))
+        }
+        box.lock.lock()
+        defer { box.lock.unlock() }
+        let i = try requireMoveRootIndex(rawIdx, box: box)
+        guard let val = box.elements[i] else {
+            throw trapOrComptime("take from uninitialized move root slot at index \(rawIdx)")
+        }
+        box.elements[i] = nil
+        return val
+    }
+
+    private func moveRootClear(args: [VMValue], typeArgs: [LilaType]) throws {
+        guard args.count == 2 else {
+            throw LilaRuntimeError.invalidControlFlow("__moveRootClear expects two arguments")
+        }
+        let box = try extractMoveRootBox(args[0])
+        guard case .int64(let rawIdx) = args[1] else {
+            throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: args[1].typeName(in: module))
+        }
+        box.lock.lock()
+        let i = try requireMoveRootIndex(rawIdx, box: box)
+        let old = box.elements[i]
+        box.elements[i] = nil
+        box.lock.unlock()
+        guard let old else { return }
+        let irElemType: IRType?
+        if let elemLila = typeArgs.first {
+            do {
+                irElemType = try module.layouts.lowerType(elemLila)
+            } catch {
+                throw LilaRuntimeError.invalidControlFlow(
+                    "cannot lower move root element type '\(elemLila.descriptionName)': \(error)"
+                )
+            }
+        } else {
+            irElemType = nil
+        }
+        enqueueDrop(old, type: irElemType)
+        try drainDrops()
+    }
+
+    private func moveRootAt(args: [VMValue]) throws -> VMValue {
+        guard args.count == 2 else {
+            throw LilaRuntimeError.invalidControlFlow("__moveRootAt expects two arguments")
+        }
+        let box = try extractMoveRootBox(args[0])
+        guard case .int64(let rawIdx) = args[1] else {
+            throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: args[1].typeName(in: module))
+        }
+        box.lock.lock()
+        let i = try requireMoveRootIndex(rawIdx, box: box)
+        let live = box.elements[i] != nil
+        box.lock.unlock()
+        guard live else {
+            throw trapOrComptime("borrow of uninitialized move root slot at index \(rawIdx)")
+        }
+        return .pointer(
+            kind: .local(isMutable: false),
+            target: .ref(.moveRootElement(box: box, index: i))
+        )
+    }
+
     private func swapBufferElements(args: [VMValue]) throws {
         let ptrTarget = try extractBufferPointerTarget(args[0])
         try withLockedBufferTarget(ptrTarget) { bufVal in
@@ -432,9 +552,10 @@ extension LilaVM {
             for k in 0..<Int(len) {
                 newElems[k] = elems[k]
             }
+            let newIdentity = (elems.isEmpty && newCap > 0) ? VMBufferIdentity() : identity
             try Self.writePointerTarget(
                 ptrTarget,
-                value: .buffer(elements: newElems, capacity: Int(newCap), identity: identity)
+                value: .buffer(elements: newElems, capacity: Int(newCap), identity: newIdentity)
             )
         }
     }
@@ -619,7 +740,7 @@ extension LilaVM {
         case .int8, .int16, .int32,
              .uint8, .uint16, .uint32,
              .float32, .uninitialized,
-             .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
+             .structVal, .objectVal, .syncObject, .unionVal, .buffer, .moveRoot, .channelHandle,
              .pointer, .invocation, .threadHandle, .ref, .captureCell,
              .function, .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
              .reflectType, .invocationInfo, .methodReference, .pipeControlHandle, .pendingHandle:
@@ -759,6 +880,7 @@ extension LilaVM {
                  .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
                  .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
                  .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+                 .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
                  .formatValue, .builtinCompare, .builtinHash,
                  .executeInvocation, .spawnUnchecked, .joinThread,
                  .debugPrintln, .debugNoOp,
@@ -971,7 +1093,7 @@ extension LilaVM {
             return frame.registers.slot(at: reg)
         case .field(let parent, _), .bufferElement(let parent, _):
             return rootFrameSlot(for: parent)
-        case .global, .captureCell, .heapBox, .regionSlot, .syncBoxField:
+        case .global, .captureCell, .heapBox, .regionSlot, .syncBoxField, .moveRootElement:
             return nil
         }
     }
@@ -1003,6 +1125,13 @@ extension LilaVM {
             return try readField(parent: parent, index: idx)
         case .bufferElement(let parent, let idx):
             return try readBufferElement(parent: parent, index: idx)
+        case .moveRootElement(let box, let idx):
+            box.lock.lock()
+            defer { box.lock.unlock() }
+            guard idx >= 0 && idx < box.elements.count, let val = box.elements[idx] else {
+                throw LilaRuntimeError.trap("read of uninitialized move root element at index \(idx)")
+            }
+            return val
         }
     }
 
@@ -1069,6 +1198,13 @@ extension LilaVM {
             try writeField(parent: parent, index: idx, value: value)
         case .bufferElement(let parent, let idx):
             try writeBufferElement(parent: parent, index: idx, value: value)
+        case .moveRootElement(let box, let idx):
+            box.lock.lock()
+            defer { box.lock.unlock() }
+            guard idx >= 0 && idx < box.elements.count else {
+                throw LilaRuntimeError.trap("invalid move root element write at index \(idx)")
+            }
+            box.elements[idx] = value
         }
     }
 

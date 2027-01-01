@@ -29,6 +29,7 @@ public indirect enum PortableIRType: Equatable, Hashable, Sendable {
     case syncObjectType(String)
     case unionType(String)
     case buffer(PortableIRType)
+    case moveRoot(PortableIRType)
     case channelHandle(PortableIRType)
     case pipeControlHandle
     case pendingHandle
@@ -642,6 +643,7 @@ struct PortableIRSymbolizationContext {
         case .syncObjectType(let oid): return .syncObjectType(try objectName(oid))
         case .unionType(let uid): return .unionType(try unionName(uid))
         case .buffer(let elem): return .buffer(try symbolizeType(elem))
+        case .moveRoot(let elem): return .moveRoot(try symbolizeType(elem))
         case .channelHandle(let elem): return .channelHandle(try symbolizeType(elem))
         case .pipeControlHandle: return .pipeControlHandle
         case .pendingHandle: return .pendingHandle
@@ -1139,6 +1141,7 @@ struct PortableIRResolutionContext {
             }
             return .unionType(id)
         case .buffer(let elem): return .buffer(try resolveType(elem))
+        case .moveRoot(let elem): return .moveRoot(try resolveType(elem))
         case .channelHandle(let elem): return .channelHandle(try resolveType(elem))
         case .pipeControlHandle: return .pipeControlHandle
         case .pendingHandle: return .pendingHandle

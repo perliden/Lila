@@ -201,6 +201,8 @@ enum LilaSyntaxSignature {
             return "generic(\(shortName(name)),[\(args.map(typeSignature).joined(separator: ","))])"
         case .buffer(let elem):
             return "buffer(\(typeSignature(elem)))"
+        case .moveRoot(let elem):
+            return "moveRoot(\(typeSignature(elem)))"
         case .channelHandle(let elem):
             return "channelHandle(\(typeSignature(elem)))"
         case .pipeControlHandle:
@@ -1272,7 +1274,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .buffer, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
+             .selfType, .buffer, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle, .pointer,
              .associated, .tuple, .function, .erasedClosure, .invocation,
              .threadHandle, .constant, .reflectDescriptor,
              .localComposite, .inferred:
@@ -1284,7 +1286,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         switch type {
         case .generic(_, let args):
             return args
-        case .buffer(let elem), .channelHandle(let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .localComposite(let elem):
             return [elem]
         case .pointer(_, let pointee):
             return [pointee]
@@ -1300,7 +1302,7 @@ struct DiagnosticSyntaxContext: Equatable, Sendable {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
-             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred, .moveRoot, .pipeControlHandle, .pendingHandle:
             return []
         }
     }

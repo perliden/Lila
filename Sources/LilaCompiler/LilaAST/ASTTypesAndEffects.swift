@@ -13,6 +13,9 @@ public enum LilaStdlibNames {
     public static let fixedArray = "std.collections.FixedArray"
     public static let slice = "std.collections.Slice"
     public static let mutSlice = "std.collections.MutSlice"
+    public static let moveSlice = "std.collections.MoveSlice"
+    public static let takeMove = "std.collections.takeMove"
+    public static let consumeEachView = "std.collections.consumeEachView"
     public static let contiguous = "std.collections.Contiguous"
     public static let mutContiguous = "std.collections.MutContiguous"
     public static let iterator = "std.collections.Iterator"
@@ -788,6 +791,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaType])
     case buffer(LilaType)
+    /// Stdlib-private shared, thread-safe move-root buffer handle carrying `T` metadata.
+    case moveRoot(LilaType)
     /// Stdlib-private opaque channel endpoint handle carrying the monomorphized element type metadata.
     case channelHandle(LilaType)
     /// Stdlib-private opaque pipeline cancellation/trap control handle.
@@ -835,7 +840,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             return false
-        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .moveRoot(let inner), .channelHandle(let inner):
             return try predicate(inner)
         case .generic(_, let args):
             return try args.contains(where: predicate)
@@ -857,7 +862,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
              .float32, .float64, .string, .bool, .void,
              .selfType, .custom, .constant, .reflectDescriptor, .inferred, .pipeControlHandle, .pendingHandle:
             break
-        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .channelHandle(let inner):
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner), .moveRoot(let inner), .channelHandle(let inner):
             try body(inner)
         case .generic(_, let args):
             for arg in args { try body(arg) }
@@ -886,6 +891,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .localComposite(try transform(inner))
         case .buffer(let elem):
             return .buffer(try transform(elem))
+        case .moveRoot(let elem):
+            return .moveRoot(try transform(elem))
         case .channelHandle(let elem):
             return .channelHandle(try transform(elem))
         case .generic(let name, let args):
@@ -1033,6 +1040,8 @@ extension LilaType {
             return "\(Self.displayName(forStoredTypeName: name))<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .buffer(let elem):
             return "Array<\(elem.descriptionName)>"
+        case .moveRoot(let elem):
+            return "MoveRoot<\(elem.descriptionName)>"
         case .channelHandle(let elem):
             return "ChannelHandle<\(elem.descriptionName)>"
         case .pipeControlHandle:
@@ -1090,6 +1099,10 @@ extension LilaType {
         if raw.hasPrefix("__Buffer$") {
             let inner = String(raw.dropFirst("__Buffer$".count))
             return "Array<\(displayName(forStoredTypeName: inner))>"
+        }
+        if raw.hasPrefix("__MoveRoot$") {
+            let inner = String(raw.dropFirst("__MoveRoot$".count))
+            return "MoveRoot<\(displayName(forStoredTypeName: inner))>"
         }
         if raw.hasPrefix("__ChannelHandle$") {
             let inner = String(raw.dropFirst("__ChannelHandle$".count))
@@ -1284,6 +1297,8 @@ extension LilaType {
             return "__Tuple<\(elements.map(\.mangledName).joined(separator: ","))>"
         case .buffer(let elem):
             return "__Buffer$\(elem.mangledName)"
+        case .moveRoot(let elem):
+            return "__MoveRoot$\(elem.mangledName)"
         case .channelHandle(let elem):
             return "__ChannelHandle$\(elem.mangledName)"
         case .pipeControlHandle:

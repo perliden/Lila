@@ -1626,7 +1626,7 @@ extension LilaTypeChecker {
             return false
         case .tuple(let elements):
             return elements.contains { containsFunctionType($0, env: env, visited: &visited) }
-        case .buffer(let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .localComposite(let elem):
             return containsFunctionType(elem, env: env, visited: &visited)
         case .pointer(_, let pointee):
             return containsFunctionType(pointee, env: env, visited: &visited)

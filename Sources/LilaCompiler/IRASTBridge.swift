@@ -290,6 +290,7 @@ public extension IRTypeDescriptor {
         case .generic(let name, let args):
             self = .generic(name: name, args: args.map(IRTypeDescriptor.init))
         case .buffer(let element): self = .buffer(IRTypeDescriptor(element))
+        case .moveRoot(let element): self = .moveRoot(IRTypeDescriptor(element))
         case .channelHandle(let element): self = .channelHandle(IRTypeDescriptor(element))
         case .pipeControlHandle: self = .pipeControlHandle
         case .pendingHandle: self = .pendingHandle
@@ -341,6 +342,7 @@ public extension IRTypeDescriptor {
         case .generic(let name, let args):
             return .generic(name: name, args: args.map { $0.toLilaType() })
         case .buffer(let element): return .buffer(element.toLilaType())
+        case .moveRoot(let element): return .moveRoot(element.toLilaType())
         case .channelHandle(let element): return .channelHandle(element.toLilaType())
         case .pipeControlHandle: return .pipeControlHandle
         case .pendingHandle: return .pendingHandle

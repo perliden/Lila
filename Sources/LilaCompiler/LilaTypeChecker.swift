@@ -328,6 +328,10 @@ public enum LilaTypeChecker {
         var movedVariables: Set<VarKey> = []
         /// Variables that are DEFINITELY moved on ALL paths reaching this program point.
         var definitelyMovedVariables: Set<VarKey> = []
+        /// Local Array variables that are definitely empty on all paths because
+        /// `takeMove(mut arr)` detached their storage and no later mutation could
+        /// repopulate them. Their scope-exit drop carries no element deinit effects.
+        var definitelyEmptiedCollections: Set<VarKey> = []
         var bufTakeVariables: Set<VarKey> = []
         var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
         var initState: InitDefiniteState? = nil
@@ -340,10 +344,12 @@ public enum LilaTypeChecker {
         var iteratedPaths: [AccessPath] = []
         var breakMovedVariables: Set<VarKey> = []
         var breakDefinitelyMovedVariables: Set<VarKey> = []
+        var breakDefinitelyEmptiedCollections: Set<VarKey> = []
         var hasBreakEdge: Bool = false
         var breakMaybeAssignedLetFields: Set<String> = []
         var pendingExitBreakMoved: Set<VarKey> = []
         var pendingExitBreakDefMoved: Set<VarKey> = []
+        var pendingExitBreakDefEmptied: Set<VarKey> = []
         var pendingExitHasBreakEdge: Bool = false
         var pendingExitBreakMaybeLet: Set<String> = []
 
@@ -356,6 +362,7 @@ public enum LilaTypeChecker {
         mutating func markMoved(_ key: VarKey) {
             movedVariables.insert(key)
             definitelyMovedVariables.insert(key)
+            definitelyEmptiedCollections.remove(key)
             // A moved binding can no longer be referenced, so its owned borrow
             // locks (e.g. invocation captures consumed by `execute`) end here.
             activeBorrowLocks.removeAll {
@@ -368,11 +375,13 @@ public enum LilaTypeChecker {
         mutating func markLive(_ key: VarKey) {
             movedVariables.remove(key)
             definitelyMovedVariables.remove(key)
+            definitelyEmptiedCollections.remove(key)
         }
 
         mutating func resetForCallable() {
             movedVariables = []
             definitelyMovedVariables = []
+            definitelyEmptiedCollections = []
             bufTakeVariables = []
             activeLoopMovedCheck = nil
             initState = nil
@@ -385,10 +394,12 @@ public enum LilaTypeChecker {
             iteratedPaths = []
             breakMovedVariables = []
             breakDefinitelyMovedVariables = []
+            breakDefinitelyEmptiedCollections = []
             hasBreakEdge = false
             breakMaybeAssignedLetFields = []
             pendingExitBreakMoved = []
             pendingExitBreakDefMoved = []
+            pendingExitBreakDefEmptied = []
             pendingExitHasBreakEdge = false
             pendingExitBreakMaybeLet = []
         }
@@ -396,6 +407,7 @@ public enum LilaTypeChecker {
         mutating func popScope(remainingScopeCount count: Int) {
             movedVariables = movedVariables.filter { $0.scopeDepth < count }
             definitelyMovedVariables = definitelyMovedVariables.filter { $0.scopeDepth < count }
+            definitelyEmptiedCollections = definitelyEmptiedCollections.filter { $0.scopeDepth < count }
             isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
             escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
             bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }
@@ -1388,9 +1400,7 @@ public enum LilaTypeChecker {
                 sourceHash: cachedSourceHash
             )
             : nil
-        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
-            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
-        }
+        lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
         do {
             let evaluation = try LilaVMComptimeEvaluator.evaluatePass(
                 statements: lowered,
@@ -1402,9 +1412,7 @@ public enum LilaTypeChecker {
                 configurationIdentity: comptimeConfigurationIdentity
             )
             lowered = evaluation.statements
-            if !ctx.program.genericMethodLoweredByOwner.isEmpty {
-                lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
-            }
+            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
             if evaluation.observedHostSensitiveState {
                 ctx.program.comptimeObservedHostSensitiveState = true
             }
@@ -1608,9 +1616,7 @@ public enum LilaTypeChecker {
             warnings: &warnings
         )
         lowered = preludeLowered + lowered
-        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
-            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
-        }
+        lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
         // Capture comptime function declarations before `evaluatePass` removes them from
         // `lowered`, so later REPL turns' compile-time VM can still resolve them.
         for stmt in lowered {
@@ -1628,9 +1634,7 @@ public enum LilaTypeChecker {
                 ctx.program.entryStrictness.rawValue,
             ].joined(separator: "|")
         ).statements
-        if !ctx.program.genericMethodLoweredByOwner.isEmpty {
-            lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
-        }
+        lowered = try injectGenericMethodSpecializations(into: lowered, program: ctx.program)
         // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {
             switch stmt {
@@ -1697,6 +1701,8 @@ extension LilaTypeChecker {
             return .custom(mangleType(type))
         case .buffer(let elem):
             return .buffer(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
+        case .moveRoot(let elem):
+            return .moveRoot(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .channelHandle(let elem):
             return .channelHandle(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .pipeControlHandle:

@@ -112,6 +112,7 @@ extension LilaTypeChecker {
         case .equal, .notEqual:
             if type != .void && env.eraseToRuntimeType(type) != .void &&
                !LilaTypeChecker.containsFunctionType(type, env: env) &&
+               !LilaTypeChecker.isMoveSliceType(type) &&
                !LilaTypeChecker.containsChannelEndpointType(type, env: env) &&
                !LilaTypeChecker.containsSynchronizedObject(type, env: env) &&
                !LilaTypeChecker.containsIsolatedObject(type, env: env) &&
@@ -165,6 +166,7 @@ extension LilaTypeChecker {
         case .generic(let name, _): return name
         case .tuple: return nil
         case .buffer: return nil
+        case .moveRoot: return nil
         case .channelHandle: return nil
         case .pipeControlHandle: return nil
         case .pendingHandle: return nil
@@ -279,7 +281,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor, .channelHandle, .pipeControlHandle, .pendingHandle:
+                 .constant, .reflectDescriptor, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle:
                 return .skip
             case .invocation, .threadHandle, .inferred, .associated, .selfType:
                 return .stop(false)
@@ -358,7 +360,7 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor, .pipeControlHandle, .pendingHandle:
+                 .constant, .reflectDescriptor, .moveRoot, .pipeControlHandle, .pendingHandle:
                 return .skip
             case .erasedClosure, .invocation, .threadHandle, .channelHandle, .inferred, .associated, .selfType:
                 return .stop(false)
@@ -429,7 +431,7 @@ extension LilaTypeChecker {
             return true
         case .function(_, _, let effects):
             return !effects.hasAmbientEffects
-        case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+        case .void, .erasedClosure, .invocation, .threadHandle, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
             return false
         default:
@@ -458,7 +460,7 @@ extension LilaTypeChecker {
             return true
         case .function(_, _, let effects):
             return !effects.hasAmbientEffects
-        case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+        case .void, .erasedClosure, .invocation, .threadHandle, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
              .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
             return false
         default:
@@ -474,7 +476,7 @@ extension LilaTypeChecker {
                 return .skip
             case .function(_, _, let effects):
                 return effects.hasAmbientEffects ? .stop(false) : .skip
-            case .void, .erasedClosure, .invocation, .threadHandle, .channelHandle, .pipeControlHandle, .pendingHandle,
+            case .void, .erasedClosure, .invocation, .threadHandle, .moveRoot, .channelHandle, .pipeControlHandle, .pendingHandle,
                  .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
             case .tuple(let elements):

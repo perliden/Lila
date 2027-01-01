@@ -75,7 +75,7 @@ In interactive REPL mode (`lila`), statements and expressions execute directly l
 
 LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.parallel`, `std.parallel.pipe`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
 
-* **Implicit Prelude (`std.prelude`):** Primitive types, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`, and core standard-library types and helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `StringSlice`, `emptyStringSlice`, `Range`, `ClosedRange`, `assert`, `assertEq`, `panic`, `print`, `println`) are automatically available without explicit `open` directives.
+* **Implicit Prelude (`std.prelude`):** Primitive types, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`, and core standard-library types and helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `MoveSlice`, `takeMove`, `splitAt`, `splitBalanced`, `consumeEachView`, `StringSlice`, `emptyStringSlice`, `Range`, `ClosedRange`, `assert`, `assertEq`, `panic`, `print`, `println`) are automatically available without explicit `open` directives.
 * **Modules & `open`:** LILA has no `import` keyword—the compiler discovers `.lila` files from the provided inputs and standard library, merges files sharing the same `module` header, and uses `[public] open Module[.Submodule...] [as Alias | { item [as alias], ... }]` solely to bring exported symbols into unqualified scope (also permitted without `public` inside `where` blocks). Non-prelude modules such as `std.channels`, `std.fs`, and `std.time` are accessed via qualified paths or opened explicitly. See [docs/language/MODULES.md](language/MODULES.md).
 
 ### Comments, Whitespace & Lexical Scoping
@@ -1828,6 +1828,41 @@ fn arrayDemo() {
 * **Literals:** Non-empty `[10, 20, 30]` infers `Array<T>`; empty `[]` requires an explicit `Array<T>` or `FixedArray<T, 0>` context.
 * **Non-Copyable & `sync` Elements:** `at`/`atMut`/`tryAt`/`tryAtMut`/`swap` work on non-copyable elements (`single ptr`, `deinit`), whereas value-copying methods (`get`, `tryGet`, `first`, `last`, `clone`, `appendAll`, `toArray`) reject non-copyable elements. **ContainsSync gating:** On `Array<T>`/`FixedArray<T, N>` where `containsSync(T)` (sync handles, sync-bearing structs/unions, or nested containers), all borrow APIs are rejected: `at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt*`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`, bracket slicing `arr[..]`, free `std.collections.{tryAt,tryAtMut,iter,iterMut}`, `MoveSlice.consumeEachView`, `Contiguous<T>`/`MutContiguous<T>` conformance and helpers (including parallel APIs requiring `Contiguous`), and `Slice`/`MutSlice`/`StringSlice` views over sync elements cannot be formed. Value operations remain working: `count`, `isEmpty`, `get`/`a[i]`, `set`/`a[i] := v`, `add`, `insert`, `remove`, `clear`, and structural `for ctx in arr` when the element type is Copyable (element copies). For `!Copyable` containsSync elements, whole-array `for` follows existing non-copyable element rules (rejected rather than implicitly borrowed); additions/removals/moves follow existing `take`/move rules. `Deque`/`Map`/`Set` reject containsSync type arguments at monomorphization.
 
+### Consuming Array Ranges (`MoveSlice<T>`)
+
+`MoveSlice<T>` (`std.collections`, re-exported by `std.prelude`) is an owned, consuming FIFO range over elements detached from an `Array<T>`:
+
+```lila
+open std.collections
+
+@effects(Contained)
+fn sumAndSplit(take range: MoveSlice<Int>) -> Int {
+    let mid := range.remaining() div 2
+    let (var left, var right) := splitAt(take range, mid)
+    var total := 0
+    for x in take left { total := total + x }
+    for x in take right { total := total + x }
+    return total
+}
+
+fn main() {
+    var nums: Array<Int> := [1, 2, 3, 4, 5]
+    let range := takeMove(mut nums)       // nums is now empty and reusable
+    println(range.remaining())            // 5
+    println(sumAndSplit(take range))      // 15
+    nums.add(9)
+    println(nums)                         // [9]
+}
+```
+
+* **Construction & source array:** `takeMove<T>(items: mut Array<T>) -> MoveSlice<T>` (`@effects(Contained)`) detaches storage in O(1), leaves `items` empty/reusable, and preserves copies of the source array (detach clones shared storage when needed). Empty arrays use a no-detach empty-root fast path. `Array<T>.init()`/empty literals use lazy capacity `0` storage; `reserve`/mutation allocates as needed.
+* **Methods & free helpers:** `remaining() -> Int` and `isEmpty() -> Bool` (`@effects(Pure)`); `@effects(Contained) mutating fn next() -> Optional<T>` (FIFO `Iterator<T>` support, moves the element out and clears the slot); `@effects(Contained, Adapts) take fn splitAt(mid)` returns `(left, right)` sharing the detached root; `take fn splitBalanced(parts)` returns balanced ordered chunks (`k = min(parts, n)`, `base = n div k`, `rem = n mod k`; 10 into 4 = `[3,3,2,2]`; empty returns `[]`); `take fn consumeEachView(take f)` invokes `CallableMut(view T) -> Void` per element in FIFO order. Free functions `splitAt`, `splitBalanced`, and `consumeEachView` forward to the methods and are re-exported by `std.prelude`.
+* **Cleanup & traps:** Dropping a non-empty slice clears `[cursor, end)` in reverse order; moved elements are never double-dropped. Invalid `splitAt` (`mid < 0` or `mid > remaining()`) traps with `"MoveSlice splitAt index out of bounds"`; `splitBalanced(parts <= 0)` traps with `"splitBalanced parts must be >= 1"`. Both clear remaining elements in reverse before trapping in VM and C. `consumeEachView` clears each slot after its callback returns; on a callback trap VM cleanup drops the remaining suffix in reverse (current slot last).
+* **Effects & capabilities:** `MoveSlice<T>` is an owning `!Copyable`, `Escapable`, `!NoDeinit` object with `@banEffects(Globals)` header and explicit `@effects(Contained) deinit`; shallow `reflect.deinitSideEffects(MoveSlice<T>) == [Contained]`. Static drop checks propagate `effectiveDeinitEffects(T)` (ambient `T.deinit` rejected under narrower bounds/Pure); splits/`consumeEachView` carry `Adapts` to propagate concrete element/callback effects. `takeMove` accepts `mut Array<T>` even when `containsSync(T)` (targeted compiler exemption; general user `mut Array<sync>` stays banned). `next`/`splitAt`/`splitBalanced` work on sync-bearing elements, while `consumeEachView` is rejected by the borrow gate. `MoveSlice<T>` is unprintable, rejects `==`/`!=`, `multiple const ptr`, and `synchronized object` fields.
+* **Reflection & transfer:** `reflect.isMoveSlice(T)` is true, `reflect.elementType(MoveSlice<T>) == T`, `reflect.kind` is `"object"`, `isEscapable` true, `isCopyable` false, `hasDeinit` true, `isNoDeinit` false, `isFrozen` false. Shared roots use atomic refcounts, so split slices can be moved across threads/channels when `T` is transferable; `std.parallel` validates `MoveSlice<T>` through its element type and permits bare `isolated object` elements (e.g. `offload(invocation f(takeMove(mut arrayOfIsolated)))`) while still rejecting `sync`, ambient-deinit, and non-transferable elements.
+* **Non-goals/parity:** Supported in VM, C backend, and `comptime`. Random-access insertion/removal and `FixedArray` consumption are out of scope; `std.parallel.batch` does not exist. See [docs/language/MOVE_SLICES.md](language/MOVE_SLICES.md) for the complete specification and runtime/C details.
+
+
 ### Contiguous Typespecs, Slices, `StringSlice` & Iterators
 
 * **`Contiguous<T>` & `MutContiguous<T>` (`std.collections`):**
@@ -1895,12 +1930,12 @@ Inside `comptime` contexts (and abstractly inside generics — any generic funct
 | `reflect.typeOf(T)` | `ReflectType` handle for type `T` |
 | `reflect.name(T)` | `String` canonical display name of `T` (tuples use canonical scalar spellings, e.g., `(Int64, String)`) |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"` — including `Array`, `FixedArray`, `Slice`, `MutSlice`, `StringSlice`, channel endpoints, `isolated object`, `synchronized object`, `"union"`, `"newtype"`, `"tuple"`, `"function"` — plain 1-word `(P...) -> R` only, `"erasedClosure"` — pointee of `single const ptr (P...) -> R` / `view (P...) -> R`, `"closure"` — unboxed `__LilaClosure_N`, `"functionItem"` — named `__LilaFnItem_*`, `"pointer"` — all pointer forms: `single`/`multiple`/`sync`/`view`/`mut`/`link`, `"invocation"`, `"threadHandle"`, `"void"`, or `"primitive"`) |
-| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isUnboxedCallable(T)`, `isArray(T)`, `isInvocation(T)`, `isThreadHandle(T)`, `isPending(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`; `isFunction(T)` is `true` strictly for plain 1-word `(P...) -> R` — check `reflect.kind(pointee) == "erasedClosure"` for erased closures; `isUnboxedCallable(T)` is `true` for `"closure"` and `"functionItem"`, for which `isStruct(T)` is `false`) |
+| `reflect.isStruct(T)`, `isObject(T)`, `isIsolated(T)`, `isSynchronized(T)`, `isUnion(T)`, `isNewtype(T)`, `isTuple(T)`, `isPointer(T)`, `isConcrete(T)`, `isVoid(T)`, `isFunction(T)`, `isUnboxedCallable(T)`, `isArray(T)`, `isMoveSlice(T)`, `isInvocation(T)`, `isThreadHandle(T)`, `isPending(T)` | `Bool` (`isIsolated(T)` checks `isolated object` declarations; `isObject(T)` is also `true` and `kind(T) == "object"`; `isFunction(T)` is `true` strictly for plain 1-word `(P...) -> R` — check `reflect.kind(pointee) == "erasedClosure"` for erased closures; `isUnboxedCallable(T)` is `true` for `"closure"` and `"functionItem"`, for which `isStruct(T)` is `false`; `isMoveSlice(T)` is `true` for `std.collections.MoveSlice<T>` and `false` otherwise) |
 | `reflect.isPointerMutable(T)` | `Bool` (compile-time error if `T` is not a pointer type) |
 | `reflect.isEscapable(T)`, `reflect.isLocal(T)`, `reflect.isCopyable(T)`, `reflect.isNoDeinit(T)`, `reflect.hasDeinit(T)`, `reflect.isFrozen(T)` | `Bool` — 1-to-1 capability lattice queries (`isLocal(T) == !isEscapable(T)`; `hasDeinit(T) == !isNoDeinit(T)`, strictly reflecting user `deinit` or resource teardown, so `hasDeinit(view Int) == false` and `hasDeinit(sync mut ptr C) == false`; `isFrozen(T)` is structurally false whenever `containsSync(T)`) |
 | `reflect.deinitSideEffects(T)` | `Array<ReflectSideEffect>` (shallow — direct `deinit` of `T` only, following aliases; `[Pure]` when `T` declares no `deinit` or for unboxed callables — recurse over `reflect.fields(T)` for captured fields; declared/inherited object effect bound for `object` `deinit`, deduced `usedEffects` for `struct` `deinit`) |
 | `reflect.pointerAccess(T)` | `ReflectPointerAccess` (`Single`, `Multiple`, `Sync`, `Isolated`, `Local`, `NotAPointer`; `link T` yields `Isolated` with `isPointerMutable == true`; `Sync` covers both `sync mut` and `sync const`, distinguished by `isPointerMutable`) |
-| `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner / element / underlying handle |
+| `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner / element / underlying handle (`elementType` covers `Array<T>`, `FixedArray<T, N>`, and `MoveSlice<T>`) |
 | `reflect.tupleArity(T)` / `reflect.tupleElement(T, i)` | `Int` / `ReflectType` (compile error if `T` is not a tuple or `i` out of bounds) |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type()`, `.isMutable()`, `.isPublic()`, `.isIsolated()`; returns captured fields for unboxed closures and `[]` for function items and 0-capture closures) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i)`) |

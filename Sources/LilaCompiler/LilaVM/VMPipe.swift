@@ -453,7 +453,7 @@ extension LilaVM {
         try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updatedFields, region: region))
     }
 
-    private func extractMutableArrayTarget(_ arg: VMValue) throws -> VMPointerTarget {
+    func extractMutableArrayTarget(_ arg: VMValue) throws -> VMPointerTarget {
         guard case .pointer(_, let target) = arg else {
             throw LilaRuntimeError.typeMismatch(expected: "mut Array<T>", actual: arg.typeName(in: module))
         }
@@ -463,7 +463,7 @@ extension LilaVM {
         return target
     }
 
-    private func unpackArrayFields(
+    func unpackArrayFields(
         _ value: VMValue
     ) throws -> (tid: IRTypeID, fields: [VMValue], region: VMRegionHeap?, storageIdx: Int, lenIdx: Int, capIdx: Int) {
         guard case .objectVal(let tid, let fields, let region) = value,

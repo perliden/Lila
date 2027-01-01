@@ -282,6 +282,7 @@ indirect enum LilaCacheLilaTypeDTO: Codable, Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaCacheLilaTypeDTO])
     case buffer(LilaCacheLilaTypeDTO)
+    case moveRoot(LilaCacheLilaTypeDTO)
     case channelHandle(LilaCacheLilaTypeDTO)
     case pipeControlHandle
     case pendingHandle
@@ -1335,6 +1336,8 @@ extension LilaType {
             return .generic(name: __p0, args: (__p1).map { __v307 in (__v307).toCacheDTO() })
         case .buffer(let __p0):
             return .buffer((__p0).toCacheDTO())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toCacheDTO())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
@@ -1404,6 +1407,8 @@ extension LilaCacheLilaTypeDTO {
             return .generic(name: __p0, args: (__p1).map { __v310 in (__v310).toModel() })
         case .buffer(let __p0):
             return .buffer((__p0).toModel())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toModel())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:

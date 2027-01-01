@@ -18,9 +18,9 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @effects(Pure)
     public fn init() {
-        self.storage := __bufAlloc<T>(4)
+        self.storage := __bufEmptyVal<T>()
         self.len := 0
-        self.cap := 4
+        self.cap := 0
     }
 
     @effects(Pure)
@@ -88,7 +88,11 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         while newCap < minCapacity {
             newCap := newCap * 2
         }
-        __bufResize<T>(mut self.storage, self.len, newCap)
+        if self.cap == 0 {
+            self.storage := __bufAlloc<T>(newCap)
+        } else {
+            __bufResize<T>(mut self.storage, self.len, newCap)
+        }
         self.cap := newCap
     }
 

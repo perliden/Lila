@@ -1377,10 +1377,22 @@ extension LilaTypeChecker {
             return (expr, .pointer(.local(isMutable: true), .buffer(try requireIntrinsicTypeArg(typeArgs, intrinsic: name))), nil)
         case "__bufEmpty":
             return (expr, .pointer(.local(isMutable: false), .buffer(try requireIntrinsicTypeArg(typeArgs, intrinsic: name))), nil)
+        case "__bufEmptyVal":
+            return (expr, .buffer(try requireIntrinsicTypeArg(typeArgs, intrinsic: name)), nil)
+        case "__moveRootEmpty":
+            return (expr, .moveRoot(try requireIntrinsicTypeArg(typeArgs, intrinsic: name)), nil)
         case "__bufSwap", "__bufShiftRight", "__bufShiftLeft":
             return (expr, .void, nil)
         case "__bufLen":
             return (expr, .int64, nil)
+        case "__moveRootDetach":
+            return (expr, .moveRoot(try requireIntrinsicTypeArg(typeArgs, intrinsic: name)), nil)
+        case "__moveRootTake":
+            return (expr, try requireIntrinsicTypeArg(typeArgs, intrinsic: name), nil)
+        case "__moveRootClear":
+            return (expr, .void, nil)
+        case "__moveRootAt":
+            return (expr, .pointer(.local(isMutable: false), try requireIntrinsicTypeArg(typeArgs, intrinsic: name)), nil)
         case "__formatValue":
             if let valType = typeArgs.first {
                 try validatePrintableType(valType, operation: name, ctx: ctx)
@@ -2139,6 +2151,12 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
         }
         let allowReflectTypeEq = ctx.callable.isInComptimeContext && lType == .reflectDescriptor(.typeInfo)
+        if !allowReflectTypeEq && isMoveSliceType(lType) {
+            throw LilaCompileError.typeMismatch(
+                expected: "comparable value (MoveSlice equality is not supported)",
+                actual: lType.descriptionName
+            )
+        }
         if !allowReflectTypeEq && containsChannelEndpointType(
             lType,
             env: ctx.program.env,

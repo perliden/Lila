@@ -57,6 +57,27 @@ void lila_trap_pop(LilaTrapFrame* frame) {
     frame->prev = NULL;
 }
 
+char* lila_trap_detach(LilaTrapFrame* frame) {
+    if (!frame) return NULL;
+    if (tls_trap_frame == frame) {
+        tls_trap_frame = frame->prev;
+    }
+    frame->prev = NULL;
+    char* message = frame->message;
+    frame->message = NULL;
+    return message;
+}
+
+void lila_drop_guards_unwind(LilaDropGuard* guards, int64_t count) {
+    if (!guards || count <= 0) return;
+    for (int64_t i = count; i > 0; --i) {
+        LilaDropGuard guard = guards[i - 1];
+        if (guard.drop_fn && (!guard.moved_flag || !*guard.moved_flag)) {
+            guard.drop_fn(guard.slot);
+        }
+    }
+}
+
 void lila_runtime_init(int argc, char** argv) {
     g_lila_argc = argc;
     g_lila_argv = argv;
@@ -80,11 +101,24 @@ void lila_globals_unlock(void) {
 
 _Noreturn void lila_panic(const char* msg) {
     if (tls_trap_frame) {
+        free(tls_trap_frame->message);
         tls_trap_frame->message = lila_dup_cstr(msg ? msg : "trap");
         longjmp(tls_trap_frame->env, 1);
     }
     fprintf(stderr, "runtime error: %s\n", msg ? msg : "trap");
     fflush(stderr);
+    exit(1);
+}
+
+_Noreturn void lila_trap_raise_owned(char* message) {
+    if (tls_trap_frame) {
+        free(tls_trap_frame->message);
+        tls_trap_frame->message = message ? message : lila_dup_cstr("trap");
+        longjmp(tls_trap_frame->env, 1);
+    }
+    fprintf(stderr, "runtime error: %s\n", message ? message : "trap");
+    fflush(stderr);
+    free(message);
     exit(1);
 }
 
@@ -1083,6 +1117,25 @@ void lila_region_pop(void) {
     free(top);
 }
 
+int64_t lila_region_stack_depth(void) {
+    int64_t depth = 0;
+    for (LilaRegionStackNode* node = tls_region_stack; node; node = node->prev) {
+        depth += 1;
+    }
+    return depth;
+}
+
+void lila_region_stack_restore(int64_t depth) {
+    if (depth < 0) depth = 0;
+    int64_t current = lila_region_stack_depth();
+    while (current > depth && tls_region_stack) {
+        LilaRegionStackNode* top = tls_region_stack;
+        tls_region_stack = top->prev;
+        free(top);
+        current -= 1;
+    }
+}
+
 LilaRegion* lila_region_top(void) {
     if (!tls_region_stack || !tls_region_stack->region) {
         lila_panic("cannot allocate internal 'link' outside an isolated object");
@@ -1589,6 +1642,73 @@ void lila_buffer_shift_left(LilaBuffer** buf_ptr, int64_t from_idx, int64_t len)
 
 LilaBuffer** lila_buffer_mut_dup(LilaBuffer** buf_ptr) {
     return buf_ptr;
+}
+
+LilaBuffer* lila_move_root_detach(LilaBuffer** storage_ptr, int64_t* len_ptr, int64_t* cap_ptr, LilaBuffer* replacement) {
+    if (!storage_ptr || !*storage_ptr) lila_panic("null Array storage");
+    if (!replacement) lila_panic("null replacement Array storage");
+    LilaBuffer* old = *storage_ptr;
+    LilaBuffer* root;
+    uint32_t rc = atomic_load_explicit(&old->rc, memory_order_acquire);
+    if (rc == LILA_RC_IMMORTAL) {
+        if (old->capacity == 0) {
+            root = old;
+        } else {
+            root = lila_buffer_clone(old, old->capacity, old->capacity);
+        }
+    } else if (rc == 1u) {
+        root = old;
+    } else {
+        root = lila_buffer_clone(old, old->capacity, old->capacity);
+        lila_buffer_release(old);
+    }
+    *storage_ptr = replacement;
+    if (len_ptr) *len_ptr = 0;
+    if (cap_ptr) *cap_ptr = 0;
+    return root;
+}
+
+static void lila_move_root_check(const LilaBuffer* buf, int64_t idx) {
+    if (!buf || idx < 0 || idx >= buf->capacity || !buf->init_flags || !buf->init_flags[idx]) {
+        lila_panic("move root index out of bounds or uninitialized");
+    }
+}
+
+static void lila_move_root_check_bounds(const LilaBuffer* buf, int64_t idx) {
+    if (!buf || idx < 0 || idx >= buf->capacity || !buf->init_flags) {
+        lila_panic("move root index out of bounds or uninitialized");
+    }
+}
+
+void lila_move_root_take(LilaBuffer* buf, int64_t idx, void* out_elem) {
+    lila_move_root_check(buf, idx);
+    size_t es = buf->elem_size;
+    if (es > 0 && out_elem) {
+        memcpy(out_elem, (const char*)buf->data + (size_t)idx * es, es);
+    }
+    buf->init_flags[idx] = 0;
+}
+
+void lila_move_root_clear(LilaBuffer* buf, int64_t idx) {
+    lila_move_root_check_bounds(buf, idx);
+    if (!buf->init_flags[idx]) {
+        return;
+    }
+    buf->init_flags[idx] = 0;
+    if (buf->elem_drop_fn) {
+        size_t es = buf->elem_size;
+        uint8_t dummy = 0;
+        void* slot = (es > 0 && buf->data) ? (void*)((char*)buf->data + (size_t)idx * es) : (void*)&dummy;
+        buf->elem_drop_fn(slot);
+    }
+}
+
+const void* lila_move_root_at(LilaBuffer* buf, int64_t idx) {
+    lila_move_root_check(buf, idx);
+    static const uint8_t dummy = 0;
+    size_t es = buf->elem_size;
+    if (es == 0 || !buf->data) return (const void*)&dummy;
+    return (const void*)((const char*)buf->data + (size_t)idx * es);
 }
 
 LilaString* lila_buffer_format_window(

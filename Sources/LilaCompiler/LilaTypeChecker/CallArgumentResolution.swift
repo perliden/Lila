@@ -358,6 +358,7 @@ extension LilaTypeChecker {
         let savedViolatesPurity = ctx.callable.violatesPurity
         let savedMoved = ctx.flow.movedVariables
         let savedDefMoved = ctx.flow.definitelyMovedVariables
+        let savedEmptied = ctx.flow.definitelyEmptiedCollections
         let savedLocks = ctx.flow.activeBorrowLocks
         let savedPendingDeinit = ctx.program.pendingLocalDeinitChecks.count
 
@@ -378,6 +379,7 @@ extension LilaTypeChecker {
             ctx.callable.violatesPurity = savedViolatesPurity || defViolatesPurity
             ctx.flow.movedVariables = savedMoved
             ctx.flow.definitelyMovedVariables = savedDefMoved
+            ctx.flow.definitelyEmptiedCollections = savedEmptied
             ctx.flow.activeBorrowLocks = savedLocks
             if ctx.program.pendingLocalDeinitChecks.count > savedPendingDeinit {
                 ctx.program.pendingLocalDeinitChecks.removeSubrange(savedPendingDeinit...)

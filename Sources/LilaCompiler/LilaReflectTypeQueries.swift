@@ -154,7 +154,7 @@ enum LilaReflectTypeQuery {
              "isStruct", "isUnboxedCallable", "isObject", "isSynchronized", "isIsolated",
              "isEscapable", "isLocal", "isCopyable", "hasDeinit", "isNoDeinit", "isFrozen",
              "isUnion", "isNewtype", "isFunction", "isPointer", "isInvocation",
-             "isThreadHandle", "isPending", "isVoid", "isConcrete", "pointee",
+             "isThreadHandle", "isPending", "isMoveSlice", "isVoid", "isConcrete", "pointee",
              "isPointerMutable":
             return true
         default:
@@ -227,6 +227,15 @@ enum LilaReflectTypeQuery {
         case "isThreadHandle":
             if case .threadHandle = type { return .bool(true) }
             return .bool(false)
+        case "isMoveSlice":
+            switch type {
+            case .generic(let name, _):
+                return .bool(name == LilaStdlibNames.moveSlice)
+            case .custom(let name):
+                return .bool(IRLayoutSpecialClassifier.matchesGenericName(name, base: LilaStdlibNames.moveSlice))
+            default:
+                return .bool(false)
+            }
         case "isPending":
             var t = type
             var visited = Set<LilaType>()
@@ -352,7 +361,7 @@ enum LilaReflectTypeQuery {
             return true
         case .tuple(let elements):
             return elements.allSatisfy { isConcrete($0, source: source) }
-        case .buffer(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
+        case .buffer(let elem), .moveRoot(let elem), .channelHandle(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcrete(elem, source: source)
         case .function(let params, let returnType, _),
              .erasedClosure(let params, let returnType, _):

@@ -19,6 +19,7 @@ enum IntrinsicResultShape: Sendable {
     case string
     case element
     case bufferOfElement
+    case moveRootOfElement
     case optionalString
     case arrayOfString
     case resultStringFsError
@@ -173,6 +174,7 @@ extension IRIntrinsic {
              .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
              .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .formatValue, .builtinCompare, .builtinHash,
              .executeInvocation, .spawnUnchecked, .joinThread,
              .channelOneShotCreate, .channelBounded, .channelRendezvous,
@@ -189,6 +191,7 @@ extension IRIntrinsic {
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
              .pipeArrayTakeAt, .pipeOptionalPush,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
@@ -235,6 +238,7 @@ extension IRIntrinsic {
              .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
              .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .formatValue, .builtinCompare, .builtinHash,
              .executeInvocation, .spawnUnchecked, .joinThread,
              .debugPrintln, .debugNoOp,
@@ -267,6 +271,7 @@ extension IRIntrinsic {
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
              .pipeArrayTakeAt, .pipeOptionalPush,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
@@ -324,6 +329,7 @@ extension IRIntrinsic {
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
              .pipeArrayTakeAt, .pipeOptionalPush,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
@@ -370,6 +376,7 @@ extension IRIntrinsic {
              .pipeRecvAbortable, .pipeRecvAbortablePush,
              .pipeSpawn, .pipeCallSinkGuarded,
              .pipeArrayTakeAt, .pipeOptionalPush,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
@@ -383,6 +390,7 @@ extension IRIntrinsic {
         case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
              .bufShiftRight, .bufShiftLeft, .bufMutDup, .bufEmpty,
+             .bufEmptyVal, .moveRootDetach, .moveRootEmpty, .moveRootTake, .moveRootClear, .moveRootAt,
              .formatValue, .builtinCompare, .builtinHash, .debugNoOp,
              .strLen, .strByteLen, .strCharAt, .strSlice,
              .strValidateUtf8Range, .strByteSlice, .strCodePointAt, .strFromCodePoint,
@@ -447,6 +455,18 @@ extension IRIntrinsic {
             )
         case .bufEmpty:
             return IntrinsicDescriptor(result: .constPointerToBufferOfElement, bufferArgumentMode: nil)
+        case .bufEmptyVal:
+            return IntrinsicDescriptor(result: .bufferOfElement, bufferArgumentMode: nil)
+        case .moveRootDetach:
+            return IntrinsicDescriptor(result: .moveRootOfElement, bufferArgumentMode: nil)
+        case .moveRootEmpty:
+            return IntrinsicDescriptor(result: .moveRootOfElement, bufferArgumentMode: nil)
+        case .moveRootTake:
+            return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
+        case .moveRootClear:
+            return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
+        case .moveRootAt:
+            return IntrinsicDescriptor(result: .constPointerToElement, bufferArgumentMode: nil)
         case .formatValue:
             return IntrinsicDescriptor(result: .string, bufferArgumentMode: nil)
         case .builtinCompare:
@@ -567,6 +587,8 @@ extension IRIntrinsic {
             return try requireElementType(typeArgs)
         case .bufferOfElement:
             return .buffer(try requireElementType(typeArgs))
+        case .moveRootOfElement:
+            return .moveRoot(try requireElementType(typeArgs))
         case .optionalString:
             return .generic(name: "Optional", args: [.string])
         case .arrayOfString:

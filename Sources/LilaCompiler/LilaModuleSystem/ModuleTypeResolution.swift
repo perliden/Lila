@@ -23,6 +23,9 @@ extension ModuleResolutionContext {
         case .buffer(let elem):
             return .buffer(try resolveType(elem, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
+        case .moveRoot(let elem):
+            return .moveRoot(try resolveType(elem, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
+
         case .channelHandle(let elem):
             return .channelHandle(try resolveType(elem, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 

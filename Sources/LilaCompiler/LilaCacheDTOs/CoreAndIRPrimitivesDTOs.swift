@@ -18,7 +18,7 @@ import Foundation
 
 enum LilaCacheDTOFormat {
     /// Bump whenever any DTO record changes its persisted shape.
-    static let version = 8
+    static let version = 9
 }
 
 /// Versioned DTO wrapper for cached C source artifacts.
@@ -221,6 +221,7 @@ indirect enum LilaCacheIRTypeDescriptorDTO: Codable, Equatable, Hashable, Sendab
     case custom(String)
     case generic(name: String, args: [LilaCacheIRTypeDescriptorDTO])
     case buffer(LilaCacheIRTypeDescriptorDTO)
+    case moveRoot(LilaCacheIRTypeDescriptorDTO)
     case channelHandle(LilaCacheIRTypeDescriptorDTO)
     case pipeControlHandle
     case pendingHandle
@@ -822,6 +823,8 @@ extension IRTypeDescriptor {
             return .generic(name: __p0, args: (__p1).map { __v17 in (__v17).toCacheDTO() })
         case .buffer(let __p0):
             return .buffer((__p0).toCacheDTO())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toCacheDTO())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toCacheDTO())
         case .pipeControlHandle:
@@ -891,6 +894,8 @@ extension LilaCacheIRTypeDescriptorDTO {
             return .generic(name: __p0, args: (__p1).map { __v20 in (__v20).toModel() })
         case .buffer(let __p0):
             return .buffer((__p0).toModel())
+        case .moveRoot(let __p0):
+            return .moveRoot((__p0).toModel())
         case .channelHandle(let __p0):
             return .channelHandle((__p0).toModel())
         case .pipeControlHandle:
