@@ -577,7 +577,7 @@ final class LilaParserTests: LilaTestCase {
                 methods: [
                     LilaObjectMethod(
                         visibility: .public,
-                        isMutating: false,
+                        receiverKind: .readOnly,
                         name: "getAge",
                         params: [],
                         returnType: .int32,
@@ -585,7 +585,7 @@ final class LilaParserTests: LilaTestCase {
                     ),
                     LilaObjectMethod(
                         visibility: .public,
-                        isMutating: true,
+                        receiverKind: .mutating,
                         name: "setAge",
                         params: [LilaParam(name: "age", type: .int32)],
                         returnType: .void,
@@ -593,7 +593,7 @@ final class LilaParserTests: LilaTestCase {
                     ),
                     LilaObjectMethod(
                         visibility: .private,
-                        isMutating: false,
+                        receiverKind: .readOnly,
                         name: "helper",
                         params: [],
                         returnType: .void,
@@ -1130,7 +1130,7 @@ final class LilaParserTests: LilaTestCase {
                 case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, _, let body, let whereDecls):
                     return .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: name, typeParams: tp, params: params, returnType: ret, isSingleExprBody: false, body: body, whereDecls: whereDecls)
                 case .objectDecl(let vis, let ann, let isSync, let isIso, let isLoc, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
-                    let m2 = methods.map { LilaObjectMethod(annotations: $0.annotations, visibility: $0.visibility, isMutating: $0.isMutating, name: $0.name, params: $0.params, returnType: $0.returnType, isSingleExprBody: false, body: $0.body, whereDecls: $0.whereDecls, docComment: $0.docComment) }
+                    let m2 = methods.map { LilaObjectMethod(annotations: $0.annotations, visibility: $0.visibility, receiverKind: $0.receiverKind, name: $0.name, params: $0.params, returnType: $0.returnType, isSingleExprBody: false, body: $0.body, whereDecls: $0.whereDecls, docComment: $0.docComment) }
                     let o2 = ops.map { LilaOperatorDecl(annotations: $0.annotations, visibility: $0.visibility, op: $0.op, params: $0.params, returnType: $0.returnType, isSingleExprBody: false, body: $0.body, whereDecls: $0.whereDecls, docComment: $0.docComment) }
                     return .objectDecl(visibility: vis, annotations: ann, isSynchronized: isSync, isIsolated: isIso, isLocal: isLoc, name: name, typeParams: tp, conformances: conf, associatedTypes: assoc, fields: fields, initializer: initDecl, deinitDecl: deinitDecl, methods: m2, operators: o2, whereDecls: whereDecls)
                 default:

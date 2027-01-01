@@ -35,6 +35,7 @@ indirect enum LilaCacheLilaExprDTO: Codable, Equatable, Hashable, Sendable {
     case qualifiedGenericCall(typeName: String, typeArgs: [LilaCacheLilaTypeDTO], method: String, methodTypeArgs: [LilaCacheLilaTypeDTO], args: [LilaCacheLilaCallArgDTO])
     case callValue(callee: LilaCacheLilaExprDTO, args: [LilaCacheLilaCallArgDTO])
     case functionRef(String)
+    case methodReference(String)
     case qualifiedVariant(typeName: String, typeArgs: [LilaCacheLilaTypeDTO], variant: String, args: [LilaCacheLilaCallArgDTO]?)
     case variantCandidates(unionNames: [String], variant: String, args: [LilaCacheLilaCallArgDTO]?)
     case constructUnion(typeName: String, variant: String, args: [LilaCacheLilaCallArgDTO])
@@ -385,6 +386,8 @@ extension LilaExpr {
             return .callValue(callee: (__p0).toCacheDTO(), args: (__p1).map { __v89 in (__v89).toCacheDTO() })
         case .functionRef(let __p0):
             return .functionRef(__p0)
+        case .methodReference(let __p0):
+            return .methodReference(__p0)
         case .qualifiedVariant(typeName: let __p0, typeArgs: let __p1, variant: let __p2, args: let __p3):
             return .qualifiedVariant(typeName: __p0, typeArgs: (__p1).map { __v90 in (__v90).toCacheDTO() }, variant: __p2, args: (__p3).map { __v91 in (__v91).map { __v92 in (__v92).toCacheDTO() } })
         case .variantCandidates(unionNames: let __p0, variant: let __p1, args: let __p2):
@@ -503,6 +506,8 @@ extension LilaCacheLilaExprDTO {
             return .callValue(callee: (__p0).toModel(), args: (__p1).map { __v120 in (__v120).toModel() })
         case .functionRef(let __p0):
             return .functionRef(__p0)
+        case .methodReference(let __p0):
+            return .methodReference(__p0)
         case .qualifiedVariant(typeName: let __p0, typeArgs: let __p1, variant: let __p2, args: let __p3):
             return .qualifiedVariant(typeName: __p0, typeArgs: (__p1).map { __v121 in (__v121).toModel() }, variant: __p2, args: (__p3).map { __v122 in (__v122).map { __v123 in (__v123).toModel() } })
         case .variantCandidates(unionNames: let __p0, variant: let __p1, args: let __p2):

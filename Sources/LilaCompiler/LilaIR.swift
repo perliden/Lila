@@ -1024,6 +1024,7 @@ public enum IRConst: Equatable, Hashable, Sendable {
     case void
     case uninitialized
     case invocationInfo(IRInvocationDescriptor)
+    case methodReference(String)
 
     public var displayString: String {
         switch self {
@@ -1042,6 +1043,7 @@ public enum IRConst: Equatable, Hashable, Sendable {
         case .void: return "void"
         case .uninitialized: return "<uninit>"
         case .invocationInfo(let d): return "invocation_info(\(d.targetDisplayName))"
+        case .methodReference(let key): return "method_reference(\(key))"
         }
     }
 }

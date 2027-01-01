@@ -199,7 +199,23 @@ public enum LoweredASTBuilder {
                         env: env
                     )
                 }
+                for (name, obj) in env.localNominalObjects {
+                    objectFields[name] = Dictionary(uniqueKeysWithValues: obj.fields.map { ($0.name, $0.type) })
+                    objectIsSynchronized[name] = obj.isSynchronized
+                    objectMethods[name] = obj.methods.mapValues(\.returnType)
+                }
+                for (name, u) in env.localNominalUnions {
+                    unionVariants[name] = Dictionary(uniqueKeysWithValues: u.variants.map { ($0.name, $0.fields) })
+                    unionMethods[name] = u.methods.mapValues(\.returnType)
+                }
                 for (name, sig) in env.instantiatedFunctions {
+                    functions[name] = .function(
+                        params: sig.params.map { LilaFunctionParam(type: env.eraseToRuntimeType($0.type), isTake: $0.isTake) },
+                        returnType: env.eraseToRuntimeType(sig.returnType),
+                        effects: sig.annotations.effectiveEffects(default: .unannotatedDefault)
+                    )
+                }
+                for (name, sig) in env.methodReferenceSignatures {
                     functions[name] = .function(
                         params: sig.params.map { LilaFunctionParam(type: env.eraseToRuntimeType($0.type), isTake: $0.isTake) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
@@ -1094,6 +1110,17 @@ public enum LoweredASTBuilder {
                     throw LilaIRLowererError.invalidState("undefined function '\(canonical)'")
                 }
                 return allocExpr(.functionRef(canonical), type: fnType)
+
+            case .methodReference(let key):
+                guard let sig = typeEnv?.methodReferenceSignatures[key] else {
+                    throw LilaIRLowererError.invalidState("undefined method reference '\(key)'")
+                }
+                let fnType = LilaType.function(
+                    params: sig.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                    returnType: sig.returnType,
+                    effects: LilaTypeChecker.effectiveEffects(for: sig)
+                )
+                return allocExpr(.methodReference(key), type: fnType)
 
             case .selfRef:
                 guard let selfType = currentSelfType else {

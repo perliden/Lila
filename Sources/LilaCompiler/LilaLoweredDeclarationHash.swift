@@ -355,6 +355,7 @@ private struct LilaLoweredDeclarationHasher {
             writeExpr(callee)
             writeArgs(args)
         case .functionRef(let name): writeString("functionRef"); writeString(name)
+        case .methodReference(let key): writeString("methodReference"); writeString(key)
         case .constructUnion(let typeName, let variant, let args):
             writeString("constructUnion")
             writeString(typeName)

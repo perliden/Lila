@@ -267,33 +267,35 @@ extension LilaTypeChecker {
     /// (receiver mode, generic parameter list, bounds, params, and return type).
     static func abstractRequirementMethodSignatureKey(
         _ method: LilaObjectMethod,
-        env: LilaTypeEnv
+        ctx: CheckContext
     ) -> String {
-        var map: [String: LilaType] = [:]
-        for (index, tp) in method.typeParams.enumerated() {
-            map[tp.name] = .custom("__P\(index)")
-        }
-        let renamedTPs = substituteMethodRequirementTypeParams(method.typeParams, map: map, selfType: nil)
-        let typeParamsKey = renamedTPs.map { tp in
-            switch tp.kind {
-            case .type:
-                let bound = tp.constraint.map {
-                    canonicalConstraintKey($0, env: env)
-                } ?? "-"
-                return "type:\(tp.allowsLocal ? "local?" : "nonlocal"):\(bound)"
-            case .comptimeValue(let t):
-                return "comptime:\(mangleType(t))"
-            case .comptimeFunction(let t):
-                return "comptimeFn:\(mangleType(t))"
+        ctx.program.typeQueryMemo.requirementMethodSignatureKey(method: method, ctx: ctx) {
+            var map: [String: LilaType] = [:]
+            for (index, tp) in method.typeParams.enumerated() {
+                map[tp.name] = .custom("__P\(index)")
             }
-        }.joined(separator: ",")
-        let paramsKey = method.params.map { param in
-            let t = substituteTypeRaw(param.type, map: map, selfType: nil)
-            return "\(param.isTake ? "take:" : "")\(param.isMutable ? "var:" : "")\(param.isComptime ? "comptime:" : "")\(mangleType(t))"
-        }.joined(separator: ",")
-        let retKey = mangleType(substituteTypeRaw(method.returnType, map: map, selfType: nil))
-        let mode = "\(method.isStatic ? "static" : "instance"):\(method.isMutating ? "mut" : "readonly"):\(method.isConsuming ? "take" : "borrow")"
-        return "\(mode)<\(typeParamsKey)>(\(paramsKey))->\(retKey)"
+            let renamedTPs = substituteMethodRequirementTypeParams(method.typeParams, map: map, selfType: nil)
+            let typeParamsKey = renamedTPs.map { tp in
+                switch tp.kind {
+                case .type:
+                    let bound = tp.constraint.map {
+                        canonicalConstraintKey($0, ctx: ctx)
+                    } ?? "-"
+                    return "type:\(tp.allowsLocal ? "local?" : "nonlocal"):\(bound)"
+                case .comptimeValue(let t):
+                    return "comptime:\(mangleType(t))"
+                case .comptimeFunction(let t):
+                    return "comptimeFn:\(mangleType(t))"
+                }
+            }.joined(separator: ",")
+            let paramsKey = method.params.map { param in
+                let t = substituteTypeRaw(param.type, map: map, selfType: nil)
+                return "\(param.isTake ? "take:" : "")\(param.isMutable ? "var:" : "")\(param.isComptime ? "comptime:" : "")\(mangleType(t))"
+            }.joined(separator: ",")
+            let retKey = mangleType(substituteTypeRaw(method.returnType, map: map, selfType: nil))
+            let mode = "\(method.isStatic ? "static" : "instance"):\(method.isMutating ? "mut" : "readonly"):\(method.isConsuming ? "take" : "borrow")"
+            return "\(mode)<\(typeParamsKey)>(\(paramsKey))->\(retKey)"
+        }
     }
 
     private static func collectIntersectionRequirementMethods(
@@ -313,8 +315,7 @@ extension LilaTypeChecker {
                         LilaObjectMethod(
                             annotations: annotations,
                             visibility: .public,
-                            isMutating: isMutating,
-                            isConsuming: isConsuming,
+                            receiverKind: MethodReceiverKind.from(isMutating: isMutating, isConsuming: isConsuming),
                             name: name,
                             params: params,
                             returnType: ret,
@@ -328,6 +329,7 @@ extension LilaTypeChecker {
                         LilaObjectMethod(
                             annotations: annotations,
                             visibility: .public,
+                            receiverKind: .readOnly,
                             name: name,
                             params: params,
                             returnType: ret,
@@ -372,12 +374,11 @@ extension LilaTypeChecker {
         collectIntersectionRequirementMethods(lhs, env: ctx.program.env, visited: &visited, instanceMethods: &lhsMethods, staticMethods: &lhsStatics)
         visited.removeAll()
         collectIntersectionRequirementMethods(rhs, env: ctx.program.env, visited: &visited, instanceMethods: &rhsMethods, staticMethods: &rhsStatics)
-        let env = ctx.program.env
         for lhsEntry in lhsMethods {
             for rhsEntry in rhsMethods where lhsEntry.name == rhsEntry.name {
                 guard !lhsEntry.method.typeParams.isEmpty || !rhsEntry.method.typeParams.isEmpty else { continue }
-                let lhsKey = abstractRequirementMethodSignatureKey(lhsEntry.method, env: env)
-                let rhsKey = abstractRequirementMethodSignatureKey(rhsEntry.method, env: env)
+                let lhsKey = abstractRequirementMethodSignatureKey(lhsEntry.method, ctx: ctx)
+                let rhsKey = abstractRequirementMethodSignatureKey(rhsEntry.method, ctx: ctx)
                 guard lhsKey == rhsKey else {
                     throw LilaCompileError.conflictingConformance(
                         type: "<Typespec intersection>",
@@ -390,8 +391,8 @@ extension LilaTypeChecker {
         for lhsEntry in lhsStatics {
             for rhsEntry in rhsStatics where lhsEntry.name == rhsEntry.name {
                 guard !lhsEntry.method.typeParams.isEmpty || !rhsEntry.method.typeParams.isEmpty else { continue }
-                let lhsKey = abstractRequirementMethodSignatureKey(lhsEntry.method, env: env)
-                let rhsKey = abstractRequirementMethodSignatureKey(rhsEntry.method, env: env)
+                let lhsKey = abstractRequirementMethodSignatureKey(lhsEntry.method, ctx: ctx)
+                let rhsKey = abstractRequirementMethodSignatureKey(rhsEntry.method, ctx: ctx)
                 guard lhsKey == rhsKey else {
                     throw LilaCompileError.conflictingConformance(
                         type: "<Typespec intersection>",
@@ -616,8 +617,7 @@ extension LilaTypeChecker {
         let template = LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: methodName,
             params: subParams,
             returnType: subRet,
@@ -663,8 +663,7 @@ extension LilaTypeChecker {
         let pseudoMethod = LilaObjectMethod(
             annotations: def.annotations,
             visibility: .public,
-            isMutating: def.isMutating,
-            isConsuming: def.isConsuming,
+            receiverKind: MethodReceiverKind.from(isMutating: def.isMutating, isConsuming: def.isConsuming),
             name: def.memberName,
             params: def.params,
             returnType: def.returnType,
@@ -779,8 +778,8 @@ extension LilaTypeChecker {
                 case (nil, nil):
                     break
                 case (let expected?, let actual?):
-                    let expectedKey = canonicalConstraintKey(expected, env: ctx.program.env)
-                    let actualKey = canonicalConstraintKey(actual, env: ctx.program.env)
+                    let expectedKey = canonicalConstraintKey(expected, ctx: ctx)
+                    let actualKey = canonicalConstraintKey(actual, ctx: ctx)
                     guard expectedKey == actualKey else {
                         throw LilaCompileError.conformanceViolation(
                             type: type.descriptionName,
@@ -838,8 +837,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: implementation.annotations,
             visibility: implementation.visibility,
-            isMutating: implementation.isMutating,
-            isConsuming: implementation.isConsuming,
+            receiverKind: implementation.receiverKind,
             name: implementation.name,
             params: renamedParams,
             returnType: renamedReturn,
@@ -871,64 +869,67 @@ extension LilaTypeChecker {
 
     static func canonicalConstraintKey(
         _ expr: LilaTypespecExpr,
-        env: LilaTypeEnv,
+        ctx: CheckContext,
         visited: Set<String> = []
     ) -> String {
-        switch expr {
-        case .named(let name, let args):
-            let argKey = args.map { mangleType($0) }.joined(separator: ",")
-            if !visited.contains(name),
-               let def = env.lookupTypespec(name),
-               let body = def.body {
-                let map = typeParamSubstitutionMap(def.typeParams, args: args)
-                let subBody = substituteTypespecExprRaw(body, map: map, selfType: nil)
-                var next = visited
-                next.insert(name)
-                return canonicalConstraintKey(subBody, env: env, visited: next)
+        ctx.program.typeQueryMemo.canonicalConstraintKey(expr: expr, visited: visited, ctx: ctx) {
+            let env = ctx.program.env
+            switch expr {
+            case .named(let name, let args):
+                let argKey = args.map { mangleType($0) }.joined(separator: ",")
+                if !visited.contains(name),
+                   let def = env.lookupTypespec(name),
+                   let body = def.body {
+                    let map = typeParamSubstitutionMap(def.typeParams, args: args)
+                    let subBody = substituteTypespecExprRaw(body, map: map, selfType: nil)
+                    var next = visited
+                    next.insert(name)
+                    return canonicalConstraintKey(subBody, ctx: ctx, visited: next)
+                }
+                return "named:\(name)<\(argKey)>"
+
+            case .intersection(let lhs, let rhs):
+                var parts: [String] = []
+                collectCanonicalConstraints(lhs, ctx: ctx, visited: visited, into: &parts)
+                collectCanonicalConstraints(rhs, ctx: ctx, visited: visited, into: &parts)
+                return "&[" + Set(parts).sorted().joined(separator: ",") + "]"
+
+            case .union(let lhs, let rhs):
+                var parts: [String] = []
+                collectCanonicalConstraints(lhs, ctx: ctx, visited: visited, into: &parts)
+                collectCanonicalConstraints(rhs, ctx: ctx, visited: visited, into: &parts)
+                return "|[" + Set(parts).sorted().joined(separator: ",") + "]"
+
+            case .callable(let tier, let annotations, let params, let returnType):
+                let effectKey: String
+                if let constraint = annotations.typespecEffectConstraint {
+                    effectKey = String(constraint.effects.rawValue)
+                } else {
+                    effectKey = "agnostic"
+                }
+                let paramsKey = params.map { "\($0.isTake ? "take " : "")\(mangleType($0.type))" }
+                    .joined(separator: ",")
+                return "callable:\(tier.rank):\(effectKey):(\(paramsKey))->\(mangleType(returnType))"
+
+            case .behavioral(let members):
+                let memberKeys = members.map { canonicalTypespecMemberKey($0, ctx: ctx, visited: visited) }.sorted()
+                return "object{\(memberKeys.joined(separator: ";"))}"
             }
-            return "named:\(name)<\(argKey)>"
-
-        case .intersection(let lhs, let rhs):
-            var parts: [String] = []
-            collectCanonicalConstraints(lhs, env: env, visited: visited, into: &parts)
-            collectCanonicalConstraints(rhs, env: env, visited: visited, into: &parts)
-            return "&[" + Set(parts).sorted().joined(separator: ",") + "]"
-
-        case .union(let lhs, let rhs):
-            var parts: [String] = []
-            collectCanonicalConstraints(lhs, env: env, visited: visited, into: &parts)
-            collectCanonicalConstraints(rhs, env: env, visited: visited, into: &parts)
-            return "|[" + Set(parts).sorted().joined(separator: ",") + "]"
-
-        case .callable(let tier, let annotations, let params, let returnType):
-            let effectKey: String
-            if let constraint = annotations.typespecEffectConstraint {
-                effectKey = String(constraint.effects.rawValue)
-            } else {
-                effectKey = "agnostic"
-            }
-            let paramsKey = params.map { "\($0.isTake ? "take " : "")\(mangleType($0.type))" }
-                .joined(separator: ",")
-            return "callable:\(tier.rank):\(effectKey):(\(paramsKey))->\(mangleType(returnType))"
-
-        case .behavioral(let members):
-            let memberKeys = members.map { canonicalTypespecMemberKey($0, env: env, visited: visited) }.sorted()
-            return "object{\(memberKeys.joined(separator: ";"))}"
         }
     }
 
     private static func collectCanonicalConstraints(
         _ expr: LilaTypespecExpr,
-        env: LilaTypeEnv,
+        ctx: CheckContext,
         visited: Set<String>,
         into parts: inout [String]
     ) {
         switch expr {
         case .intersection(let lhs, let rhs):
-            collectCanonicalConstraints(lhs, env: env, visited: visited, into: &parts)
-            collectCanonicalConstraints(rhs, env: env, visited: visited, into: &parts)
+            collectCanonicalConstraints(lhs, ctx: ctx, visited: visited, into: &parts)
+            collectCanonicalConstraints(rhs, ctx: ctx, visited: visited, into: &parts)
         default:
-            parts.append(canonicalConstraintKey(expr, env: env, visited: visited))
+            parts.append(canonicalConstraintKey(expr, ctx: ctx, visited: visited))
         }
     }
 
@@ -948,7 +949,7 @@ extension LilaTypeChecker {
 
     private static func canonicalTypespecMemberKey(
         _ member: LilaTypespecMember,
-        env: LilaTypeEnv,
+        ctx: CheckContext,
         visited: Set<String>
     ) -> String {
         func renamedMethodTypeParams(_ typeParams: [LilaTypeParam]) -> (
@@ -964,7 +965,7 @@ extension LilaTypeChecker {
         }
         switch member {
         case .associatedType(let name, let constraint):
-            let c = constraint.map { canonicalConstraintKey($0, env: env, visited: visited) } ?? "-"
+            let c = constraint.map { canonicalConstraintKey($0, ctx: ctx, visited: visited) } ?? "-"
             return "assoc:\(name):\(c)"
         case .field(let isMutable, let name, let type):
             return "field:\(isMutable ? "var" : "let"):\(name):\(mangleType(type))"
@@ -973,7 +974,7 @@ extension LilaTypeChecker {
             let tpKey = renamedTPs.map { tp in
                 switch tp.kind {
                 case .type:
-                    let c = tp.constraint.map { canonicalConstraintKey($0, env: env, visited: visited) } ?? "-"
+                    let c = tp.constraint.map { canonicalConstraintKey($0, ctx: ctx, visited: visited) } ?? "-"
                     return "\(tp.allowsLocal ? "local?" : ""):\(c)"
                 case .comptimeValue(let t):
                     return "comptime:\(mangleType(t))"
@@ -997,7 +998,7 @@ extension LilaTypeChecker {
             let tpKey = renamedTPs.map { tp in
                 switch tp.kind {
                 case .type:
-                    let c = tp.constraint.map { canonicalConstraintKey($0, env: env, visited: visited) } ?? "-"
+                    let c = tp.constraint.map { canonicalConstraintKey($0, ctx: ctx, visited: visited) } ?? "-"
                     return "\(tp.allowsLocal ? "local?" : ""):\(c)"
                 case .comptimeValue(let t):
                     return "comptime:\(mangleType(t))"

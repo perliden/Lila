@@ -99,6 +99,7 @@ indirect enum LilaCacheLoweredExprKindDTO: Codable, Equatable, Hashable, Sendabl
     case methodCall(target: LilaCacheLoweredExprDTO, method: String, args: [LilaCacheLoweredCallArgDTO])
     case callValue(callee: LilaCacheLoweredExprDTO, args: [LilaCacheLoweredCallArgDTO])
     case functionRef(String)
+    case methodReference(String)
     case constructUnion(typeName: String, variant: String, args: [LilaCacheLoweredCallArgDTO])
     case intrinsicCall(name: String, typeArgs: [LilaCacheLilaTypeDTO], args: [LilaCacheLoweredExprDTO])
     case constructBuffer(elements: [LilaCacheLoweredExprDTO], capacity: Int)
@@ -367,6 +368,7 @@ extension LoweredExprKind {
         case .callValue(let callee, let args):
             return .callValue(callee: callee.toCacheDTO(), args: args.map { $0.toCacheDTO() })
         case .functionRef(let name): return .functionRef(name)
+        case .methodReference(let key): return .methodReference(key)
         case .constructUnion(let typeName, let variant, let args):
             return .constructUnion(typeName: typeName, variant: variant, args: args.map { $0.toCacheDTO() })
         case .intrinsicCall(let name, let typeArgs, let args):
@@ -716,6 +718,7 @@ extension LilaCacheLoweredExprKindDTO {
         case .callValue(let callee, let args):
             return .callValue(callee: callee.toModel(), args: args.map { $0.toModel() })
         case .functionRef(let name): return .functionRef(name)
+        case .methodReference(let key): return .methodReference(key)
         case .constructUnion(let typeName, let variant, let args):
             return .constructUnion(typeName: typeName, variant: variant, args: args.map { $0.toModel() })
         case .intrinsicCall(let name, let typeArgs, let args):

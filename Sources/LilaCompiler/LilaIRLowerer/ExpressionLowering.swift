@@ -78,6 +78,10 @@ extension FunctionLowerer {
         case .functionRef(let canonical):
             return try lowerFunctionRef(canonical)
 
+        case .methodReference(let key):
+            let dst = emitConst(.methodReference(key), type: .string)
+            return (dst, .string)
+
         case .selfRef:
             return try lowerSelfRef()
 
@@ -1961,7 +1965,7 @@ extension FunctionLowerer {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary, .call, .methodCall,
-             .callValue, .functionRef, .constructUnion, .intrinsicCall, .constructBuffer,
+             .callValue, .functionRef, .methodReference, .constructUnion, .intrinsicCall, .constructBuffer,
              .constructObjectDirect, .constructTuple, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
              .createInvocation, .tryExpr, .loweredClosure, .optionalTake:
@@ -2155,7 +2159,7 @@ extension FunctionLowerer {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary, .call,
-             .methodCall, .callValue, .functionRef, .constructUnion, .intrinsicCall,
+             .methodCall, .callValue, .functionRef, .methodReference, .constructUnion, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .createInvocation, .tryExpr,
              .loweredClosure, .optionalTake:
@@ -2220,7 +2224,7 @@ extension FunctionLowerer {
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
              .call, .memberAccess, .methodCall, .callValue, .constructUnion,
              .intrinsicCall, .constructBuffer, .constructObjectDirect, .constructTuple, .comptimeExpr,
-             .compileError, .reflectCall, .createInvocation, .tryExpr, .optionalTake:
+             .compileError, .reflectCall, .createInvocation, .tryExpr, .optionalTake, .methodReference:
             return nil
         }
     }

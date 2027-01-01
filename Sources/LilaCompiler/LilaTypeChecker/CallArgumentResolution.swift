@@ -500,8 +500,7 @@ extension LilaTypeChecker {
                 let updated = LilaObjectMethod(
                     annotations: mDef.annotations,
                     visibility: mDef.visibility,
-                    isMutating: mDef.isMutating,
-                    isConsuming: mDef.isConsuming,
+                    receiverKind: mDef.receiverKind,
                     name: mDef.name,
                     params: mDef.params,
                     returnType: mDef.returnType,
@@ -561,8 +560,7 @@ extension LilaTypeChecker {
                 let updated = LilaObjectMethod(
                     annotations: mDef.annotations,
                     visibility: mDef.visibility,
-                    isMutating: mDef.isMutating,
-                    isConsuming: mDef.isConsuming,
+                    receiverKind: mDef.receiverKind,
                     name: mDef.name,
                     params: mDef.params,
                     returnType: mDef.returnType,

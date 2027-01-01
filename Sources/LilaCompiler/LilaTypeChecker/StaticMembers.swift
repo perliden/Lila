@@ -204,6 +204,7 @@ extension LilaTypeChecker {
             let method = LilaObjectMethod(
                 annotations: defaultMethod.annotations,
                 visibility: .public,
+                receiverKind: .readOnly,
                 name: member,
                 params: defaultMethod.params,
                 returnType: defaultMethod.returnType,
@@ -272,8 +273,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: method.name,
             params: params,
             returnType: returnType,

@@ -2005,6 +2005,15 @@ extension LilaTypeChecker {
                 ))
             }
             return .unknown
+        case .methodReference(let key):
+            if let fn = ctx.program.env.methodReferenceSignatures[key] {
+                return .concrete(.function(
+                    params: fn.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                    returnType: fn.returnType,
+                    effects: effectiveEffects(for: fn)
+                ))
+            }
+            return .unknown
 
         case .callValue(let callee, let args):
             return try inferWalkCallValue(callee: callee, args: args, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)

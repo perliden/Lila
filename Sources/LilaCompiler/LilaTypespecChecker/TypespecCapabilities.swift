@@ -1239,14 +1239,14 @@ extension LilaTypeChecker {
             return joinCapabilities(
                 capabilities(forConstraint: lhs, selfType: selfType, ctx: ctx, visited: visited),
                 capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited),
-                env: ctx.program.env
+                ctx: ctx
             )
 
         case .union(let lhs, let rhs):
             return meetCapabilities(
                 capabilities(forConstraint: lhs, selfType: selfType, ctx: ctx, visited: visited),
                 capabilities(forConstraint: rhs, selfType: selfType, ctx: ctx, visited: visited),
-                env: ctx.program.env
+                ctx: ctx
             )
         }
     }
@@ -1276,8 +1276,7 @@ extension LilaTypeChecker {
                 let method = LilaObjectMethod(
                     annotations: annotations,
                     visibility: .public,
-                    isMutating: isMutating,
-                    isConsuming: isConsuming,
+                    receiverKind: MethodReceiverKind.from(isMutating: isMutating, isConsuming: isConsuming),
                     name: name,
                     params: subParams,
                     returnType: subRet,
@@ -1296,6 +1295,7 @@ extension LilaTypeChecker {
                 caps.staticMembers[name] = LilaObjectMethod(
                     annotations: .empty,
                     visibility: .public,
+                    receiverKind: .readOnly,
                     name: name,
                     params: [],
                     returnType: substituteTypeRaw(type, map: [:], selfType: selfType),
@@ -1323,6 +1323,7 @@ extension LilaTypeChecker {
                 caps.staticMembers[name] = LilaObjectMethod(
                     annotations: annotations,
                     visibility: .public,
+                    receiverKind: .readOnly,
                     name: name,
                     params: subParams,
                     returnType: subRet,
@@ -1374,7 +1375,7 @@ extension LilaTypeChecker {
             LilaObjectMethod(
                 annotations: pureAnn,
                 visibility: .public,
-                isMutating: false,
+                receiverKind: .readOnly,
                 name: "compare",
                 params: [LilaParam(name: "other", type: selfType)],
                 returnType: .int64,
@@ -1385,7 +1386,7 @@ extension LilaTypeChecker {
             LilaObjectMethod(
                 annotations: pureAnn,
                 visibility: .public,
-                isMutating: false,
+                receiverKind: .readOnly,
                 name: "hash",
                 params: [],
                 returnType: .uint64,
@@ -1396,7 +1397,7 @@ extension LilaTypeChecker {
     }
 
     /// Intersection (`&`): capabilities are combined from both branches.
-    private static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, env ctxEnv: LilaTypeEnv) -> TypeCapabilities {
+    private static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, ctx: CheckContext) -> TypeCapabilities {
         var res = a
         res.isSignedInteger = a.isSignedInteger || b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger || b.isUnsignedInteger
@@ -1415,8 +1416,8 @@ extension LilaTypeChecker {
                 if let idx = mergedList.firstIndex(where: { existing in
                     let hasGenericParams = !existing.typeParams.isEmpty || !incoming.typeParams.isEmpty
                     if hasGenericParams {
-                        return LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, env: ctxEnv)
-                            == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, env: ctxEnv)
+                        return LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, ctx: ctx)
+                            == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, ctx: ctx)
                     }
                     return existing.params.map(\.type) == incoming.params.map(\.type) &&
                         existing.returnType == incoming.returnType
@@ -1426,8 +1427,7 @@ extension LilaTypeChecker {
                     mergedList[idx] = LilaObjectMethod(
                         annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
                         visibility: existing.visibility,
-                        isMutating: existing.isMutating && incoming.isMutating,
-                        isConsuming: existing.isConsuming,
+                        receiverKind: MethodReceiverKind.from(isMutating: existing.isMutating && incoming.isMutating, isConsuming: existing.isConsuming),
                         name: existing.name,
                         params: existing.params,
                         returnType: existing.returnType,
@@ -1446,8 +1446,8 @@ extension LilaTypeChecker {
                 let hasGenericParams = !existing.typeParams.isEmpty || !incoming.typeParams.isEmpty
                 let matches: Bool
                 if hasGenericParams {
-                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, env: ctxEnv)
-                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, env: ctxEnv)
+                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(existing, ctx: ctx)
+                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(incoming, ctx: ctx)
                 } else {
                     matches = existing.isStaticConstant == incoming.isStaticConstant
                         && existing.params.map(\.type) == incoming.params.map(\.type)
@@ -1457,6 +1457,7 @@ extension LilaTypeChecker {
                     res.staticMembers[name] = LilaObjectMethod(
                         annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
                         visibility: existing.visibility,
+                        receiverKind: .readOnly,
                         name: existing.name,
                         params: existing.params,
                         returnType: existing.returnType,
@@ -1531,7 +1532,7 @@ extension LilaTypeChecker {
     }
 
     /// Union (`|`): only capabilities guaranteed by both branches are kept.
-    private static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, env: LilaTypeEnv) -> TypeCapabilities {
+    private static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities, ctx: CheckContext) -> TypeCapabilities {
         var res = TypeCapabilities()
         res.isSignedInteger = a.isSignedInteger && b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger && b.isUnsignedInteger
@@ -1552,8 +1553,8 @@ extension LilaTypeChecker {
                     if let bm = bMethods.first(where: { bm in
                         let hasGenericParams = !am.typeParams.isEmpty || !bm.typeParams.isEmpty
                         if hasGenericParams {
-                            return LilaTypeChecker.abstractRequirementMethodSignatureKey(am, env: env)
-                                == LilaTypeChecker.abstractRequirementMethodSignatureKey(bm, env: env)
+                            return LilaTypeChecker.abstractRequirementMethodSignatureKey(am, ctx: ctx)
+                                == LilaTypeChecker.abstractRequirementMethodSignatureKey(bm, ctx: ctx)
                         }
                         return am.isMutating == bm.isMutating &&
                             am.params.map(\.type) == bm.params.map(\.type) &&
@@ -1563,8 +1564,7 @@ extension LilaTypeChecker {
                         common.append(LilaObjectMethod(
                             annotations: unionRequirementAnnotations(am.annotations, bm.annotations),
                             visibility: am.visibility,
-                            isMutating: am.isMutating,
-                            isConsuming: am.isConsuming,
+                            receiverKind: am.receiverKind,
                             name: am.name,
                             params: am.params,
                             returnType: am.returnType,
@@ -1584,8 +1584,8 @@ extension LilaTypeChecker {
                 let hasGenericParams = !aMember.typeParams.isEmpty || !bMember.typeParams.isEmpty
                 let matches: Bool
                 if hasGenericParams {
-                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(aMember, env: env)
-                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(bMember, env: env)
+                    matches = LilaTypeChecker.abstractRequirementMethodSignatureKey(aMember, ctx: ctx)
+                        == LilaTypeChecker.abstractRequirementMethodSignatureKey(bMember, ctx: ctx)
                 } else {
                     matches = aMember.isStaticConstant == bMember.isStaticConstant
                         && aMember.params.map(\.type) == bMember.params.map(\.type)
@@ -1595,6 +1595,7 @@ extension LilaTypeChecker {
                     res.staticMembers[name] = LilaObjectMethod(
                         annotations: unionRequirementAnnotations(aMember.annotations, bMember.annotations),
                         visibility: aMember.visibility,
+                        receiverKind: .readOnly,
                         name: aMember.name,
                         params: aMember.params,
                         returnType: aMember.returnType,

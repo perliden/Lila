@@ -129,7 +129,7 @@ enum CaptureAnalyzer {
             case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64, .float32, .float64,
                  .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
-                 .memberAccess, .methodCall, .callValue, .functionRef,
+                 .memberAccess, .methodCall, .callValue, .functionRef, .methodReference,
                  .constructUnion, .intrinsicCall, .constructBuffer,
                  .constructObjectDirect, .constructTuple, .comptimeExpr, .compileError,
                  .reflectCall, .take, .mutBorrow, .allocPointer,

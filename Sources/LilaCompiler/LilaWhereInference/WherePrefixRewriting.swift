@@ -127,6 +127,8 @@ extension LilaTypeChecker {
                 return .variable(rename(name))
             case .functionRef(let name):
                 return .functionRef(rename(name))
+            case .methodReference(let key):
+                return .methodReference(key)
             case .call(let name, let args):
                 return .call(name: rename(name), args: args)
             case .genericCall(let name, let tArgs, let args):

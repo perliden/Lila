@@ -86,58 +86,19 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws {
         let defaults = try inheritedInstanceMethodDefaultsForSynchronization(on: targetType, ctx: ctx)
-        for def in defaults where obj.methods[def.memberName] == nil {
-            guard let helperSig = ctx.program.env.lookupFunctionByCanonical(def.helperName),
-                  let rawBody = helperSig.rawBody else {
-                throw LilaCompileError.undefinedFunction(def.helperName)
-            }
-            let substituted = try rawBody.map {
-                try substituteStmt(
-                    $0,
-                    map: ["__LilaDefaultSelf": targetType],
-                    selfType: targetType,
-                    ctx: ctx
-                )
-            }
-            var bodyRewriter = SynchronizedDefaultBodyRewriter()
-            let body = try bodyRewriter.rewriteStmts(substituted)
-            let method = LilaObjectMethod(
-                annotations: def.annotations,
-                visibility: .public,
-                isMutating: def.isMutating,
-                isConsuming: false,
-                name: def.memberName,
-                params: def.params,
-                returnType: def.returnType,
-                body: body,
-                isStatic: false,
-                typeParams: def.methodTypeParams
-            )
-            obj.methods[def.memberName] = method
-            obj.rawMethods.append(method)
-
-            // Wrapper bodies must be checked like ordinary synchronized methods
-            // so the helper call is specialized and lowered before codegen.
-            var usedEffects: LilaEffectSet = .pure
-            var violatesPurity = false
-            var invokedEffectAgnostic = false
-            let objDefault = obj.annotations.effectiveEffects(default: .contained)
-            if let checked = try checkObjectMethod(
-                method,
-                def: obj,
-                name: obj.name,
-                selfType: targetType,
-                defaultEffects: objDefault,
-                typeIsPure: obj.annotations.isPure,
-                combinedUsedEffects: &usedEffects,
-                combinedViolatesPurity: &violatesPurity,
-                combinedInvokedEffectAgnosticRequirement: &invokedEffectAgnostic,
+        for def in defaults where obj.methods[def.memberName] == nil && def.methodTypeParams.isEmpty {
+            let checked = try makeSynchronizedDefaultWrapper(
+                def,
+                methodArgs: nil,
+                targetType: targetType,
+                syncObj: obj,
                 ctx: &ctx
-            ) {
-                obj.methods[def.memberName] = checked
-                if let idx = obj.rawMethods.firstIndex(where: { $0.name == def.memberName && !$0.isStatic }) {
-                    obj.rawMethods[idx] = checked
-                }
+            )
+            obj.methods[def.memberName] = checked
+            if let idx = obj.rawMethods.firstIndex(where: { $0.name == def.memberName && !$0.isStatic }) {
+                obj.rawMethods[idx] = checked
+            } else {
+                obj.rawMethods.append(checked)
             }
         }
     }
@@ -1486,8 +1447,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: method.name,
             params: subParams,
             returnType: subRet,

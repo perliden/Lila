@@ -1446,6 +1446,8 @@ public enum IRVerifier {
                 break
             case .invocationInfo:
                 try expect(dstType, .invocationInfo, "loadConst invocationInfo")
+            case .methodReference:
+                try expect(dstType, .string, "loadConst methodReference")
             }
 
         case .copy(let dst, let src):

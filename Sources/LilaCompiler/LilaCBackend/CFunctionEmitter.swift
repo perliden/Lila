@@ -404,6 +404,9 @@ final class CFunctionEmitter {
         }
         switch inst {
         case .loadConst(let dst, let value):
+            if case .methodReference(let key) = value {
+                throw LilaCBackendError.unsupportedConstruct("method reference '\(key)' cannot be emitted in C backend")
+            }
             emitLoadConst(dst: dst, value: value, type: state.localType(dst), into: &lines)
         case .copy(let dst, let src):
             emitAssign(dst: dst, expr: ctx.regName(src), type: state.localType(dst), retainNew: true, into: &lines)
@@ -604,6 +607,8 @@ final class CFunctionEmitter {
             }
         case .invocationInfo:
             lines.append("    \(r) = (LilaUnit){0};")
+        case .methodReference:
+            lines.append("    \(r) = \(ctx.zeroExpr(for: type));")
         }
     }
 

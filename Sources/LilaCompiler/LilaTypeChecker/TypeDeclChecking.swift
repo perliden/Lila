@@ -119,7 +119,7 @@ extension LilaTypeChecker {
                 return nil
             }
             if scopeIdx > 0 {
-                ctx.program.env.instantiatedUnions[name] = def
+                ctx.program.env.localNominalUnions[name] = def
             }
             let erasedVariants = def.variants.map { variant in
                 LilaUnionVariant(
@@ -339,7 +339,7 @@ extension LilaTypeChecker {
                 return nil
             }
             if scopeIdx > 0 {
-                ctx.program.env.instantiatedObjects[name] = def
+                ctx.program.env.localNominalObjects[name] = def
             }
             let loweredDecl: LilaStmt = .objectDecl(
                 visibility: vis,
@@ -576,8 +576,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,
-            isMutating: false,
-            isConsuming: methodDef.isConsuming,
+            receiverKind: methodDef.isConsuming ? .consuming : .readOnly,
             name: methodDef.name,
             params: eraseParams(methodDef.params, env: ctx.program.env),
             returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
@@ -1044,8 +1043,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: methodDef.annotations,
             visibility: methodDef.visibility,
-            isMutating: methodDef.isMutating,
-            isConsuming: methodDef.isConsuming,
+            receiverKind: methodDef.receiverKind,
             name: methodDef.name,
             params: eraseParams(methodDef.params, env: ctx.program.env),
             returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
@@ -1083,6 +1081,7 @@ extension LilaTypeChecker {
             return LilaObjectMethod(
                 annotations: method.annotations,
                 visibility: method.visibility,
+                receiverKind: .readOnly,
                 name: method.name,
                 params: [],
                 returnType: ctx.program.env.eraseToRuntimeType(method.returnType),
@@ -1112,6 +1111,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: annotations,
             visibility: method.visibility,
+            receiverKind: .readOnly,
             name: method.name,
             params: params,
             returnType: returnType,
@@ -1227,7 +1227,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: opDef.annotations,
             visibility: opDef.visibility,
-            isMutating: false,
+            receiverKind: .readOnly,
             name: methodName,
             params: params,
             returnType: erasedRet,

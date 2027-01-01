@@ -253,11 +253,26 @@ public struct LilaObjectDeinit: Equatable, Sendable {
     }
 }
 
+public enum MethodReceiverKind: Equatable, Hashable, Sendable {
+    case readOnly
+    case mutating
+    case consuming
+
+    public var isMutating: Bool { self == .mutating }
+    public var isConsuming: Bool { self == .consuming }
+
+    public static func from(isMutating: Bool, isConsuming: Bool) -> MethodReceiverKind {
+        if isConsuming { return .consuming }
+        return isMutating ? .mutating : .readOnly
+    }
+}
+
 public struct LilaObjectMethod: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
-    public let isMutating: Bool
-    public let isConsuming: Bool
+    public let receiverKind: MethodReceiverKind
+    public var isMutating: Bool { receiverKind.isMutating }
+    public var isConsuming: Bool { receiverKind.isConsuming }
     public let name: String
     public let params: [LilaParam]
     public let returnType: LilaType
@@ -274,8 +289,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public init(
         annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .private,
-        isMutating: Bool = false,
-        isConsuming: Bool = false,
+        receiverKind: MethodReceiverKind,
         name: String,
         params: [LilaParam],
         returnType: LilaType,
@@ -289,8 +303,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     ) {
         self.annotations = annotations
         self.visibility = visibility
-        self.isMutating = isMutating
-        self.isConsuming = isConsuming
+        self.receiverKind = receiverKind
         self.name = name
         self.params = params
         self.returnType = returnType

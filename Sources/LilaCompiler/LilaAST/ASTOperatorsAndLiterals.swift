@@ -59,7 +59,7 @@ public enum LilaBinaryOp: Equatable, Sendable {
     }
 }
 
-public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable, CaseIterable {
+public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable, CaseIterable, Codable {
     case add = "+"
     case subtract = "-"
     case multiply = "*"

@@ -464,7 +464,7 @@ extension LilaVM {
                  .string, .bool, .void, .uninitialized,
                  .invocation, .threadHandle, .ref, .function,
                  .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-                 .reflectType, .invocationInfo, .pipeControlHandle, .pendingHandle:
+                 .reflectType, .invocationInfo, .methodReference, .pipeControlHandle, .pendingHandle:
                 break
             }
         }

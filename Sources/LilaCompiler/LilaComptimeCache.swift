@@ -356,6 +356,7 @@ enum LilaComptimeHash {
         case .reflectParamInfo(let info): return "rpi:\(encode(info))"
         case .reflectType(let type): return "rt:\(encode(type))"
         case .invocationInfo(let desc): return "ii:\(encode(desc))"
+        case .methodReference(let key): return "mr:\(key)"
         case .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .function, .closure, .pointer,
              .invocation, .threadHandle, .ref, .captureCell:
             return nil
@@ -380,7 +381,7 @@ enum LilaComptimeHash {
         case .buffer(let elements, _, _):
             return elements.allSatisfy { $0.map(isCacheSafeVMValue) ?? true }
         case .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo, .reflectType,
-             .invocationInfo, .int8, .int16, .int32, .int64,
+             .invocationInfo, .methodReference, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .uninitialized:
             return true

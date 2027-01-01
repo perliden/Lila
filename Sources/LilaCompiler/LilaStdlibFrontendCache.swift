@@ -125,6 +125,7 @@ extension LilaTypeChecker {
         headerCtx.program.deferredOpenTracker = full.deferredOpenTracker
         headerCtx.program.diagnosticSourceIndex = DiagnosticSourceIndex(moduleTree: full.moduleTree)
         headerCtx.program.syntaxNodesByStatementSpan = full.moduleTree.syntaxNodesByStatementSpan
+        registerTypespecDefaultMethods(from: statements, into: &headerCtx.program.env)
         let comptimeOffset = full.moduleConstStmts.count
         headerCtx.program.topLevelComptimeStrictness = Dictionary(
             uniqueKeysWithValues: full.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }

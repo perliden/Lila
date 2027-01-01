@@ -1625,7 +1625,7 @@ extension LilaTypeChecker {
         let genEff = effectiveEffects(for: sig)
         let allowContainedLocal = ctx.callable.isPure && genEff == .contained
         let adaptsCalleeInAdaptsScope = ctx.callable.isAdaptsScope && sig.annotations.adaptsEffects
-        let deferredDefaultHelper = isUnannotatedTypespecDefaultHelper(sig)
+        let deferredDefaultHelper = isUnannotatedTypespecDefaultHelper(sig, env: ctx.program.env)
         if checkEffectsAtCallSite && !deferredDefaultHelper {
             if adaptsCalleeInAdaptsScope {
                 try ctx.withAdaptingOperation { inner in
@@ -1971,7 +1971,7 @@ extension LilaTypeChecker {
         }
         let callerAllowedEffects = ctx.callable.allowedEffects
         let tracksCallerEffects: Bool = {
-            if isUnannotatedTypespecDefaultHelper(sig) { return true }
+            if isUnannotatedTypespecDefaultHelper(sig, env: ctx.program.env) { return true }
             if !comptimeParamDescriptors.isEmpty { return true }
             guard let rawBody = sig.rawBody else { return false }
             return containsCallerEffectsReflect(rawBody, env: ctx.program.env, rootName: sig.canonicalName)
@@ -2109,6 +2109,10 @@ extension LilaTypeChecker {
             ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
         }
 
+        let capturedLocalScope = captureLocalNominalScope(
+            for: typeArgs + subParams.map(\.type) + [subRet] + [concreteStaticOwnerType].compactMap { $0 },
+            from: ctx.program.env.scopes
+        )
         let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
         let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
         ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
@@ -2122,6 +2126,10 @@ extension LilaTypeChecker {
                 ctx.program.env.scopes.append(ws)
                 pushedWhereScopes += 1
             }
+        }
+        if let capturedLocalScope {
+            ctx.program.env.scopes.append(capturedLocalScope)
+            pushedWhereScopes += 1
         }
         defer {
             for _ in 0..<pushedWhereScopes {
@@ -2160,7 +2168,7 @@ extension LilaTypeChecker {
             ctx.callable.activeComptimeParamDescriptors = comptimeParamDescriptors
             ctx.callable.strictness = ctx.program.declStrictness[sig.canonicalName] ?? ctx.program.entryStrictness
             ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[sig.canonicalName] ?? .empty).union(sig.annotations.allowedWarnings)
-            let baseAllowed = isUnannotatedTypespecDefaultHelper(sig)
+            let baseAllowed = isUnannotatedTypespecDefaultHelper(sig, env: ctx.program.env)
                 ? callerAllowedEffects
                 : (sig.isComptime
                     ? sig.annotations.effectiveEffects(default: .contained)

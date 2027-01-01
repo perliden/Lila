@@ -605,9 +605,9 @@ extension LilaTypeChecker {
     static func injectSynchronizedDefaultWrappers(
         into statements: [LilaStmt],
         env: LilaTypeEnv
-    ) -> [LilaStmt] {
+    ) throws -> [LilaStmt] {
         var rewriter = SynchronizedDefaultWrapperInjector(env: env)
-        return (try? rewriter.rewriteStmts(statements)) ?? statements
+        return try rewriter.rewriteStmts(statements)
     }
 
     private struct SynchronizedDefaultWrapperInjector: LilaASTRewriter {
@@ -687,6 +687,97 @@ extension LilaTypeChecker {
     }
 }
 
+extension LilaTypeChecker {
+    /// Builds and type-checks a synchronized-object wrapper method for an
+    /// inherited default (generic method type arguments optional). This is the
+    /// single construction path shared by bulk materialization and on-demand
+    /// generic-default specialization.
+    static func makeSynchronizedDefaultWrapper(
+        _ def: ResolvedTypespecDefault,
+        methodArgs: [LilaType]?,
+        targetType: LilaType,
+        syncObj: CheckedObjectDef,
+        ctx: inout CheckContext
+    ) throws -> LilaObjectMethod {
+        guard let meta = ctx.program.env.typespecDefaultHelpers[def.helperName] else {
+            throw LilaCompileError.undefinedFunction(def.helperName)
+        }
+        guard meta.specCanonicalName == def.originTypespec,
+              meta.memberName == def.memberName else {
+            throw LilaCompileError.invalidControlFlow(
+                "typespec default helper '\(def.helperName)' metadata does not match '\(def.originTypespec).\(def.memberName)'"
+            )
+        }
+        guard let helperSig = ctx.program.env.lookupFunctionByCanonical(def.helperName),
+              let rawBody = helperSig.rawBody else {
+            throw LilaCompileError.undefinedFunction(def.helperName)
+        }
+        let fullTypeArgs = def.helperTypeArgs + (methodArgs ?? [])
+        var bindings: [String: LilaType] = [:]
+        for (idx, tp) in helperSig.typeParams.enumerated() where idx < fullTypeArgs.count {
+            bindings[tp.name] = fullTypeArgs[idx]
+        }
+        let bodyMap = withComptimeValueTypes(bindings, typeParams: helperSig.typeParams)
+        let substituted = try rawBody.map {
+            try substituteStmt($0, map: bodyMap, selfType: targetType, ctx: ctx)
+        }
+        var bodyRewriter = SynchronizedDefaultBodyRewriter()
+        let body = try bodyRewriter.rewriteStmts(substituted)
+        let subParams = try def.params.map { p in
+            LilaParam(
+                name: p.name,
+                type: try substituteType(p.type, map: bodyMap, selfType: targetType, ctx: ctx),
+                isTake: p.isTake,
+                isComptime: p.isComptime,
+                isMutable: p.isMutable,
+                defaultValue: try p.defaultValue.map {
+                    try substituteExpr($0, map: bodyMap, selfType: targetType, ctx: ctx)
+                },
+                isGenericTake: p.isTake && (containsAnyTypeParam(p.type, Set(bindings.keys)) || isAbstractType(p.type, ctx: ctx))
+            )
+        }
+        let subRet = try substituteType(def.returnType, map: bodyMap, selfType: targetType, ctx: ctx)
+        let wrapperName = methodArgs == nil
+            ? def.memberName
+            : specializedGenericMethodName(methodName: def.memberName, typeArgs: methodArgs ?? [])
+        let wrapper = LilaObjectMethod(
+            annotations: def.annotations,
+            visibility: .public,
+            receiverKind: MethodReceiverKind.from(isMutating: def.isMutating, isConsuming: false),
+            name: wrapperName,
+            params: subParams,
+            returnType: subRet,
+            body: body,
+            isStatic: false,
+            typeParams: methodArgs == nil ? def.methodTypeParams : []
+        )
+        var defCopy = syncObj
+        defCopy.methods[wrapperName] = wrapper
+        let objDefault = syncObj.annotations.effectiveEffects(default: .contained)
+        let checked: LilaObjectMethod? = try ctx.withSavedState { innerCtx in
+            var usedEffects: LilaEffectSet = .pure
+            var violatesPurity = false
+            var invokedEffectAgnostic = false
+            return try checkObjectMethod(
+                wrapper,
+                def: defCopy,
+                name: syncObj.name,
+                selfType: targetType,
+                defaultEffects: objDefault,
+                typeIsPure: syncObj.annotations.isPure,
+                combinedUsedEffects: &usedEffects,
+                combinedViolatesPurity: &violatesPurity,
+                combinedInvokedEffectAgnosticRequirement: &invokedEffectAgnostic,
+                ctx: &innerCtx
+            )
+        }
+        guard let checked else {
+            throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: def.memberName)
+        }
+        return checked
+    }
+}
+
 struct SynchronizedDefaultBodyRewriter: LilaASTRewriter {
     mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
         switch expr {
@@ -739,9 +830,68 @@ private func defaultBodyAccessesInstanceField(_ body: [LilaStmt]) -> Bool {
     return finder.found
 }
 
-func isUnannotatedTypespecDefaultHelper(_ sig: CheckedFunctionSig) -> Bool {
-    sig.canonicalName.hasPrefix("__LilaTypespecDefault_")
-        && !sig.annotations.hasExplicitEffectAnnotation
+func isUnannotatedTypespecDefaultHelper(
+    _ sig: CheckedFunctionSig,
+    env: LilaTypeEnv
+) -> Bool {
+    guard let meta = env.typespecDefaultHelpers[sig.canonicalName] else { return false }
+    return meta.isUnannotated && !sig.annotations.hasExplicitEffectAnnotation
+}
+
+func registerTypespecDefaultMethods(
+    from statements: [LilaStmt],
+    into env: inout LilaTypeEnv
+) {
+    func register(_ body: LilaTypespecExpr?, specName: String) {
+        guard let body else { return }
+        switch body {
+        case .behavioral(let members):
+            for member in members {
+                switch member {
+                case .method(let annotations, let isMutating, let isConsuming, let name, _, _, _, let defaultImpl):
+                    guard let helper = defaultImpl?.helperName else { continue }
+                    env.typespecDefaultHelpers[helper] = CheckedDefaultMethod(
+                        specCanonicalName: specName,
+                        memberName: name,
+                        kind: .instance(isMutating: isMutating, isConsuming: isConsuming),
+                        isUnannotated: !annotations.hasExplicitEffectAnnotation
+                    )
+                case .operatorReq(let annotations, let op, let params, _, let defaultImpl):
+                    guard let helper = defaultImpl?.helperName else { continue }
+                    env.typespecDefaultHelpers[helper] = CheckedDefaultMethod(
+                        specCanonicalName: specName,
+                        memberName: "operator \(op.rawValue)",
+                        kind: .operatorRequirement(op, params.count),
+                        isUnannotated: !annotations.hasExplicitEffectAnnotation
+                    )
+                case .staticMethod(let annotations, let name, _, _, _, let defaultImpl):
+                    guard let helper = defaultImpl?.helperName else { continue }
+                    env.typespecDefaultHelpers[helper] = CheckedDefaultMethod(
+                        specCanonicalName: specName,
+                        memberName: name,
+                        kind: .staticMethod,
+                        isUnannotated: !annotations.hasExplicitEffectAnnotation
+                    )
+                case .associatedType, .field, .staticConstant:
+                    continue
+                }
+            }
+        case .intersection(let lhs, let rhs):
+            register(lhs, specName: specName)
+            register(rhs, specName: specName)
+        case .union(let lhs, let rhs):
+            register(lhs, specName: specName)
+            register(rhs, specName: specName)
+        case .named, .callable:
+            return
+        }
+    }
+    for stmt in statements {
+        let bare = stmt.unwrappingAllow.stmt
+        if case .typespecDecl(_, let name, _, _, _, let body) = bare {
+            register(body, specName: name)
+        }
+    }
 }
 
 extension LilaTypeChecker {
@@ -773,9 +923,6 @@ extension LilaTypeChecker {
             for (key, value) in defaults.values.sorted(by: { $0.key.displayName < $1.key.displayName }) {
                 if isExplicitlyImplemented(key, on: item.type, ctx: ctx) { continue }
                 let def = try chooseDefault(value, member: key.displayName, type: item.type)
-                // Generic method defaults are specialized per call-site method
-                // arguments; their template header is validated at declaration.
-                if !def.methodTypeParams.isEmpty { continue }
                 guard let helper = ctx.program.env.lookupFunctionByCanonical(def.helperName) else { continue }
                 var validationCtx = ctx
                 validationCtx.callable.allowedEffects = item.headerBound
@@ -808,6 +955,16 @@ extension LilaTypeChecker {
                         )
                     }
                 }
+                if !def.methodTypeParams.isEmpty {
+                    try validateGenericDefaultHelperEffects(
+                        helper: sig,
+                        def: def,
+                        headerBound: item.headerBound,
+                        implementorName: item.type.descriptionName,
+                        ctx: &validationCtx
+                    )
+                    continue
+                }
                 _ = try specializeFunctionValue(
                     sig: sig,
                     typeArgs: def.helperTypeArgs,
@@ -815,6 +972,183 @@ extension LilaTypeChecker {
                     ctx: &validationCtx
                 )
             }
+        }
+    }
+
+    /// Eagerly validates a generic method default's body against an
+    /// implementor's header effect bound without concrete call-site method
+    /// type arguments. The concrete implementor/spec type arguments are
+    /// substituted, while the method's own generic parameters remain abstract.
+    private static func validateGenericDefaultHelperEffects(
+        helper: CheckedFunctionSig,
+        def: ResolvedTypespecDefault,
+        headerBound: LilaEffectSet,
+        implementorName: String,
+        ctx: inout CheckContext
+    ) throws {
+        let prefixCount = def.helperTypeArgs.count
+        guard prefixCount > 0, prefixCount <= helper.typeParams.count else { return }
+        let prefixParams = Array(helper.typeParams.prefix(prefixCount))
+        let remainingTypeParams = Array(helper.typeParams.dropFirst(prefixCount))
+        guard let rawBody = helper.rawBody else { return }
+        let rawWhere = helper.rawWhereDecls ?? []
+        let bindings = typeParamSubstitutionMap(prefixParams, args: def.helperTypeArgs)
+
+        // Validate the concrete prefix arguments (typespec args + implementor Self).
+        let argValidationSig = CheckedFunctionSig(
+            annotations: helper.annotations,
+            isComptime: helper.isComptime,
+            canonicalName: helper.canonicalName,
+            callGraphID: helper.callGraphID,
+            typeParams: prefixParams,
+            params: helper.params,
+            returnType: helper.returnType,
+            isSingleExprBody: helper.isSingleExprBody,
+            rawBody: helper.rawBody,
+            rawWhereDecls: helper.rawWhereDecls,
+            comptimeBody: helper.comptimeBody,
+            definingScopeDepth: helper.definingScopeDepth,
+            staticOwnerName: helper.staticOwnerName,
+            staticOwnerType: helper.staticOwnerType
+        )
+        try validateGenericTypeArguments(
+            sig: argValidationSig,
+            typeArgs: def.helperTypeArgs,
+            ctx: &ctx
+        )
+
+        let (subRemaining, _) = try substituteTypeParams(
+            remainingTypeParams,
+            map: bindings,
+            selfType: nil,
+            ctx: ctx
+        )
+        let isUnannotated = isUnannotatedTypespecDefaultHelper(helper, env: ctx.program.env)
+        let baseAllowed: LilaEffectSet = isUnannotated
+            ? headerBound
+            : helper.annotations.effectiveEffects(default: .unannotatedDefault)
+        let capturedLocalScope = captureLocalNominalScope(
+            for: def.helperTypeArgs + helper.params.map(\.type) + [helper.returnType],
+            from: ctx.program.env.scopes
+        )
+        let depth = min(helper.definingScopeDepth, ctx.program.env.scopes.count - 1)
+        let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
+        ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
+        var whereOwners = Set(collectObjectWhereOwners(
+            in: def.helperTypeArgs + [helper.returnType]
+        ))
+        if let r = helper.canonicalName.range(of: ".where.") {
+            whereOwners.insert(String(helper.canonicalName[..<r.lowerBound]))
+        }
+        var pushedWhereScopes = 0
+        for owner in whereOwners.sorted() {
+            if let ws = ctx.program.env.objectWhereScopes[owner] {
+                ctx.program.env.scopes.append(ws)
+                pushedWhereScopes += 1
+            }
+        }
+        if let capturedLocalScope {
+            ctx.program.env.scopes.append(capturedLocalScope)
+            pushedWhereScopes += 1
+        }
+        defer {
+            for _ in 0..<pushedWhereScopes { ctx.program.env.popScope() }
+            ctx.program.env.scopes.append(contentsOf: savedScopes)
+        }
+
+        try ctx.withMonomorphizedBody { inner in
+            inner.flow.resetForCallable()
+            inner.callable.key = "func:\(helper.canonicalName)__validate<\(implementorName)>"
+            inner.callable.syncObjectName = nil
+            inner.callable.isInsideSyncContext = false
+            inner.bindTypeParams(subRemaining, clearExisting: true)
+            let bodyMap = withComptimeValueTypes(bindings, typeParams: helper.typeParams)
+            let subBody = try rawBody.map {
+                try substituteStmt($0, map: bodyMap, selfType: nil, ctx: inner)
+            }
+            let subWhere = try rawWhere.map {
+                try substituteStmt($0, map: bodyMap, selfType: nil, ctx: inner)
+            }
+            let subParams = try helper.params.map { p in
+                LilaParam(
+                    name: p.name,
+                    type: try substituteType(p.type, map: bodyMap, selfType: nil, ctx: inner),
+                    isTake: p.isTake,
+                    isComptime: p.isComptime,
+                    isMutable: p.isMutable,
+                    defaultValue: try p.defaultValue.map {
+                        try substituteExpr($0, map: bodyMap, selfType: nil, ctx: inner)
+                    },
+                    isGenericTake: p.isTake && (
+                        containsAnyTypeParam(p.type, Set(bodyMap.keys))
+                            || isAbstractType(p.type, ctx: inner)
+                    )
+                )
+            }
+            let subRet = try substituteType(helper.returnType, map: bodyMap, selfType: nil, ctx: inner)
+            inner.callable.returnType = subRet
+            inner.callable.objectType = helper.staticOwnerName
+            inner.callable.selfType = helper.staticOwnerType.map {
+                substituteTypeRaw($0, map: bodyMap, selfType: nil)
+            }
+            inner.callable.selfMode = nil
+            inner.lastExprProvenance = .empty
+            inner.callable.lifetime = effectiveLifetimeSources(
+                explicit: helper.annotations.lifetime,
+                isMethod: false,
+                isMutatingMethod: false,
+                returnType: subRet,
+                env: inner.program.env,
+                activeTypeParams: inner.callable.activeTypeParams
+            )
+            inner.callable.isInStructDeinit = false
+            inner.callable.associatedTypes = [:]
+            inner.callable.isInComptimeContext = false
+            inner.callable.isCheckingComptimeFn = helper.isComptime
+            inner.callable.strictness = inner.program.declStrictness[helper.canonicalName]
+                ?? inner.program.entryStrictness
+            inner.callable.allowedWarnings = (inner.program.declAllowedWarnings[helper.canonicalName] ?? .empty)
+                .union(helper.annotations.allowedWarnings)
+            let adaptsCollector = helper.annotations.adaptsEffects
+                ? LilaAdaptsEffectCollector(baseEffects: baseAllowed)
+                : nil
+            inner.callable.allowedEffects = helper.annotations.adaptsEffects ? .all : baseAllowed
+            inner.callable.callerEffectsForReflect = isUnannotated ? headerBound : baseAllowed
+            inner.callable.usedEffects = .pure
+            inner.callable.invokedEffectAgnosticRequirement = false
+            inner.callable.violatesPurity = paramsHavePurityViolation(
+                subParams,
+                env: inner.program.env,
+                activeTypeParams: inner.callable.activeTypeParams
+            )
+            configureAdaptsCallableContext(
+                annotations: helper.annotations,
+                baseEffects: baseAllowed,
+                collector: adaptsCollector,
+                ctx: &inner
+            )
+            inner.callable.isCheckingAbstractComptimeFunction = false
+            if inner.callable.isAdaptsScope {
+                inner.callable.isCheckingAdaptsDefaultExpression = true
+            }
+            try checkCallableParamDefaults(
+                params: subParams,
+                displayName: helper.canonicalName,
+                ctx: &inner
+            )
+            inner.callable.isCheckingAdaptsDefaultExpression = false
+            _ = try checkCallableBody(
+                body: subBody,
+                whereDecls: subWhere,
+                displayName: helper.canonicalName,
+                params: subParams,
+                returnType: subRet,
+                bindComptimeTypeParams: subRemaining,
+                forbidComptimeParamIsolation: true,
+                discardEmittedWhereDecls: true,
+                enforceReturn: false,
+                ctx: &inner
+            )
         }
     }
 }

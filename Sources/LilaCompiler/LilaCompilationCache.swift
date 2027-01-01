@@ -13,7 +13,7 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 21
+    static let schemaVersion = 22
     /// Bump whenever the on-disk envelope/encoding layout changes.
     static let diskFormatVersion = 8
 
@@ -1345,6 +1345,10 @@ struct LilaCachedCheckDelta: Sendable {
     var instantiatedStructsChanges: [String: CheckedStructDef] = [:]
     var instantiatedUnionsChanges: [String: CheckedUnionDef] = [:]
     var instantiatedObjectsChanges: [String: CheckedObjectDef] = [:]
+    var localNominalUnionsChanges: [String: CheckedUnionDef] = [:]
+    var localNominalObjectsChanges: [String: CheckedObjectDef] = [:]
+    var methodReferenceSignaturesChanges: [String: CheckedFunctionSig] = [:]
+    var typespecDefaultHelpersChanges: [String: CheckedDefaultMethod] = [:]
     var cachedMonoDeclsChanges: [String: LilaStmt] = [:]
     var persistedNewtypesChanges: [String: CheckedNewtypeDef] = [:]
     var instantiatedFunctionsChanges: [String: CheckedFunctionSig] = [:]
@@ -1411,6 +1415,18 @@ struct LilaCachedCheckDelta: Sendable {
         }
         if !instantiatedObjectsChanges.isEmpty {
             ctx.program.env.instantiatedObjects.merge(instantiatedObjectsChanges) { _, new in new }
+        }
+        if !localNominalUnionsChanges.isEmpty {
+            ctx.program.env.localNominalUnions.merge(localNominalUnionsChanges) { _, new in new }
+        }
+        if !localNominalObjectsChanges.isEmpty {
+            ctx.program.env.localNominalObjects.merge(localNominalObjectsChanges) { _, new in new }
+        }
+        if !methodReferenceSignaturesChanges.isEmpty {
+            ctx.program.env.methodReferenceSignatures.merge(methodReferenceSignaturesChanges) { _, new in new }
+        }
+        if !typespecDefaultHelpersChanges.isEmpty {
+            ctx.program.env.typespecDefaultHelpers.merge(typespecDefaultHelpersChanges) { _, new in new }
         }
         if !cachedMonoDeclsChanges.isEmpty {
             ctx.program.env.cachedMonoDecls.merge(cachedMonoDeclsChanges) { _, new in new }

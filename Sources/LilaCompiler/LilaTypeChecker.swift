@@ -356,6 +356,13 @@ public enum LilaTypeChecker {
         mutating func markMoved(_ key: VarKey) {
             movedVariables.insert(key)
             definitelyMovedVariables.insert(key)
+            // A moved binding can no longer be referenced, so its owned borrow
+            // locks (e.g. invocation captures consumed by `execute`) end here.
+            activeBorrowLocks.removeAll {
+                $0.ownerScopeDepth == key.scopeDepth
+                    && $0.ownerVarName == key.name
+                    && $0.ownerPath == nil
+            }
         }
 
         mutating func markLive(_ key: VarKey) {
@@ -765,12 +772,21 @@ public enum LilaTypeChecker {
         containerSpan: SourceSpan? = nil
     ) -> LilaCompileError {
         guard error.span == nil, let context = ctx.syntaxContext else { return error }
-        return attachParserDiagnosticSpanIfNeeded(
+        let container = containerSpan ?? ctx.headerContainerSpan
+        let located = attachParserDiagnosticSpanIfNeeded(
             error,
             context: context,
             anchorType: anchorType ?? ctx.headerAnchorType,
-            containerSpan: containerSpan ?? ctx.headerContainerSpan
+            containerSpan: container
         )
+        if located.span != nil { return located }
+        // Header/member validators can raise diagnostics not covered by the
+        // token-level resolver (e.g. pointer/lifetime rules). Keep them attached
+        // to the declaration being validated instead of letting the outer
+        // message-based locator fall back to an unrelated stdlib declaration.
+        if let container { return error.withSpan(container) }
+        if let root = context.rootSpan { return error.withSpan(root) }
+        return error
     }
 
     /// Runs `body` with the parser-recorded syntax tree for a declaration active and
@@ -1255,6 +1271,7 @@ public enum LilaTypeChecker {
         }
 
         let allInputDecls = resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
+        registerTypespecDefaultMethods(from: allInputDecls, into: &ctx.program.env)
         if cacheEnabled && files.count > 1 {
             ctx.program.userDeclarationFingerprints = LilaCacheKeys.buildUserDeclarationFingerprints(
                 statements: allInputDecls,
@@ -1406,7 +1423,7 @@ public enum LilaTypeChecker {
         try LilaTypeChecker.validateInheritedDefaultEffectsAtImplementors(ctx: &validationCtx)
         var wrapperCtx = validationCtx
         try LilaTypeChecker.materializeAllSynchronizedDefaultWrappers(ctx: &wrapperCtx)
-        let loweredWithDefaults = LilaTypeChecker.injectSynchronizedDefaultWrappers(
+        let loweredWithDefaults = try LilaTypeChecker.injectSynchronizedDefaultWrappers(
             into: lowered,
             env: wrapperCtx.program.env
         )
@@ -1528,6 +1545,7 @@ public enum LilaTypeChecker {
             uniqueKeysWithValues: program.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }
         )
         let allStmts = program.moduleConstStmts + program.entryGlobalStmts + program.otherDeclStmts
+        registerTypespecDefaultMethods(from: allStmts, into: &ctx.program.env)
         let lowered = try checkStatementList(
             allStmts,
             isInteractiveRoot: true,

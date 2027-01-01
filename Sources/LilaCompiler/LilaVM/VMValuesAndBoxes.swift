@@ -630,6 +630,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case reflectParamInfo(VMReflectParamInfo)
     case reflectType(LilaType)
     case invocationInfo(InvocationDescriptor)
+    case methodReference(String)
 
     private static func dereferencePointerTarget(
         _ target: VMPointerTarget,
@@ -1297,6 +1298,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .reflectParamInfo: return "ReflectParamInfo"
         case .reflectType: return "ReflectType"
         case .invocationInfo(let d): return "Invocation<\(d.returnType.descriptionName)>"
+        case .methodReference(let key): return "MethodReference<\(key)>"
         }
     }
 
@@ -1398,6 +1400,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .reflectParamInfo: return "<ReflectParamInfo>"
         case .reflectType(let t): return "<ReflectType \(t.descriptionName)>"
         case .invocationInfo(let d): return "<invocation \(d.targetDisplayName)>"
+        case .methodReference(let key): return "<method reference \(key)>"
         }
     }
 

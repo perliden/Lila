@@ -285,6 +285,7 @@ public indirect enum LoweredExprKind: Equatable, Sendable {
     case methodCall(target: LoweredExpr, method: String, args: [LoweredCallArg])
     case callValue(callee: LoweredExpr, args: [LoweredCallArg])
     case functionRef(String)
+    case methodReference(String)
     case constructUnion(typeName: String, variant: String, args: [LoweredCallArg])
     case intrinsicCall(name: String, typeArgs: [LilaType], args: [LoweredExpr])
     case constructBuffer(elements: [LoweredExpr], capacity: Int)
@@ -587,7 +588,7 @@ extension LoweredExpr {
         switch kind {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .variable, .selfRef, .functionRef:
+             .string, .boolean, .variable, .selfRef, .functionRef, .methodReference:
             break
         case .numericConvert(_, let inner),
              .unary(_, let inner),

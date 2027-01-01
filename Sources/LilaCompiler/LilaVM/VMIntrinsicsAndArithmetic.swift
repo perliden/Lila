@@ -622,7 +622,7 @@ extension LilaVM {
              .structVal, .objectVal, .syncObject, .unionVal, .buffer, .channelHandle,
              .pointer, .invocation, .threadHandle, .ref, .captureCell,
              .function, .closure, .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .pipeControlHandle, .pendingHandle:
+             .reflectType, .invocationInfo, .methodReference, .pipeControlHandle, .pendingHandle:
             throw LilaRuntimeError.typeMismatch(
                 expected: "scalar intrinsic argument",
                 actual: unwrapped.typeName(in: module)
@@ -1137,6 +1137,7 @@ extension LilaVM {
         case .void: return .void
         case .uninitialized: return .uninitialized
         case .invocationInfo(let d): return .invocationInfo(d.lilaInvocationDescriptor)
+        case .methodReference(let key): return .methodReference(key)
         }
     }
 

@@ -64,7 +64,7 @@ extension LilaTypeChecker {
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .variable, .selfRef,
              .unary, .binary, .call, .genericCall, .memberAccess,
-             .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef, .qualifiedVariant,
+             .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .functionRef, .methodReference, .qualifiedVariant,
              .variantCandidates, .constructUnion, .arrayLiteral,
              .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer,

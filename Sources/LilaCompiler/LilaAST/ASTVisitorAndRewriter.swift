@@ -158,8 +158,7 @@ extension LilaASTRewriter {
         LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: method.name,
             params: try rewriteParams(method.params),
             returnType: try rewriteType(method.returnType),
@@ -798,7 +797,7 @@ extension LilaExpr {
         switch self {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .variable, .selfRef, .functionRef:
+             .string, .boolean, .variable, .selfRef, .functionRef, .methodReference:
             break
 
         case .numericConvert(_, let expr),
@@ -907,7 +906,7 @@ extension LilaExpr {
         switch self {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .variable, .selfRef, .functionRef:
+             .string, .boolean, .variable, .selfRef, .functionRef, .methodReference:
             return self
 
         case .numericConvert(let target, let expr):

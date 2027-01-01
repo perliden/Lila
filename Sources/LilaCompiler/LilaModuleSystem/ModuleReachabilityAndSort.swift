@@ -137,6 +137,8 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
         switch expr {
         case .variable(let name), .functionRef(let name):
             refs.insert(name)
+        case .methodReference:
+            break
         case .call(let name, _):
             refs.insert(name)
         case .genericCall(let name, let typeArgs, _):
@@ -438,6 +440,8 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
             vars.insert(name)
         case .functionRef(let name):
             calls.insert(name)
+        case .methodReference:
+            break
         case .call(let name, _), .genericCall(let name, _, _):
             calls.insert(name)
         case .createInvocation(let functionName, _, _, _):
@@ -468,7 +472,7 @@ private struct ExprReferenceVisitor: LilaASTVisitor {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
-             .memberAccess, .methodCall, .genericMethodCall, .qualifiedGenericCall, .callValue, .arrayLiteral,
+             .memberAccess, .methodCall, .genericMethodCall, .callValue, .arrayLiteral,
              .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .comptimeExpr, .compileError,
              .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
@@ -519,7 +523,7 @@ extension LilaModuleSystem {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
-             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .call, .genericCall, .methodCall, .callValue, .functionRef, .methodReference,
              .qualifiedVariant, .variantCandidates, .constructUnion,
              .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
              .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,

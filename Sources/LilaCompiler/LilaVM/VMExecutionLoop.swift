@@ -90,7 +90,7 @@ struct RegionGCMarker {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle, .pendingHandle:
+             .reflectType, .invocationInfo, .methodReference, .channelHandle, .pipeControlHandle, .pendingHandle:
             break
         case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
             for f in fields {
@@ -322,7 +322,7 @@ extension LilaVM {
              .float32, .float64, .string, .bool, .void, .uninitialized,
              .syncObject, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo:
+             .reflectType, .invocationInfo, .methodReference:
             return false
         }
     }
@@ -1207,7 +1207,7 @@ extension LilaVM {
              .float32, .float64, .string, .bool, .void, .uninitialized,
              .syncObject, .channelHandle, .pipeControlHandle, .pendingHandle, .ref, .captureCell, .function,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo:
+             .reflectType, .invocationInfo, .methodReference:
             return false
         }
     }
@@ -1244,7 +1244,7 @@ extension LilaVM {
              .float32, .float64,
              .string, .bool, .void, .uninitialized,
              .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
-             .reflectType, .invocationInfo, .channelHandle, .pipeControlHandle, .pendingHandle,
+             .reflectType, .invocationInfo, .methodReference, .channelHandle, .pipeControlHandle, .pendingHandle,
              .ref, .captureCell:
             return false
 

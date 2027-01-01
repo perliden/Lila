@@ -62,7 +62,7 @@ final class ModuleResolutionContext {
     var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
     var nextDeferredContextID: Int = 1
     var nextSyntheticDefaultID: Int = 0
-    var defaultHelperSpecNames: [String: String] = [:]
+    var defaultHelperMetadata: [String: CheckedDefaultMethod] = [:]
     var hasUserDeferredComptimeControlFlow = false
     var deferredComptimeModules: Set<ModuleID> = []
     let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot?
@@ -893,6 +893,8 @@ final class ModuleResolutionContext {
                         includeSelf: true,
                         isMutating: isMutating,
                         isConsuming: isConsuming,
+                        memberName: name,
+                        memberKind: .instance(isMutating: isMutating, isConsuming: isConsuming),
                         memberDisplay: "method '\(name)'",
                         context: context,
                         activeTypeParams: activeTypeParams,
@@ -911,6 +913,8 @@ final class ModuleResolutionContext {
                         includeSelf: false,
                         isMutating: false,
                         isConsuming: false,
+                        memberName: "operator \(op.rawValue)",
+                        memberKind: .operatorRequirement(op, params.count),
                         memberDisplay: "operator '\(op.rawValue)'",
                         context: context,
                         activeTypeParams: activeTypeParams,
@@ -929,6 +933,8 @@ final class ModuleResolutionContext {
                         includeSelf: false,
                         isMutating: false,
                         isConsuming: false,
+                        memberName: name,
+                        memberKind: .staticMethod,
                         memberDisplay: "static function '\(name)'",
                         context: context,
                         activeTypeParams: activeTypeParams,
@@ -952,6 +958,8 @@ final class ModuleResolutionContext {
         includeSelf: Bool,
         isMutating: Bool,
         isConsuming: Bool,
+        memberName: String,
+        memberKind: CheckedDefaultMethod.Kind,
         memberDisplay: String,
         context: ModuleStatementContext,
         activeTypeParams: Set<String>,
@@ -1040,7 +1048,12 @@ final class ModuleResolutionContext {
         )
         declStrictness[helperName] = context.strictness
         declAllowedWarnings[helperName] = context.allowedWarnings.union(helperAnnotations.allowedWarnings)
-        defaultHelperSpecNames[helperName] = specCanonicalName
+        defaultHelperMetadata[helperName] = CheckedDefaultMethod(
+            specCanonicalName: specCanonicalName,
+            memberName: memberName,
+            kind: memberKind,
+            isUnannotated: !annotations.hasExplicitEffectAnnotation
+        )
         var refs = (vars: Set<String>(), calls: Set<String>())
         LilaModuleSystem.collectExprReferences(in: rewrittenBody, into: &refs)
         funcReferencesByCanonical[helperName] = refs
@@ -1243,8 +1256,8 @@ final class ModuleResolutionContext {
         }
         return entries.map { item in
             guard case .funcDecl(let visibility, let annotations, let isComptime, let name, let typeParams, let params, let ret, let isSingle, let body, let whereDecls) = item.stmt,
-                  let specName = defaultHelperSpecNames[name],
-                  let specBody = bodies[specName],
+                  let meta = defaultHelperMetadata[name],
+                  let specBody = bodies[meta.specCanonicalName],
                   let selfIdx = typeParams.firstIndex(where: { $0.name == "__LilaDefaultSelf" }) else {
                 return item
             }

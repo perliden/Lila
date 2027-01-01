@@ -303,6 +303,44 @@ extension LilaTypeChecker {
         }
     }
 
+    static func makeCheckedMethodCallDescriptor(
+        method: LilaObjectMethod,
+        methodName: String,
+        receiverExpr: LilaExpr,
+        rawTargetExpr: LilaExpr,
+        rawTargetType: LilaType,
+        targetType: LilaType,
+        receiverProvenance: TwoComponentProvenance,
+        receiverPath: AccessPath?,
+        loweredArgs: [LilaCallArg],
+        rawArgExprs: [LilaExpr],
+        argProvenances: [TwoComponentProvenance],
+        effects: LilaEffectSet,
+        genericTypeArgs: [LilaType]?,
+        ownerName: String,
+        isObject: Bool,
+        isLocalOwner: Bool
+    ) -> CheckedMethodCallDescriptor {
+        CheckedMethodCallDescriptor(
+            method: method,
+            methodName: methodName,
+            receiverExpr: receiverExpr,
+            rawTargetExpr: rawTargetExpr,
+            rawTargetType: rawTargetType,
+            targetType: targetType,
+            receiverProvenance: receiverProvenance,
+            receiverPath: receiverPath,
+            loweredArgs: loweredArgs,
+            rawArgExprs: rawArgExprs,
+            argProvenances: argProvenances,
+            effects: effects,
+            genericTypeArgs: genericTypeArgs,
+            ownerName: ownerName,
+            isObject: isObject,
+            isLocalOwner: isLocalOwner
+        )
+    }
+
     static func checkMethodCallExpr(
         targetExpr: LilaExpr,
         methodName: String,
@@ -737,8 +775,7 @@ extension LilaTypeChecker {
             var wrapper = LilaObjectMethod(
                 annotations: defaultMethod.annotations,
                 visibility: .public,
-                isMutating: defaultMethod.isMutating,
-                isConsuming: false,
+                receiverKind: MethodReceiverKind.from(isMutating: defaultMethod.isMutating, isConsuming: false),
                 name: methodName,
                 params: defaultMethod.params,
                 returnType: defaultMethod.returnType,
@@ -863,70 +900,13 @@ extension LilaTypeChecker {
         syncObj: CheckedObjectDef,
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod {
-        guard let helperSig = ctx.program.env.lookupFunctionByCanonical(defaultMethod.helperName),
-              let rawBody = helperSig.rawBody else {
-            throw LilaCompileError.undefinedFunction(defaultMethod.helperName)
-        }
-        let fullTypeArgs = defaultMethod.helperTypeArgs + methodArgs
-        var bindings: [String: LilaType] = [:]
-        for (idx, tp) in helperSig.typeParams.enumerated() where idx < fullTypeArgs.count {
-            bindings[tp.name] = fullTypeArgs[idx]
-        }
-        let bodyMap = withComptimeValueTypes(bindings, typeParams: helperSig.typeParams)
-        let substituted = try rawBody.map {
-            try substituteStmt($0, map: bodyMap, selfType: targetType, ctx: ctx)
-        }
-        var bodyRewriter = SynchronizedDefaultBodyRewriter()
-        let body = try bodyRewriter.rewriteStmts(substituted)
-        let subParams = try defaultMethod.params.map { p in
-            LilaParam(
-                name: p.name,
-                type: try substituteType(p.type, map: bodyMap, selfType: targetType, ctx: ctx),
-                isTake: p.isTake,
-                isComptime: p.isComptime,
-                isMutable: p.isMutable,
-                defaultValue: try p.defaultValue.map {
-                    try substituteExpr($0, map: bodyMap, selfType: targetType, ctx: ctx)
-                },
-                isGenericTake: p.isTake && (containsAnyTypeParam(p.type, Set(bindings.keys)) || isAbstractType(p.type, ctx: ctx))
-            )
-        }
-        let subRet = try substituteType(defaultMethod.returnType, map: bodyMap, selfType: targetType, ctx: ctx)
-        let specializedName = specializedGenericMethodName(methodName: defaultMethod.memberName, typeArgs: methodArgs)
-        let wrapper = LilaObjectMethod(
-            annotations: defaultMethod.annotations,
-            visibility: .public,
-            isMutating: defaultMethod.isMutating,
-            isConsuming: false,
-            name: specializedName,
-            params: subParams,
-            returnType: subRet,
-            body: body
+        try makeSynchronizedDefaultWrapper(
+            defaultMethod,
+            methodArgs: methodArgs,
+            targetType: targetType,
+            syncObj: syncObj,
+            ctx: &ctx
         )
-        var defCopy = syncObj
-        defCopy.methods[specializedName] = wrapper
-        let objDefault = syncObj.annotations.effectiveEffects(default: .contained)
-        let checked: LilaObjectMethod? = try ctx.withSavedState { innerCtx in
-            var usedEffects: LilaEffectSet = .pure
-            var violatesPurity = false
-            var invokedEffectAgnostic = false
-            return try checkObjectMethod(
-                wrapper,
-                def: defCopy,
-                name: syncObj.name,
-                selfType: targetType,
-                defaultEffects: objDefault,
-                typeIsPure: syncObj.annotations.isPure,
-                combinedUsedEffects: &usedEffects,
-                combinedViolatesPurity: &violatesPurity,
-                combinedInvokedEffectAgnosticRequirement: &invokedEffectAgnostic,
-                ctx: &innerCtx
-            )
-        }
-        guard let checked else {
-            throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: defaultMethod.memberName)
-        }
-        return checked
     }
 
     private static func checkBuiltinFormattableMethodCall(
@@ -1738,27 +1718,25 @@ extension LilaTypeChecker {
             ctx: ctx
         )
         let resolvedTarget = consumingRecv?.loweredTarget ?? loweredTarget
-        if let box = invocationCaptureBox {
-            box.method = method
-            box.methodName = method.name
-            box.receiverExpr = resolvedTarget
-            box.rawTargetExpr = targetExpr
-            box.rawTargetType = rawTargetType
-            box.targetType = targetType
-            box.receiverProvenance = receiverProvenance
-            box.receiverPath = recvPath
-            box.loweredArgs = loweredArgs
-            box.rawArgExprs = fullArgs.map(\.expr)
-            box.argProvenances = argProvenances
-            box.returnType = method.returnType
-            box.effects = reqEffects
-            box.isMutating = method.isMutating
-            box.isConsuming = method.isConsuming
-            box.genericTypeArgs = resolvedTypeArgs
-            box.ownerName = targetType.descriptionName
-            box.isObject = true
-            box.isLocalOwner = false
-        }
+        let callDescriptor = makeCheckedMethodCallDescriptor(
+            method: method,
+            methodName: method.name,
+            receiverExpr: resolvedTarget,
+            rawTargetExpr: targetExpr,
+            rawTargetType: rawTargetType,
+            targetType: targetType,
+            receiverProvenance: receiverProvenance,
+            receiverPath: recvPath,
+            loweredArgs: loweredArgs,
+            rawArgExprs: fullArgs.map(\.expr),
+            argProvenances: argProvenances,
+            effects: reqEffects,
+            genericTypeArgs: resolvedTypeArgs,
+            ownerName: targetType.descriptionName,
+            isObject: true,
+            isLocalOwner: false
+        )
+        invocationCaptureBox?.descriptor = callDescriptor
         if let typeArgs = resolvedTypeArgs {
             return (
                 .genericMethodCall(target: resolvedTarget, method: methodName, typeArgs: typeArgs, args: loweredArgs),
@@ -2093,27 +2071,25 @@ extension LilaTypeChecker {
             ctx: ctx
         )
         let resolvedTarget = consumingRecv?.loweredTarget ?? loweredTarget
-        if let box = invocationCaptureBox {
-            box.method = method
-            box.methodName = method.name
-            box.receiverExpr = resolvedTarget
-            box.rawTargetExpr = targetExpr
-            box.rawTargetType = rawTargetType
-            box.targetType = targetType
-            box.receiverProvenance = receiverProvenance
-            box.receiverPath = recvPath
-            box.loweredArgs = loweredArgs
-            box.rawArgExprs = fullArgs.map(\.expr)
-            box.argProvenances = argProvenances
-            box.returnType = method.returnType
-            box.effects = (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? callEffects
-            box.isMutating = method.isMutating
-            box.isConsuming = method.isConsuming
-            box.genericTypeArgs = genericMethodCallTypeArgs
-            box.ownerName = objDef.name
-            box.isObject = true
-            box.isLocalOwner = objDef.isLocal
-        }
+        let callDescriptor = makeCheckedMethodCallDescriptor(
+            method: method,
+            methodName: method.name,
+            receiverExpr: resolvedTarget,
+            rawTargetExpr: targetExpr,
+            rawTargetType: rawTargetType,
+            targetType: targetType,
+            receiverProvenance: receiverProvenance,
+            receiverPath: recvPath,
+            loweredArgs: loweredArgs,
+            rawArgExprs: fullArgs.map(\.expr),
+            argProvenances: argProvenances,
+            effects: (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? callEffects,
+            genericTypeArgs: genericMethodCallTypeArgs,
+            ownerName: objDef.name,
+            isObject: true,
+            isLocalOwner: objDef.isLocal
+        )
+        invocationCaptureBox?.descriptor = callDescriptor
         if let genericTypeArgs = genericMethodCallTypeArgs {
             return (.genericMethodCall(target: resolvedTarget, method: method.name, typeArgs: genericTypeArgs, args: loweredArgs), method.returnType, nil)
         }
@@ -2476,27 +2452,25 @@ extension LilaTypeChecker {
             ctx: ctx
         )
         let resolvedTarget = consumingRecv?.loweredTarget ?? loweredTarget
-        if let box = invocationCaptureBox {
-            box.method = method
-            box.methodName = method.name
-            box.receiverExpr = resolvedTarget
-            box.rawTargetExpr = targetExpr
-            box.rawTargetType = rawTargetType
-            box.targetType = targetType
-            box.receiverProvenance = receiverProvenance
-            box.receiverPath = recvPath
-            box.loweredArgs = loweredArgs
-            box.rawArgExprs = fullArgs.map(\.expr)
-            box.argProvenances = argProvenances
-            box.returnType = method.returnType
-            box.effects = (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? mEffects
-            box.isMutating = method.isMutating
-            box.isConsuming = method.isConsuming
-            box.genericTypeArgs = genericMethodCallTypeArgs
-            box.ownerName = unionDef.name
-            box.isObject = false
-            box.isLocalOwner = false
-        }
+        let callDescriptor = makeCheckedMethodCallDescriptor(
+            method: method,
+            methodName: method.name,
+            receiverExpr: resolvedTarget,
+            rawTargetExpr: targetExpr,
+            rawTargetType: rawTargetType,
+            targetType: targetType,
+            receiverProvenance: receiverProvenance,
+            receiverPath: recvPath,
+            loweredArgs: loweredArgs,
+            rawArgExprs: fullArgs.map(\.expr),
+            argProvenances: argProvenances,
+            effects: (method.annotations.adaptsEffects ? adaptsSummary?.effectiveEffects : nil) ?? mEffects,
+            genericTypeArgs: genericMethodCallTypeArgs,
+            ownerName: unionDef.name,
+            isObject: false,
+            isLocalOwner: false
+        )
+        invocationCaptureBox?.descriptor = callDescriptor
         if let genericTypeArgs = genericMethodCallTypeArgs {
             return (.genericMethodCall(target: resolvedTarget, method: method.name, typeArgs: genericTypeArgs, args: loweredArgs), method.returnType, nil)
         }
@@ -2923,10 +2897,10 @@ extension LilaTypeChecker {
         }
 
         if let def = try inheritedDefaultInstanceMethod(named: member, on: ownerType, ctx: ctx) {
-            return try resolveReflectDefaultMember(def, ctx: &ctx)
+            return try resolveReflectDefaultMember(def, on: ownerType, ctx: &ctx)
         }
         if let def = try inheritedDefaultStaticMethod(named: member, on: ownerType, ctx: ctx) {
-            return try resolveReflectDefaultMember(def, ctx: &ctx)
+            return try resolveReflectDefaultMember(def, on: ownerType, ctx: &ctx)
         }
 
         if let methodDef = obj?.methods[member] ?? union?.methods[member] {
@@ -2942,42 +2916,14 @@ extension LilaTypeChecker {
                 params: methodDef.params,
                 returnType: methodDef.returnType
             )
-            let alias = "__LilaMethodRef_\(canonical)"
-            ctx.program.env.instantiatedFunctions[canonical] = sig
-            ctx.program.env.instantiatedFunctions[alias] = CheckedFunctionSig(
-                annotations: methodDef.annotations,
-                canonicalName: alias,
-                typeParams: methodDef.typeParams,
-                params: methodDef.params,
-                returnType: methodDef.returnType
-            )
-            if !methodDef.typeParams.isEmpty {
-                let alreadyEmitted = ctx.program.emittedMonoDeclsByDepth.values.contains { stmts in
-                    stmts.contains { if case .funcDecl(_, _, _, let name, _, _, _, _, _, _) = $0 { return name == alias } else { return false } }
-                }
-                if !alreadyEmitted {
-                    let stub: LilaStmt = .funcDecl(
-                        visibility: .private,
-                        annotations: .empty,
-                        isComptime: false,
-                        name: alias,
-                        typeParams: [],
-                        params: [],
-                        returnType: .void,
-                        isSingleExprBody: false,
-                        body: [],
-                        whereDecls: []
-                    )
-                    ctx.program.emittedMonoDeclsByDepth[0, default: []].append(stub)
-                }
-            }
+            let key = registerMethodReferenceSignature(sig, ownerType: base, member: member, ctx: &ctx)
             let effect = effectiveEffects(for: sig)
             let fnType = LilaType.function(
                 params: methodDef.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: methodDef.returnType,
                 effects: effect
             )
-            return (.functionRef(alias), fnType)
+            return (.methodReference(key), fnType)
         }
         if let staticDef = obj?.staticMethods[member] ?? union?.staticMethods[member], !staticDef.isStaticConstant {
             let ownerID = obj?.callGraphID ?? union?.callGraphID ?? typeName
@@ -2985,28 +2931,47 @@ extension LilaTypeChecker {
             let sig = CheckedFunctionSig(
                 annotations: staticDef.annotations,
                 canonicalName: canonical,
+                typeParams: staticDef.typeParams,
                 params: staticDef.params,
                 returnType: staticDef.returnType
             )
-            ctx.program.env.instantiatedFunctions[canonical] = sig
+            let key = registerMethodReferenceSignature(sig, ownerType: base, member: "\(member):static", ctx: &ctx)
             let effect = effectiveEffects(for: sig)
             let fnType = LilaType.function(
                 params: staticDef.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: staticDef.returnType,
                 effects: effect
             )
-            return (.functionRef(canonical), fnType)
+            return (.methodReference(key), fnType)
         }
         return nil
     }
 
+    private static func methodReferenceKey(
+        ownerKey: String,
+        member: String
+    ) -> String {
+        "methodref:\(ownerKey).\(member)"
+    }
+
+    private static func registerMethodReferenceSignature(
+        _ sig: CheckedFunctionSig,
+        ownerType: LilaType,
+        member: String,
+        ctx: inout CheckContext
+    ) -> String {
+        let key = methodReferenceKey(ownerKey: mangleType(ownerType), member: member)
+        ctx.program.env.methodReferenceSignatures[key] = sig
+        return key
+    }
+
     private static func resolveReflectDefaultMember(
         _ def: ResolvedTypespecDefault,
+        on ownerType: LilaType,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if !def.methodTypeParams.isEmpty {
             let canonical = "\(def.helperName).\(def.memberName)"
-            let alias = "__LilaMethodRef_\(canonical)"
             let sig = CheckedFunctionSig(
                 annotations: def.annotations,
                 canonicalName: canonical,
@@ -3014,39 +2979,14 @@ extension LilaTypeChecker {
                 params: def.params,
                 returnType: def.returnType
             )
-            ctx.program.env.instantiatedFunctions[canonical] = sig
-            ctx.program.env.instantiatedFunctions[alias] = CheckedFunctionSig(
-                annotations: def.annotations,
-                canonicalName: alias,
-                typeParams: def.methodTypeParams,
-                params: def.params,
-                returnType: def.returnType
-            )
-            let alreadyEmitted = ctx.program.emittedMonoDeclsByDepth.values.contains { stmts in
-                stmts.contains { if case .funcDecl(_, _, _, let name, _, _, _, _, _, _) = $0 { return name == alias } else { return false } }
-            }
-            if !alreadyEmitted {
-                let stub: LilaStmt = .funcDecl(
-                    visibility: .private,
-                    annotations: .empty,
-                    isComptime: false,
-                    name: alias,
-                    typeParams: [],
-                    params: [],
-                    returnType: .void,
-                    isSingleExprBody: false,
-                    body: [],
-                    whereDecls: []
-                )
-                ctx.program.emittedMonoDeclsByDepth[0, default: []].append(stub)
-            }
+            let key = registerMethodReferenceSignature(sig, ownerType: ownerType, member: def.memberName, ctx: &ctx)
             let effect = effectiveEffects(for: sig)
             let fnType = LilaType.function(
                 params: def.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
                 returnType: def.returnType,
                 effects: effect
             )
-            return (.functionRef(alias), fnType)
+            return (.methodReference(key), fnType)
         }
         guard let helper = ctx.program.env.lookupFunctionByCanonical(def.helperName) else {
             throw LilaCompileError.undefinedFunction(def.helperName)
@@ -3064,15 +3004,18 @@ extension LilaTypeChecker {
             returnType: def.returnType
         )
         // Reflection metadata for an inherited method exposes only its logical
-        // parameters (never the lowered receiver slot of the helper).
-        ctx.program.env.instantiatedFunctions[monoName] = methodSig
+        // parameters (never the lowered receiver slot of the helper). Stored in
+        // the dedicated method-reference table instead of overwriting the real
+        // monomorphized function signature.
+        _ = monoName
+        let key = registerMethodReferenceSignature(methodSig, ownerType: ownerType, member: def.memberName, ctx: &ctx)
         let effect = effectiveEffects(for: methodSig)
         let fnType = LilaType.function(
             params: def.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
             returnType: def.returnType,
             effects: effect
         )
-        return (.functionRef(monoName), fnType)
+        return (.methodReference(key), fnType)
     }
 
     private static func resolveReflectTargetAsFunctionOrInvocationExpr(

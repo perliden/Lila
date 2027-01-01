@@ -576,8 +576,7 @@ extension LilaCacheLilaObjectMethodDTO {
         LilaObjectMethod(
             annotations: (self.annotations).toModel(),
             visibility: (self.visibility).toModel(),
-            isMutating: self.isMutating,
-            isConsuming: self.isConsuming,
+            receiverKind: MethodReceiverKind.from(isMutating: self.isMutating, isConsuming: self.isConsuming),
             name: self.name,
             params: (self.params).map { __v60 in (__v60).toModel() },
             returnType: (self.returnType).toModel(),

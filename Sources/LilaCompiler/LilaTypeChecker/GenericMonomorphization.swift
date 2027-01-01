@@ -22,28 +22,31 @@ private struct MonomorphizedObjectMembers {
     var staticConstantMethods: [LilaObjectMethod]
 }
 
+/// Shared checked-method call result descriptor used by both direct method-call
+/// checking and invocation capture synthesis.
+struct CheckedMethodCallDescriptor {
+    let method: LilaObjectMethod
+    let methodName: String
+    let receiverExpr: LilaExpr
+    let rawTargetExpr: LilaExpr
+    let rawTargetType: LilaType
+    let targetType: LilaType
+    let receiverProvenance: LilaTypeChecker.TwoComponentProvenance
+    let receiverPath: LilaTypeChecker.AccessPath?
+    let loweredArgs: [LilaCallArg]
+    let rawArgExprs: [LilaExpr]
+    let argProvenances: [LilaTypeChecker.TwoComponentProvenance]
+    let effects: LilaEffectSet
+    let genericTypeArgs: [LilaType]?
+    let ownerName: String
+    let isObject: Bool
+    let isLocalOwner: Bool
+}
+
 /// Mutable handoff from method-call checking into invocation construction when
 /// an `invocation receiver.method<...>(args...)` target is lowered.
 final class InvocationMethodCaptureBox {
-    var method: LilaObjectMethod?
-    var methodName: String = ""
-    var receiverExpr: LilaExpr?
-    var rawTargetExpr: LilaExpr?
-    var rawTargetType: LilaType = .void
-    var targetType: LilaType = .void
-    var receiverProvenance = LilaTypeChecker.TwoComponentProvenance.empty
-    var receiverPath: LilaTypeChecker.AccessPath?
-    var loweredArgs: [LilaCallArg] = []
-    var rawArgExprs: [LilaExpr] = []
-    var argProvenances: [LilaTypeChecker.TwoComponentProvenance] = []
-    var returnType: LilaType = .void
-    var effects: LilaEffectSet = .pure
-    var isMutating = false
-    var isConsuming = false
-    var genericTypeArgs: [LilaType]?
-    var ownerName: String = ""
-    var isObject = true
-    var isLocalOwner = false
+    var descriptor: CheckedMethodCallDescriptor?
 }
 
 private enum InvocationMethodBodyReceiver {
@@ -93,6 +96,52 @@ extension LilaTypeChecker {
             }
         }
         return owners.sorted()
+    }
+
+    /// Captures the visible non-generic local nominal definitions needed by a
+    /// generic specialization whose concrete type arguments reference types
+    /// declared in the caller's lexical scope. The returned scope is temporary
+    /// and reused only while checking that specialization; it never enters the
+    /// persistent generic instantiation tables.
+    static func captureLocalNominalScope(
+        for types: [LilaType],
+        from scopes: [LilaTypeScope]
+    ) -> LilaTypeScope? {
+        var needed = Set<String>()
+        var stack = types
+        while let t = stack.popLast() {
+            if case .custom(let name) = t { needed.insert(name) }
+            t.forEachChild { stack.append($0) }
+        }
+        guard !needed.isEmpty else { return nil }
+        var captured = LilaTypeScope()
+        var capturedAny = false
+        var resolved = Set<String>()
+        for scope in scopes.reversed() {
+            for name in needed where !resolved.contains(name) {
+                if let obj = scope.objects[name] {
+                    resolved.insert(name)
+                    if obj.definingScopeDepth > 0 {
+                        captured.objects[name] = obj
+                        capturedAny = true
+                    }
+                } else if let union = scope.unions[name] {
+                    resolved.insert(name)
+                    if union.definingScopeDepth > 0 {
+                        captured.unions[name] = union
+                        capturedAny = true
+                    }
+                } else if let st = scope.structs[name] {
+                    resolved.insert(name)
+                    if st.definingScopeDepth > 0 {
+                        captured.structs[name] = st
+                        capturedAny = true
+                    }
+                }
+            }
+            if resolved.count == needed.count { break }
+        }
+        return capturedAny ? captured : nil
     }
 
     static func ensureTypeReady(_ type: LilaType, ctx: inout CheckContext) throws {
@@ -846,8 +895,7 @@ extension LilaTypeChecker {
             methodsOut.append(LilaObjectMethod(
                 annotations: m.annotations,
                 visibility: m.visibility,
-                isMutating: false,
-                isConsuming: m.isConsuming,
+                receiverKind: m.isConsuming ? .consuming : .readOnly,
                 name: m.name,
                 params: erasedParams,
                 returnType: ctx.program.env.eraseToRuntimeType(m.returnType),
@@ -1395,6 +1443,7 @@ extension LilaTypeChecker {
             result.append(LilaObjectMethod(
                 annotations: method.annotations,
                 visibility: method.visibility,
+                receiverKind: .readOnly,
                 name: method.name,
                 params: [],
                 returnType: ctx.program.env.eraseToRuntimeType(method.returnType),
@@ -1827,8 +1876,7 @@ extension LilaTypeChecker {
             methodsOut.append(LilaObjectMethod(
                 annotations: m.annotations,
                 visibility: m.visibility,
-                isMutating: m.isMutating,
-                isConsuming: m.isConsuming,
+                receiverKind: m.receiverKind,
                 name: m.name,
                 params: erasedParams,
                 returnType: ctx.program.env.eraseToRuntimeType(m.returnType),
@@ -2141,8 +2189,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: m.annotations,
             visibility: m.visibility,
-            isMutating: m.isMutating,
-            isConsuming: m.isConsuming,
+            receiverKind: m.receiverKind,
             name: m.name,
             params: subParams,
             returnType: subRet,
@@ -2191,8 +2238,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: m.annotations,
             visibility: m.visibility,
-            isMutating: forceNonMutating ? false : m.isMutating,
-            isConsuming: m.isConsuming,
+            receiverKind: MethodReceiverKind.from(isMutating: forceNonMutating ? false : m.isMutating, isConsuming: m.isConsuming),
             name: m.name,
             params: p,
             returnType: ret,
@@ -3001,7 +3047,7 @@ extension LilaTypeChecker {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .selfRef, .variable,
-             .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef, .qualifiedVariant,
+             .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef, .methodReference, .qualifiedVariant,
              .variantCandidates, .constructUnion, .arrayLiteral, .unopenedArrayLiteral,
              .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -3198,7 +3244,7 @@ extension LilaTypeChecker {
             rawArgs = args
         case .genericCall, .closureExpr, .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64, .numericConvert, .string,
-             .boolean, .selfRef, .variable, .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef,
+             .boolean, .selfRef, .variable, .unary, .binary, .methodCall, .genericMethodCall, .qualifiedGenericCall, .functionRef, .methodReference,
              .qualifiedVariant, .variantCandidates, .constructUnion, .arrayLiteral,
              .unopenedArrayLiteral, .tupleLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
              .intrinsicCall, .constructBuffer, .constructObjectDirect,
@@ -3538,6 +3584,70 @@ extension LilaTypeChecker {
         return (.createInvocation(functionName: info.callTargetCanonicalName, args: callArgs, movedVars: [], defaultArgIndices: []), resultType, nil)
     }
 
+    private static func checkInvocationStaticMethodTarget(
+        ownerTarget: LilaExpr,
+        method: String,
+        resolvedTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        directErasedExp: (ret: LilaType, effects: LilaEffectSet)?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)? {
+        guard case .variable(let typeName) = ownerTarget,
+              ctx.program.env.lookupVariable(typeName) == nil,
+              let staticOwner = try resolveStaticOwner(ownerTarget, ctx: &ctx),
+              let memberRes = try staticMember(method, in: staticOwner, ctx: ctx),
+              !memberRes.method.isStaticConstant else {
+            return nil
+        }
+        try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+        let ownerType = staticOwner.ownerType ?? .custom(typeName)
+        let ownerArgs: [LilaType] = staticOwner.baseTypeParams.map { tp in
+            staticOwner.preboundTypeArgs[tp.name] ?? .custom(tp.name)
+        }
+        let methodArgs: [LilaType]
+        if memberRes.method.typeParams.isEmpty {
+            if let explicit = resolvedTypeArgs, !explicit.isEmpty {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: "\(typeName).\(method)",
+                    expected: 0,
+                    actual: explicit.count
+                )
+            }
+            methodArgs = []
+        } else {
+            let prep = try prepareAbstractGenericMethodCall(
+                method: memberRes.method,
+                methodName: method,
+                args: args,
+                expectedType: nil,
+                ownerType: ownerType,
+                displayName: "\(typeName).\(method)",
+                explicitTypeArgs: resolvedTypeArgs,
+                ctx: &ctx
+            )
+            methodArgs = prep.abstractTypeArgs ?? []
+        }
+        let inner: LilaExpr
+        if let defaultArgs = memberRes.defaultExplicitTypeArgs {
+            inner = .genericCall(
+                name: memberRes.functionCanonical,
+                typeArgs: defaultArgs + methodArgs,
+                args: args
+            )
+        } else {
+            let allTypeArgs = ownerArgs + methodArgs
+            if allTypeArgs.isEmpty {
+                inner = .call(name: memberRes.functionCanonical, args: args)
+            } else {
+                inner = .genericCall(name: memberRes.functionCanonical, typeArgs: allTypeArgs, args: args)
+            }
+        }
+        let expectedInvocation: LilaType? = directErasedExp.map {
+            .pointer(.single(isMutable: false), .invocation(returnType: $0.ret, effects: $0.effects))
+        }
+        return try checkInvocationExpr(inner, expectedType: expectedInvocation, ctx: &ctx)
+    }
+
     private static func checkInvocationMethodCall(
         target: LilaExpr,
         method: String,
@@ -3548,6 +3658,16 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let resolvedTypeArgs = try rawTypeArgs?.map {
             try resolveCallGenericArg($0, ctx: &ctx)
+        }
+        if let staticResult = try checkInvocationStaticMethodTarget(
+            ownerTarget: target,
+            method: method,
+            resolvedTypeArgs: resolvedTypeArgs,
+            args: args,
+            directErasedExp: directErasedExp,
+            ctx: &ctx
+        ) {
+            return staticResult
         }
         let box = InvocationMethodCaptureBox()
         _ = try checkMethodCallExpr(
@@ -3560,11 +3680,13 @@ extension LilaTypeChecker {
             invocationCaptureBox: box,
             ctx: &ctx
         )
-        guard let resolvedMethod = box.method, let receiverExpr = box.receiverExpr else {
+        guard let descriptor = box.descriptor else {
             throw LilaCompileError.invalidInvocation(
                 "invocation target '\(method)' must resolve to an object or union method"
             )
         }
+        let resolvedMethod = descriptor.method
+        let receiverExpr = descriptor.receiverExpr
         if containsLocalType(resolvedMethod.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.pointerError(
                 "local type '\(resolvedMethod.returnType.descriptionName)' cannot be returned from an invocation"
@@ -3577,15 +3699,15 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if let linkHit = containsLinkPtr(box.rawTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if let linkHit = containsLinkPtr(descriptor.rawTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.isolationError(
                 "'link' pointer '\(linkHit)' cannot be captured in an invocation"
             )
         }
 
-        let rawTargetExpr = box.rawTargetExpr ?? target
-        let rawTargetType = box.rawTargetType
-        let unwrappedTargetType = box.targetType
+        let rawTargetExpr = descriptor.rawTargetExpr
+        let rawTargetType = descriptor.rawTargetType
+        let unwrappedTargetType = descriptor.targetType
         var receiverField: InvocationCapturedField
         var receiverBody: InvocationMethodBodyReceiver = .value
         var receiverNeedsLocalBorrow = false
@@ -3698,10 +3820,10 @@ extension LilaTypeChecker {
 
         var argFields: [InvocationCapturedField] = []
         var argProvRoots: [ProvenanceRoot] = []
-        var allCursorLocks = box.receiverProvenance.cursorLocks
-        argProvRoots.append(contentsOf: box.receiverProvenance.inherited)
+        var allCursorLocks = descriptor.receiverProvenance.cursorLocks
+        argProvRoots.append(contentsOf: descriptor.receiverProvenance.inherited)
         if receiverNeedsLocalBorrow,
-           let path = box.receiverPath ?? resolveAccessPath(for: rawTargetExpr, ctx: ctx) {
+           let path = descriptor.receiverPath ?? resolveAccessPath(for: rawTargetExpr, ctx: ctx) {
             argProvRoots.append(ProvenanceRoot(
                 path: path,
                 mode: resolvedMethod.isMutating ? .exclusive : .read
@@ -3711,24 +3833,24 @@ extension LilaTypeChecker {
             || rawTargetType.pointerKind?.isLocal == true
             || containsLocalType(rawTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             || containsLocalType(unwrappedTargetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-            || box.isLocalOwner
-        for (i, param) in resolvedMethod.params.enumerated() where i < box.loweredArgs.count {
+            || descriptor.isLocalOwner
+        for (i, param) in resolvedMethod.params.enumerated() where i < descriptor.loweredArgs.count {
             let field = makeInvocationArgField(
                 index: i,
                 param: param,
-                loweredArg: box.loweredArgs[i],
-                rawArgExpr: i < box.rawArgExprs.count ? box.rawArgExprs[i] : box.loweredArgs[i].expr,
+                loweredArg: descriptor.loweredArgs[i],
+                rawArgExpr: i < descriptor.rawArgExprs.count ? descriptor.rawArgExprs[i] : descriptor.loweredArgs[i].expr,
                 ctx: ctx
             )
-            if i < box.argProvenances.count {
-                argProvRoots.append(contentsOf: box.argProvenances[i].inherited)
-                allCursorLocks.append(contentsOf: box.argProvenances[i].cursorLocks)
+            if i < descriptor.argProvenances.count {
+                argProvRoots.append(contentsOf: descriptor.argProvenances[i].inherited)
+                allCursorLocks.append(contentsOf: descriptor.argProvenances[i].cursorLocks)
             }
             if field.semanticType.pointerKind?.isLocal == true
                 || containsLocalType(field.semanticType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 anyArgLocal = true
-                if i < box.rawArgExprs.count,
-                   let argPath = resolveAccessPath(for: box.rawArgExprs[i], ctx: ctx) {
+                if i < descriptor.rawArgExprs.count,
+                   let argPath = resolveAccessPath(for: descriptor.rawArgExprs[i], ctx: ctx) {
                     let mode: BorrowLockMode = (field.semanticType.pointerKind?.isMutable == true) ? .exclusive : .read
                     argProvRoots.append(ProvenanceRoot(path: argPath, mode: mode))
                 }
@@ -3759,15 +3881,15 @@ extension LilaTypeChecker {
             targetField: receiverField,
             argFields: argFields,
             resolvedRet: resolvedMethod.returnType,
-            fnEff: box.effects,
+            fnEff: descriptor.effects,
             isLocalStruct: finalLocal,
             provenance: provenance,
             isTargetCallValue: false,
             targetTakesSelf: false,
             targetTier: .once,
             invocationMethod: InvocationMethodBody(
-                name: box.methodName,
-                typeArgs: box.genericTypeArgs,
+                name: descriptor.methodName,
+                typeArgs: descriptor.genericTypeArgs,
                 receiver: receiverBody
             ),
             ctx: &ctx
@@ -3839,10 +3961,88 @@ extension LilaTypeChecker {
                 directErasedExp: directErasedExp,
                 ctx: &ctx
             )
+        case .qualifiedGenericCall(let typeName, let rawOwnerTypeArgs, let method, let rawMethodTypeArgs, let args):
+            let resolvedOwnerArgs = try rawOwnerTypeArgs.map { try resolveCallGenericArg($0, ctx: &ctx) }
+            let resolvedMethodArgs = try rawMethodTypeArgs.map { try resolveCallGenericArg($0, ctx: &ctx) }
+            guard let staticOwner = try resolveStaticOwner(
+                .variable(typeName),
+                rawTypeArgs: resolvedOwnerArgs,
+                ctx: &ctx
+            ), let memberRes = try staticMember(method, in: staticOwner, ctx: ctx),
+                !memberRes.method.isStaticConstant else {
+                throw LilaCompileError.invalidInvocation("'\(typeName).\(method)' is not a static function target")
+            }
+            try requireStaticMemberAccess(memberRes.method, owner: staticOwner, ctx: ctx)
+            let ownerType = staticOwner.ownerType ?? .custom(typeName)
+            let ownerArgs = staticOwner.baseTypeParams.isEmpty ? [] : resolvedOwnerArgs
+            let methodArgs: [LilaType]
+            if memberRes.method.typeParams.isEmpty {
+                if !resolvedMethodArgs.isEmpty {
+                    throw LilaCompileError.genericArgumentCountMismatch(
+                        name: "\(typeName).\(method)",
+                        expected: 0,
+                        actual: resolvedMethodArgs.count
+                    )
+                }
+                methodArgs = []
+            } else {
+                let prep = try prepareAbstractGenericMethodCall(
+                    method: memberRes.method,
+                    methodName: method,
+                    args: args,
+                    expectedType: nil,
+                    ownerType: ownerType,
+                    displayName: "\(typeName).\(method)",
+                    explicitTypeArgs: resolvedMethodArgs,
+                    ctx: &ctx
+                )
+                methodArgs = prep.abstractTypeArgs ?? []
+            }
+            let inner: LilaExpr
+            if let defaultArgs = memberRes.defaultExplicitTypeArgs {
+                inner = .genericCall(
+                    name: memberRes.functionCanonical,
+                    typeArgs: defaultArgs + methodArgs,
+                    args: args
+                )
+            } else {
+                let allTypeArgs = ownerArgs + methodArgs
+                if allTypeArgs.isEmpty {
+                    inner = .call(name: memberRes.functionCanonical, args: args)
+                } else {
+                    inner = .genericCall(
+                        name: memberRes.functionCanonical,
+                        typeArgs: allTypeArgs,
+                        args: args
+                    )
+                }
+            }
+            let expectedInvocation: LilaType? = directErasedExp.map {
+                .pointer(.single(isMutable: false), .invocation(returnType: $0.ret, effects: $0.effects))
+            }
+            return try checkInvocationExpr(inner, expectedType: expectedInvocation, ctx: &ctx)
         case .closureExpr:
             throw LilaCompileError.invalidInvocation("expected a call expression after 'invocation'; wrap closure literal as '(fn [...] (...) = ...)(...)'")
         default:
             throw LilaCompileError.invalidInvocation("expected a callable target call after 'invocation'")
+        }
+
+        if let dot = fnName.lastIndex(of: ".") {
+            let ownerName = String(fnName[..<dot])
+            let memberName = String(fnName[fnName.index(after: dot)...])
+            let resolvedExplicit: [LilaType]? = try rawExplicitTypeArgs?.map {
+                try resolveCallGenericArg($0, ctx: &ctx)
+            }
+            if let staticResult = try checkInvocationStaticMethodTarget(
+                ownerTarget: .variable(ownerName),
+                method: memberName,
+                resolvedTypeArgs: resolvedExplicit,
+                args: rawArgs,
+                directErasedExp: directErasedExp,
+                ctx: &ctx
+            ) {
+                return staticResult
+            }
         }
 
         let gfaMatch = ctx.program.env.lookupGenericFunctionAlias(fnName)

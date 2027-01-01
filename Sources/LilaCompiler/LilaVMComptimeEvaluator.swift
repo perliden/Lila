@@ -164,6 +164,16 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, VMTypeMetadataAwareCo
                 annotations: fn.annotations.lilaAnnotations,
                 effectiveEffects: fn.effects.lilaEffectSet
             )
+        case .methodReference(let key):
+            guard let sig = reflectMetadata.lookupFunctionByCanonical(key) else {
+                throw LilaCompileError.comptimeError("internal error: unknown method reference '\(key)'")
+            }
+            return ReflectCallableInfo(
+                params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isMutable: $0.isMutable, isTake: $0.isTake, isGenericTake: $0.isGenericTake) },
+                returnType: sig.returnType,
+                annotations: sig.annotations,
+                effectiveEffects: sig.effectiveEffects
+            )
         case .invocationInfo(let desc):
             let items = desc.args.map {
                 VMReflectParamInfo(
@@ -1603,6 +1613,8 @@ public enum LilaVMComptimeEvaluator {
             throw LilaCompileError.comptimeOnlyTypeUsedAtRuntime(
                 "compile-time reflection descriptor '\(value.typeName(in: module))' cannot escape 'comptime' expression"
             )
+        case .methodReference(let key):
+            return .methodReference(key)
 
         case .structVal(let tid, let fields):
             return try structValueToExpr(typeID: tid, fields: fields, module: module)

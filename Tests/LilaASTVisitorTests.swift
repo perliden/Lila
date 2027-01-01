@@ -104,6 +104,7 @@ final class LilaASTVisitorTests: LilaTestCase {
                 deinitDecl: nil,
                 methods: [
                     LilaObjectMethod(
+                        receiverKind: .readOnly,
                         name: "get",
                         params: [LilaParam(name: "p", type: .custom("OldType"))],
                         returnType: .custom("OldType"),

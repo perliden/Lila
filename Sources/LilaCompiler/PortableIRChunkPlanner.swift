@@ -399,7 +399,7 @@ private enum LilaDeclarationReferenceCollector {
                 collectType(type, into: &refs)
             }
             switch expr.kind {
-            case .variable(let name), .functionRef(let name):
+            case .variable(let name), .functionRef(let name), .methodReference(let name):
                 refs.insert(name)
             case .call(let name, _):
                 refs.insert(name)

@@ -444,6 +444,11 @@ extension LilaTypeEnv {
                 functionsByCanonical[f.canonicalName] = meta
             }
         }
+        for name in methodReferenceSignatures.keys.sorted() {
+            guard let f = methodReferenceSignatures[name] else { continue }
+            let meta = makeFuncMeta(f)
+            functionsByCanonical[name] = meta
+        }
 
         return ReflectMetadataTable(
             structs: structs,

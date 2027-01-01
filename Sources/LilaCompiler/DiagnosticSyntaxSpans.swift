@@ -364,6 +364,7 @@ enum LilaSyntaxSignature {
         case .variable(let name): return "var(\(shortName(name)))"
         case .selfRef: return "self"
         case .functionRef(let name): return "fnref(\(shortName(name)))"
+        case .methodReference(let key): return "methodref(\(shortName(key)))"
         case .unary(let op, let inner):
             return "unary(\(op),\(exprSignature(inner, cache: cache)))"
         case .binary(let op, let lhs, let rhs):

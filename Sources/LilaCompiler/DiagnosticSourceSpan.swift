@@ -424,6 +424,8 @@ final class DiagnosticSourceIndex: Sendable {
             return [DiagnosticAnchor(.word(lastPathComponent(name)))]
         case .functionRef(let name):
             return [DiagnosticAnchor(.word(lastPathComponent(name)))]
+        case .methodReference(let key):
+            return [DiagnosticAnchor(.word(lastPathComponent(key)))]
         case .memberAccess(let target, let member):
             var result = anchors(for: target)
             if !member.isEmpty && member.allSatisfy({ $0.isNumber }) {

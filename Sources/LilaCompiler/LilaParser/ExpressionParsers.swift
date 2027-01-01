@@ -1049,7 +1049,7 @@ private struct PipeForwardParser: Parser {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .variable, .selfRef,
-             .memberAccess, .functionRef, .qualifiedVariant(_, _, _, nil),
+             .memberAccess, .functionRef, .methodReference, .qualifiedVariant(_, _, _, nil),
              .variantCandidates, .constructUnion, .tupleLiteral, .arrayLiteral,
              .unopenedArrayLiteral, .subscriptAccess, .rangeSlice, .intrinsicCall,
              .constructBuffer, .constructObjectDirect, .comptimeExpr, .compileError,

@@ -1142,10 +1142,6 @@ public final class LilaIRLowerer {
             effects: method.annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: method.annotations
         )
-        let reflectionAlias = "__LilaMethodRef_\(canonicalMethodName)"
-        if module.funcIDByName[reflectionAlias] == nil {
-            module.funcIDByName[reflectionAlias] = fid
-        }
         module.unions[uid].addMethod(IRMethodEntry(
             name: method.name,
             funcID: fid,
@@ -1384,10 +1380,6 @@ public final class LilaIRLowerer {
             isSynchronizedMethod: def.isSynchronized,
             isIsolatedObjectMethod: def.isIsolated
         )
-        let reflectionAlias = "__LilaMethodRef_\(canonicalMethodName)"
-        if module.funcIDByName[reflectionAlias] == nil {
-            module.funcIDByName[reflectionAlias] = fid
-        }
         module.objects[oid].addMethod(IRMethodEntry(
             name: method.name,
             funcID: fid,

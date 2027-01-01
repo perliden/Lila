@@ -386,7 +386,7 @@ extension ModuleResolutionContext {
             try scanDefaultStmtsForParamOrSelf(body, paramName: paramName, allParamNames: allParamNames, shadowed: &innerShadowed)
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .functionRef:
+             .string, .boolean, .functionRef, .methodReference:
             break
         case .interpolatedString(let parts):
             for part in parts {

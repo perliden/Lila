@@ -161,18 +161,32 @@ extension FunctionLowerer {
             emit(.refPointer(dst: pointeeRef, ptr: ptrReg))
             emit(.storeRef(ref: pointeeRef, src: valReg, dropOld: lowerer.module.typeNeedsDrop(pointeeType)))
         } else {
-            var dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
+            let fieldNeedsDrop = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
             if selfContext?.mode == .initializing,
                case .selfRef = target.kind,
-               case .object(let oid) = selfContext?.target,
-               lowerer.module.objects.indices.contains(oid),
-               let fieldDef = lowerer.module.objects[oid].fields.first(where: { $0.name == member }),
-               fieldDef.defaultFunc == nil {
-                // The field was never initialized (uninitialized placeholder in the
-                // object prologue); do not run a drop on garbage/zeroed storage.
-                dropOld = false
+               let initFlag = objectInitFieldFlags[member] {
+                // Object fields without a default initializer start uninitialized.
+                // Drop the previous value only when this field has actually been
+                // initialized on the current path; runtime flags handle conditional
+                // initialization across branches/loops.
+                if fieldNeedsDrop {
+                    let dropOldBlock = newBlock(label: "init_field_drop_old")
+                    let storeBlock = newBlock(label: "init_field_store")
+                    terminate(.branch(cond: initFlag, thenBlock: dropOldBlock, elseBlock: storeBlock))
+
+                    switchToBlock(dropOldBlock)
+                    emit(.storeRef(ref: fieldRef, src: valReg, dropOld: true))
+                    terminate(.jump(storeBlock))
+
+                    switchToBlock(storeBlock)
+                    emit(.storeRef(ref: fieldRef, src: valReg, dropOld: false))
+                    emit(.loadConst(dst: initFlag, value: .bool(true)))
+                } else {
+                    emit(.storeRef(ref: fieldRef, src: valReg, dropOld: false))
+                }
+            } else {
+                emit(.storeRef(ref: fieldRef, src: valReg, dropOld: fieldNeedsDrop))
             }
-            emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
         }
         popPartialTemps(downTo: savedPartial)
         flushCurrentTempFrame(excludingReg: valReg)

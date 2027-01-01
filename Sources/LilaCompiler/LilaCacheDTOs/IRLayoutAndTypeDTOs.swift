@@ -340,6 +340,7 @@ indirect enum LilaCacheIRConstDTO: Codable, Equatable, Hashable, Sendable {
     case void
     case uninitialized
     case invocationInfo(LilaCacheIRInvocationDescriptorDTO)
+    case methodReference(String)
 }
 
 // MARK: - Mapping Codecs
@@ -1413,6 +1414,8 @@ extension IRConst {
             return .uninitialized
         case .invocationInfo(let __p0):
             return .invocationInfo((__p0).toCacheDTO())
+        case .methodReference(let __p0):
+            return .methodReference(__p0)
         }
     }
 }
@@ -1450,6 +1453,8 @@ extension LilaCacheIRConstDTO {
             return .uninitialized
         case .invocationInfo(let __p0):
             return .invocationInfo((__p0).toModel())
+        case .methodReference(let __p0):
+            return .methodReference(__p0)
         }
     }
 }

@@ -129,7 +129,7 @@ extension ModuleResolutionContext {
         switch expr {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64, .string, .boolean, .selfRef,
-             .functionRef, .constructUnion, .constructObjectDirect, .variantCandidates:
+             .functionRef, .methodReference, .constructUnion, .constructObjectDirect, .variantCandidates:
             return expr
 
         case .numericConvert(let target, let inner):

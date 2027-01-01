@@ -231,8 +231,7 @@ extension ModuleResolutionContext {
         return LilaObjectMethod(
             annotations: m.annotations,
             visibility: m.visibility,
-            isMutating: m.isMutating,
-            isConsuming: m.isConsuming,
+            receiverKind: m.receiverKind,
             name: m.name,
             params: resParams,
             returnType: resRet,

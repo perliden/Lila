@@ -105,6 +105,10 @@ final class FunctionLowerer {
     var capturedKeys: Set<CaptureKey> = []
     var capturesByNestedFuncIndex: [Int: [CaptureDescriptor]] = [:]
     var nextNestedFuncIndex: Int = 0
+    /// Per-field initialization flags for droppable object fields without a default
+    /// initializer, allocated only while lowering an object `init` body. True means the
+    /// field holds a live value that must be dropped before a subsequent store.
+    var objectInitFieldFlags: [String: IRReg] = [:]
 
     // Register allocator
     func allocReg(name: String = "", type: IRType, needsDrop: Bool = false, isMoveFlag: Bool = false) -> IRReg {
@@ -252,6 +256,7 @@ final class FunctionLowerer {
 
         var paramScope = ScopeFrame(id: allocateScopeID())
         setupSelfRegister()
+        setupObjectInitFieldFlags()
         let selfNeedsDrop: Bool = {
             guard selfContext?.mode == .consuming, let sReg = selfReg else { return false }
             return needsDropForIRType(localType(sReg))
@@ -336,6 +341,21 @@ final class FunctionLowerer {
                 ? .ref(.unionType(selfUnionID))
                 : .unionType(selfUnionID)
             selfReg = allocReg(name: "self", type: selfType)
+        }
+    }
+
+    private func setupObjectInitFieldFlags() {
+        guard let selfContext,
+              selfContext.mode == .initializing,
+              case .object(let oid) = selfContext.target,
+              lowerer.module.objects.indices.contains(oid) else {
+            return
+        }
+        for field in lowerer.module.objects[oid].fields
+        where field.defaultFunc == nil && lowerer.module.typeNeedsDrop(field.irType) {
+            let flag = allocReg(name: "$init_field_\(field.name)_initialized", type: .bool)
+            emit(.loadConst(dst: flag, value: .bool(false)))
+            objectInitFieldFlags[field.name] = flag
         }
     }
 
@@ -566,7 +586,7 @@ final class FunctionLowerer {
                 for s in closBody { walkStmt(s, atTopLevel: false) }
             case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-                 .string, .boolean, .variable, .selfRef, .functionRef:
+                 .string, .boolean, .variable, .selfRef, .functionRef, .methodReference:
                 break
             }
         }

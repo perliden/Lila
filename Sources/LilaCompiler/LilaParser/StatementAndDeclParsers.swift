@@ -1448,6 +1448,7 @@ private func parseStaticObjectConstant(
     return LilaObjectMethod(
         annotations: annotations,
         visibility: explicitVisibility ?? .private,
+        receiverKind: .readOnly,
         name: name,
         params: [],
         returnType: type,
@@ -1490,6 +1491,7 @@ private func parseStaticObjectFunction(
     return LilaObjectMethod(
         annotations: parsedAnnotations,
         visibility: explicitVisibility ?? .private,
+        receiverKind: .readOnly,
         name: name,
         params: params,
         returnType: returnType,
@@ -1643,8 +1645,7 @@ private func parseObjectCallableMember(
     return .method(LilaObjectMethod(
         annotations: annotations,
         visibility: methodVis,
-        isMutating: isMutating,
-        isConsuming: isConsuming,
+        receiverKind: MethodReceiverKind.from(isMutating: isMutating, isConsuming: isConsuming),
         name: methodName,
         params: params,
         returnType: returnType,
@@ -2302,8 +2303,7 @@ private func parseUnionMethodMember(
     return LilaObjectMethod(
         annotations: annotations,
         visibility: explicitVisibility ?? .private,
-        isMutating: false,
-        isConsuming: isConsuming,
+        receiverKind: isConsuming ? .consuming : .readOnly,
         name: methodName,
         params: params,
         returnType: returnType,

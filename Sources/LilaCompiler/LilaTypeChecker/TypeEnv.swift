@@ -237,6 +237,34 @@ public struct CheckedVarBinding: Equatable, Sendable {
     }
 }
 
+/// Explicit checker metadata for a lowered typespec default-method helper.
+/// Carried in `LilaTypeEnv.typespecDefaultHelpers` instead of inferring
+/// helper semantics from synthetic canonical-name prefixes.
+public struct CheckedDefaultMethod: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case instance(isMutating: Bool, isConsuming: Bool)
+        case staticMethod
+        case operatorRequirement(LilaOperatorSymbol, Int)
+    }
+
+    public let specCanonicalName: String
+    public let memberName: String
+    public let kind: Kind
+    public let isUnannotated: Bool
+
+    public init(
+        specCanonicalName: String,
+        memberName: String,
+        kind: Kind,
+        isUnannotated: Bool
+    ) {
+        self.specCanonicalName = specCanonicalName
+        self.memberName = memberName
+        self.kind = kind
+        self.isUnannotated = isUnannotated
+    }
+}
+
 public struct CheckedFunctionSig: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let isComptime: Bool
@@ -750,6 +778,18 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var instantiatedStructs = LilaJournaledDictionary<String, CheckedStructDef>(.instantiatedStructs)
     public var instantiatedUnions = LilaJournaledDictionary<String, CheckedUnionDef>(.instantiatedUnions)
     public var instantiatedObjects = LilaJournaledDictionary<String, CheckedObjectDef>(.instantiatedObjects)
+    /// Non-generic nominal types declared in local lexical scopes. Kept
+    /// separate from the generic instantiation tables so specialized helper
+    /// bodies/lowering can consult their metadata after the declaring scope is
+    /// truncated without polluting generic lookup/identity.
+    public var localNominalUnions = LilaJournaledDictionary<String, CheckedUnionDef>(.localNominalUnions)
+    public var localNominalObjects = LilaJournaledDictionary<String, CheckedObjectDef>(.localNominalObjects)
+    /// Logical signatures for first-class method-reference values produced by
+    /// `reflect.*(Type.method)` (without lowering receivers or synthetic
+    /// function aliases). Keyed by a dedicated method-reference key.
+    public var methodReferenceSignatures = LilaJournaledDictionary<String, CheckedFunctionSig>(.methodReferenceSignatures)
+    /// Explicit metadata for hidden typespec default-method helper functions.
+    public var typespecDefaultHelpers = LilaJournaledDictionary<String, CheckedDefaultMethod>(.typespecDefaultHelpers)
     /// Cached lowered declarations of monomorphized structs/unions/objects (reused by `comptime` across REPL turns).
     public var cachedMonoDecls = LilaJournaledDictionary<String, LilaStmt>(.cachedMonoDecls)
     /// Exact parser source span of the user call expression that triggered each
@@ -780,6 +820,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
         instantiatedStructs.attachCoordinator(coordinator)
         instantiatedUnions.attachCoordinator(coordinator)
         instantiatedObjects.attachCoordinator(coordinator)
+        localNominalUnions.attachCoordinator(coordinator)
+        localNominalObjects.attachCoordinator(coordinator)
+        methodReferenceSignatures.attachCoordinator(coordinator)
+        typespecDefaultHelpers.attachCoordinator(coordinator)
         cachedMonoDecls.attachCoordinator(coordinator)
         monomorphizedCallSpans.attachCoordinator(coordinator)
         monomorphizedTypeSpans.attachCoordinator(coordinator)
@@ -826,7 +870,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
 
         let resultMethodsList: [LilaObjectMethod] = [
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "isOk",
+                annotations: annotations, visibility: .public, receiverKind: .readOnly, name: "isOk",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -844,7 +888,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "isErr",
+                annotations: annotations, visibility: .public, receiverKind: .readOnly, name: "isErr",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -862,7 +906,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "unwrapOr",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "unwrapOr",
                 params: [LilaParam(name: "fallback", type: .custom("T"), isTake: true)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -880,7 +924,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true,
+                annotations: annotations, visibility: .public, receiverKind: .consuming,
                 name: "unwrapOrElse",
                 params: [LilaParam(name: "f", type: localPureEToT)], returnType: .custom("T"),
                 body: [
@@ -902,7 +946,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expect",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -925,7 +969,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expectErr",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "expectErr",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("E"),
                 body: [
                     .matchStmt(
@@ -948,7 +992,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "ok",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "ok",
                 params: [], returnType: optTType,
                 body: [
                     .matchStmt(
@@ -977,7 +1021,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "err",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "err",
                 params: [], returnType: optEType,
                 body: [
                     .matchStmt(
@@ -1044,7 +1088,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
 
         let optionalMethodsList: [LilaObjectMethod] = [
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "isSome",
+                annotations: annotations, visibility: .public, receiverKind: .readOnly, name: "isSome",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -1061,7 +1105,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, name: "isNone",
+                annotations: annotations, visibility: .public, receiverKind: .readOnly, name: "isNone",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -1078,7 +1122,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "unwrapOr",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "unwrapOr",
                 params: [LilaParam(name: "fallback", type: .custom("T"), isTake: true)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -1095,7 +1139,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true,
+                annotations: annotations, visibility: .public, receiverKind: .consuming,
                 name: "unwrapOrElse",
                 params: [LilaParam(name: "fallbackFn", type: localPureVoidToT)],
                 returnType: .custom("T"),
@@ -1114,7 +1158,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "expect",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -1136,7 +1180,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "orElse",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "orElse",
                 params: [LilaParam(name: "f", type: localPureVoidToOptT)], returnType: optTType,
                 body: [
                     .matchStmt(
@@ -1159,7 +1203,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: annotations, visibility: .public, isMutating: false, isConsuming: true, name: "filter",
+                annotations: annotations, visibility: .public, receiverKind: .consuming, name: "filter",
                 params: [LilaParam(name: "pred", type: localPureTToBool)], returnType: optTType,
                 body: [
                     .matchStmt(

@@ -180,7 +180,7 @@ private enum BytecodeConstantKey: Hashable {
         switch constant {
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
-             .string, .bool, .void, .uninitialized, .invocationInfo:
+             .string, .bool, .void, .uninitialized, .invocationInfo, .methodReference:
             self = .nonFloat(constant)
         case .float32(let value):
             self = .float32(value.isNaN ? Float.nan.bitPattern : value.bitPattern)

@@ -461,8 +461,7 @@ extension LilaTypeChecker {
         return LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: method.name,
             params: subParams,
             returnType: subRet,

@@ -51,6 +51,9 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case callValue(callee: LilaExpr, args: [LilaCallArg])
     /// Lowered reference to a named function by canonical name (produced by the type checker).
     case functionRef(String)
+    /// Comptime method-reference value produced for `reflect.*(Type.method)`.
+    /// Handled as a first-class reference kind, never as a synthetic function alias.
+    case methodReference(String)
     /// Explicitly qualified generic union variant syntax, e.g. `Result<Int, String>.Ok(42)` or `List<Int>.Empty`.
     case qualifiedVariant(typeName: String, typeArgs: [LilaType], variant: String, args: [LilaCallArg]?)
     /// Module-resolved candidate unions for an unqualified variant expression/call.

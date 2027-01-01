@@ -129,8 +129,7 @@ extension LilaTypeChecker {
             let template = LilaObjectMethod(
                 annotations: method.annotations,
                 visibility: method.visibility,
-                isMutating: method.isMutating,
-                isConsuming: method.isConsuming,
+                receiverKind: method.receiverKind,
                 name: methodName,
                 params: subParams,
                 returnType: subRet,
@@ -154,8 +153,7 @@ extension LilaTypeChecker {
         let semantic = LilaObjectMethod(
             annotations: method.annotations,
             visibility: method.visibility,
-            isMutating: method.isMutating,
-            isConsuming: method.isConsuming,
+            receiverKind: method.receiverKind,
             name: specName,
             params: subParams,
             returnType: subRet,
@@ -559,8 +557,7 @@ extension LilaTypeChecker {
                     return LilaObjectMethod(
                         annotations: semanticMethod.annotations,
                         visibility: semanticMethod.visibility,
-                        isMutating: isObject ? semanticMethod.isMutating : false,
-                        isConsuming: semanticMethod.isConsuming,
+                        receiverKind: MethodReceiverKind.from(isMutating: isObject && semanticMethod.isMutating, isConsuming: semanticMethod.isConsuming),
                         name: semanticMethod.name,
                         params: erasedParams,
                         returnType: ctx.program.env.eraseToRuntimeType(semanticMethod.returnType),

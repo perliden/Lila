@@ -17,6 +17,10 @@ enum LilaJournalField: String, CaseIterable, Sendable {
     case instantiatedStructs
     case instantiatedUnions
     case instantiatedObjects
+    case localNominalUnions
+    case localNominalObjects
+    case methodReferenceSignatures
+    case typespecDefaultHelpers
     case cachedMonoDecls
     case persistedNewtypes
     case instantiatedFunctions
@@ -371,6 +375,10 @@ final class LilaCheckStateJournal {
         restoreDictionary(.instantiatedStructs, &program.env.instantiatedStructs)
         restoreDictionary(.instantiatedUnions, &program.env.instantiatedUnions)
         restoreDictionary(.instantiatedObjects, &program.env.instantiatedObjects)
+        restoreDictionary(.localNominalUnions, &program.env.localNominalUnions)
+        restoreDictionary(.localNominalObjects, &program.env.localNominalObjects)
+        restoreDictionary(.methodReferenceSignatures, &program.env.methodReferenceSignatures)
+        restoreDictionary(.typespecDefaultHelpers, &program.env.typespecDefaultHelpers)
         restoreDictionary(.cachedMonoDecls, &program.env.cachedMonoDecls)
         restoreDictionary(.persistedNewtypes, &program.env.persistedNewtypes)
         restoreDictionary(.instantiatedFunctions, &program.env.instantiatedFunctions)
@@ -610,6 +618,10 @@ final class LilaCheckStateJournal {
         guard let structChanges = dictionaryChanges(field: .instantiatedStructs, frame: frame, current: env.instantiatedStructs),
               let unionChanges = dictionaryChanges(field: .instantiatedUnions, frame: frame, current: env.instantiatedUnions),
               let objectChanges = dictionaryChanges(field: .instantiatedObjects, frame: frame, current: env.instantiatedObjects),
+              let localUnionChanges = dictionaryChanges(field: .localNominalUnions, frame: frame, current: env.localNominalUnions),
+              let localObjectChanges = dictionaryChanges(field: .localNominalObjects, frame: frame, current: env.localNominalObjects),
+              let methodRefChanges = dictionaryChanges(field: .methodReferenceSignatures, frame: frame, current: env.methodReferenceSignatures),
+              let defaultHelperChanges = dictionaryChanges(field: .typespecDefaultHelpers, frame: frame, current: env.typespecDefaultHelpers),
               let monoDeclChanges = dictionaryChanges(field: .cachedMonoDecls, frame: frame, current: env.cachedMonoDecls),
               let newtypeChanges = dictionaryChanges(field: .persistedNewtypes, frame: frame, current: env.persistedNewtypes),
               let funcChanges = dictionaryChanges(field: .instantiatedFunctions, frame: frame, current: env.instantiatedFunctions),
@@ -659,6 +671,10 @@ final class LilaCheckStateJournal {
             instantiatedStructsChanges: structChanges,
             instantiatedUnionsChanges: unionChanges,
             instantiatedObjectsChanges: objectChanges,
+            localNominalUnionsChanges: localUnionChanges,
+            localNominalObjectsChanges: localObjectChanges,
+            methodReferenceSignaturesChanges: methodRefChanges,
+            typespecDefaultHelpersChanges: defaultHelperChanges,
             cachedMonoDeclsChanges: monoDeclChanges,
             persistedNewtypesChanges: newtypeChanges,
             instantiatedFunctionsChanges: funcChanges,

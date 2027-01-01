@@ -983,8 +983,8 @@ final class LilaStep4Tests: LilaTestCase {
                 fields: [],
                 initializer: nil,
                 methods: [
-                    LilaObjectMethod(visibility: .public, name: "run", params: [], returnType: .void, body: []),
-                    LilaObjectMethod(visibility: .public, name: "run", params: [], returnType: .void, body: []),
+                    LilaObjectMethod(visibility: .public, receiverKind: .readOnly, name: "run", params: [], returnType: .void, body: []),
+                    LilaObjectMethod(visibility: .public, receiverKind: .readOnly, name: "run", params: [], returnType: .void, body: []),
                 ]
             ),
             .funcDecl(name: "main", params: [], returnType: .void, body: []),

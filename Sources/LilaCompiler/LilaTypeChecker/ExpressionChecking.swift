@@ -276,6 +276,17 @@ extension LilaTypeChecker {
         case .functionRef(let canonical):
             return try checkFunctionRefExpr(canonical: canonical, ctx: &ctx)
 
+        case .methodReference(let key):
+            guard let sig = ctx.program.env.methodReferenceSignatures[key] else {
+                throw LilaCompileError.undefinedFunction(key)
+            }
+            let fnType = LilaType.function(
+                params: sig.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                returnType: sig.returnType,
+                effects: effectiveEffects(for: sig)
+            )
+            return (.methodReference(key), fnType, nil)
+
         case .callValue(let calleeExpr, let args):
             return try checkCallValueExpr(calleeExpr: calleeExpr, args: args, ctx: &ctx)
 

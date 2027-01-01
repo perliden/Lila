@@ -31,6 +31,23 @@ final class LilaTypeQueryMemo {
     private var abstractStructEntries: [Key: CheckedStructDef] = [:]
     private var abstractObjectEntries: [Key: CheckedObjectDef] = [:]
     private var abstractUnionEntries: [Key: CheckedUnionInfoCacheEntry] = [:]
+    private var constraintKeyEntries: [ConstraintKey: String] = [:]
+    private var requirementSignatureEntries: [RequirementSignatureKey: String] = [:]
+
+    private struct ConstraintKey: Hashable {
+        let expr: LilaTypespecExpr
+        let visited: Set<String>
+        let generation: Int
+    }
+
+    private struct RequirementSignatureKey: Hashable {
+        let generation: Int
+        let isStatic: Bool
+        let receiverKind: MethodReceiverKind
+        let typeParams: [LilaTypeParam]
+        let params: [LilaParam]
+        let returnType: LilaType
+    }
 
     struct CheckedUnionInfoCacheEntry {
         let def: CheckedUnionDef
@@ -122,11 +139,49 @@ final class LilaTypeQueryMemo {
         return result
     }
 
+    func canonicalConstraintKey(
+        expr: LilaTypespecExpr,
+        visited: Set<String>,
+        ctx: LilaTypeChecker.CheckContext,
+        compute: () -> String
+    ) -> String {
+        let key = ConstraintKey(
+            expr: expr,
+            visited: visited,
+            generation: ctx.program.typeQueryGeneration
+        )
+        if let cached = constraintKeyEntries[key] { return cached }
+        let result = compute()
+        constraintKeyEntries[key] = result
+        return result
+    }
+
+    func requirementMethodSignatureKey(
+        method: LilaObjectMethod,
+        ctx: LilaTypeChecker.CheckContext,
+        compute: () -> String
+    ) -> String {
+        let key = RequirementSignatureKey(
+            generation: ctx.program.typeQueryGeneration,
+            isStatic: method.isStatic,
+            receiverKind: method.receiverKind,
+            typeParams: method.typeParams,
+            params: method.params,
+            returnType: method.returnType
+        )
+        if let cached = requirementSignatureEntries[key] { return cached }
+        let result = compute()
+        requirementSignatureEntries[key] = result
+        return result
+    }
+
     func clear() {
         boolEntries.removeAll(keepingCapacity: true)
         syncEntries.removeAll(keepingCapacity: true)
         abstractStructEntries.removeAll(keepingCapacity: true)
         abstractObjectEntries.removeAll(keepingCapacity: true)
         abstractUnionEntries.removeAll(keepingCapacity: true)
+        constraintKeyEntries.removeAll(keepingCapacity: true)
+        requirementSignatureEntries.removeAll(keepingCapacity: true)
     }
 }

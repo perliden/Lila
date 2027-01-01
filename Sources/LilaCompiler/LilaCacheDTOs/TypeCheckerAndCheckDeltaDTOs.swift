@@ -346,6 +346,19 @@ struct LilaCacheLilaCachedTemplateStrictnessDeltaDTO: Codable, Equatable, Hashab
     let sawAdaptingOperationAdded: Bool
 }
 
+enum LilaCacheCheckedDefaultMethodKindDTO: Codable, Equatable, Hashable, Sendable {
+    case instance(isMutating: Bool, isConsuming: Bool)
+    case staticMethod
+    case operatorRequirement(LilaOperatorSymbol, Int)
+}
+
+struct LilaCacheCheckedDefaultMethodDTO: Codable, Equatable, Hashable, Sendable {
+    let specCanonicalName: String
+    let memberName: String
+    let kind: LilaCacheCheckedDefaultMethodKindDTO
+    let isUnannotated: Bool
+}
+
 /// Persisted check-delta DTO. Compile errors are intentionally omitted from the
 /// wire format; callers must check `LilaCachedCheckDelta.errorsAppended.isEmpty`
 /// (via `makePersistableCacheDTO()`) before storing a delta.
@@ -355,6 +368,10 @@ struct LilaCacheLilaCachedCheckDeltaDTO: Codable, Equatable, Hashable, Sendable 
     let instantiatedStructsChanges: [String: LilaCacheCheckedStructDefDTO]
     let instantiatedUnionsChanges: [String: LilaCacheCheckedUnionDefDTO]
     let instantiatedObjectsChanges: [String: LilaCacheCheckedObjectDefDTO]
+    let localNominalUnionsChanges: [String: LilaCacheCheckedUnionDefDTO]
+    let localNominalObjectsChanges: [String: LilaCacheCheckedObjectDefDTO]
+    let methodReferenceSignaturesChanges: [String: LilaCacheCheckedFunctionSigDTO]
+    let typespecDefaultHelpersChanges: [String: LilaCacheCheckedDefaultMethodDTO]
     let cachedMonoDeclsChanges: [String: LilaCacheLilaStmtDTO]
     let persistedNewtypesChanges: [String: LilaCacheCheckedNewtypeDefDTO]
     let instantiatedFunctionsChanges: [String: LilaCacheCheckedFunctionSigDTO]
@@ -1249,6 +1266,46 @@ extension LilaCacheLilaCachedTemplateStrictnessDeltaDTO {
     }
 }
 
+extension CheckedDefaultMethod {
+    func toCacheDTO() -> LilaCacheCheckedDefaultMethodDTO {
+        let kindDTO: LilaCacheCheckedDefaultMethodKindDTO
+        switch kind {
+        case .instance(let isMutating, let isConsuming):
+            kindDTO = .instance(isMutating: isMutating, isConsuming: isConsuming)
+        case .staticMethod:
+            kindDTO = .staticMethod
+        case .operatorRequirement(let op, let arity):
+            kindDTO = .operatorRequirement(op, arity)
+        }
+        return LilaCacheCheckedDefaultMethodDTO(
+            specCanonicalName: specCanonicalName,
+            memberName: memberName,
+            kind: kindDTO,
+            isUnannotated: isUnannotated
+        )
+    }
+}
+
+extension LilaCacheCheckedDefaultMethodDTO {
+    func toModel() -> CheckedDefaultMethod {
+        let kindModel: CheckedDefaultMethod.Kind
+        switch kind {
+        case .instance(let isMutating, let isConsuming):
+            kindModel = .instance(isMutating: isMutating, isConsuming: isConsuming)
+        case .staticMethod:
+            kindModel = .staticMethod
+        case .operatorRequirement(let op, let arity):
+            kindModel = .operatorRequirement(op, arity)
+        }
+        return CheckedDefaultMethod(
+            specCanonicalName: specCanonicalName,
+            memberName: memberName,
+            kind: kindModel,
+            isUnannotated: isUnannotated
+        )
+    }
+}
+
 extension LilaCachedCheckDelta {
     func toCacheDTO() -> LilaCacheLilaCachedCheckDeltaDTO {
         LilaCacheLilaCachedCheckDeltaDTO(
@@ -1257,6 +1314,10 @@ extension LilaCachedCheckDelta {
             instantiatedStructsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedStructsChanges).map { (__v628, __v629) in (__v628, (__v629).toCacheDTO()) }),
             instantiatedUnionsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedUnionsChanges).map { (__v630, __v631) in (__v630, (__v631).toCacheDTO()) }),
             instantiatedObjectsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedObjectsChanges).map { (__v632, __v633) in (__v632, (__v633).toCacheDTO()) }),
+            localNominalUnionsChanges: Dictionary(uniqueKeysWithValues: self.localNominalUnionsChanges.map { ($0.key, $0.value.toCacheDTO()) }),
+            localNominalObjectsChanges: Dictionary(uniqueKeysWithValues: self.localNominalObjectsChanges.map { ($0.key, $0.value.toCacheDTO()) }),
+            methodReferenceSignaturesChanges: Dictionary(uniqueKeysWithValues: self.methodReferenceSignaturesChanges.map { ($0.key, $0.value.toCacheDTO()) }),
+            typespecDefaultHelpersChanges: Dictionary(uniqueKeysWithValues: self.typespecDefaultHelpersChanges.map { ($0.key, $0.value.toCacheDTO()) }),
             cachedMonoDeclsChanges: Dictionary(uniqueKeysWithValues: (self.cachedMonoDeclsChanges).map { (__v634, __v635) in (__v634, (__v635).toCacheDTO()) }),
             persistedNewtypesChanges: Dictionary(uniqueKeysWithValues: (self.persistedNewtypesChanges).map { (__v636, __v637) in (__v636, (__v637).toCacheDTO()) }),
             instantiatedFunctionsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedFunctionsChanges).map { (__v638, __v639) in (__v638, (__v639).toCacheDTO()) }),
@@ -1293,6 +1354,10 @@ extension LilaCacheLilaCachedCheckDeltaDTO {
             instantiatedStructsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedStructsChanges).map { (__v674, __v675) in (__v674, (__v675).toModel()) }),
             instantiatedUnionsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedUnionsChanges).map { (__v676, __v677) in (__v676, (__v677).toModel()) }),
             instantiatedObjectsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedObjectsChanges).map { (__v678, __v679) in (__v678, (__v679).toModel()) }),
+            localNominalUnionsChanges: Dictionary(uniqueKeysWithValues: self.localNominalUnionsChanges.map { ($0.key, $0.value.toModel()) }),
+            localNominalObjectsChanges: Dictionary(uniqueKeysWithValues: self.localNominalObjectsChanges.map { ($0.key, $0.value.toModel()) }),
+            methodReferenceSignaturesChanges: Dictionary(uniqueKeysWithValues: self.methodReferenceSignaturesChanges.map { ($0.key, $0.value.toModel()) }),
+            typespecDefaultHelpersChanges: Dictionary(uniqueKeysWithValues: self.typespecDefaultHelpersChanges.map { ($0.key, $0.value.toModel()) }),
             cachedMonoDeclsChanges: Dictionary(uniqueKeysWithValues: (self.cachedMonoDeclsChanges).map { (__v680, __v681) in (__v680, (__v681).toModel()) }),
             persistedNewtypesChanges: Dictionary(uniqueKeysWithValues: (self.persistedNewtypesChanges).map { (__v682, __v683) in (__v682, (__v683).toModel()) }),
             instantiatedFunctionsChanges: Dictionary(uniqueKeysWithValues: (self.instantiatedFunctionsChanges).map { (__v684, __v685) in (__v684, (__v685).toModel()) }),
