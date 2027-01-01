@@ -682,23 +682,23 @@ extension ModuleResolutionContext {
                     name: fName,
                     type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
-            case .method(let ann, let isMut, let isCons, let mName, let params, let ret):
+            case .method(let ann, let isMut, let isCons, let mName, let params, let ret, let defaultImpl):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .method(annotations: ann, isMutating: isMut, isConsuming: isCons, name: mName, params: resP, returnType: resR)
-            case .operatorReq(let ann, let op, let params, let ret):
+                return .method(annotations: ann, isMutating: isMut, isConsuming: isCons, name: mName, params: resP, returnType: resR, defaultImpl: defaultImpl)
+            case .operatorReq(let ann, let op, let params, let ret, let defaultImpl):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR)
+                return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR, defaultImpl: defaultImpl)
             case .staticConstant(let name, let type):
                 return .staticConstant(
                     name: name,
                     type: try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
-            case .staticMethod(let ann, let name, let params, let ret):
+            case .staticMethod(let ann, let name, let params, let ret, let defaultImpl):
                 let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                return .staticMethod(annotations: ann, name: name, params: resP, returnType: resR)
+                return .staticMethod(annotations: ann, name: name, params: resP, returnType: resR, defaultImpl: defaultImpl)
             }
         }
     }

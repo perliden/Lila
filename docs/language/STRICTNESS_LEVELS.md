@@ -85,6 +85,7 @@ Separately from `@strictness`, release builds (`-O` / `--release`) emit a `[debu
 
 - **`missingEffects` & `@banEffects`:** An explicit `@banEffects(...)` on a type header counts as an explicit annotation, satisfying `[missingEffects]` for the header and its unannotated members. Side effects inside parameter default expressions (`name: Type := defaultExpr`) contribute to the callee's `usedEffects` for `[missingEffects]` suggestions and `[broadEffects]` checks.
 - **Effect-agnostic typespecs:** During parametric strictness analysis, calls to effect-agnostic typespec requirements contribute `Pure` to `usedEffects`.
+- **Typespec default implementations:** A default body is checked once under the `@strictness` level of the file declaring its `typespec`. Inheriting that default does not emit `[missingEffects]`, `[missingDocumentation]`, or `[broadEffects]` against the implementing type's file.
 - **Adaptive generic declarations (`@effects(<Base>, Adapts)`):**
   - Counts as an explicit annotation for `[missingEffects]`.
   - `[broadEffects]` is re-enabled against non-deferred body usage in `<Base>` only (propagated adapting effects never contribute); it still fires only on `Outside`/`Concurrency` umbrella bases.

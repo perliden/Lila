@@ -659,7 +659,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                         LilaParam(name: "a", type: .selfType),
                         LilaParam(name: "b", type: .selfType),
                     ],
-                    returnType: .bool
+                    returnType: .bool,
+                    defaultImpl: nil
                 ),
                 .operatorReq(
                     annotations: .empty,
@@ -668,7 +669,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                         LilaParam(name: "a", type: .selfType),
                         LilaParam(name: "b", type: .selfType),
                     ],
-                    returnType: .bool
+                    returnType: .bool,
+                    defaultImpl: nil
                 ),
             ])
         ),
@@ -685,7 +687,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                     isConsuming: false,
                     name: "compare",
                     params: [LilaParam(name: "other", type: .selfType)],
-                    returnType: .int64
+                    returnType: .int64,
+                    defaultImpl: nil
                 )
             ])
         ),
@@ -702,7 +705,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                     isConsuming: false,
                     name: "hash",
                     params: [],
-                    returnType: .uint64
+                    returnType: .uint64,
+                    defaultImpl: nil
                 )
             ])
         ),

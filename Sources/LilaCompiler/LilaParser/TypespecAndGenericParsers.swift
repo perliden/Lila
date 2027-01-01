@@ -417,6 +417,31 @@ private struct TypespecBodyParser: Parser {
         return .staticConstant(name: name, type: type)
     }
 
+    private func parseOptionalDefaultImplementation(
+        _ input: inout Substring,
+        hasExplicitReturnType: Bool,
+        context: String
+    ) throws -> LilaTypespecDefaultBody? {
+        var probe = input
+        try Spaces(includesLineBreaks: false).parse(&probe)
+        let startsBlock = probe.first == LilaLexicon.blockOpen
+        let startsExpr = probe.first == "=" && !probe.hasPrefix("==")
+        guard startsBlock || startsExpr else { return nil }
+        if startsExpr && !hasExplicitReturnType {
+            throw LilaSyntaxError("typespec default '\(context)' expression body must declare an explicit return type", at: probe)
+        }
+        let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(
+            &input,
+            hasExplicitReturnType: hasExplicitReturnType
+        )
+        var whereProbe = input
+        try Spaces(includesLineBreaks: false).parse(&whereProbe)
+        if let (word, _) = LilaLexicon.peekWord(whereProbe), word == "where" {
+            throw LilaSyntaxError("typespec default '\(context)' cannot have a method-level 'where' clause", at: whereProbe)
+        }
+        return LilaTypespecDefaultBody(body: body, isSingleExprBody: isSingleExprBody)
+    }
+
     private func parseStaticMethodRequirement(
         _ input: inout Substring,
         kwProbe: Substring,
@@ -443,7 +468,7 @@ private struct TypespecBodyParser: Parser {
         let headerStart = kwProbe.startIndex
         let headerMark = recorder?.mark() ?? 0
         let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
-        let returnType = try parseOptionalReturnType(&input)
+        let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
         recorder?.recordDeclarationHeader(
             kind: "method",
             name: name,
@@ -451,16 +476,17 @@ private struct TypespecBodyParser: Parser {
             to: input.startIndex,
             childrenFrom: headerMark
         )
-        var bodyProbe = input
-        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
-        if bodyProbe.first == LilaLexicon.blockOpen {
-            throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
-        }
+        let defaultImpl = try parseOptionalDefaultImplementation(
+            &input,
+            hasExplicitReturnType: hasExplicitReturnType,
+            context: "static fn \(name)"
+        )
         return .staticMethod(
             annotations: annotations,
             name: name,
             params: params,
-            returnType: returnType
+            returnType: returnType,
+            defaultImpl: defaultImpl
         )
     }
 
@@ -520,7 +546,7 @@ private struct TypespecBodyParser: Parser {
         let headerStart = kwProbe.startIndex
         let headerMark = recorder?.mark() ?? 0
         let params = try ParamListParser(defaultDisallowedContext: "typespec requirements").parse(&input)
-        let returnType = try parseOptionalReturnType(&input)
+        let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
         recorder?.recordDeclarationHeader(
             kind: "method",
             name: methodName,
@@ -528,18 +554,19 @@ private struct TypespecBodyParser: Parser {
             to: input.startIndex,
             childrenFrom: headerMark
         )
-        var bodyProbe = input
-        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
-        if bodyProbe.first == LilaLexicon.blockOpen {
-            throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
-        }
+        let defaultImpl = try parseOptionalDefaultImplementation(
+            &input,
+            hasExplicitReturnType: hasExplicitReturnType,
+            context: "fn \(methodName)"
+        )
         return .method(
             annotations: annotations,
             isMutating: isMutating,
             isConsuming: isConsuming,
             name: methodName,
             params: params,
-            returnType: returnType
+            returnType: returnType,
+            defaultImpl: defaultImpl
         )
     }
 
@@ -571,16 +598,17 @@ private struct TypespecBodyParser: Parser {
             missingArrowMessage: "expected '->' and return type in operator requirement"
         )
 
-        var bodyProbe = input
-        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
-        if bodyProbe.first == LilaLexicon.blockOpen {
-            throw LilaSyntaxError("typespec operator requirement cannot have a body", at: bodyProbe)
-        }
+        let defaultImpl = try parseOptionalDefaultImplementation(
+            &input,
+            hasExplicitReturnType: true,
+            context: "operator \(op.rawValue)"
+        )
         return .operatorReq(
             annotations: annotations,
             op: op,
             params: params,
-            returnType: returnType
+            returnType: returnType,
+            defaultImpl: defaultImpl
         )
     }
 }

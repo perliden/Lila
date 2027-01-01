@@ -116,7 +116,7 @@ Three built-in behavioral typespecs cannot be redefined and may be implemented b
 
 | Built-In Typespec | Required Members |
 | :--- | :--- |
-| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
+| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool = not (a == b)` |
 | `Comparable` | `fn compare(other: Self) -> Int` |
 | `Hashable` | `fn hash() -> UInt64` |
 
@@ -159,7 +159,7 @@ typespec Addable = object {
 ```
 
 - Inside `= object { ... }`, `Self` denotes the conforming type.
-- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating] fn` signatures (no bodies, no `:=` default parameter values), `static let`/`static fn` signatures (no defaults/bodies; `static` functions cannot be `mutating` or `take`), and `operator` signatures (no bodies). `private`, `isolated`, and `init` are forbidden.
+- Allowed requirements: associated types (`type Name` or `type Name: Constraint`), `public` `let`/`var` fields (no `:=` defaults), `[mutating]` / `take` `fn` signatures (no `:=` default parameter values), `static let`/`static fn` signatures (`static` functions cannot be `mutating` or `take`), and `operator` signatures. `fn` / `mutating fn` / `take fn` / `static fn` / `operator` requirements may optionally carry a default implementation (see below). `private`, `isolated`, and `init` are forbidden.
 - Static requirements are satisfied by matching `public` static members on objects and unions (a `static let` requirement requires a `static let`; a `static fn` requirement requires a static function with matching parameter modes/types, return covariance, lifetime contract, and explicit effect contract where present). Static functions follow free-function effect and ownership rules rather than inheriting the owner's receiver effects. Generic code dispatches through type-parameter qualification (`T.make(value: v)`, `T.tag`) and resolves to the concrete owner's static member during monomorphization:
 
   ```lila
@@ -185,6 +185,46 @@ typespec Addable = object {
 - A consuming `take fn` requirement matches **exactly**: `take fn` must be implemented by `take fn`, and non-consuming `fn`/`mutating fn` requirements cannot be implemented by `take fn`.
 - Generic `take` parameters (`fn f<T>(take x: T)`) allow `Copyable` call sites with or without `take` (copying, leaving the binding `Live`), require `take` or a fresh rvalue for `!Copyable` call sites, and normalize `(take T) -> R` to `(T) -> R` when `T` is monomorphized to a concrete `Copyable` type.
 - All requirements must be satisfied by `public` members (`isolated` methods cannot satisfy typespec requirements).
+
+### Default Implementations
+
+A behavioral requirement may include a default implementation. The requirement remains part of the interface (generic lookup, `reflect`, and conformance see the same member); the default only supplies an implementation when the conforming type does not declare its own member.
+
+```lila
+typespec Equatable = object {
+    operator ==(a: Self, b: Self) -> Bool
+    operator !=(a: Self, b: Self) -> Bool = not (a == b)
+}
+
+typespec Contiguous<T> = object {
+    @effects(Pure) fn count() -> Int
+    @effects(Pure) fn isEmpty() -> Bool = self.count() == 0
+}
+
+typespec HasArea = object {
+    let width: Int
+    let height: Int
+    @effects(Pure) fn area() -> Int = self.width * self.height
+}
+
+typespec Parseable = object {
+    static fn parse(text: String) -> Optional<Self>
+    static fn isValid(text: String) -> Bool = Self.parse(text).isSome()
+}
+
+struct Rect implements HasArea { width: Int; height: Int } // gains area()
+newtype UserId = UInt64 implements Equatable             // built-in ==/!= satisfy Equatable
+```
+
+- **Syntax & v1 scope:** `fn`, `mutating fn`, `take fn`, `static fn`, and `operator` requirements accept either a block body `{ ... }` or an expression body `-> Ret = expr` (expression bodies require an explicit return type). Field requirements, `static let`, `init`, `deinit`, default parameter values, `private`/`isolated` modifiers, and method-level `where` clauses are not allowed on defaults in v1. Default bodies cannot declare their own method type parameters.
+- **Interface contract & annotations:** `@effects`/`@banEffects` and `@lifetime` on a defaulted requirement belong to the requirement, not just the body: every override and the inherited default must satisfy them, and generic callers may rely on them. An unannotated default is effect-agnostic at the interface; on a concrete implementor its effective effects are the union of the body's direct effects and the effects of requirements it calls (with `Pure` preserved only when all invoked requirements on the implementor are `Pure`/allowable local `Contained`). A default annotated `@effects(Pure)` may call an effect-agnostic requirement; implementors that inherit the default must then provide a sufficiently pure implementation, while an explicit override may avoid the call. Implementor header bounds and requirement contracts are checked even if the inherited default is never called.
+- **Encapsulation & resolution:** A default body may access only `Self` members declared by its own typespec or refined parent typespecs—never private/isolated fields, `link T` internals, or implementor `where` types. Free functions, constants, and types in a default body resolve in the `typespec`'s declaring module (matching default parameter expressions), so private helpers of that module are usable and module opens at the implementor are irrelevant. `Self` must satisfy `Copyable` before a non-`take` `Self` value can be returned or copied; parameter ownership and `take` rules are those of ordinary generic code.
+- **Overriding:** No `override` keyword is required. An explicit matching `public` member on the conforming type (in `fn`/`mutating fn`/`take fn`/`static fn`/`operator` form) replaces the inherited default and must satisfy normal conformance rules. Structs and newtypes inherit defaults but do not gain author-written methods in v1, so they cannot explicitly override; conflicts on them are resolved by a refining typespec.
+- **Refinement & conflicts:** A refining typespec's own default supersedes an ancestor's default for conforming types. Re-declaring a member without a body keeps an inherited default while applying the refined contract. Shared-ancestor diamonds (`A = Base & X`, `B = Base & Y`, both inheriting `Base`'s default) are unambiguous. If two distinct default bodies are otherwise inherited for the same member/operator, the typespec composition remains a valid bound and every implementor must override the member or use a refining typespec that supplies a default. Textually identical bodies from different declarations still count as a conflict; provenance is by declaration. A member with the same name but an incompatible explicit signature is an ordinary conformance error.
+- **Union typespecs:** Defaults participate under ordinary `A | B` rules: a member is callable through a union bound only if every branch supplies it, contracts merge as usual, and branch bodies are not themselves conflicts (the concrete implementor resolves its own member at monomorphization).
+- **Type kinds:** `object`, `local object`, `isolated object`, `struct`, `union`, and `newtype` inherit defaults supported by their invariants. `newtype` defaults must be field-free; `mutating fn` defaults are unavailable to unions and newtypes. `synchronized object` defaults must avoid `take fn`, operators, `@lifetime`, non-`Escapable` returns, and effects outside the monitor ceiling, and execute inside the monitor lock. Built-in compiler-provided primitive/structural operators remain authoritative.
+- **Recursion & reflection:** Default methods may call one another and recursively call themselves; an override is selected before the inherited body runs. There is no syntax to call a replaced parent default. `reflect.sideEffects(T.m)`, `reflect.params(T.m)`, and `reflect.returnType(T.m)` expose inherited defaults with the same logical signature as hand-written methods, and `comptime`/C-backend behavior follows ordinary generic specialization.
+- **Strictness:** `@strictness` checks a default body once at its `typespec` declaration site. Inherited defaults do not produce `[missingEffects]`, `[missingDocumentation]`, or `[broadEffects]` against the implementing type.
 
 ### Marker Typespecs
 
@@ -213,7 +253,7 @@ A `sealed typespec` with no `for` list permits no user conformances.
 
 - Duplicate conformances—including transitive duplicates (implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`)—are compile-time errors.
 - Diamond refinement (`A = Base & X`, `B = Base & Y`, implementing `A, B`) is allowed.
-- A `newtype` has no body, so it may conform only to marker typespecs or behavioral typespecs satisfied solely by built-in `==`/`!=` (such as `Equatable`).
+- A `newtype` has no body, so it cannot declare author-written methods; it may conform to marker typespecs, typespecs satisfied by built-in `==`/`!=` (such as `Equatable`), or typespecs whose requirements are all satisfied by inherited field-free defaults (the default body must not access instance fields). Structs likewise cannot declare methods but can inherit defaults, including `mutating fn` defaults on public fields. See **Default Implementations** above.
 
 ---
 

@@ -1739,7 +1739,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let annotations, _, _, _, _, _), .operatorReq(let annotations, _, _, _), .staticMethod(let annotations, _, _, _):
+                case .method(let annotations, _, _, _, _, _, _), .operatorReq(let annotations, _, _, _, _), .staticMethod(let annotations, _, _, _, _):
                     ctx.program.strictness.checkRedundantSideEffects(
                         annotations: annotations,
                         level: level,
@@ -2878,15 +2878,15 @@ extension LilaTypeChecker {
                         }
                     case .field(_, _, let t):
                         try ensureTypeReady(t, ctx: &ctx)
-                    case .method(_, _, _, _, let params, let ret):
+                    case .method(_, _, _, _, let params, let ret, _):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
-                    case .operatorReq(_, _, let params, let ret):
+                    case .operatorReq(_, _, let params, let ret, _):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     case .staticConstant(_, let type):
                         try ensureTypeReady(type, ctx: &ctx)
-                    case .staticMethod(_, _, let params, let ret):
+                    case .staticMethod(_, _, let params, let ret, _):
                         for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(ret, ctx: &ctx)
                     }

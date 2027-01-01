@@ -236,7 +236,8 @@ final class LilaCacheDTOTests: LilaTestCase {
                     isConsuming: false,
                     name: "area",
                     params: [],
-                    returnType: .int64
+                    returnType: .int64,
+                    defaultImpl: nil
                 ),
             ])
         )

@@ -452,7 +452,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for m in members {
                 switch m {
-                case .method(let ann, _, _, _, _, _), .operatorReq(let ann, _, _, _), .staticMethod(let ann, _, _, _):
+                case .method(let ann, _, _, _, _, _, _), .operatorReq(let ann, _, _, _, _), .staticMethod(let ann, _, _, _, _):
                     if ann.hasExplicitEffectAnnotation { return true }
                 case .field, .associatedType, .staticConstant:
                     break
@@ -483,7 +483,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(let ann, _, _, let name, _, _):
+                case .method(let ann, _, _, let name, _, _, _):
                     guard let req = ann.typespecEffectConstraint else { continue }
                     guard let (implEff, isAdapts) = try adaptsImplementationEffectsForMethod(
                         type: type,
@@ -498,7 +498,7 @@ extension LilaTypeChecker {
                         displayName: displayName,
                         memberDescription: "method '\(name)'"
                     )
-                case .operatorReq(let ann, let op, let params, _):
+                case .operatorReq(let ann, let op, let params, _, _):
                     guard let req = ann.typespecEffectConstraint else { continue }
                     guard let (implEff, isAdapts) = try adaptsImplementationEffectsForOperator(
                         type: type,
@@ -546,11 +546,11 @@ extension LilaTypeChecker {
 
     private static func memberParamsForRequirement(_ member: LilaTypespecMember) -> [LilaParam] {
         switch member {
-        case .method(_, _, _, _, let params, _):
+        case .method(_, _, _, _, let params, _, _):
             return params
-        case .operatorReq(_, _, let params, _):
+        case .operatorReq(_, _, let params, _, _):
             return params
-        case .staticMethod(_, _, let params, _):
+        case .staticMethod(_, _, let params, _, _):
             return params
         case .field, .associatedType, .staticConstant:
             return []
@@ -587,30 +587,33 @@ extension LilaTypeChecker {
                     return .associatedType(name: name, constraint: constraint.map { rewriteTypespecExprTypes($0, transform) })
                 case .field(let isMutable, let name, let type):
                     return .field(isMutable: isMutable, name: name, type: transform(type))
-                case .method(let ann, let isMutating, let isConsuming, let name, let params, let ret):
+                case .method(let ann, let isMutating, let isConsuming, let name, let params, let ret, _):
                     return .method(
                         annotations: ann,
                         isMutating: isMutating,
                         isConsuming: isConsuming,
                         name: name,
                         params: params.map { LilaParam(name: $0.name, type: transform($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) },
-                        returnType: transform(ret)
+                        returnType: transform(ret),
+                        defaultImpl: nil
                     )
-                case .operatorReq(let ann, let op, let params, let ret):
+                case .operatorReq(let ann, let op, let params, let ret, _):
                     return .operatorReq(
                         annotations: ann,
                         op: op,
                         params: params.map { LilaParam(name: $0.name, type: transform($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) },
-                        returnType: transform(ret)
+                        returnType: transform(ret),
+                        defaultImpl: nil
                     )
                 case .staticConstant(let name, let type):
                     return .staticConstant(name: name, type: transform(type))
-                case .staticMethod(let ann, let name, let params, let ret):
+                case .staticMethod(let ann, let name, let params, let ret, _):
                     return .staticMethod(
                         annotations: ann,
                         name: name,
                         params: params.map { LilaParam(name: $0.name, type: transform($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) },
-                        returnType: transform(ret)
+                        returnType: transform(ret),
+                        defaultImpl: nil
                     )
                 }
             })

@@ -61,6 +61,7 @@ extension LilaTypeChecker {
         let explicitTypeArgs: [LilaType]?
         let preboundTypeArgs: [String: LilaType]
         let hasConcreteInstantiation: Bool
+        let ownerType: LilaType?
 
         var constantOwnerCanonical: String {
             if hasConcreteInstantiation {
@@ -83,6 +84,7 @@ extension LilaTypeChecker {
         let method: LilaObjectMethod
         let functionCanonical: String
         let constantCanonical: String
+        let defaultExplicitTypeArgs: [LilaType]?
     }
 
     /// Resolves a type-qualified expression target (`Type` or `Type<Args>`) to its
@@ -113,8 +115,10 @@ extension LilaTypeChecker {
         }
         let baseObject = ctx.program.env.lookupObject(effectiveName)
         let baseUnion = baseObject == nil ? ctx.program.env.lookupUnion(effectiveName) : nil
-        guard baseObject != nil || baseUnion != nil else { return nil }
-        let typeParams = baseObject?.typeParams ?? baseUnion?.typeParams ?? []
+        let baseStruct = (baseObject == nil && baseUnion == nil) ? ctx.program.env.lookupStruct(effectiveName) : nil
+        let baseNewtype = (baseObject == nil && baseUnion == nil && baseStruct == nil) ? ctx.program.env.lookupNewtype(effectiveName) : nil
+        guard baseObject != nil || baseUnion != nil || baseStruct != nil || baseNewtype != nil else { return nil }
+        let typeParams = baseObject?.typeParams ?? baseUnion?.typeParams ?? baseStruct?.typeParams ?? []
         let resolvedArgs: [LilaType]? = try effectiveRawTypeArgs.map { args in
             try args.map { raw in
                 let resolved = try ctx.program.env.resolveGenericArg(
@@ -165,6 +169,12 @@ extension LilaTypeChecker {
                 }
             }
         }
+        let ownerType: LilaType
+        if let args = resolvedArgs, !args.isEmpty {
+            ownerType = .generic(name: effectiveName, args: args)
+        } else {
+            ownerType = .custom(effectiveName)
+        }
         return StaticOwnerRef(
             baseName: effectiveName,
             baseCanonical: baseObject?.name ?? baseUnion?.name ?? effectiveName,
@@ -175,7 +185,8 @@ extension LilaTypeChecker {
             concreteUnion: concreteUnion,
             explicitTypeArgs: resolvedArgs,
             preboundTypeArgs: prebound,
-            hasConcreteInstantiation: hasConcrete
+            hasConcreteInstantiation: hasConcrete,
+            ownerType: ownerType
         )
     }
 
@@ -185,7 +196,30 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> ResolvedStaticMember? {
         let baseMethods = owner.baseObject?.staticMethods ?? owner.baseUnion?.staticMethods ?? [:]
-        guard let baseMethod = baseMethods[member] else { return nil }
+        guard let baseMethod = baseMethods[member] else {
+            guard let ownerType = owner.ownerType,
+                  let defaultMethod = try inheritedDefaultStaticMethod(named: member, on: ownerType, ctx: ctx) else {
+                return nil
+            }
+            let method = LilaObjectMethod(
+                annotations: defaultMethod.annotations,
+                visibility: .public,
+                name: member,
+                params: defaultMethod.params,
+                returnType: defaultMethod.returnType,
+                body: [],
+                isStatic: true
+            )
+            return ResolvedStaticMember(
+                method: method,
+                functionCanonical: defaultMethod.helperName,
+                constantCanonical: staticConstantCanonicalName(
+                    ownerCallGraphID: owner.constantOwnerCanonical,
+                    member: member
+                ),
+                defaultExplicitTypeArgs: defaultMethod.helperTypeArgs
+            )
+        }
         let concreteMethods = owner.hasConcreteInstantiation
             ? (owner.concreteObject?.staticMethods ?? owner.concreteUnion?.staticMethods ?? [:])
             : [:]
@@ -210,7 +244,8 @@ extension LilaTypeChecker {
             constantCanonical: staticConstantCanonicalName(
                 ownerCallGraphID: owner.constantOwnerCanonical,
                 member: member
-            )
+            ),
+            defaultExplicitTypeArgs: nil
         )
     }
 
@@ -290,11 +325,11 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let (expr, type) = try checkCall(
             name: member.functionCanonical,
-            explicitTypeArgs: nil,
+            explicitTypeArgs: member.defaultExplicitTypeArgs,
             args: args,
             expectedType: expectedType,
             tryErrorHint: tryErrorHint,
-            preboundTypeArgs: owner.preboundTypeArgs,
+            preboundTypeArgs: member.defaultExplicitTypeArgs == nil ? owner.preboundTypeArgs : [:],
             ctx: &ctx
         )
         return (expr, type, nil)
@@ -315,6 +350,15 @@ extension LilaTypeChecker {
                 expectedType: expectedType,
                 ctx: &ctx
             )
+        }
+        if let explicit = member.defaultExplicitTypeArgs {
+            let (monoName, fnType) = try specializeFunctionValue(
+                sig: sig,
+                typeArgs: explicit,
+                callName: member.functionCanonical,
+                ctx: &ctx
+            )
+            return (.functionRef(monoName), fnType, nil)
         }
         var bindings: [String: LilaType] = [:]
         for tp in sig.typeParams {

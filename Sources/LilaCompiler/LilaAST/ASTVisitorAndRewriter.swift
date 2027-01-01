@@ -256,39 +256,48 @@ extension LilaASTRewriter {
     /// `defaultRewriteTypespecExpr` to keep that recursive frame small.
     fileprivate mutating func rewriteTypespecMember(_ member: LilaTypespecMember) throws -> LilaTypespecMember {
         switch member {
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
             return .method(
                 annotations: annotations,
                 isMutating: isMutating,
                 isConsuming: isConsuming,
                 name: name,
                 params: try rewriteParams(params),
-                returnType: try rewriteType(returnType)
+                returnType: try rewriteType(returnType),
+                defaultImpl: try rewriteTypespecDefaultBody(defaultImpl)
             )
         case .field(let isMutable, let name, let type):
             return .field(isMutable: isMutable, name: name, type: try rewriteType(type))
-        case .operatorReq(let annotations, let op, let params, let returnType):
+        case .operatorReq(let annotations, let op, let params, let returnType, let defaultImpl):
             return .operatorReq(
                 annotations: annotations,
                 op: op,
                 params: try rewriteParams(params),
-                returnType: try rewriteType(returnType)
+                returnType: try rewriteType(returnType),
+                defaultImpl: try rewriteTypespecDefaultBody(defaultImpl)
             )
         case .associatedType(let name, let constraint):
             return .associatedType(
                 name: name,
                 constraint: try constraint.map { try rewriteTypespecExpr($0) }
             )
-        case .staticMethod(let annotations, let name, let params, let returnType):
+        case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
             return .staticMethod(
                 annotations: annotations,
                 name: name,
                 params: try rewriteParams(params),
-                returnType: try rewriteType(returnType)
+                returnType: try rewriteType(returnType),
+                defaultImpl: try rewriteTypespecDefaultBody(defaultImpl)
             )
         case .staticConstant(let name, let type):
             return .staticConstant(name: name, type: try rewriteType(type))
         }
+    }
+
+    fileprivate mutating func rewriteTypespecDefaultBody(_ body: LilaTypespecDefaultBody?) throws -> LilaTypespecDefaultBody? {
+        guard var body else { return nil }
+        body.body = try rewriteStmts(body.body)
+        return body
     }
 }
 

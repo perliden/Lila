@@ -391,6 +391,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
+        let defaultFallbackSnapshot = ctx.captureSpeculativeState()
         let loweredTarget: LilaExpr
         let rawTargetType: LilaType
         let receiverProvenance: TwoComponentProvenance
@@ -623,6 +624,81 @@ extension LilaTypeChecker {
             }
         }
 
+        // Synchronized objects acquire their monitor lock through ordinary
+        // object-method dispatch. Route inherited defaults through the wrapper
+        // method materialized for them instead of calling the free helper.
+        if let syncObj = try? lookupCheckedObject(for: targetType, ctx: &ctx),
+           syncObj.isSynchronized,
+           let defaultMethod = try inheritedDefaultInstanceMethod(named: methodName, on: targetType, ctx: ctx) {
+            let wrapper = LilaObjectMethod(
+                annotations: defaultMethod.annotations,
+                visibility: .public,
+                isMutating: defaultMethod.isMutating,
+                isConsuming: false,
+                name: methodName,
+                params: defaultMethod.params,
+                returnType: defaultMethod.returnType,
+                body: []
+            )
+            let (effLowered, effRawType, effProv) = try finalizeNonConsumingTakeIfNeeded()
+            return try checkConcreteObjectMethodCall(
+                targetExpr: targetExpr,
+                methodName: methodName,
+                rawTargetType: effRawType,
+                targetType: targetType,
+                loweredTarget: effLowered,
+                args: args,
+                objDef: syncObj,
+                method: wrapper,
+                preCheckedArgs: preCheckedArgs,
+                preCheckedArgProvenances: preCheckedArgProvenances,
+                receiverProvenance: effProv,
+                ctx: &ctx
+            )
+        }
+
+        // Inherited typespec default method: lower as a direct call to the
+        // hidden generic helper and let ordinary generic specialization check it.
+        if let defaultMethod = try inheritedDefaultInstanceMethod(named: methodName, on: targetType, ctx: ctx) {
+            ctx.restoreSpeculativeState(defaultFallbackSnapshot)
+            let receiverExpr: LilaExpr
+            let marker: LilaArgMarker
+            if defaultMethod.isConsuming {
+                if case .take(let inner) = targetExpr {
+                    receiverExpr = inner
+                } else {
+                    receiverExpr = targetExpr
+                }
+                marker = .take
+            } else if defaultMethod.isMutating {
+                if case .mutBorrow(let inner) = targetExpr {
+                    receiverExpr = inner
+                } else {
+                    receiverExpr = targetExpr
+                }
+                marker = .mut
+            } else {
+                if case .take(let inner) = targetExpr {
+                    receiverExpr = inner
+                } else {
+                    receiverExpr = targetExpr
+                }
+                marker = .none
+            }
+            var callArgs: [LilaCallArg] = [
+                LilaCallArg(label: nil, marker: marker, expr: receiverExpr)
+            ]
+            callArgs.append(contentsOf: args)
+            return try checkExprFull(
+                .genericCall(
+                    name: defaultMethod.helperName,
+                    typeArgs: defaultMethod.helperTypeArgs,
+                    args: callArgs
+                ),
+                expectedType: expectedType,
+                ctx: &ctx
+            )
+        }
         if (try? lookupCheckedStruct(for: targetType, ctx: &ctx)) != nil {
             throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
         }
@@ -2412,11 +2488,124 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func resolveReflectQualifiedMemberTarget(
+        base: LilaType,
+        member: String,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType)? {
+        let typeName: String
+        let ownerType: LilaType
+        switch base {
+        case .custom(let name):
+            typeName = name
+            ownerType = .custom(name)
+        case .generic(let name, let args):
+            typeName = name
+            ownerType = .generic(name: name, args: args)
+            try ensureTypeReady(ownerType, ctx: &ctx)
+        default:
+            return nil
+        }
+        let obj = ctx.program.env.lookupObject(typeName)
+        let union = obj == nil ? ctx.program.env.lookupUnion(typeName) : nil
+        let structDef = (obj == nil && union == nil) ? ctx.program.env.lookupStruct(typeName) : nil
+        let newtypeDef = (obj == nil && union == nil && structDef == nil) ? ctx.program.env.lookupNewtype(typeName) : nil
+        guard obj != nil || union != nil || structDef != nil || newtypeDef != nil else { return nil }
+        if obj?.associatedTypes[member] != nil || union?.associatedTypes[member] != nil {
+            return nil
+        }
+
+        if let def = try inheritedDefaultInstanceMethod(named: member, on: ownerType, ctx: ctx) {
+            return try resolveReflectDefaultMember(def, ctx: &ctx)
+        }
+        if let def = try inheritedDefaultStaticMethod(named: member, on: ownerType, ctx: ctx) {
+            return try resolveReflectDefaultMember(def, ctx: &ctx)
+        }
+
+        if let methodDef = obj?.methods[member] ?? union?.methods[member] {
+            let canonical = "\(obj?.name ?? union?.name ?? typeName).\(member)"
+            let sig = CheckedFunctionSig(
+                annotations: methodDef.annotations,
+                canonicalName: canonical,
+                params: methodDef.params,
+                returnType: methodDef.returnType
+            )
+            let alias = "__LilaMethodRef_\(canonical)"
+            ctx.program.env.instantiatedFunctions[canonical] = sig
+            ctx.program.env.instantiatedFunctions[alias] = CheckedFunctionSig(
+                annotations: methodDef.annotations,
+                canonicalName: alias,
+                params: methodDef.params,
+                returnType: methodDef.returnType
+            )
+            let effect = effectiveEffects(for: sig)
+            let fnType = LilaType.function(
+                params: methodDef.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                returnType: methodDef.returnType,
+                effects: effect
+            )
+            return (.functionRef(alias), fnType)
+        }
+        if let staticDef = obj?.staticMethods[member] ?? union?.staticMethods[member], !staticDef.isStaticConstant {
+            let ownerID = obj?.callGraphID ?? union?.callGraphID ?? typeName
+            let canonical = staticFunctionCanonicalName(ownerCallGraphID: ownerID, member: member)
+            let sig = CheckedFunctionSig(
+                annotations: staticDef.annotations,
+                canonicalName: canonical,
+                params: staticDef.params,
+                returnType: staticDef.returnType
+            )
+            ctx.program.env.instantiatedFunctions[canonical] = sig
+            let effect = effectiveEffects(for: sig)
+            let fnType = LilaType.function(
+                params: staticDef.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+                returnType: staticDef.returnType,
+                effects: effect
+            )
+            return (.functionRef(canonical), fnType)
+        }
+        return nil
+    }
+
+    private static func resolveReflectDefaultMember(
+        _ def: ResolvedTypespecDefault,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        guard let helper = ctx.program.env.lookupFunctionByCanonical(def.helperName) else {
+            throw LilaCompileError.undefinedFunction(def.helperName)
+        }
+        let (monoName, _) = try specializeFunctionValue(
+            sig: helper,
+            typeArgs: def.helperTypeArgs,
+            callName: def.helperName,
+            ctx: &ctx
+        )
+        let methodSig = CheckedFunctionSig(
+            annotations: def.annotations,
+            canonicalName: monoName,
+            params: def.params,
+            returnType: def.returnType
+        )
+        // Reflection metadata for an inherited method exposes only its logical
+        // parameters (never the lowered receiver slot of the helper).
+        ctx.program.env.instantiatedFunctions[monoName] = methodSig
+        let effect = effectiveEffects(for: methodSig)
+        let fnType = LilaType.function(
+            params: def.params.map { LilaFunctionParam(type: $0.type, isTake: $0.isTake) },
+            returnType: def.returnType,
+            effects: effect
+        )
+        return (.functionRef(monoName), fnType)
+    }
+
     private static func resolveReflectTargetAsFunctionOrInvocationExpr(
         _ t: LilaType?,
         method: String,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
+        if case .associated(let base, let member) = t {
+            return try resolveReflectQualifiedMemberTarget(base: base, member: member, ctx: &ctx)
+        }
         guard case .custom(let name) = t else { return nil }
         if let paramT = comptimeParamType(name, ctx: ctx), paramT.functionSignature != nil {
             return (.variable(name), paramT)

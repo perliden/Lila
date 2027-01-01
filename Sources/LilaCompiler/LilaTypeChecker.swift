@@ -1383,9 +1383,17 @@ public enum LilaTypeChecker {
             }
             throw located
         }
+        var validationCtx = ctx
+        try LilaTypeChecker.validateInheritedDefaultEffectsAtImplementors(ctx: &validationCtx)
+        var wrapperCtx = validationCtx
+        try LilaTypeChecker.materializeAllSynchronizedDefaultWrappers(ctx: &wrapperCtx)
+        let loweredWithDefaults = LilaTypeChecker.injectSynchronizedDefaultWrappers(
+            into: lowered,
+            env: wrapperCtx.program.env
+        )
         var loweredProgram = try LilaPerformanceProfiler.shared.measure(.loweredAST) {
             try LoweredASTBuilder.lowerProgram(
-                statements: lowered,
+                statements: loweredWithDefaults,
                 mainName: mainName,
                 mainReturnType: mainReturnType,
                 typeEnv: ctx.program.env,

@@ -256,13 +256,13 @@ extension LilaTypeChecker {
             return .associatedType(name: name, constraint: subConstraint)
         case .field(let isMutable, let name, let type):
             return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
             let subParams = params.map {
                 LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: subParams, returnType: subRet)
-        case .operatorReq(let annotations, let op, let params, let ret):
+            return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
+        case .operatorReq(let annotations, let op, let params, let ret, let defaultImpl):
             let subParams = params.map {
                 LilaParam(
                     name: $0.name,
@@ -273,10 +273,10 @@ extension LilaTypeChecker {
                 )
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)
+            return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
         case .staticConstant(let name, let type):
             return .staticConstant(name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-        case .staticMethod(let annotations, let name, let params, let ret):
+        case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
             let subParams = params.map {
                 LilaParam(
                     name: $0.name,
@@ -287,7 +287,7 @@ extension LilaTypeChecker {
                 )
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-            return .staticMethod(annotations: annotations, name: name, params: subParams, returnType: subRet)
+            return .staticMethod(annotations: annotations, name: name, params: subParams, returnType: subRet, defaultImpl: defaultImpl)
         }
     }
 

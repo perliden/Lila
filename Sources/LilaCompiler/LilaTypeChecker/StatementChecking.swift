@@ -1919,15 +1919,16 @@ extension LilaTypeChecker {
                 invokedEffectAgnosticRequirement: ctx.callable.invokedEffectAgnosticRequirement
             )
         }
+        let isHiddenDefaultHelper = name.hasPrefix("__LilaTypespecDefault_")
         ctx.program.strictness.checkCallableSideEffectStrictness(
             name: name,
             annotations: sig.annotations,
             usedEffects: ctx.callable.usedEffects,
             violatesPurity: ctx.callable.violatesPurity,
             isSingleExprBody: sig.isSingleExprBody,
-            isExempt: isComptime || isTopLevelMain || isWhereHelper,
+            isExempt: isComptime || isTopLevelMain || isWhereHelper || isHiddenDefaultHelper,
             level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            suppress: ctx.callable.isCheckingMonomorphizedCopy || isHiddenDefaultHelper,
             suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement,
             allowedWarnings: ctx.callable.allowedWarnings
         )

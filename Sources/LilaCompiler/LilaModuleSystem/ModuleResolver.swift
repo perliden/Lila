@@ -61,6 +61,8 @@ final class ModuleResolutionContext {
     var currentSyntaxContext: DiagnosticSyntaxContext? = nil
     var deferredResolutionContexts: [Int: DeferredResolutionContext] = [:]
     var nextDeferredContextID: Int = 1
+    var nextSyntheticDefaultID: Int = 0
+    var defaultHelperSpecNames: [String: String] = [:]
     var hasUserDeferredComptimeControlFlow = false
     var deferredComptimeModules: Set<ModuleID> = []
     let stdlibResolutionSnapshot: LilaStdlibResolutionSnapshot?
@@ -837,8 +839,263 @@ final class ModuleResolutionContext {
         let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "typespec", in: context)
         let (resTp, tsParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
         let resPerm = try permittedTypes?.map { try resolvePermittedTypeName($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: []) }
-        let resBody = try body.map { try resolveTypespecExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: tsParams) }
+        let resolvedBody = try body.map { try resolveTypespecExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: tsParams) }
+        let resBody = try resolvedBody.map {
+            try materializeTypespecDefaults(
+                $0,
+                specCanonicalName: canon,
+                specTypeParams: resTp,
+                in: context,
+                activeTypeParams: tsParams
+            )
+        }
         otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .typespecDecl(visibility: visibility, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody)))
+    }
+
+    private func materializeTypespecDefaults(
+        _ expr: LilaTypespecExpr,
+        specCanonicalName: String,
+        specTypeParams: [LilaTypeParam],
+        in context: ModuleStatementContext,
+        activeTypeParams: Set<String>
+    ) throws -> LilaTypespecExpr {
+        switch expr {
+        case .named, .callable:
+            return expr
+        case .intersection(let lhs, let rhs):
+            return .intersection(
+                try materializeTypespecDefaults(lhs, specCanonicalName: specCanonicalName, specTypeParams: specTypeParams, in: context, activeTypeParams: activeTypeParams),
+                try materializeTypespecDefaults(rhs, specCanonicalName: specCanonicalName, specTypeParams: specTypeParams, in: context, activeTypeParams: activeTypeParams)
+            )
+        case .union(let lhs, let rhs):
+            return .union(
+                try materializeTypespecDefaults(lhs, specCanonicalName: specCanonicalName, specTypeParams: specTypeParams, in: context, activeTypeParams: activeTypeParams),
+                try materializeTypespecDefaults(rhs, specCanonicalName: specCanonicalName, specTypeParams: specTypeParams, in: context, activeTypeParams: activeTypeParams)
+            )
+        case .behavioral(let members):
+            var assocNames = Set<String>()
+            for member in members {
+                if case .associatedType(let name, _) = member { assocNames.insert(name) }
+            }
+            let newMembers = try members.map { member -> LilaTypespecMember in
+                switch member {
+                case .associatedType, .field, .staticConstant:
+                    return member
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+                    let updated = try materializeDefault(
+                        defaultImpl,
+                        annotations: annotations,
+                        specCanonicalName: specCanonicalName,
+                        specTypeParams: specTypeParams,
+                        params: params,
+                        returnType: returnType,
+                        includeSelf: true,
+                        isMutating: isMutating,
+                        isConsuming: isConsuming,
+                        memberDisplay: "method '\(name)'",
+                        context: context,
+                        activeTypeParams: activeTypeParams,
+                        assocNames: assocNames
+                    )
+                    return .method(annotations: annotations, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType, defaultImpl: updated)
+                case .operatorReq(let annotations, let op, let params, let returnType, let defaultImpl):
+                    let updated = try materializeDefault(
+                        defaultImpl,
+                        annotations: annotations,
+                        specCanonicalName: specCanonicalName,
+                        specTypeParams: specTypeParams,
+                        params: params,
+                        returnType: returnType,
+                        includeSelf: false,
+                        isMutating: false,
+                        isConsuming: false,
+                        memberDisplay: "operator '\(op.rawValue)'",
+                        context: context,
+                        activeTypeParams: activeTypeParams,
+                        assocNames: assocNames
+                    )
+                    return .operatorReq(annotations: annotations, op: op, params: params, returnType: returnType, defaultImpl: updated)
+                case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+                    let updated = try materializeDefault(
+                        defaultImpl,
+                        annotations: annotations,
+                        specCanonicalName: specCanonicalName,
+                        specTypeParams: specTypeParams,
+                        params: params,
+                        returnType: returnType,
+                        includeSelf: false,
+                        isMutating: false,
+                        isConsuming: false,
+                        memberDisplay: "static function '\(name)'",
+                        context: context,
+                        activeTypeParams: activeTypeParams,
+                        assocNames: assocNames
+                    )
+                    return .staticMethod(annotations: annotations, name: name, params: params, returnType: returnType, defaultImpl: updated)
+                }
+            }
+            return .behavioral(members: newMembers)
+        }
+    }
+
+    private func materializeDefault(
+        _ defaultImpl: LilaTypespecDefaultBody?,
+        annotations: LilaAnnotations,
+        specCanonicalName: String,
+        specTypeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        includeSelf: Bool,
+        isMutating: Bool,
+        isConsuming: Bool,
+        memberDisplay: String,
+        context: ModuleStatementContext,
+        activeTypeParams: Set<String>,
+        assocNames: Set<String>
+    ) throws -> LilaTypespecDefaultBody? {
+        guard let defaultImpl, defaultImpl.helperName == nil else { return defaultImpl }
+        var localNames = Set(params.map(\.name))
+        if includeSelf { localNames.insert("self") }
+        let localScope = localNames.isEmpty ? [] : [LocalScope(valueLocals: localNames)]
+        let resolvedBody = try resolveBlockStatements(
+            defaultImpl.body,
+            in: context.moduleID,
+            openScopeID: context.openScopeID,
+            localScopes: localScope,
+            activeTypeParams: activeTypeParams,
+            activeAssocNames: assocNames,
+            strictness: context.strictness,
+            allowedWarnings: context.allowedWarnings.union(annotations.allowedWarnings)
+        )
+
+        let helperName = allocateSyntheticDefaultName(
+            specCanonicalName: specCanonicalName,
+            display: memberDisplay
+        )
+        let hiddenSelf = "__LilaDefaultSelf"
+        let receiverName = "__LilaDefaultReceiver"
+        let selfConstraint = LilaTypespecExpr.named(
+            name: specCanonicalName,
+            typeArgs: specTypeParams.map { .custom($0.name) }
+        )
+        let selfParam = LilaTypeParam(name: hiddenSelf, constraint: selfConstraint, kind: .type, allowsLocal: !isMutating && assocNames.isEmpty)
+        var helperParams: [LilaParam] = []
+        if includeSelf {
+            let selfType: LilaType
+            if isConsuming {
+                selfType = .custom(hiddenSelf)
+            } else if isMutating {
+                selfType = .pointer(.local(isMutable: true), .custom(hiddenSelf))
+            } else {
+                selfType = .custom(hiddenSelf)
+            }
+            helperParams.append(LilaParam(name: receiverName, type: selfType, isTake: isConsuming))
+        }
+        helperParams.append(contentsOf: params.map { p in
+            LilaParam(
+                name: p.name,
+                type: p.type,
+                isTake: p.isTake,
+                isComptime: p.isComptime,
+                isMutable: p.isMutable,
+                defaultValue: p.defaultValue
+            )
+        })
+
+        var rewriter = DefaultSelfRewriter(replacement: hiddenSelf, receiver: receiverName, associatedNames: assocNames)
+        let rewrittenParams = try helperParams.map { try rewriter.rewriteParam($0) }
+        let rewrittenReturn = try rewriter.rewriteType(returnType)
+        let rewrittenBody = try rewriter.rewriteStmts(resolvedBody)
+
+        let helperAnnotations = helperAnnotationsForDefault(
+            annotations,
+            receiverName: includeSelf ? receiverName : nil,
+            includeSelf: includeSelf,
+            isMutating: isMutating,
+            isConsuming: isConsuming,
+            returnType: returnType
+        )
+        let helperStmt = LilaStmt.funcDecl(
+            visibility: .private,
+            annotations: helperAnnotations,
+            isComptime: false,
+            name: helperName,
+            typeParams: specTypeParams + [selfParam],
+            params: rewrittenParams,
+            returnType: rewrittenReturn,
+            isSingleExprBody: defaultImpl.isSingleExprBody,
+            body: rewrittenBody,
+            whereDecls: []
+        )
+        declStrictness[helperName] = context.strictness
+        declAllowedWarnings[helperName] = context.allowedWarnings.union(helperAnnotations.allowedWarnings)
+        defaultHelperSpecNames[helperName] = specCanonicalName
+        var refs = (vars: Set<String>(), calls: Set<String>())
+        LilaModuleSystem.collectExprReferences(in: rewrittenBody, into: &refs)
+        funcReferencesByCanonical[helperName] = refs
+        otherDeclStmts.append((helperName, context.isStdlib, context.moduleID, context.strictness, helperStmt))
+        return LilaTypespecDefaultBody(body: [], isSingleExprBody: defaultImpl.isSingleExprBody, helperName: helperName)
+    }
+
+    private func helperAnnotationsForDefault(
+        _ annotations: LilaAnnotations,
+        receiverName: String?,
+        includeSelf: Bool,
+        isMutating: Bool,
+        isConsuming: Bool,
+        returnType: LilaType
+    ) -> LilaAnnotations {
+        var lifetime: [LilaLifetimeSource]? = annotations.lifetime
+        if let receiverName {
+            if let current = lifetime {
+                lifetime = current.map { source in
+                    guard source.paramName == "self" else { return source }
+                    return LilaLifetimeSource(
+                        isMutable: source.isMutable,
+                        isCopy: source.isCopy,
+                        isImmortal: source.isImmortal,
+                        paramName: receiverName
+                    )
+                }
+            } else if !isConsuming && containsLocalBorrow(returnType) {
+                lifetime = [LilaLifetimeSource(isMutable: isMutating, paramName: receiverName)]
+            }
+        }
+        let hiddenWarnings = LilaAllowedWarnings([.missingEffects, .missingDocumentation, .broadEffects])
+        let mergedAllowed = annotations.allowedWarnings.union(hiddenWarnings)
+        guard lifetime != annotations.lifetime || mergedAllowed != annotations.allowedWarnings else { return annotations }
+        return LilaAnnotations(
+            sideEffects: annotations.sideEffects,
+            rawSideEffectTokens: annotations.rawSideEffectTokens,
+            forbiddenSideEffectTokens: annotations.forbiddenSideEffectTokens,
+            duplicateTierTokens: annotations.duplicateTierTokens,
+            adaptsEffects: annotations.adaptsEffects,
+            adaptsCount: annotations.adaptsCount,
+            lifetime: lifetime,
+            rawNames: annotations.rawNames,
+            allowedWarnings: mergedAllowed
+        )
+    }
+
+    private func containsLocalBorrow(_ type: LilaType) -> Bool {
+        switch type {
+        case .pointer(.local, _):
+            return true
+        case .tuple(let elems):
+            return elems.contains(where: containsLocalBorrow)
+        case .generic(_, let args):
+            return args.contains(where: containsLocalBorrow)
+        case .pointer(_, let inner), .localComposite(let inner):
+            return containsLocalBorrow(inner)
+        default:
+            return false
+        }
+    }
+
+    private func allocateSyntheticDefaultName(specCanonicalName: String, display: String) -> String {
+        nextSyntheticDefaultID += 1
+        let base = specCanonicalName.replacingOccurrences(of: ".", with: "_")
+        return "__LilaTypespecDefault_\(base)_\(nextSyntheticDefaultID)"
     }
 
     private func emitUnusedOpenDiagnostics() throws {
@@ -944,6 +1201,67 @@ final class ModuleResolutionContext {
         return PrunedModuleDeclarations(constStmts: constStmts, otherEntries: otherEntries)
     }
 
+    private func adjustDefaultHelperLocality(
+        _ entries: [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, strictness: LilaStrictnessLevel, stmt: LilaStmt)]
+    ) -> [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, strictness: LilaStrictnessLevel, stmt: LilaStmt)] {
+        var bodies: [String: LilaTypespecExpr] = [:]
+        for item in entries {
+            if case .typespecDecl(_, let name, _, _, _, let body) = item.stmt, let body {
+                bodies[name] = body
+            }
+        }
+        func impliesEscapable(_ expr: LilaTypespecExpr, visited: Set<String>) -> Bool {
+            switch expr {
+            case .named(let name, _):
+                if ["Escapable", "Frozen", "Number", "SignedInt", "UnsignedInt", "Integer", "FloatingPoint"].contains(name) {
+                    return true
+                }
+                guard !visited.contains(name), let body = bodies[name] else { return false }
+                var next = visited
+                next.insert(name)
+                return impliesEscapable(body, visited: next)
+            case .callable:
+                return false
+            case .behavioral:
+                return false
+            case .intersection(let l, let r):
+                return impliesEscapable(l, visited: visited) || impliesEscapable(r, visited: visited)
+            case .union(let l, let r):
+                return impliesEscapable(l, visited: visited) && impliesEscapable(r, visited: visited)
+            }
+        }
+        return entries.map { item in
+            guard case .funcDecl(let visibility, let annotations, let isComptime, let name, let typeParams, let params, let ret, let isSingle, let body, let whereDecls) = item.stmt,
+                  let specName = defaultHelperSpecNames[name],
+                  let specBody = bodies[specName],
+                  let lastIdx = typeParams.lastIndex(where: { $0.name == "__LilaDefaultSelf" }) else {
+                return item
+            }
+            let shouldAllowLocal = typeParams[lastIdx].allowsLocal && !impliesEscapable(specBody, visited: [])
+            if typeParams[lastIdx].allowsLocal == shouldAllowLocal { return item }
+            var newTPs = typeParams
+            newTPs[lastIdx] = LilaTypeParam(
+                name: typeParams[lastIdx].name,
+                constraint: typeParams[lastIdx].constraint,
+                kind: typeParams[lastIdx].kind,
+                allowsLocal: shouldAllowLocal
+            )
+            let updated = LilaStmt.funcDecl(
+                visibility: visibility,
+                annotations: annotations,
+                isComptime: isComptime,
+                name: name,
+                typeParams: newTPs,
+                params: params,
+                returnType: ret,
+                isSingleExprBody: isSingle,
+                body: body,
+                whereDecls: whereDecls
+            )
+            return (item.canonicalName, item.isStdlib, item.moduleID, item.strictness, updated)
+        }
+    }
+
     func finalize(onlyNewEntryItemsFrom entryStartIndex: Int?) throws -> ResolvedProgram {
         if let entryStartIndex {
             if let entryID = tree.entryModuleID {
@@ -989,6 +1307,8 @@ final class ModuleResolutionContext {
         if !activeDeferredComptimeCF {
             try emitUnusedOpenDiagnostics()
         }
+
+        finalOtherEntries = adjustDefaultHelperLocality(finalOtherEntries)
 
         var finalOtherStmts: [LilaStmt] = []
         var comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:]
@@ -1089,6 +1409,45 @@ extension LilaModuleSystem {
                 throw error.withSpan(span)
             }
             throw error
+        }
+    }
+}
+
+
+/// Rewrites `Self` types and type-qualified `Self` references inside a synthesized
+/// typespec default helper so the body can be checked against an abstract type
+/// parameter constrained by the declaring typespec.
+private struct DefaultSelfRewriter: LilaASTRewriter {
+    let replacement: String
+    let receiver: String
+    let associatedNames: Set<String>
+
+    mutating func rewriteType(_ type: LilaType) throws -> LilaType {
+        try rewriteSelfType(type)
+    }
+
+    private func rewriteSelfType(_ type: LilaType) throws -> LilaType {
+        if type == .selfType { return .custom(replacement) }
+        if case .custom(let name) = type, associatedNames.contains(name) {
+            return .associated(base: .custom(replacement), member: name)
+        }
+        return try type.mapChildren { try rewriteSelfType($0) }
+    }
+
+    mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
+        switch expr {
+        case .selfRef:
+            return .variable(receiver)
+        case .variable("Self"):
+            return .variable(replacement)
+        case .call("Self", let args):
+            return try LilaExpr.call(name: replacement, args: args).mapChildren(&self)
+        case .genericCall("Self", let typeArgs, let args):
+            return try LilaExpr.genericCall(name: replacement, typeArgs: typeArgs, args: args).mapChildren(&self)
+        case .qualifiedVariant("Self", let typeArgs, let variant, let args):
+            return try LilaExpr.qualifiedVariant(typeName: replacement, typeArgs: typeArgs, variant: variant, args: args).mapChildren(&self)
+        default:
+            return try expr.mapChildren(&self)
         }
     }
 }

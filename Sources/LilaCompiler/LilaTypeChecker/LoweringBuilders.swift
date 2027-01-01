@@ -248,6 +248,15 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             }
+            if let defaultOp = try inheritedDefaultOperator(op: op, arity: 1, on: operandType, ctx: ctx),
+               defaultOp.params.count == 1,
+               defaultOp.params[0].type == operandType {
+                return try emitDefaultOperatorCall(
+                    defaultOp,
+                    operands: [(rawOperand, operandExpr, operandType, operandIsolation)],
+                    ctx: &ctx
+                )
+            }
 
             return nil
         }
@@ -307,6 +316,10 @@ extension LilaTypeChecker {
                 (lhsType, 0),
                 (rhsType, 1),
             ]
+            let operands: [(raw: LilaExpr, lowered: LilaExpr, type: LilaType, isolation: IsolationOrigin?)] = [
+                (rawLhs, lhs, lhsType, lhsIsolation),
+                (rawRhs, rhs, rhsType, rhsIsolation),
+            ]
             for (ownerType, targetIndex) in candidates {
                 if let owner = try lookupOwner(for: ownerType, ctx: &ctx),
                    let opDecl = owner.operators[key],
@@ -317,17 +330,78 @@ extension LilaTypeChecker {
                         owner: owner,
                         ownerType: ownerType,
                         opDecl: opDecl,
-                        operands: [
-                            (rawLhs, lhs, lhsType, lhsIsolation),
-                            (rawRhs, rhs, rhsType, rhsIsolation),
-                        ],
+                        operands: operands,
                         targetIndex: targetIndex,
                         ctx: &ctx
                     )
                 }
             }
+            for (ownerType, _) in candidates {
+                if let defaultOp = try inheritedDefaultOperator(op: op, arity: 2, on: ownerType, ctx: ctx),
+                   defaultOp.params.count == 2,
+                   defaultOp.params[0].type == lhsType,
+                   defaultOp.params[1].type == rhsType {
+                    return try emitDefaultOperatorCall(defaultOp, operands: operands, ctx: &ctx)
+                }
+            }
+            if op == .notEqual, lhsType == rhsType,
+               typeSatisfies(lhsType, .named(name: "Equatable", typeArgs: []), ctx: ctx),
+               let owner = try lookupOwner(for: lhsType, ctx: &ctx),
+               let eqDecl = owner.operators[OperatorKey(op: .equal, arity: 2)] {
+                let eq = try lowerOperatorCall(
+                    op: .equal,
+                    arity: 2,
+                    owner: owner,
+                    ownerType: lhsType,
+                    opDecl: eqDecl,
+                    operands: operands,
+                    targetIndex: 0,
+                    ctx: &ctx
+                )
+                return (.unary(op: .not, expr: eq.0), .bool)
+            }
+            if op == .notEqual, lhsType == rhsType,
+               typeSatisfies(lhsType, .named(name: "Equatable", typeArgs: []), ctx: ctx) {
+                return (.unary(op: .not, expr: .binary(op: .equal, lhs: lhs, rhs: rhs)), .bool)
+            }
 
             return nil
+        }
+
+        private static func emitDefaultOperatorCall(
+            _ def: ResolvedTypespecDefault,
+            operands: [(raw: LilaExpr, lowered: LilaExpr, type: LilaType, isolation: IsolationOrigin?)],
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType) {
+            guard let sig = ctx.program.env.lookupFunctionByCanonical(def.helperName) else {
+                throw LilaCompileError.undefinedFunction(def.helperName)
+            }
+            let rawArgs = operands.map { LilaCallArg(expr: $0.raw) }
+            let preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)] = operands.map {
+                ($0.lowered, $0.type, $0.isolation)
+            }
+            let invMeta = operands.map { op in
+                ArgInvocationMeta(
+                    origin: nil,
+                    isAbstract: LilaTypeChecker.isAbstractType(op.type, ctx: ctx),
+                    containsLocal: LilaTypeChecker.containsLocalType(
+                        op.type,
+                        env: ctx.program.env,
+                        activeTypeParams: ctx.callable.activeTypeParams
+                    )
+                )
+            }
+            let call = try checkGenericFunctionCallInternal(
+                sig: sig,
+                explicitTypeArgs: def.helperTypeArgs,
+                args: rawArgs,
+                expectedType: nil,
+                checkEffectsAtCallSite: true,
+                rejectAllIsolation: false,
+                precomputedArgs: (preChecked: preChecked, invMeta: invMeta),
+                ctx: &ctx
+            )
+            return (call.expr, call.returnType)
         }
     }
 

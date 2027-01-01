@@ -1008,7 +1008,7 @@ extension LilaTypeChecker {
         case .behavioral(let members):
             for member in members {
                 switch member {
-                case .method(_, let isMutating, _, _, _, _) where isMutating:
+                case .method(_, let isMutating, _, _, _, _, _) where isMutating:
                     return true
                 case .field(let isMutable, _, _) where isMutable:
                     return true
@@ -1261,7 +1261,7 @@ extension LilaTypeChecker {
             case .field(let isMutable, let name, let type):
                 let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
                 caps.fields[name] = (isMutable, subType)
-            case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
+            case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, _):
                 let subParams = params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
@@ -1277,7 +1277,7 @@ extension LilaTypeChecker {
                     body: []
                 )
                 caps.methods[name, default: []].append(method)
-            case .operatorReq(let annotations, let op, let params, let ret):
+            case .operatorReq(let annotations, let op, let params, let ret, _):
                 let subParams = params.map {
                     substituteTypeRaw($0.type, map: [:], selfType: selfType)
                 }
@@ -1295,7 +1295,7 @@ extension LilaTypeChecker {
                     isStatic: true,
                     isStaticConstant: true
                 )
-            case .staticMethod(let annotations, let name, let params, let ret):
+            case .staticMethod(let annotations, let name, let params, let ret, _):
                 let subParams = params.map {
                     LilaParam(
                         name: $0.name,

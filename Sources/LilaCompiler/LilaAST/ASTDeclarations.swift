@@ -325,12 +325,26 @@ public struct LilaTypespecRef: Equatable, Hashable, Sendable {
     }
 }
 
-public enum LilaTypespecMember: Equatable, Hashable, Sendable {
-    case method(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType)
+public struct LilaTypespecDefaultBody: Equatable, Sendable {
+    public var body: [LilaStmt]
+    public var isSingleExprBody: Bool
+    public var helperName: String?
+
+    public init(body: [LilaStmt], isSingleExprBody: Bool, helperName: String? = nil) {
+        self.body = body
+        self.isSingleExprBody = isSingleExprBody
+        self.helperName = helperName
+    }
+
+    public var hasBody: Bool { !body.isEmpty }
+}
+
+public enum LilaTypespecMember: Equatable, Sendable {
+    case method(annotations: LilaAnnotations, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case field(isMutable: Bool, name: String, type: LilaType)
-    case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
+    case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case associatedType(name: String, constraint: LilaTypespecExpr?)
-    case staticMethod(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType)
+    case staticMethod(annotations: LilaAnnotations, name: String, params: [LilaParam], returnType: LilaType, defaultImpl: LilaTypespecDefaultBody? = nil)
     case staticConstant(name: String, type: LilaType)
 
     public static func method(
@@ -340,7 +354,7 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable {
         params: [LilaParam],
         returnType: LilaType
     ) -> LilaTypespecMember {
-        .method(annotations: .empty, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType)
+        .method(annotations: .empty, isMutating: isMutating, isConsuming: isConsuming, name: name, params: params, returnType: returnType, defaultImpl: nil)
     }
 
     public static func operatorReq(
@@ -348,7 +362,49 @@ public enum LilaTypespecMember: Equatable, Hashable, Sendable {
         params: [LilaParam],
         returnType: LilaType
     ) -> LilaTypespecMember {
-        .operatorReq(annotations: .empty, op: op, params: params, returnType: returnType)
+        .operatorReq(annotations: .empty, op: op, params: params, returnType: returnType, defaultImpl: nil)
+    }
+}
+
+extension LilaTypespecMember: Hashable {
+    // Default bodies are implementation payloads. Ignoring them in the hash keeps
+    // requirement identity stable while Equatable still compares the full member.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, _):
+            hasher.combine(0)
+            hasher.combine(annotations)
+            hasher.combine(isMutating)
+            hasher.combine(isConsuming)
+            hasher.combine(name)
+            hasher.combine(params)
+            hasher.combine(returnType)
+        case .field(let isMutable, let name, let type):
+            hasher.combine(1)
+            hasher.combine(isMutable)
+            hasher.combine(name)
+            hasher.combine(type)
+        case .operatorReq(let annotations, let op, let params, let returnType, _):
+            hasher.combine(2)
+            hasher.combine(annotations)
+            hasher.combine(op)
+            hasher.combine(params)
+            hasher.combine(returnType)
+        case .associatedType(let name, let constraint):
+            hasher.combine(3)
+            hasher.combine(name)
+            hasher.combine(constraint)
+        case .staticMethod(let annotations, let name, let params, let returnType, _):
+            hasher.combine(4)
+            hasher.combine(annotations)
+            hasher.combine(name)
+            hasher.combine(params)
+            hasher.combine(returnType)
+        case .staticConstant(let name, let type):
+            hasher.combine(5)
+            hasher.combine(name)
+            hasher.combine(type)
+        }
     }
 }
 

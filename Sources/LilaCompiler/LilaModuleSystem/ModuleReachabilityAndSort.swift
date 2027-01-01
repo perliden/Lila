@@ -244,9 +244,9 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
                     if let constraint { collectTypespec(constraint) }
                 case .field(_, _, let type):
                     collectType(type)
-                case .method(_, _, _, _, let params, let returnType),
-                     .operatorReq(_, _, let params, let returnType),
-                     .staticMethod(_, _, let params, let returnType):
+                case .method(_, _, _, _, let params, let returnType, _),
+                     .operatorReq(_, _, let params, let returnType, _),
+                     .staticMethod(_, _, let params, let returnType, _):
                     for param in params { collectType(param.type) }
                     collectType(returnType)
                 case .staticConstant(_, let type):

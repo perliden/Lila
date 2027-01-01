@@ -80,6 +80,67 @@ extension LilaTypeChecker {
         )
     }
 
+    static func materializeSynchronizedDefaultMethods(
+        into obj: inout CheckedObjectDef,
+        targetType: LilaType,
+        ctx: inout CheckContext
+    ) throws {
+        let defaults = try inheritedInstanceMethodDefaultsForSynchronization(on: targetType, ctx: ctx)
+        for def in defaults where obj.methods[def.memberName] == nil {
+            guard let helperSig = ctx.program.env.lookupFunctionByCanonical(def.helperName),
+                  let rawBody = helperSig.rawBody else {
+                throw LilaCompileError.undefinedFunction(def.helperName)
+            }
+            let substituted = try rawBody.map {
+                try substituteStmt(
+                    $0,
+                    map: ["__LilaDefaultSelf": targetType],
+                    selfType: targetType,
+                    ctx: ctx
+                )
+            }
+            var bodyRewriter = SynchronizedDefaultBodyRewriter()
+            let body = try bodyRewriter.rewriteStmts(substituted)
+            let method = LilaObjectMethod(
+                annotations: def.annotations,
+                visibility: .public,
+                isMutating: def.isMutating,
+                isConsuming: false,
+                name: def.memberName,
+                params: def.params,
+                returnType: def.returnType,
+                body: body,
+                isStatic: false
+            )
+            obj.methods[def.memberName] = method
+            obj.rawMethods.append(method)
+
+            // Wrapper bodies must be checked like ordinary synchronized methods
+            // so the helper call is specialized and lowered before codegen.
+            var usedEffects: LilaEffectSet = .pure
+            var violatesPurity = false
+            var invokedEffectAgnostic = false
+            let objDefault = obj.annotations.effectiveEffects(default: .contained)
+            if let checked = try checkObjectMethod(
+                method,
+                def: obj,
+                name: obj.name,
+                selfType: targetType,
+                defaultEffects: objDefault,
+                typeIsPure: obj.annotations.isPure,
+                combinedUsedEffects: &usedEffects,
+                combinedViolatesPurity: &violatesPurity,
+                combinedInvokedEffectAgnosticRequirement: &invokedEffectAgnostic,
+                ctx: &ctx
+            ) {
+                obj.methods[def.memberName] = checked
+                if let idx = obj.rawMethods.firstIndex(where: { $0.name == def.memberName && !$0.isStatic }) {
+                    obj.rawMethods[idx] = checked
+                }
+            }
+        }
+    }
+
     private static func declarationTargetType(_ name: String, typeParams: [LilaTypeParam]) -> LilaType {
         typeParams.isEmpty
             ? .custom(name)
@@ -108,6 +169,7 @@ extension LilaTypeChecker {
     ) throws {
         let typeDisplay = type.descriptionName
         let baseName = baseTypeName(of: type) ?? typeDisplay
+        try validateAllInheritedDefaults(for: type, ctx: ctx)
 
         for ref in conformances {
             if (ref.name == "Contiguous" || ref.name == "MutContiguous"
@@ -270,6 +332,7 @@ extension LilaTypeChecker {
             reqs.operators,
             on: type,
             typespecDisplay: typespecDisplay,
+            allowBuiltInEquatableNotEqual: specDef.isBuiltIn && specDef.name == "Equatable",
             ctx: ctx
         )
 
@@ -344,6 +407,9 @@ extension LilaTypeChecker {
         for req in requirements {
             guard let impl = lookupStaticMemberForConformance(name: req.name, on: type, ctx: ctx),
                   !impl.isStaticConstant else {
+                if try inheritedDefaultStaticMethod(named: req.name, on: type, ctx: ctx) != nil {
+                    continue
+                }
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
@@ -517,6 +583,9 @@ extension LilaTypeChecker {
     ) throws {
         for methodReq in requirements {
             guard let (impl, implEffects) = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
+                if try inheritedDefaultInstanceMethod(named: methodReq.name, on: type, ctx: ctx) != nil {
+                    continue
+                }
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
@@ -735,6 +804,7 @@ extension LilaTypeChecker {
         _ requirements: [(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)],
         on type: LilaType,
         typespecDisplay: String,
+        allowBuiltInEquatableNotEqual: Bool,
         ctx: CheckContext
     ) throws {
         for opReq in requirements {
@@ -841,6 +911,11 @@ extension LilaTypeChecker {
                     type: type,
                     typespecDisplay: typespecDisplay
                 )
+            } else if allowBuiltInEquatableNotEqual && opReq.op == .notEqual && opReq.params.count == 2 {
+                // Built-in Equatable supplies `a != b` as `not (a == b)` unless overridden.
+                continue
+            } else if try inheritedDefaultOperator(op: opReq.op, arity: opReq.params.count, on: type, ctx: ctx) != nil {
+                continue
             } else {
                 throw conformanceError(
                     type: type,
@@ -936,11 +1011,11 @@ extension LilaTypeChecker {
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, _):
                     let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
                     let resolvedRet = resolveReqType(ret)
                     reqs.methods.append((annotations, isMutating, isConsuming, name, resolvedParams, resolvedRet))
-                case .operatorReq(let annotations, let op, let params, let ret):
+                case .operatorReq(let annotations, let op, let params, let ret, _):
                     let resolvedParams = params.map {
                         LilaParam(
                             name: $0.name,
@@ -954,7 +1029,7 @@ extension LilaTypeChecker {
                     reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
                 case .staticConstant(let name, let type):
                     reqs.staticConstants.append((name, resolveReqType(type)))
-                case .staticMethod(let annotations, let name, let params, let ret):
+                case .staticMethod(let annotations, let name, let params, let ret, _):
                     let resolvedParams = params.map {
                         LilaParam(
                             name: $0.name,
@@ -1081,7 +1156,7 @@ extension LilaTypeChecker {
                         name: name,
                         type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
                     )
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
                     return .method(
                         annotations: annotations,
                         isMutating: isMutating,
@@ -1096,9 +1171,10 @@ extension LilaTypeChecker {
                                 isMutable: $0.isMutable
                             )
                         },
-                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
+                        defaultImpl: defaultImpl
                     )
-                case .operatorReq(let annotations, let op, let params, let ret):
+                case .operatorReq(let annotations, let op, let params, let ret, let defaultImpl):
                     return .operatorReq(
                         annotations: annotations,
                         op: op,
@@ -1111,14 +1187,15 @@ extension LilaTypeChecker {
                                 isMutable: $0.isMutable
                             )
                         },
-                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
+                        defaultImpl: defaultImpl
                     )
                 case .staticConstant(let name, let type):
                     return .staticConstant(
                         name: name,
                         type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
                     )
-                case .staticMethod(let annotations, let name, let params, let ret):
+                case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
                     return .staticMethod(
                         annotations: annotations,
                         name: name,
@@ -1131,7 +1208,8 @@ extension LilaTypeChecker {
                                 isMutable: $0.isMutable
                             )
                         },
-                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap),
+                        defaultImpl: defaultImpl
                     )
                 }
             })

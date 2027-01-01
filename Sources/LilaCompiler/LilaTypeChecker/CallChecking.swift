@@ -1624,7 +1624,8 @@ extension LilaTypeChecker {
         let genEff = effectiveEffects(for: sig)
         let allowContainedLocal = ctx.callable.isPure && genEff == .contained
         let adaptsCalleeInAdaptsScope = ctx.callable.isAdaptsScope && sig.annotations.adaptsEffects
-        if checkEffectsAtCallSite {
+        let deferredDefaultHelper = isUnannotatedTypespecDefaultHelper(sig)
+        if checkEffectsAtCallSite && !deferredDefaultHelper {
             if adaptsCalleeInAdaptsScope {
                 try ctx.withAdaptingOperation { inner in
                     try checkDirectCallableEffects(
@@ -1969,6 +1970,7 @@ extension LilaTypeChecker {
         }
         let callerAllowedEffects = ctx.callable.allowedEffects
         let tracksCallerEffects: Bool = {
+            if isUnannotatedTypespecDefaultHelper(sig) { return true }
             if !comptimeParamDescriptors.isEmpty { return true }
             guard let rawBody = sig.rawBody else { return false }
             return containsCallerEffectsReflect(rawBody, env: ctx.program.env, rootName: sig.canonicalName)
@@ -2157,9 +2159,11 @@ extension LilaTypeChecker {
             ctx.callable.activeComptimeParamDescriptors = comptimeParamDescriptors
             ctx.callable.strictness = ctx.program.declStrictness[sig.canonicalName] ?? ctx.program.entryStrictness
             ctx.callable.allowedWarnings = (ctx.program.declAllowedWarnings[sig.canonicalName] ?? .empty).union(sig.annotations.allowedWarnings)
-            let baseAllowed = sig.isComptime
-                ? sig.annotations.effectiveEffects(default: .contained)
-                : sig.annotations.effectiveEffects(default: .unannotatedDefault)
+            let baseAllowed = isUnannotatedTypespecDefaultHelper(sig)
+                ? callerAllowedEffects
+                : (sig.isComptime
+                    ? sig.annotations.effectiveEffects(default: .contained)
+                    : sig.annotations.effectiveEffects(default: .unannotatedDefault))
             let extraTeardown = channelReceiverBodyExtraEffects(
                 canonicalName: sig.canonicalName,
                 elementType: typeArgs.count == 1 ? typeArgs[0] : nil,

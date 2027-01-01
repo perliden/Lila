@@ -123,12 +123,18 @@ struct LilaCacheLilaTypespecRefDTO: Codable, Equatable, Hashable, Sendable {
     let typeArgs: [LilaCacheLilaTypeDTO]
 }
 
+struct LilaCacheLilaTypespecDefaultBodyDTO: Codable, Equatable, Hashable, Sendable {
+    let body: [LilaCacheLilaStmtDTO]
+    let isSingleExprBody: Bool
+    let helperName: String?
+}
+
 indirect enum LilaCacheLilaTypespecMemberDTO: Codable, Equatable, Hashable, Sendable {
-    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
+    case method(annotations: LilaCacheLilaAnnotationsDTO, isMutating: Bool, isConsuming: Bool, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case field(isMutable: Bool, name: String, type: LilaCacheLilaTypeDTO)
-    case operatorReq(annotations: LilaCacheLilaAnnotationsDTO, op: LilaCacheLilaOperatorSymbolDTO, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
+    case operatorReq(annotations: LilaCacheLilaAnnotationsDTO, op: LilaCacheLilaOperatorSymbolDTO, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case associatedType(name: String, constraint: LilaCacheLilaTypespecExprDTO?)
-    case staticMethod(annotations: LilaCacheLilaAnnotationsDTO, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO)
+    case staticMethod(annotations: LilaCacheLilaAnnotationsDTO, name: String, params: [LilaCacheLilaParamDTO], returnType: LilaCacheLilaTypeDTO, defaultImpl: LilaCacheLilaTypespecDefaultBodyDTO?)
     case staticConstant(name: String, type: LilaCacheLilaTypeDTO)
 }
 
@@ -604,21 +610,61 @@ extension LilaCacheLilaTypespecRefDTO {
     }
 }
 
+extension LilaTypespecDefaultBody {
+    func toCacheDTO() -> LilaCacheLilaTypespecDefaultBodyDTO {
+        LilaCacheLilaTypespecDefaultBodyDTO(
+            body: body.map { $0.toCacheDTO() },
+            isSingleExprBody: isSingleExprBody,
+            helperName: helperName
+        )
+    }
+}
+
+extension LilaCacheLilaTypespecDefaultBodyDTO {
+    func toModel() -> LilaTypespecDefaultBody {
+        LilaTypespecDefaultBody(
+            body: body.map { $0.toModel() },
+            isSingleExprBody: isSingleExprBody,
+            helperName: helperName
+        )
+    }
+}
+
 extension LilaTypespecMember {
     func toCacheDTO() -> LilaCacheLilaTypespecMemberDTO {
         switch self {
-        case .method(annotations: let __p0, isMutating: let __p1, isConsuming: let __pCons, name: let __p2, params: let __p3, returnType: let __p4):
-            return .method(annotations: (__p0).toCacheDTO(), isMutating: __p1, isConsuming: __pCons, name: __p2, params: (__p3).map { __v65 in (__v65).toCacheDTO() }, returnType: (__p4).toCacheDTO())
-        case .field(isMutable: let __p0, name: let __p1, type: let __p2):
-            return .field(isMutable: __p0, name: __p1, type: (__p2).toCacheDTO())
-        case .operatorReq(annotations: let __p0, op: let __p1, params: let __p2, returnType: let __p3):
-            return .operatorReq(annotations: (__p0).toCacheDTO(), op: (__p1).toCacheDTO(), params: (__p2).map { __v66 in (__v66).toCacheDTO() }, returnType: (__p3).toCacheDTO())
-        case .associatedType(name: let __p0, constraint: let __p1):
-            return .associatedType(name: __p0, constraint: (__p1).map { __v67 in (__v67).toCacheDTO() })
-        case .staticMethod(annotations: let __p0, name: let __p1, params: let __p2, returnType: let __p3):
-            return .staticMethod(annotations: (__p0).toCacheDTO(), name: __p1, params: (__p2).map { __v67 in (__v67).toCacheDTO() }, returnType: (__p3).toCacheDTO())
-        case .staticConstant(name: let __p0, type: let __p1):
-            return .staticConstant(name: __p0, type: (__p1).toCacheDTO())
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+            return .method(
+                annotations: annotations.toCacheDTO(),
+                isMutating: isMutating,
+                isConsuming: isConsuming,
+                name: name,
+                params: params.map { $0.toCacheDTO() },
+                returnType: returnType.toCacheDTO(),
+                defaultImpl: defaultImpl?.toCacheDTO()
+            )
+        case .field(let isMutable, let name, let type):
+            return .field(isMutable: isMutable, name: name, type: type.toCacheDTO())
+        case .operatorReq(let annotations, let op, let params, let returnType, let defaultImpl):
+            return .operatorReq(
+                annotations: annotations.toCacheDTO(),
+                op: op.toCacheDTO(),
+                params: params.map { $0.toCacheDTO() },
+                returnType: returnType.toCacheDTO(),
+                defaultImpl: defaultImpl?.toCacheDTO()
+            )
+        case .associatedType(let name, let constraint):
+            return .associatedType(name: name, constraint: constraint?.toCacheDTO())
+        case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+            return .staticMethod(
+                annotations: annotations.toCacheDTO(),
+                name: name,
+                params: params.map { $0.toCacheDTO() },
+                returnType: returnType.toCacheDTO(),
+                defaultImpl: defaultImpl?.toCacheDTO()
+            )
+        case .staticConstant(let name, let type):
+            return .staticConstant(name: name, type: type.toCacheDTO())
         }
     }
 }
@@ -626,18 +672,38 @@ extension LilaTypespecMember {
 extension LilaCacheLilaTypespecMemberDTO {
     func toModel() -> LilaTypespecMember {
         switch self {
-        case .method(annotations: let __p0, isMutating: let __p1, isConsuming: let __pCons, name: let __p2, params: let __p3, returnType: let __p4):
-            return .method(annotations: (__p0).toModel(), isMutating: __p1, isConsuming: __pCons, name: __p2, params: (__p3).map { __v68 in (__v68).toModel() }, returnType: (__p4).toModel())
-        case .field(isMutable: let __p0, name: let __p1, type: let __p2):
-            return .field(isMutable: __p0, name: __p1, type: (__p2).toModel())
-        case .operatorReq(annotations: let __p0, op: let __p1, params: let __p2, returnType: let __p3):
-            return .operatorReq(annotations: (__p0).toModel(), op: (__p1).toModel(), params: (__p2).map { __v69 in (__v69).toModel() }, returnType: (__p3).toModel())
-        case .associatedType(name: let __p0, constraint: let __p1):
-            return .associatedType(name: __p0, constraint: (__p1).map { __v70 in (__v70).toModel() })
-        case .staticMethod(annotations: let __p0, name: let __p1, params: let __p2, returnType: let __p3):
-            return .staticMethod(annotations: (__p0).toModel(), name: __p1, params: (__p2).map { __v70 in (__v70).toModel() }, returnType: (__p3).toModel())
-        case .staticConstant(name: let __p0, type: let __p1):
-            return .staticConstant(name: __p0, type: (__p1).toModel())
+        case .method(let annotations, let isMutating, let isConsuming, let name, let params, let returnType, let defaultImpl):
+            return .method(
+                annotations: annotations.toModel(),
+                isMutating: isMutating,
+                isConsuming: isConsuming,
+                name: name,
+                params: params.map { $0.toModel() },
+                returnType: returnType.toModel(),
+                defaultImpl: defaultImpl?.toModel()
+            )
+        case .field(let isMutable, let name, let type):
+            return .field(isMutable: isMutable, name: name, type: type.toModel())
+        case .operatorReq(let annotations, let op, let params, let returnType, let defaultImpl):
+            return .operatorReq(
+                annotations: annotations.toModel(),
+                op: op.toModel(),
+                params: params.map { $0.toModel() },
+                returnType: returnType.toModel(),
+                defaultImpl: defaultImpl?.toModel()
+            )
+        case .associatedType(let name, let constraint):
+            return .associatedType(name: name, constraint: constraint?.toModel())
+        case .staticMethod(let annotations, let name, let params, let returnType, let defaultImpl):
+            return .staticMethod(
+                annotations: annotations.toModel(),
+                name: name,
+                params: params.map { $0.toModel() },
+                returnType: returnType.toModel(),
+                defaultImpl: defaultImpl?.toModel()
+            )
+        case .staticConstant(let name, let type):
+            return .staticConstant(name: name, type: type.toModel())
         }
     }
 }

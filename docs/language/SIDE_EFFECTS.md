@@ -94,6 +94,7 @@ An explicit `@effects(...)` annotation completely replaces the default.
 | Top-level / nested `fn`, methods on `object` / `local object` / `isolated object`, `union` methods | `@banEffects(Globals)` (`Outside, Concurrency, Blocking`) | Forbids `Globals` |
 | `object` / `local object` / `isolated object` / `union` headers | `@banEffects(Globals)` | Members inherit unless explicitly narrowed |
 | Behavioral `typespec` requirements & unannotated `Callable` / `CallableMut` / `CallableOnce` bounds | **Effect-agnostic** | Checked at monomorphization; explicit annotations are hard contracts |
+| Defaulted behavioral `typespec` requirements | Inherits the requirement's annotation; if unannotated, effect-agnostic | An unannotated default's concrete effects are computed per implementor from its direct effects plus requirements it calls; explicit annotations on the requirement are hard contracts for both overrides and the default |
 | Plain function pointers `(P...) -> R`, erased closures (`single const ptr (P...) -> R`, `view (P...) -> R`), `Invocation<R>` | `@banEffects(Globals)` | Forbids `Globals`; erased-box captures must satisfy `deinitEffects(field) ⊆ boxEffects` |
 | Unboxed closure literals (inline or standalone) | Ceiling `@banEffects(Globals)`; infers minimal `Pure`, `Contained`, or non-`Globals` `usedEffects` | Explicit `@effects(...)` may opt into `Globals`, `Globals.Read`, or `Globals.Write`; exempt from `[missingEffects]` / `[broadEffects]` when unannotated |
 | Local argument closures (`map`, `withSlice`, etc.) | Body allows `Outside, Concurrency, Blocking`; infers `Pure`, `Contained`, or narrowed `usedEffects` | Keeps effect-free callbacks pure |
@@ -103,6 +104,8 @@ An explicit `@effects(...)` annotation completely replaces the default.
 | `comptime` functions / blocks / expressions | `@effects(Contained)` | Rejects all ambient effects (`Debug.println` allowed) |
 
 ---
+
+**Default methods & effect contracts:** An unannotated default method stays effect-agnostic at the interface. When an implementor inherits it, the body is validated under the implementor's effective effect bound (or the `synchronized object` ceiling), so a `Pure` caller can call a default whose concrete body and called requirements are `Pure`, while an impure requirement behind the same default is rejected only for callers/implementors that require purity. An annotated default (for example `@effects(Pure)`) makes that contract part of the requirement: every override and the inherited body must satisfy it, even if the default is never called. `@effects(<Base>, Adapts)` requirements reached through an inherited default remain lazy and are checked against the concrete specialization. See [docs/language/TYPESPECS_AND_GENERICS.md](TYPESPECS_AND_GENERICS.md#default-implementations).
 
 ## 4. Forbidden-Effect Ceilings (`@banEffects(...)`)
 

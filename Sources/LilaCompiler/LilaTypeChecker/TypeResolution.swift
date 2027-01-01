@@ -857,7 +857,7 @@ extension LilaTypeChecker {
                     }
                     return .field(isMutable: isMutable, name: name, type: resType)
 
-                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let isConsuming, let name, let params, let ret, let defaultImpl):
                     guard seenMembers.insert(name).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
@@ -897,10 +897,11 @@ extension LilaTypeChecker {
                         isConsuming: isConsuming,
                         name: name,
                         params: resParams,
-                        returnType: resRet
+                        returnType: resRet,
+                        defaultImpl: defaultImpl
                     )
 
-                case .operatorReq(let annotations, let op, let params, let ret):
+                case .operatorReq(let annotations, let op, let params, let ret, let defaultImpl):
                     for param in params where param.isTake {
                         throw LilaCompileError.pointerError(
                             "typespec operator '\(op.rawValue)' cannot declare 'take' parameter '\(param.name)'; operator application cannot express explicit consumption"
@@ -949,7 +950,7 @@ extension LilaTypeChecker {
                         )
                     }
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resRet, contextDesc: contextDesc)
-                    return .operatorReq(annotations: annotations, op: op, params: resParams, returnType: resRet)
+                    return .operatorReq(annotations: annotations, op: op, params: resParams, returnType: resRet, defaultImpl: defaultImpl)
 
                 case .staticConstant(let name, let type):
                     guard seenMembers.insert(name).inserted else {
@@ -964,7 +965,7 @@ extension LilaTypeChecker {
                     try LilaTypeChecker.forbidComptimeOnlyTypeAtRuntime(resType, contextDesc: "static constant '\(name)'")
                     return .staticConstant(name: name, type: resType)
 
-                case .staticMethod(let annotations, let name, let params, let ret):
+                case .staticMethod(let annotations, let name, let params, let ret, let defaultImpl):
                     guard seenMembers.insert(name).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
@@ -1002,7 +1003,7 @@ extension LilaTypeChecker {
                         name: name,
                         params: resParams,
                         returnType: resRet
-                    )
+                    , defaultImpl: defaultImpl)
                 }
             }
             return resolvedMembers

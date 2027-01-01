@@ -880,7 +880,7 @@ extension LilaTypeChecker {
         return LilaObjectDeinit(annotations: deinitDef.annotations, body: loweredDeinitBody)
     }
 
-    private static func checkObjectMethod(
+    static func checkObjectMethod(
         _ rawMethod: LilaObjectMethod,
         def: CheckedObjectDef,
         name: String,
