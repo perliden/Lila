@@ -262,14 +262,6 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         ctx.program.genericMethodLoweredByOwner[ownerName, default: [:]][specName] = lowered
-        stampSpecializedMethodIntoOwnerDeclarations(lowered, ownerName: ownerName, ctx: &ctx)
-        if case .generic = ownerType {
-            stampSpecializedMethodIntoInstantiatedOwner(
-                lowered,
-                ownerType: ownerType,
-                ctx: &ctx
-            )
-        }
         return semanticMethod
     }
 
@@ -577,148 +569,13 @@ extension LilaTypeChecker {
 }
 
 extension LilaTypeChecker {
-    /// Keeps cached owner declarations in sync so compile-time VM lowering and
-    /// on-demand elaboration observe already-specialized generic methods.
-    private static func stampSpecializedMethodIntoOwnerDeclarations(
-        _ specialized: LilaObjectMethod,
-        ownerName: String,
-        ctx: inout CheckContext
-    ) {
-        func appending(_ stmt: LilaStmt) -> LilaStmt {
-            switch stmt {
-            case .objectDecl(
-                let visibility, let annotations, let isSynchronized, let isIsolated, let isLocal,
-                let name, let typeParams, let conformances, let associatedTypes, let fields,
-                let initializer, let deinitDecl, let methods, let operators, let whereDecls
-            ) where name == ownerName:
-                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
-                return .objectDecl(
-                    visibility: visibility,
-                    annotations: annotations,
-                    isSynchronized: isSynchronized,
-                    isIsolated: isIsolated,
-                    isLocal: isLocal,
-                    name: name,
-                    typeParams: typeParams,
-                    conformances: conformances,
-                    associatedTypes: associatedTypes,
-                    fields: fields,
-                    initializer: initializer,
-                    deinitDecl: deinitDecl,
-                    methods: methods + [specialized],
-                    operators: operators,
-                    whereDecls: whereDecls
-                )
-            case .unionDecl(
-                let visibility, let annotations, let name, let typeParams, let conformances,
-                let variants, let associatedTypes, let methods, let operators
-            ) where name == ownerName:
-                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
-                return .unionDecl(
-                    visibility: visibility,
-                    annotations: annotations,
-                    name: name,
-                    typeParams: typeParams,
-                    conformances: conformances,
-                    variants: variants,
-                    associatedTypes: associatedTypes,
-                    methods: methods + [specialized],
-                    operators: operators
-                )
-            default:
-                return stmt
-            }
-        }
-        if let cached = ctx.program.env.cachedMonoDecls[ownerName] {
-            ctx.program.env.cachedMonoDecls[ownerName] = appending(cached)
-        }
-        if let lowered = ctx.program.loweredTypeDeclsByCanonical[ownerName] {
-            ctx.program.loweredTypeDeclsByCanonical[ownerName] = appending(lowered)
-        }
-    }
-
-    /// Keeps an already-instantiated generic owner in sync when one of its
-    /// generic methods is specialized after the owner was monomorphized.
-    private static func stampSpecializedMethodIntoInstantiatedOwner(
-        _ specialized: LilaObjectMethod,
-        ownerType: LilaType,
-        ctx: inout CheckContext
-    ) {
-        let mangled = ctx.program.env.eraseToRuntimeType(ownerType).mangledName
-        if var obj = ctx.program.env.instantiatedObjects[mangled] {
-            if obj.methods[specialized.name] == nil {
-                obj.methods[specialized.name] = specialized
-                obj.rawMethods.append(specialized)
-                ctx.program.env.instantiatedObjects[mangled] = obj
-            }
-        }
-        if var u = ctx.program.env.instantiatedUnions[mangled] {
-            if u.methods[specialized.name] == nil {
-                u.methods[specialized.name] = specialized
-                u.rawMethods.append(specialized)
-                ctx.program.env.instantiatedUnions[mangled] = u
-            }
-        }
-        func appending(_ stmt: LilaStmt) -> LilaStmt {
-            switch stmt {
-            case .objectDecl(
-                let visibility, let annotations, let isSynchronized, let isIsolated, let isLocal,
-                let name, let typeParams, let conformances, let associatedTypes, let fields,
-                let initializer, let deinitDecl, let methods, let operators, let whereDecls
-            ) where name == mangled:
-                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
-                return .objectDecl(
-                    visibility: visibility,
-                    annotations: annotations,
-                    isSynchronized: isSynchronized,
-                    isIsolated: isIsolated,
-                    isLocal: isLocal,
-                    name: name,
-                    typeParams: typeParams,
-                    conformances: conformances,
-                    associatedTypes: associatedTypes,
-                    fields: fields,
-                    initializer: initializer,
-                    deinitDecl: deinitDecl,
-                    methods: methods + [specialized],
-                    operators: operators,
-                    whereDecls: whereDecls
-                )
-            case .unionDecl(
-                let visibility, let annotations, let name, let typeParams, let conformances,
-                let variants, let associatedTypes, let methods, let operators
-            ) where name == mangled:
-                guard !methods.contains(where: { $0.name == specialized.name }) else { return stmt }
-                return .unionDecl(
-                    visibility: visibility,
-                    annotations: annotations,
-                    name: name,
-                    typeParams: typeParams,
-                    conformances: conformances,
-                    variants: variants,
-                    associatedTypes: associatedTypes,
-                    methods: methods + [specialized],
-                    operators: operators
-                )
-            default:
-                return stmt
-            }
-        }
-        if let cached = ctx.program.env.cachedMonoDecls[mangled] {
-            ctx.program.env.cachedMonoDecls[mangled] = appending(cached)
-        }
-        if let lowered = ctx.program.loweredTypeDeclsByCanonical[mangled] {
-            ctx.program.loweredTypeDeclsByCanonical[mangled] = appending(lowered)
-        }
-    }
-
     /// Appends lowered concrete generic-method specializations to their owning
     /// object/union declarations (including nested local type declarations).
     static func injectGenericMethodSpecializations(
         into statements: [LilaStmt],
         program: ProgramCheckState
     ) throws -> [LilaStmt] {
-        var byOwner = program.genericMethodLoweredByOwner
+        var byOwner = program.genericMethodLoweredByOwner.dictionary
         // Specialized generic methods can also arrive through replayed cache
         // deltas (where only the instantiated owner is restored and the
         // transient per-compilation injection map is empty). Pick up any
@@ -739,8 +596,108 @@ extension LilaTypeChecker {
             }
         }
         guard !byOwner.isEmpty else { return statements }
+        syncGenericMethodSpecializations(byOwner: byOwner, program: program)
         var rewriter = GenericMethodSpecializationInjector(byOwner: byOwner)
         return try rewriter.rewriteStmts(statements)
+    }
+
+    /// Keeps cached owner declarations and instantiated owner metadata in sync
+    /// after injecting generic-method specializations so comptime lowering and
+    /// on-demand elaboration observe the same method set as the lowered program.
+    private static func syncGenericMethodSpecializations(
+        byOwner: [String: [String: LilaObjectMethod]],
+        program: ProgramCheckState
+    ) {
+        func appendingMethods(_ methods: [LilaObjectMethod], extras: [String: LilaObjectMethod]) -> [LilaObjectMethod] {
+            let existing = Set(methods.map(\.name))
+            let additions = extras.keys.sorted().compactMap { name -> LilaObjectMethod? in
+                guard !existing.contains(name) else { return nil }
+                return extras[name]
+            }
+            return additions.isEmpty ? methods : methods + additions
+        }
+        func appending(_ stmt: LilaStmt, extras: [String: LilaObjectMethod]) -> LilaStmt {
+            switch stmt {
+            case .objectDecl(
+                let visibility, let annotations, let isSynchronized, let isIsolated, let isLocal,
+                let name, let typeParams, let conformances, let associatedTypes, let fields,
+                let initializer, let deinitDecl, let methods, let operators, let whereDecls
+            ):
+                let updated = appendingMethods(methods, extras: extras)
+                guard updated.count != methods.count else { return stmt }
+                return .objectDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    isSynchronized: isSynchronized,
+                    isIsolated: isIsolated,
+                    isLocal: isLocal,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    associatedTypes: associatedTypes,
+                    fields: fields,
+                    initializer: initializer,
+                    deinitDecl: deinitDecl,
+                    methods: updated,
+                    operators: operators,
+                    whereDecls: whereDecls
+                )
+            case .unionDecl(
+                let visibility, let annotations, let name, let typeParams, let conformances,
+                let variants, let associatedTypes, let methods, let operators
+            ):
+                let updated = appendingMethods(methods, extras: extras)
+                guard updated.count != methods.count else { return stmt }
+                return .unionDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    variants: variants,
+                    associatedTypes: associatedTypes,
+                    methods: updated,
+                    operators: operators
+                )
+            default:
+                return stmt
+            }
+        }
+        for owner in byOwner.keys.sorted() {
+            guard let extras = byOwner[owner], !extras.isEmpty else { continue }
+            if let cached = program.env.cachedMonoDecls[owner] {
+                program.env.cachedMonoDecls[owner] = appending(cached, extras: extras)
+            }
+            if let lowered = program.loweredTypeDeclsByCanonical[owner] {
+                program.loweredTypeDeclsByCanonical[owner] = appending(lowered, extras: extras)
+            }
+            if var object = program.env.instantiatedObjects[owner] {
+                let missing = extras.keys.sorted().compactMap { name -> LilaObjectMethod? in
+                    guard object.methods[name] == nil else { return nil }
+                    return extras[name]
+                }
+                if !missing.isEmpty {
+                    for method in missing {
+                        object.methods[method.name] = method
+                    }
+                    object.rawMethods.append(contentsOf: missing)
+                    program.env.instantiatedObjects[owner] = object
+                }
+            }
+            if var union = program.env.instantiatedUnions[owner] {
+                let missing = extras.keys.sorted().compactMap { name -> LilaObjectMethod? in
+                    guard union.methods[name] == nil else { return nil }
+                    return extras[name]
+                }
+                if !missing.isEmpty {
+                    for method in missing {
+                        union.methods[method.name] = method
+                    }
+                    union.rawMethods.append(contentsOf: missing)
+                    program.env.instantiatedUnions[owner] = union
+                }
+            }
+        }
     }
 }
 

@@ -1972,9 +1972,19 @@ extension LilaTypeChecker {
         )
     }
 
+    /// Generated unboxed invocation values are synthesized as local callable
+    /// structs named `__LilaInvocation#...` (see `synthesizeUnboxedInvocationStruct`).
+    static let syntheticUnboxedInvocationBaseName = "__LilaInvocation"
+
     static func isInvocationType(_ type: LilaType) -> Bool {
-        if case .pointer(_, .invocation) = type { return true }
-        return false
+        switch type {
+        case .pointer(_, .invocation):
+            return true
+        case .custom(let name):
+            return name.hasPrefix(syntheticUnboxedInvocationBaseName)
+        default:
+            return false
+        }
     }
 
     /// Preserves pointer qualifiers that carry distinct expression-lowering semantics
@@ -2714,10 +2724,14 @@ extension LilaTypeChecker {
                 isWhereComptimeConst: isWhereComptimeConst,
                 isCapturingClosure: isCapturing
             )
+            let keepLocalCompositeLockOnMove = !isInvocationType(finalType)
+                && containsLocalType(finalType, ctx: ctx)
+                && isNonCopyable(finalType, ctx: ctx)
             BorrowLockValidator.recordLock(
                 ownerScopeDepth: scopeIdx,
                 ownerVarName: name,
                 provenance: valProvenance,
+                keepOnMove: keepLocalCompositeLockOnMove,
                 ctx: &ctx
             )
             if case .intrinsicCall(let intrName, _, _) = loweredVal,

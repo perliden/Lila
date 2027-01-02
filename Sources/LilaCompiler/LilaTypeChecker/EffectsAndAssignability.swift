@@ -577,10 +577,14 @@ extension LilaTypeChecker {
     static func hasExternalMutableProvenance(
         _ expr: LilaExpr,
         provenance: TwoComponentProvenance = .empty,
+        ignoreExternalReadRoots: Bool = false,
         ctx: CheckContext
     ) -> Bool {
         for root in provenance.allRoots {
             if isExternalVariableRoot(scopeDepth: root.path.rootScopeDepth, name: root.path.rootName, ctx: ctx) {
+                if ignoreExternalReadRoots && root.mode == .read {
+                    continue
+                }
                 return true
             }
         }
@@ -593,13 +597,13 @@ extension LilaTypeChecker {
             }
             return isExternalVariableRoot(scopeDepth: depth, name: name, ctx: ctx)
         case .mutBorrow(let inner), .take(let inner), .convertPointer(_, let inner), .allocPointer(_, let inner):
-            return hasExternalMutableProvenance(inner, provenance: provenance, ctx: ctx)
+            return hasExternalMutableProvenance(inner, provenance: provenance, ignoreExternalReadRoots: ignoreExternalReadRoots, ctx: ctx)
         case .memberAccess(let target, _), .subscriptAccess(let target, _):
-            return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
+            return hasExternalMutableProvenance(target, provenance: provenance, ignoreExternalReadRoots: ignoreExternalReadRoots, ctx: ctx)
         case .optionalTake(let target, _):
-            return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
+            return hasExternalMutableProvenance(target, provenance: provenance, ignoreExternalReadRoots: ignoreExternalReadRoots, ctx: ctx)
         case .tupleLiteral(let elements):
-            return elements.contains { hasExternalMutableProvenance($0, provenance: provenance, ctx: ctx) }
+            return elements.contains { hasExternalMutableProvenance($0, provenance: provenance, ignoreExternalReadRoots: ignoreExternalReadRoots, ctx: ctx) }
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .numericConvert, .string, .boolean, .unary, .binary,
@@ -637,7 +641,15 @@ extension LilaTypeChecker {
                 || containsMutableLocal(param.type, ctx: ctx)
             guard mayMutateOrTake else { continue }
             let argProv = idx < argProvenances.count ? argProvenances[idx] : .empty
-            if hasExternalMutableProvenance(arg.expr, provenance: argProv, ctx: ctx) {
+            let takeOnly = (param.isTake || arg.marker == .take)
+                && arg.marker != .mut
+                && !containsMutableLocal(param.type, ctx: ctx)
+            if hasExternalMutableProvenance(
+                arg.expr,
+                provenance: argProv,
+                ignoreExternalReadRoots: takeOnly,
+                ctx: ctx
+            ) {
                 return false
             }
         }

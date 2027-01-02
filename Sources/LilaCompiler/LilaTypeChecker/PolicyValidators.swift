@@ -207,6 +207,7 @@ extension LilaTypeChecker {
             ownerVarName: String,
             ownerPath: AccessPath? = nil,
             provenance: TwoComponentProvenance,
+            keepOnMove: Bool = false,
             ctx: inout CheckContext
         ) {
             guard !provenance.isEmpty else { return }
@@ -214,7 +215,8 @@ extension LilaTypeChecker {
                 ownerScopeDepth: ownerScopeDepth,
                 ownerVarName: ownerVarName,
                 ownerPath: ownerPath,
-                provenance: provenance
+                provenance: provenance,
+                keepOnMove: keepOnMove
             ))
         }
 
@@ -223,6 +225,7 @@ extension LilaTypeChecker {
             ownerVarName: String,
             ownerPath: AccessPath? = nil,
             roots: [ProvenanceRoot],
+            keepOnMove: Bool = false,
             ctx: inout CheckContext
         ) {
             recordLock(
@@ -230,6 +233,7 @@ extension LilaTypeChecker {
                 ownerVarName: ownerVarName,
                 ownerPath: ownerPath,
                 provenance: TwoComponentProvenance(inherited: roots),
+                keepOnMove: keepOnMove,
                 ctx: &ctx
             )
         }

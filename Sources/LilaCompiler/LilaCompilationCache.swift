@@ -13,7 +13,7 @@ import Foundation
 
 enum LilaCacheConfig {
     /// Bump whenever cached artifact semantics or the delta format change.
-    static let schemaVersion = 23
+    static let schemaVersion = 24
     /// Bump whenever the on-disk envelope/encoding layout changes.
     static let diskFormatVersion = 8
 
@@ -1313,6 +1313,7 @@ struct LilaCachedIRChunkPlanEntry: Sendable {
     let references: [String]
 }
 
+
 // MARK: - Cacheable Check State Snapshot & Delta
 
 /// Additive per-template strictness delta so replaying a cached specialization
@@ -1372,6 +1373,7 @@ struct LilaCachedCheckDelta: Sendable {
     var templateStrictnessAggregatesChanges: [String: LilaCachedTemplateStrictnessDelta] = [:]
     var templateStrictnessOrderAppended: [String] = []
     var emittedMonoDeclsByDepthAppended: [Int: [LilaStmt]] = [:]
+    var genericMethodLoweredByOwnerChanges: [String: [String: LilaObjectMethod]] = [:]
     /// Monomorphized instantiations that were in progress (no emitted declaration
     /// available yet) when this unit was built. A hit is only valid when those
     /// instantiations are already present in the target compilation.
@@ -1523,6 +1525,18 @@ struct LilaCachedCheckDelta: Sendable {
                 ctx.program.templateStrictnessOrder.append(key)
             }
         }
+        if !genericMethodLoweredByOwnerChanges.isEmpty {
+            for owner in genericMethodLoweredByOwnerChanges.keys.sorted() {
+                let additions = genericMethodLoweredByOwnerChanges[owner] ?? [:]
+                var methods = ctx.program.genericMethodLoweredByOwner[owner] ?? [:]
+                for name in additions.keys.sorted() {
+                    if let method = additions[name] {
+                        methods[name] = method
+                    }
+                }
+                ctx.program.genericMethodLoweredByOwner[owner] = methods
+            }
+        }
         if !emittedMonoDeclsByDepthAppended.isEmpty {
             var existingNames = Set<String>()
             for decls in ctx.program.emittedMonoDeclsByDepth.values {
@@ -1635,6 +1649,23 @@ func bundlePreExistingDependencies(
     }
     for stmt in delta.loweredTypeDeclsByCanonicalChanges.values {
         addRefs(stmt)
+    }
+    for methods in delta.genericMethodLoweredByOwnerChanges.values {
+        for name in methods.keys.sorted() {
+            guard let method = methods[name] else { continue }
+            addRefs(.funcDecl(
+                visibility: method.visibility,
+                annotations: method.annotations,
+                isComptime: false,
+                name: method.name,
+                typeParams: method.typeParams,
+                params: method.params,
+                returnType: method.returnType,
+                isSingleExprBody: method.isSingleExprBody,
+                body: method.body,
+                whereDecls: method.whereDecls
+            ))
+        }
     }
 
     guard !pendingQueue.isEmpty else { return }

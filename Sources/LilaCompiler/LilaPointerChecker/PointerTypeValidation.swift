@@ -126,6 +126,9 @@ extension LilaTypeChecker {
         public let ownerVarName: String
         public let ownerPath: AccessPath?
         public var provenance: TwoComponentProvenance
+        /// Lexical borrow locks held by a moved `!Copyable` local composite stay
+        /// active until the binding's enclosing block exits (no NLL early unlock).
+        public let keepOnMove: Bool
 
         public var roots: [ProvenanceRoot] {
             provenance.allRoots
@@ -135,20 +138,29 @@ extension LilaTypeChecker {
             ownerScopeDepth: Int,
             ownerVarName: String,
             ownerPath: AccessPath? = nil,
-            provenance: TwoComponentProvenance
+            provenance: TwoComponentProvenance,
+            keepOnMove: Bool = false
         ) {
             self.ownerScopeDepth = ownerScopeDepth
             self.ownerVarName = ownerVarName
             self.ownerPath = ownerPath
             self.provenance = provenance
+            self.keepOnMove = keepOnMove
         }
 
-        public init(ownerScopeDepth: Int, ownerVarName: String, ownerPath: AccessPath? = nil, roots: [ProvenanceRoot]) {
+        public init(
+            ownerScopeDepth: Int,
+            ownerVarName: String,
+            ownerPath: AccessPath? = nil,
+            roots: [ProvenanceRoot],
+            keepOnMove: Bool = false
+        ) {
             self.init(
                 ownerScopeDepth: ownerScopeDepth,
                 ownerVarName: ownerVarName,
                 ownerPath: ownerPath,
-                provenance: TwoComponentProvenance(inherited: roots, cursorLocks: [])
+                provenance: TwoComponentProvenance(inherited: roots, cursorLocks: []),
+                keepOnMove: keepOnMove
             )
         }
     }

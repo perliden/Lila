@@ -1533,7 +1533,7 @@ extension FunctionLowerer {
             // the normal path, but keep a partial drop guard so a later argument trap
             // still cleans the not-yet-transferred value up.
             if pushPartial && needsDropForIRType(valType) {
-                pushPartialTemp(valReg, needsDrop: true)
+                pushOwnedTransferPartialTemp(valReg, needsDrop: true)
             }
             return valReg
         }
@@ -1588,7 +1588,7 @@ extension FunctionLowerer {
             if ownsByCallee {
                 // Fresh single-pointer rvalue transferred into a `take` parameter:
                 // the callee owns and drops it; keep only a pre-call trap guard.
-                pushPartialTemp(convReg, needsDrop: paramKind.isSingle)
+                pushOwnedTransferPartialTemp(convReg, needsDrop: paramKind.isSingle)
             } else {
                 recordArgTempOrPush(convReg, needsDrop: paramKind.isSingle, pushPartial: pushPartial)
             }
@@ -1644,7 +1644,7 @@ extension FunctionLowerer {
                 emit(.allocPointer(dst: boxReg, kind: irKind, src: valReg))
                 finalReg = boxReg
             }
-            pushPartialTemp(finalReg, needsDrop: paramKind.isSingle)
+            pushOwnedTransferPartialTemp(finalReg, needsDrop: paramKind.isSingle)
             return finalReg
         } else {
             // Read-only / unmarked pointer parameter
@@ -1679,7 +1679,7 @@ extension FunctionLowerer {
                 if !Self.isAddressableExpr(arg.expr) {
                     if paramKind.isSingle {
                         if ownsByCallee {
-                            pushPartialTemp(boxReg, needsDrop: true)
+                            pushOwnedTransferPartialTemp(boxReg, needsDrop: true)
                         } else {
                             recordArgTempOrPush(boxReg, needsDrop: true, pushPartial: pushPartial)
                         }
@@ -1703,8 +1703,13 @@ extension FunctionLowerer {
     ) throws -> (regs: [IRReg], guardBase: Int) {
         let savedPartial = activePartialTemps.count
         let savedCollector = callArgTempCollector
+        let savedOwnedCollector = callArgOwnedTempCollector
         callArgTempCollector = []
-        defer { callArgTempCollector = savedCollector }
+        callArgOwnedTempCollector = []
+        defer {
+            callArgTempCollector = savedCollector
+            callArgOwnedTempCollector = savedOwnedCollector
+        }
         var result: [IRReg] = []
         result.reserveCapacity(args.count)
         if args.contains(where: \.isDefault) {
@@ -1748,6 +1753,34 @@ extension FunctionLowerer {
         if let collected = callArgTempCollector {
             for reg in collected {
                 recordTemp(reg, needsDrop: true)
+            }
+        }
+        // Owned-transfer arguments are handed to the callee at the call
+        // instruction. Their pre-call trap guards must be disarmed before the
+        // call so a callee trap does not drop the transferred value twice.
+        // Non-owned argument temp guards stay active across the call.
+        if let owned = callArgOwnedTempCollector, !owned.isEmpty {
+            let suffix = Array(activePartialTemps[savedPartial...])
+            if !suffix.isEmpty {
+                var ownedCounts: [IRReg: Int] = [:]
+                for reg in owned { ownedCounts[reg, default: 0] += 1 }
+                var kept: [IRReg] = []
+                kept.reserveCapacity(suffix.count)
+                for reg in suffix {
+                    if let n = ownedCounts[reg], n > 0 {
+                        ownedCounts[reg] = n - 1
+                    } else {
+                        kept.append(reg)
+                    }
+                }
+                if kept.count != suffix.count {
+                    emit(.popDropGuard(count: suffix.count))
+                    activePartialTemps.removeLast(suffix.count)
+                    for reg in kept {
+                        activePartialTemps.append(reg)
+                        emit(.pushDropGuard(reg: reg))
+                    }
+                }
             }
         }
         return (result, savedPartial)

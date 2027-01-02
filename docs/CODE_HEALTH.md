@@ -62,3 +62,7 @@ All three items were resolved in the 2027-01-01 cleanup pass: generic default he
 ### 2027-01-01 — Code-health cleanup findings
 
 - **[Bug]** Local nominal declarations that share the same source-level name in different functions (e.g. two `local object L` declarations) still collide in IR layout construction (`LilaIRLowerer.registerObjectSkeleton`/`registerUnionSkeleton` keyed by simple `name`), so method bodies from the first declaration can be reused for the second. Fix sketch: give local nominal declarations unique canonical type names (using their existing `callGraphID`) consistently across type checking, lowered AST, and IR lowering, or make IR nominal lookup lexical-scope aware.
+
+### 2027-01-02 — Parallel batch pipelines (`Reports/parallel_batch_pipeline_2027-01-02.md`)
+
+Resolved during this feature and follow-up cleanup: generic-method specialization cache pollution via shared owner declarations (now carried in additive `genericMethodLoweredByOwner` deltas, schema v24), moved `!Copyable` local composite borrow-lock retention, preloaded stdlib method generic-parameter scoping, Pure local-safe take provenance, owned-transfer double-drop guards on callee traps, centralized invocation-type detection covering both pointer invocations and generated `__LilaInvocation#...` structs, and authoritative synchronization of injected generic-method specializations into cached owner declarations so comptime VM lowering no longer needs name-based duplicate filtering. No open `[Bug]` or `[Debt]` entries remain for this feature.

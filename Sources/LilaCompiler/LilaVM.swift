@@ -95,6 +95,8 @@ public final class LilaVM {
     var dropStack: [DropAction] = []
     var regionStack: [VMRegionHeap] = []
     var stepCounter: UInt64 = 0
+    var currentBatchControl: VMParallelBatchControl?
+    var currentBatchChunkIndex: Int = 0
 
     // Comptime budget & lazy global state
     var remainingSteps: Int
@@ -129,6 +131,7 @@ public final class LilaVM {
         case parallelPendingDrop(task: VMParallelTaskBox, dstReg: IRReg)
         case parallelScoped(request: VMParallelScopedRequest, dstReg: IRReg)
         case parallelScopedTasks(jobs: [(VMValue, LilaType)], returnTypes: [LilaType]?, dstReg: IRReg)
+        case parallelBatch(request: VMParallelBatchRequest, dstReg: IRReg)
     }
 
     enum StepResult {
@@ -300,6 +303,11 @@ public final class LilaVM {
             }
         case .parallelScopedTasks(let jobs, let returnTypes, let dstReg):
             let result = try await executeParallelScopedTasksSuspension(jobs: jobs, returnTypes: returnTypes)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = result
+            }
+        case .parallelBatch(let request, let dstReg):
+            let result = try await executeParallelBatchSuspension(request: request)
             if let frame = callStack.last {
                 frame.registers[dstReg] = result
             }

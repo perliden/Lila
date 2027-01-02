@@ -389,7 +389,11 @@ extension LilaVM {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             // Parallel-family intrinsics are dispatched above via `op.parallelKind`.
             throw LilaRuntimeError.invalidControlFlow("unhandled parallel intrinsic '\(op.rawValue)'")
 
@@ -921,7 +925,11 @@ extension LilaVM {
                  .parallelScopedMap,
                  .parallelScopedForEachMut,
                  .parallelScopedJoin,
-                 .parallelScopedRun:
+                 .parallelScopedRun,
+                 .parallelBatchSlice,
+                 .parallelBatchMove,
+                 .parallelBatchShouldStop,
+                 .parallelBatchMarkDecisive:
                 throw LilaRuntimeError.invalidControlFlow(
                     "intrinsic '\(op.rawValue)' returned an unexpected filesystem result"
                 )

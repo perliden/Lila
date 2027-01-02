@@ -424,6 +424,55 @@ extension LilaTypeChecker {
                 ))
             }
             return (.intrinsicCall(name: op.rawValue, typeArgs: ta, args: loweredJobs), .void)
+
+        case .parallelBatchSlice:
+            let ta = try requireTypeArgCount(3)
+            try requireCount(3)
+            let inType = ta[0]
+            let outType = ta[1]
+            let fnParamType = ta[2]
+            let sliceType: LilaType = .generic(name: LilaStdlibNames.slice, args: [inType])
+            let dataExpr = try checkParallelReadSlice(args[0], elementType: inType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: sliceType, isTake: false)],
+                expectedReturn: outType,
+                ctx: &ctx
+            )
+            let partsExpr = try checkParallelParts(args[2], ctx: &ctx)
+            let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
+            try ensureTypeReady(outArrType, ctx: &ctx)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [inType, outType], args: [dataExpr, fnExpr, partsExpr]), outArrType)
+
+        case .parallelBatchMove:
+            let ta = try requireTypeArgCount(3)
+            try requireCount(2)
+            let inType = ta[0]
+            let outType = ta[1]
+            let fnParamType = ta[2]
+            let moveSliceType: LilaType = .generic(name: LilaStdlibNames.moveSlice, args: [inType])
+            let chunksExpr = try checkParallelMutArray(args[0], elementType: moveSliceType, ctx: &ctx)
+            let fnExpr = try checkParallelCallable(
+                args[1],
+                callbackType: fnParamType,
+                expectedParams: [LilaFunctionParam(type: moveSliceType, isTake: true)],
+                expectedReturn: outType,
+                ctx: &ctx
+            )
+            let outArrType: LilaType = .generic(name: LilaStdlibNames.array, args: [outType])
+            try ensureTypeReady(outArrType, ctx: &ctx)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [inType, outType], args: [chunksExpr, fnExpr]), outArrType)
+
+        case .parallelBatchShouldStop:
+            _ = try requireTypeArgCount(0)
+            try requireCount(0)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [], args: []), .bool)
+
+        case .parallelBatchMarkDecisive:
+            _ = try requireTypeArgCount(0)
+            try requireCount(0)
+            return (.intrinsicCall(name: op.rawValue, typeArgs: [], args: []), .void)
         }
     }
 }

@@ -3439,7 +3439,7 @@ extension LilaTypeChecker {
         }
 
         let finalLocal = isLocalStruct || anyArgLocal
-        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let structName = ctx.freshSyntheticName(for: LilaTypeChecker.syntheticUnboxedInvocationBaseName)
         let provenance = TwoComponentProvenance(
             inherited: mergeProvenanceRoots(argProvRoots),
             cursorLocks: mergeProvenanceRoots(allCursorLocks)
@@ -3878,7 +3878,7 @@ extension LilaTypeChecker {
                 $0.type.pointerKind?.isLocal == true
                     || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             }
-        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let structName = ctx.freshSyntheticName(for: LilaTypeChecker.syntheticUnboxedInvocationBaseName)
         let provenance = TwoComponentProvenance(
             inherited: mergeProvenanceRoots(argProvRoots),
             cursorLocks: mergeProvenanceRoots(allCursorLocks)
@@ -4319,7 +4319,7 @@ extension LilaTypeChecker {
             }
         }
 
-        let structName = ctx.freshSyntheticName(for: "__LilaInvocation")
+        let structName = ctx.freshSyntheticName(for: LilaTypeChecker.syntheticUnboxedInvocationBaseName)
         let provenance = TwoComponentProvenance(
             inherited: mergeProvenanceRoots(invProvenance),
             cursorLocks: mergeProvenanceRoots(invCursorLocks)

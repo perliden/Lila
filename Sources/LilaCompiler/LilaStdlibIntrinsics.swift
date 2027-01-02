@@ -839,7 +839,11 @@ public enum LilaStdlibIntrinsics {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return nil
         }
     }
@@ -968,7 +972,11 @@ public enum LilaStdlibIntrinsics {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return nil
         }
     }

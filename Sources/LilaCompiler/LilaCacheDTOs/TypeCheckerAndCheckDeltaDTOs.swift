@@ -394,6 +394,7 @@ struct LilaCacheLilaCachedCheckDeltaDTO: Codable, Equatable, Hashable, Sendable 
     let templateStrictnessAggregatesChanges: [String: LilaCacheLilaCachedTemplateStrictnessDeltaDTO]
     let templateStrictnessOrderAppended: [String]
     let emittedMonoDeclsByDepthAppended: [Int: [LilaCacheLilaStmtDTO]]
+    let genericMethodLoweredByOwnerChanges: [String: [String: LilaCacheLilaObjectMethodDTO]]
     let requiredInstantiationNames: [String]
     let warningsAppended: [LilaCacheLilaCompileWarningDTO]
 }
@@ -1340,6 +1341,7 @@ extension LilaCachedCheckDelta {
             templateStrictnessAggregatesChanges: Dictionary(uniqueKeysWithValues: (self.templateStrictnessAggregatesChanges).map { (__v667, __v668) in (__v667, (__v668).toCacheDTO()) }),
             templateStrictnessOrderAppended: self.templateStrictnessOrderAppended,
             emittedMonoDeclsByDepthAppended: Dictionary(uniqueKeysWithValues: (self.emittedMonoDeclsByDepthAppended).map { (__v669, __v670) in (__v669, (__v670).map { __v671 in (__v671).toCacheDTO() }) }),
+            genericMethodLoweredByOwnerChanges: Dictionary(uniqueKeysWithValues: self.genericMethodLoweredByOwnerChanges.map { (owner, methods) in (owner, Dictionary(uniqueKeysWithValues: methods.map { (name, method) in (name, method.toCacheDTO()) })) }),
             requiredInstantiationNames: self.requiredInstantiationNames,
             warningsAppended: (self.warningsAppended).map { __v672 in (__v672).toCacheDTO() }
         )
@@ -1380,6 +1382,7 @@ extension LilaCacheLilaCachedCheckDeltaDTO {
             templateStrictnessAggregatesChanges: Dictionary(uniqueKeysWithValues: (self.templateStrictnessAggregatesChanges).map { (__v713, __v714) in (__v713, (__v714).toModel()) }),
             templateStrictnessOrderAppended: self.templateStrictnessOrderAppended,
             emittedMonoDeclsByDepthAppended: Dictionary(uniqueKeysWithValues: (self.emittedMonoDeclsByDepthAppended).map { (__v715, __v716) in (__v715, (__v716).map { __v717 in (__v717).toModel() }) }),
+            genericMethodLoweredByOwnerChanges: Dictionary(uniqueKeysWithValues: self.genericMethodLoweredByOwnerChanges.map { (owner, methods) in (owner, Dictionary(uniqueKeysWithValues: methods.map { (name, method) in (name, method.toModel()) })) }),
             requiredInstantiationNames: self.requiredInstantiationNames,
             warningsAppended: (self.warningsAppended).map { __v718 in (__v718).toModel() },
             // Compile errors are intentionally not persisted in cache DTOs.

@@ -3625,6 +3625,32 @@ typedef enum {
     LILA_PAR_TASK_CANCELLED = 4
 } LilaParallelTaskState;
 
+typedef struct LilaBatchControl {
+    _Atomic int64_t min_decisive;
+} LilaBatchControl;
+
+static _Thread_local LilaBatchControl* g_lila_batch_ctrl = NULL;
+static _Thread_local int64_t g_lila_batch_chunk_idx = 0;
+
+bool lila_parallel_batch_should_stop(void) {
+    if (!g_lila_batch_ctrl) return false;
+    int64_t min_dec = atomic_load_explicit(&g_lila_batch_ctrl->min_decisive, memory_order_acquire);
+    return g_lila_batch_chunk_idx > min_dec;
+}
+
+void lila_parallel_batch_mark_decisive(void) {
+    if (!g_lila_batch_ctrl) return;
+    int64_t idx = g_lila_batch_chunk_idx;
+    int64_t cur = atomic_load_explicit(&g_lila_batch_ctrl->min_decisive, memory_order_relaxed);
+    while (idx < cur) {
+        if (atomic_compare_exchange_weak_explicit(
+                &g_lila_batch_ctrl->min_decisive, &cur, idx,
+                memory_order_release, memory_order_relaxed)) {
+            break;
+        }
+    }
+}
+
 struct LilaParallelTask {
     _Atomic uint32_t rc;
     pthread_mutex_t lock;
@@ -3642,6 +3668,7 @@ struct LilaParallelTask {
     void (*run_chunk_fn)(void* ctx, int64_t chunk_idx);
     void* chunk_ctx;
     int64_t chunk_idx;
+    LilaBatchControl* batch_ctrl;
     /* Trap capture */
     bool has_trap;
     char* trap_msg;
@@ -3685,6 +3712,12 @@ static void lila_parallel_execute_task(LilaParallelTask* task) {
     LilaTrapFrame trap;
     bool failed = false;
     char* msg = NULL;
+    LilaBatchControl* prev_batch_ctrl = g_lila_batch_ctrl;
+    int64_t prev_batch_idx = g_lila_batch_chunk_idx;
+    if (task->batch_ctrl) {
+        g_lila_batch_ctrl = task->batch_ctrl;
+        g_lila_batch_chunk_idx = task->chunk_idx;
+    }
 
     lila_trap_push(&trap);
     if (setjmp(trap.env) == 0) {
@@ -3699,6 +3732,8 @@ static void lila_parallel_execute_task(LilaParallelTask* task) {
         failed = true;
         msg = trap.message ? trap.message : lila_parallel_strdup("trap");
     }
+    g_lila_batch_ctrl = prev_batch_ctrl;
+    g_lila_batch_chunk_idx = prev_batch_idx;
 
     pthread_mutex_lock(&task->lock);
     task->payload = NULL;
@@ -4161,4 +4196,86 @@ void lila_parallel_scoped_run(
         lila_parallel_task_release(tasks[i]);
     }
     free(tasks);
+}
+
+int64_t lila_parallel_batch_run_scoped(
+    int64_t chunk_count,
+    void (*run_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*drop_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*destroy_fn)(void* ctx),
+    void* ctx
+) {
+    if (chunk_count <= 0) return 0;
+    LilaBatchControl ctrl;
+    atomic_init(&ctrl.min_decisive, chunk_count);
+
+    LilaParallelTask** tasks = (LilaParallelTask**)lila_xcalloc((size_t)chunk_count, sizeof(LilaParallelTask*));
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        LilaParallelTask* t = (LilaParallelTask*)lila_xcalloc(1, sizeof(LilaParallelTask));
+        atomic_init(&t->rc, 1u);
+        pthread_mutex_init(&t->lock, NULL);
+        pthread_cond_init(&t->cond, NULL);
+        t->state = LILA_PAR_TASK_QUEUED;
+        t->is_scoped = true;
+        t->run_chunk_fn = run_chunk_fn;
+        t->chunk_ctx = ctx;
+        t->chunk_idx = i;
+        t->batch_ctrl = &ctrl;
+        tasks[i] = t;
+    }
+
+    for (int64_t i = 0; i < chunk_count - 1; ++i) {
+        if (!lila_parallel_pool_try_enqueue(tasks[i])) {
+            if (lila_parallel_claim_task(tasks[i])) {
+                lila_parallel_execute_task(tasks[i]);
+            }
+        }
+    }
+    if (lila_parallel_claim_task(tasks[chunk_count - 1])) {
+        lila_parallel_execute_task(tasks[chunk_count - 1]);
+    }
+
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        lila_parallel_wait(tasks[i]);
+    }
+
+    int64_t min_dec = atomic_load_explicit(&ctrl.min_decisive, memory_order_acquire);
+    int64_t effective = (min_dec < chunk_count) ? (min_dec + 1) : chunk_count;
+    int64_t first_err = -1;
+    for (int64_t i = 0; i < effective; ++i) {
+        if (lila_parallel_has_trap(tasks[i])) {
+            first_err = i;
+            break;
+        }
+    }
+
+    if (first_err >= 0) {
+        char msg_buf[512];
+        pthread_mutex_lock(&tasks[first_err]->lock);
+        snprintf(msg_buf, sizeof(msg_buf), "%s", tasks[first_err]->trap_msg ? tasks[first_err]->trap_msg : "trap");
+        pthread_mutex_unlock(&tasks[first_err]->lock);
+        if (drop_chunk_fn) {
+            for (int64_t i = chunk_count - 1; i >= 0; --i) {
+                drop_chunk_fn(ctx, i);
+            }
+        }
+        if (destroy_fn) destroy_fn(ctx);
+        for (int64_t i = 0; i < chunk_count; ++i) {
+            lila_parallel_task_release(tasks[i]);
+        }
+        free(tasks);
+        lila_panic(msg_buf);
+    }
+
+    if (drop_chunk_fn) {
+        for (int64_t i = chunk_count - 1; i >= effective; --i) {
+            drop_chunk_fn(ctx, i);
+        }
+    }
+    if (destroy_fn) destroy_fn(ctx);
+    for (int64_t i = 0; i < chunk_count; ++i) {
+        lila_parallel_task_release(tasks[i]);
+    }
+    free(tasks);
+    return effective;
 }

@@ -156,6 +156,10 @@ indirect enum LilaCacheIRIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
     case parallelScopedForEachMut
     case parallelScopedJoin
     case parallelScopedRun
+    case parallelBatchSlice
+    case parallelBatchMove
+    case parallelBatchShouldStop
+    case parallelBatchMarkDecisive
 }
 
 indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -174,6 +178,10 @@ indirect enum LilaCacheIRParallelIntrinsicDTO: Codable, Equatable, Hashable, Sen
     case parallelScopedForEachMut
     case parallelScopedJoin
     case parallelScopedRun
+    case parallelBatchSlice
+    case parallelBatchMove
+    case parallelBatchShouldStop
+    case parallelBatchMarkDecisive
 }
 
 indirect enum LilaCacheIRPipeIntrinsicDTO: Codable, Equatable, Hashable, Sendable {
@@ -518,6 +526,14 @@ extension IRIntrinsic {
             return .parallelScopedJoin
         case .parallelScopedRun:
             return .parallelScopedRun
+        case .parallelBatchSlice:
+            return .parallelBatchSlice
+        case .parallelBatchMove:
+            return .parallelBatchMove
+        case .parallelBatchShouldStop:
+            return .parallelBatchShouldStop
+        case .parallelBatchMarkDecisive:
+            return .parallelBatchMarkDecisive
         }
     }
 }
@@ -823,6 +839,14 @@ extension LilaCacheIRIntrinsicDTO {
             return .parallelScopedJoin
         case .parallelScopedRun:
             return .parallelScopedRun
+        case .parallelBatchSlice:
+            return .parallelBatchSlice
+        case .parallelBatchMove:
+            return .parallelBatchMove
+        case .parallelBatchShouldStop:
+            return .parallelBatchShouldStop
+        case .parallelBatchMarkDecisive:
+            return .parallelBatchMarkDecisive
         }
     }
 }
@@ -845,6 +869,10 @@ extension IRParallelIntrinsic {
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
         case .parallelScopedJoin: return .parallelScopedJoin
         case .parallelScopedRun: return .parallelScopedRun
+        case .parallelBatchSlice: return .parallelBatchSlice
+        case .parallelBatchMove: return .parallelBatchMove
+        case .parallelBatchShouldStop: return .parallelBatchShouldStop
+        case .parallelBatchMarkDecisive: return .parallelBatchMarkDecisive
         }
     }
 }
@@ -867,6 +895,10 @@ extension LilaCacheIRParallelIntrinsicDTO {
         case .parallelScopedForEachMut: return .parallelScopedForEachMut
         case .parallelScopedJoin: return .parallelScopedJoin
         case .parallelScopedRun: return .parallelScopedRun
+        case .parallelBatchSlice: return .parallelBatchSlice
+        case .parallelBatchMove: return .parallelBatchMove
+        case .parallelBatchShouldStop: return .parallelBatchShouldStop
+        case .parallelBatchMarkDecisive: return .parallelBatchMarkDecisive
         }
     }
 }

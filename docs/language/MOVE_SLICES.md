@@ -233,7 +233,10 @@ public fn consumeEachView<T, local? F: CallableMut(view T) -> Void>(
 
 ## 7. Non-Goals & Known Boundaries
 
-- `std.parallel.batch` referenced by some planning notes does not exist; future
-  batch/pipe integration is out of scope.
+- `std.parallel.batch` builds on `MoveSlice<T>`: `fromDrain`/`fromDrainMap`
+  detach the source array into a `MoveSlice<T>` in O(1), `flatMap` drains
+  returned arrays and drops unconsumed suffixes in reverse order, and
+  `ChunkedArray.toArray` flattens stored chunks through move-drains. See
+  [PARALLEL.md](PARALLEL.md#7-layer-3-stdparallelbatch).
 - No random-access removal, insertion, indexing (`get`/`at`/subscript), or
   `FixedArray` consumption is provided.

@@ -932,6 +932,17 @@ void lila_parallel_scoped_run(
     void* ctx
 );
 
+/* Batch-pipeline chunk runner (std.parallel.batch). */
+bool lila_parallel_batch_should_stop(void);
+void lila_parallel_batch_mark_decisive(void);
+int64_t lila_parallel_batch_run_scoped(
+    int64_t chunk_count,
+    void (*run_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*drop_chunk_fn)(void* ctx, int64_t chunk_idx),
+    void (*destroy_fn)(void* ctx),
+    void* ctx
+);
+
 #ifdef __cplusplus
 }
 #endif

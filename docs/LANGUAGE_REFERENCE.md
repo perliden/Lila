@@ -17,7 +17,7 @@ This document describes the syntax, type system, typespecs, generics, ownership 
 9. [Scoped Borrowing, Local Views & `@lifetime`](#9-scoped-borrowing-local-views--lifetime)
 10. [Typespecs & Generics](#10-typespecs--generics)
 11. [Side Effects, Purity & `@strictness`](#11-side-effects-purity--strictness)
-12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels-stdparallel-stdparallelpipe)
+12. [Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`, `std.parallel.batch`)](#12-concurrency-invocation-stdthreads-synchronized-object-stdchannels-stdparallel-stdparallelpipe-stdparallelbatch)
 13. [Standard Library & Collections](#13-standard-library--collections)
 14. [Compile-Time Execution, Read-Only Reflection & Roadmap](#14-compile-time-execution-read-only-reflection--roadmap)
 
@@ -73,7 +73,7 @@ In interactive REPL mode (`lila`), statements and expressions execute directly l
 
 ### Modules, `open` & `std.prelude`
 
-LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.parallel`, `std.parallel.pipe`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
+LILA organizes its standard library under `LilaStandardLibrary/std/` (`std.prelude`, `std.assert`, `std.channels` with `oneshot`/`channel`/`mpsc`/`mpmc`, `std.cmp`, `std.collections`, `std.convert`, `std.env`, `std.fs`, `std.io`, `std.math`, `std.optional`, `std.parallel`, `std.parallel.pipe`, `std.parallel.batch`, `std.path`, `std.random`, `std.ranges`, `std.result`, `std.string`, `std.threads`, `std.time`).
 
 * **Implicit Prelude (`std.prelude`):** Primitive types, `Optional<T>`, `Result<T, E>`, `Debug.println`, `reflect.*`, and core standard-library types and helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `Iterator`, `SliceIter`, `MutSliceIter`, `emptySlice`, `tryAt`, `tryAtMut`, `iter`, `iterMut`, `MoveSlice`, `takeMove`, `splitAt`, `splitBalanced`, `consumeEachView`, `StringSlice`, `emptyStringSlice`, `Range`, `ClosedRange`, `assert`, `assertEq`, `panic`, `print`, `println`) are automatically available without explicit `open` directives.
 * **Modules & `open`:** LILA has no `import` keyword—the compiler discovers `.lila` files from the provided inputs and standard library, merges files sharing the same `module` header, and uses `[public] open Module[.Submodule...] [as Alias | { item [as alias], ... }]` solely to bring exported symbols into unqualified scope (also permitted without `public` inside `where` blocks). Non-prelude modules such as `std.channels`, `std.fs`, and `std.time` are accessed via qualified paths or opened explicitly. See [docs/language/MODULES.md](language/MODULES.md).
@@ -600,7 +600,7 @@ copySlice(mut out, input, count: 16, srcOffset: 4)
 An erased first-class function type is written `[@effects(...) | @banEffects(...)] ([take] P1, [take] P2) -> R` (parameter names are not part of the type; `->` is right-associative). Unannotated erased function types default to `@banEffects(Globals)` (`Outside, Concurrency, Blocking`).
 
 * **`take` in Function Types:** `(take Graph) -> Int` and `(Graph) -> Int` are distinct, incompatible function types because bare `!Copyable` values can be either auto-borrowed read-only or consumed. For `single (const | mut) ptr U`, `(take single (const | mut) ptr U) -> Out` is required; bare `(single (const | mut) ptr U) -> Out` and bare `Callable(single (const | mut) ptr U) -> Out` are compile-time errors (use `view U` or `view (P...) -> R` to borrow). When a generic function type `(take T) -> R` is monomorphized with a concrete `Copyable` type `T`, `take` normalizes away (`(T) -> R`). Untyped closure literals passed to `(take P...) -> R` or `Callable*(take P...) -> R` must write `take` on the parameter when `P` resolves non-copyable (`fn (take x) = ...`); omitting `take` is accepted when `P` resolves copyable, and explicit `take` on a copyable-resolved slot normalizes away.
-* **`!Frozen` Erased Types:** Erased function types (`(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`) are **not** `Frozen` and are unconditionally rejected across thread, channel, `std.parallel`, and `std.parallel.pipe` boundaries. Use unboxed closures or named function items for thread-safe and parallel callables.
+* **`!Frozen` Erased Types:** Erased function types (`(P...) -> R`, `single const ptr (P...) -> R`, `view (P...) -> R`) are **not** `Frozen` and are unconditionally rejected across thread, channel, `std.parallel`, `std.parallel.pipe`, and `std.parallel.batch` boundaries. Use unboxed closures or named function items for thread-safe and parallel callables.
 
 ```lila
 fn consumeGraph(take g: Graph) -> Int = g.size()
@@ -1570,7 +1570,7 @@ See [docs/language/SIDE_EFFECTS.md](language/SIDE_EFFECTS.md) and [docs/language
 
 ---
 
-## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`)
+## 12. Concurrency (`invocation`, `std.threads`, `synchronized object`, `std.channels`, `std.parallel`, `std.parallel.pipe`, `std.parallel.batch`)
 
 ### Deferred Invocations (`invocation`, `Invocation<R>`, `execute`)
 
@@ -1742,7 +1742,7 @@ See [docs/language/PARALLEL.md](language/PARALLEL.md).
 
 ### Streaming Parallel Pipelines (`std.parallel.pipe`)
 
-`std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines: long-lived worker threads wired together with bounded `std.channels.mpmc` queues and composed with the forward pipe operator `|>`. (Horizontal, non-ambient compute sibling `std.parallel.batch` for chained pure parallel pipelines is a planned future module.)
+`std.parallel.pipe` provides vertical, channel-backed streaming parallel pipelines: long-lived worker threads wired together with bounded `std.channels.mpmc` queues and composed with the forward pipe operator `|>`. Its horizontal, non-ambient compute sibling `std.parallel.batch` runs chained lazy batch pipelines over bounded in-memory slices and drains.
 
 ```lila
 open std.parallel.pipe as pipe
@@ -1802,6 +1802,85 @@ take ids
 
 See [docs/language/PARALLEL_PIPE.md](language/PARALLEL_PIPE.md).
 
+### Batch Parallel Pipelines (`std.parallel.batch`)
+
+`std.parallel.batch` provides horizontal, strictly non-ambient (`@effects(Contained)`) batch pipelines over bounded in-memory data with no Channels, Threads, Blocking, Sync, or Globals effects. It works in `@effects(Pure)` when its inputs are local/read-only and no `mut`/`take` external roots are involved, inside `synchronized object` methods, and in `comptime` (synchronous inline execution with identical results and traps). All free pipeline functions are `@effects(Contained)`; `BatchPlan` and the source/step/sink types are public opaque implementation details with private fields/constructors (no custom-source extension API).
+
+```lila
+open std.parallel.batch as batch
+
+@effects(Pure)
+fn add(a: Int, b: Int) -> Int = a + b
+
+@effects(Pure)
+fn square(x: Int) -> Int = x * x
+
+@effects(Pure)
+fn addOne(x: view Int) -> Int = x + 1
+
+@effects(Pure)
+fn keepMultiplesOf20(x: Int) -> Optional<Int> {
+    if x mod 20 == 0 {
+        return Some(x)
+    }
+    return None
+}
+
+fn main() {
+    let nums: Array<Int> := [1, 2, 3, 4, 5]
+    let factor := 2
+
+    // Pure slice pipeline with inline Frozen capture.
+    let doubled := nums.asSlice()
+        |> batch.fromSlice()
+        |> batch.map(fn [factor] (x) = x * factor)
+        |> batch.collect() // [2, 4, 6, 8, 10]
+
+    // By-value or view callbacks are accepted for view-mapping sources.
+    let squares := batch.fromSliceMap(nums.asSlice(), square) |> batch.collect()
+    let incremented := batch.fromSliceMap(nums.asSlice(), addOne) |> batch.collect()
+
+    // Lazy drain pipeline: named plans keep the source mutably borrowed
+    // until the plan's enclosing block exits, even after terminal consumption.
+    var drained: Array<Int> := [10, 20, 30, 40]
+    let sum := batch.fromDrain(mut drained)
+        |> batch.filterMap(keepMultiplesOf20)
+        |> batch.fold(initial: 0, step: add, combine: add, parts: 4)
+
+    // Explicit segmentation -> ChunkedArray (empty segments are omitted).
+    let chunks := nums.asSlice()
+        |> batch.fromSlice(parts: 2)
+        |> batch.collectChunks()
+    println(chunks.chunkCount())          // 2
+    println(chunks.chunk(0))              // [1, 2, 3]
+    println(chunks.count())               // 5
+    let flat := chunks.toArray()          // consuming `take fn`; works for !Copyable T too
+
+    // Vacuous and short-circuiting terminals.
+    let none := batch.fromSlice(nums.asSlice()) |> batch.any(fn (x) = x > 9)
+    let allPos := batch.fromSlice(nums.asSlice()) |> batch.all(fn (x) = x > 0)
+    let firstTwo := batch.fromSlice(nums.asSlice()) |> batch.takeN(count: 2)
+}
+```
+
+* **Sources:**
+  * `fromSlice<T: Copyable>(data: local Slice<T>, parts: Int := 0)` and `fromSliceMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(data: local Slice<In>, f: F, parts: Int := 0)` return zero-copy read-only slice plans (`BatchPlan<local SliceSource<...>, ...>`). They accept `view In` callbacks and ordinary `Copyable` by-value callbacks (the latter receive a value copy for each element); `fromSliceMap` also accepts bare `isolated object` inputs because it only inspects elements through `view In`.
+  * `fromDrain<T>(items: mut Array<T>, batchSize: Int := 0)` and `fromDrainMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(items: mut Array<In>, f: F, batchSize: Int := 0)` lazily take ownership of a mutable array. Plan creation does not mutate `items`; a valid terminal detaches into a `MoveSlice<T>`, leaving `items` empty and reusable. Dropping an unexecuted plan leaves `items` intact.
+  * `fromDrain*` holds an exclusive lexical borrow of `items`: a named `let plan := batch.fromDrain(mut items)` keeps `items` locked until `plan`'s enclosing block exits, even after a terminal consumes `plan` (LILA has no NLL early unlock). Temporary pipelines (`batch.fromDrain(mut items) |> batch.collect()`) release at the end of the full expression.
+  * Slice `parts == 0` auto-sizes to `max(1, poolWorkerCount)`; `parts > 0` uses `k = min(parts, n)`; `parts < 0` traps `"parts must be >= 0"`. Drain `batchSize == 0` auto-sizes with a per-type element cap (`512` for non-`String` Copyable primitives, else `32`) and caps chunk count at `max(1, 2 * poolWorkerCount)`; explicit `batchSize > 0` uses exact chunks `ceil(n / batchSize)` with no pool cap; `batchSize < 0` traps `"batchSize must be >= 0"` before borrowing/mutating `items`.
+* **Lazy stages:** `map`, `filterMap`, and `flatMap` return O(1), zero-allocation `BatchPlan`s whose type-level step chain records the callback type. They are strictly lazy and `@lifetime(copy plan)`; callbacks are `@effects(Contained) Callable(...) -> ... & Frozen` (named function items or inline closures with `Frozen` captures).
+* **Terminals (`@effects(Contained)`):**
+  * `collect -> Array<Out>` flattens chunk outputs in deterministic FIFO order.
+  * `collectChunks -> ChunkedArray<Out>` stores non-empty chunk segments in FIFO order. `ChunkedArray<T>` exposes `@effects(Pure)` `count()`, `isEmpty()`, `chunkCount()`, and `@lifetime(self) chunk(index) -> local Slice<T>` (out-of-range traps `"ChunkedArray chunk index out of bounds"`), plus consuming `take fn toArray() -> Array<T>` (call `(take value).toArray()` for non-Copyable receivers). With auto `parts`/`batchSize`, segment boundaries depend on host pool width; element order and flattened contents are deterministic, and chunk layout is host-independent only with explicit non-zero `parts`/`batchSize`.
+  * `fold(take plan, take initial: T, step: FStep, combine: FCombine, parts: Int)` requires `parts >= 1` (otherwise traps `"parts must be >= 1"` before draining). Within each chunk the first surviving item initializes that chunk's accumulator without calling `step`; subsequent items call `step(take acc, take item)`. Non-empty chunk accumulators are combined left-to-right starting from `initial`, including when only one chunk survives; empty/all-filtered input returns `initial` without calling `step` or `combine`.
+  * `takeN(count: Int)` traps `"takeN count must be >= 0"` when negative; `count == 0` validates and drains/drops a `DrainSource` without running stages; otherwise it returns the exact FIFO prefix of `count` items.
+  * `any(pred)` / `all(pred)` return `false` / `true` vacuously on empty or filtered-empty input. Once a chunk produces a decisive result (first `true` for `any`, first `false` for `all`) or a terminal reaches its limit, the runtime marks the lowest decisive chunk index atomically so higher-index chunks stop early.
+  * `count() -> Int` counts surviving output items.
+* **Determinism, traps & cleanup:** Results are emitted in deterministic FIFO order independent of worker scheduling. Traps propagate from the **lowest-index** failing chunk; an earlier decisive short-circuit prevents higher-index chunks from running once observed, while traps in lower-index chunks always win. Exactly-once `deinit` runs for all consumed, filtered-out, suffix-dropped (including unconsumed `flatMap` arrays), and trap-unwound values in VM and C, including plans dropped lazily without execution.
+* **Validation:** Compile-time checks reject `Void`, `Pending`/`Invocation`/`LiThreadHandle`, local borrows, `sync` pointers and containsSync composites, mutable `multiple` pointers, unsealed `link` pointers, erased closure types, ambient-effect callbacks/types, ambient-deinit types, non-`Frozen` captures, bare `isolated object` outputs/accumulators and `fromDrain` inputs (only `fromSliceMap`/`fromDrainMap` read-only `In` permits bare isolated objects), and escaping `BatchPlan`s. Runtime validation traps for `parts`, `batchSize`, `fold` parts, `takeN` count, and chunk bounds occur before draining or stage execution as specified above.
+
+See [docs/language/PARALLEL.md](language/PARALLEL.md) for the full Layer 3 batch specification and cross-links.
+
 ---
 
 ## 13. Standard Library & Collections
@@ -1860,7 +1939,7 @@ fn main() {
 * **Cleanup & traps:** Dropping a non-empty slice clears `[cursor, end)` in reverse order; moved elements are never double-dropped. Invalid `splitAt` (`mid < 0` or `mid > remaining()`) traps with `"MoveSlice splitAt index out of bounds"`; `splitBalanced(parts <= 0)` traps with `"splitBalanced parts must be >= 1"`. Both clear remaining elements in reverse before trapping in VM and C. `consumeEachView` clears each slot after its callback returns; on a callback trap VM cleanup drops the remaining suffix in reverse (current slot last).
 * **Effects & capabilities:** `MoveSlice<T>` is an owning `!Copyable`, `Escapable`, `!NoDeinit` object with `@banEffects(Globals)` header and explicit `@effects(Contained) deinit`; shallow `reflect.deinitSideEffects(MoveSlice<T>) == [Contained]`. Static drop checks propagate `effectiveDeinitEffects(T)` (ambient `T.deinit` rejected under narrower bounds/Pure); splits/`consumeEachView` carry `Adapts` to propagate concrete element/callback effects. `takeMove` accepts `mut Array<T>` even when `containsSync(T)` (targeted compiler exemption; general user `mut Array<sync>` stays banned). `next`/`splitAt`/`splitBalanced` work on sync-bearing elements, while `consumeEachView` is rejected by the borrow gate. `MoveSlice<T>` is unprintable, rejects `==`/`!=`, `multiple const ptr`, and `synchronized object` fields.
 * **Reflection & transfer:** `reflect.isMoveSlice(T)` is true, `reflect.elementType(MoveSlice<T>) == T`, `reflect.kind` is `"object"`, `isEscapable` true, `isCopyable` false, `hasDeinit` true, `isNoDeinit` false, `isFrozen` false. Shared roots use atomic refcounts, so split slices can be moved across threads/channels when `T` is transferable; `std.parallel` validates `MoveSlice<T>` through its element type and permits bare `isolated object` elements (e.g. `offload(invocation f(takeMove(mut arrayOfIsolated)))`) while still rejecting `sync`, ambient-deinit, and non-transferable elements.
-* **Non-goals/parity:** Supported in VM, C backend, and `comptime`. Random-access insertion/removal and `FixedArray` consumption are out of scope; `std.parallel.batch` does not exist. See [docs/language/MOVE_SLICES.md](language/MOVE_SLICES.md) for the complete specification and runtime/C details.
+* **Non-goals/parity:** Supported in VM, C backend, and `comptime`. Random-access insertion/removal and `FixedArray` consumption are out of scope; `std.parallel.batch` uses `MoveSlice<T>` for drain detachment, `flatMap` suffix cleanup, and chunk flattening. See [docs/language/MOVE_SLICES.md](language/MOVE_SLICES.md) for the complete specification and runtime/C details.
 
 
 ### Contiguous Typespecs, Slices, `StringSlice` & Iterators
@@ -1956,4 +2035,4 @@ The following features remain outside the current language version:
 
 1. **Future `isolated object` Extensions:** Returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
 2. **Additional Pointer & Ownership Extensions:** Storing `sync (const | mut) ptr T` in `object`/`local object`/`isolated object`/`synchronized object` fields or `newtype` wrappers remains banned (`struct`, `local struct`, and `union` structural sync fields/payloads are implemented, as are built-in containers/tuples), destructive `take` on `Result` and user-defined unions, partial field moves, `@allocator(arena)`, and `@threadlocal`.
-3. **Additional Standard Library & Language Features:** `std.parallel.batch` (chained non-ambient pure parallel pipelines), top-level conditional compilation (`#if` / `#match` for gating `[public] open` directives and module declarations — separate from body-level `comptime if` / `comptime match`; `@` annotations remain strictly non-transforming), `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, and value-constrained newtypes.
+3. **Additional Standard Library & Language Features:** Top-level conditional compilation (`#if` / `#match` for gating `[public] open` directives and module declarations — separate from body-level `comptime if` / `comptime match`; `@` annotations remain strictly non-transforming), `select` channel multiplexing / unbounded & timed channels, manual locking, runtime existential dispatch, packages, and value-constrained newtypes.

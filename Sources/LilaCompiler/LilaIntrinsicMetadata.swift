@@ -200,7 +200,11 @@ extension IRIntrinsic {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return nil
         }
     }
@@ -280,7 +284,11 @@ extension IRIntrinsic {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return nil
         }
     }
@@ -338,7 +346,11 @@ extension IRIntrinsic {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return true
         }
     }
@@ -385,7 +397,11 @@ extension IRIntrinsic {
              .parallelScopedMap,
              .parallelScopedForEachMut,
              .parallelScopedJoin,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchSlice,
+             .parallelBatchMove,
+             .parallelBatchShouldStop,
+             .parallelBatchMarkDecisive:
             return true
         case .trap, .bufAlloc, .bufGet, .bufSet, .bufSetMut, .bufClear, .bufClearMut, .bufLen,
              .bufAt, .bufAtMut, .bufSwap, .bufResize, .bufTake,
@@ -553,16 +569,20 @@ extension IRIntrinsic {
         case .parallelWait, .parallelRethrow, .parallelPendingDrop,
              .parallelScopedForEachChunkMut,
              .parallelScopedForEachMut,
-             .parallelScopedRun:
+             .parallelScopedRun,
+             .parallelBatchMarkDecisive:
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
-        case .parallelHasTrap:
+        case .parallelHasTrap,
+             .parallelBatchShouldStop:
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
         case .parallelTakeResult, .parallelArrayTakeAt:
             return IntrinsicDescriptor(result: .element, bufferArgumentMode: nil)
         case .parallelWorkerCount:
             return IntrinsicDescriptor(result: .int64, bufferArgumentMode: nil)
         case .parallelScopedMapChunks,
-             .parallelScopedMap:
+             .parallelScopedMap,
+             .parallelBatchSlice,
+             .parallelBatchMove:
             return IntrinsicDescriptor(result: .arrayOfSecondTypeArg, bufferArgumentMode: nil)
         case .parallelScopedJoin:
             return IntrinsicDescriptor(result: .tupleOfFirstHalfTypeArgs, bufferArgumentMode: nil)

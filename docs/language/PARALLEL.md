@@ -2,7 +2,7 @@
 
 `std.parallel` provides structured, strictly non-ambient data and task parallelism built on a fixed core-sized worker pool in both `LilaVM` and the C11 runtime (`Runtime/C/lila_runtime.{h,c}`). It is not auto-exported by `std.prelude`; access it via `open std.parallel` or qualified paths.
 
-*(Note: `std.parallel.pipe` provides channel-backed streaming pipelines — see [PARALLEL_PIPE.md](PARALLEL_PIPE.md). `std.parallel.batch` remains a planned future sibling for chained pure parallel pipelines.)*
+*(Note: `std.parallel.pipe` provides channel-backed streaming pipelines — see [PARALLEL_PIPE.md](PARALLEL_PIPE.md). Horizontal, non-ambient chained batch pipelines are provided by `std.parallel.batch` — see [Layer 3 below](#7-layer-3-stdparallelbatch).)*
 
 ---
 
@@ -242,3 +242,125 @@ fn scaleAndSquare(nums: Array<Int>, factor: Int) -> Array<Int> {
     return map(nums.asSlice(), fn [factor] (x) = (x * factor) * (x * factor))
 }
 ```
+
+---
+
+## 7. Layer 3: `std.parallel.batch`
+
+`std.parallel.batch` is the horizontal, bounded in-memory compute sibling of
+`std.parallel.pipe`: lazy batch pipelines over a read-only `local Slice<T>` or a
+consuming `mut Array<T>`, driven by the same non-ambient worker pool and
+evaluated synchronously inline under `comptime`. Every free pipeline function
+is `@effects(Contained)` (no Channels, Threads, Blocking, Sync, or Globals
+effects); `ChunkedArray<T>` metadata accessors are `@effects(Pure)`.
+
+```lila
+open std.parallel.batch as batch
+
+@effects(Pure)
+fn add(a: Int, b: Int) -> Int = a + b
+
+fn main() {
+    let nums: Array<Int> := [1, 2, 3, 4, 5]
+
+    // Pure slice pipeline with inline Frozen capture.
+    let scaled := nums.asSlice()
+        |> batch.fromSlice()
+        |> batch.map(fn [factor] (x) = x * factor)
+        |> batch.collect()
+
+    // Explicitly partitioned output (host-independent segment layout).
+    let parts := batch.fromSlice(nums.asSlice(), parts: 2)
+    let chunks := parts |> batch.collectChunks()
+    println(chunks.chunkCount())          // 2
+    println(chunks.chunk(0))              // [1, 2, 3]
+    println((take chunks).toArray())      // flattened copy/move for any T
+
+    // Lazy drain pipeline; source array is detached only when collected.
+    var drained: Array<Int> := [10, 20, 30, 40]
+    let total := batch.fromDrain(mut drained, batchSize: 2)
+        |> batch.fold(initial: 0, step: add, combine: add, parts: 2)
+
+    // Short-circuiting terminals and vacuous results on empty input.
+    let hasBig := batch.fromSlice(nums.asSlice()) |> batch.any(fn (x) = x > 4)
+    let allPos := batch.fromSlice(nums.asSlice()) |> batch.all(fn (x) = x > 0)
+    let firstTwo := batch.fromSlice(nums.asSlice()) |> batch.takeN(count: 2)
+}
+```
+
+### Sources
+
+* `fromSlice<T: Copyable>(data: local Slice<T>, parts: Int := 0)` and
+  `fromSliceMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(data, f, parts := 0)`.
+  They are zero-copy read-only sources (`SliceSource<In>`) with `@lifetime(copy data)`.
+  `fromSliceMap` maps through an initial `ViewMapStep<In, Out, F>` (so
+  `BatchPlan<Source, Src, Cur, S>` always satisfies `S: Step<Src, Cur>`), accepts
+  both `view In` and Copyable by-value callbacks, and allows bare `isolated object`
+  inputs because it only reads elements through `view In`.
+* `fromDrain<T>(items: mut Array<T>, batchSize: Int := 0)` and
+  `fromDrainMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(items, f, batchSize := 0)`
+  are lazy consuming sources (`DrainSource<In>`). Plan creation does not mutate
+  `items`; dropping an unexecuted plan leaves it intact; a valid terminal detaches
+  into a `MoveSlice<T>` in O(1), leaving `items` empty and reusable.
+* **Named drain-plan borrow lock:** `let plan := fromDrain(mut items)` holds an
+  exclusive lexical borrow of `items` until the enclosing block exits, even after
+  a terminal consumes `plan` (LILA has no NLL early unlock). Temporary pipelines
+  such as `fromDrain(mut items) |> collect()` release at the end of the full
+  expression.
+* **Chunk sizing:** `parts == 0` auto-sizes to `max(1, poolWorkerCount)`;
+  `parts > 0` uses `k = min(parts, n)`; `parts < 0` traps `"parts must be >= 0"`.
+  Drain `batchSize == 0` auto-sizes with a per-type cap (`512` for non-`String`
+  `Copyable` primitives, else `32`) and caps chunk count at `max(1, 2 * poolWorkerCount)`.
+  Explicit `batchSize > 0` uses exact `ceil(n / batchSize)` chunks with no pool cap;
+  `batchSize < 0` traps `"batchSize must be >= 0"` before borrowing/mutating `items`.
+
+### Lazy stages
+
+`map`, `filterMap`, and `flatMap` build an O(1) lazy type-level chain with no
+runtime work or allocation; each is `@lifetime(copy plan)` and `@effects(Contained)`.
+Callbacks are `@effects(Contained) ... & Frozen` (named function items or inline
+closures with `Frozen` captures). `flatMap` drains each returned `Array<Out>`
+through `MoveSlice<Out>` and drops unconsumed suffixes on early stop.
+
+### Terminals and `ChunkedArray<T>`
+
+| Terminal | Semantics |
+| :--- | :--- |
+| `collect()` | Flattens chunk outputs in deterministic FIFO order. |
+| `collectChunks()` | Returns `ChunkedArray<Out>` with non-empty segments stored in FIFO order (empty chunks omitted). Segment boundaries are host-independent only with explicit `parts`/`batchSize`; element order and flattening are deterministic under auto sizing. |
+| `fold(initial, step, combine, parts)` | `parts >= 1` else traps `"parts must be >= 1"` before draining. First surviving item in each chunk initializes that chunk accumulator without calling `step`; later items call `step(take acc, take item)`. Non-empty chunk accumulators combine left-to-right starting from `initial` (including one-chunk survivors); empty/all-filtered input returns `initial` without calling `step` or `combine`. |
+| `takeN(count)` | Negative `count` traps `"takeN count must be >= 0"`; `count == 0` validates and drains/drops a `DrainSource` without running stages; otherwise returns the exact FIFO prefix. |
+| `any(pred)` / `all(pred)` | `false` / `true` on empty/filtered-empty input; early decisive stop is atomic by lowest chunk index. |
+| `count()` | Counts surviving output items. |
+
+`ChunkedArray<T>` exposes `@effects(Pure)` `count()`, `isEmpty()`,
+`chunkCount()`, and `@lifetime(self) chunk(index) -> local Slice<T>` (out of
+bounds traps `"ChunkedArray chunk index out of bounds"`), plus consuming
+`@effects(Contained) take fn toArray() -> Array<T>` which moves/flattens for
+both Copyable and `!Copyable` `T` (use `(take value).toArray()` for a
+non-Copyable receiver). `ChunkedArray` metadata is usable in Pure-Read Conditions.
+
+### Determinism, validation, traps & cleanup
+
+* **Ordering and traps:** Results are FIFO-deterministic regardless of worker
+  scheduling. If multiple chunks trap, the lowest-index trap is re-raised. Once
+  a chunk produces a decisive short-circuit (`any`/`all`) or `takeN` reaches its
+  limit, the atomic minimum decisive chunk index stops higher-index chunks; a
+  trap in a lower-index chunk still wins.
+* **Cleanup:** Every value is dropped exactly once across normal completion,
+  filtering, unconsumed `flatMap` suffixes, early short-circuit, lazy plan drop,
+  and traps, in both `LilaVM` and the C11 runtime.
+* **Compile-time validation:** mirrors Layers 1–2 via `reflect.*`: rejects `Void`,
+  `Pending`/`Invocation`/`LiThreadHandle`, local borrows, `sync` pointers and
+  containsSync composites, mutable `multiple` pointers, unsealed `link` pointers,
+  erased closure types, ambient-effect callbacks/types, ambient-`deinit` types,
+  non-`Frozen` captures, bare `isolated object` outputs/accumulators and
+  `fromDrain` inputs (bare isolated objects are allowed only as read-only `In`
+  of `fromSliceMap`/`fromDrainMap`), and escaping `BatchPlan`s.
+* **Parity:** VM, C backend (`__parallelBatchSlice`, `__parallelBatchMove`,
+  `__parallelBatchShouldStop`, `__parallelBatchMarkDecisive` plus C runtime
+  control state), and `comptime` implement the same ordering, trap priority,
+  short-circuit, cleanup, and validation semantics.
+
+See [LANGUAGE_REFERENCE.md](../LANGUAGE_REFERENCE.md#batch-parallel-pipelines-stdparallelbatch)
+for the integrated reference summary.

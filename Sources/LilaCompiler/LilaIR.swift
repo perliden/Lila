@@ -1241,6 +1241,10 @@ public enum IRIntrinsic: String, CaseIterable, Equatable, Hashable, Sendable {
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
     case parallelScopedJoin = "__parallelScopedJoin"
     case parallelScopedRun = "__parallelScopedRun"
+    case parallelBatchSlice = "__parallelBatchSlice"
+    case parallelBatchMove = "__parallelBatchMove"
+    case parallelBatchShouldStop = "__parallelBatchShouldStop"
+    case parallelBatchMarkDecisive = "__parallelBatchMarkDecisive"
 
     var parallelKind: IRParallelIntrinsic? {
         IRParallelIntrinsic(rawValue: rawValue)
@@ -1268,6 +1272,10 @@ public enum IRParallelIntrinsic: String, CaseIterable, Equatable, Hashable, Send
     case parallelScopedForEachMut = "__parallelScopedForEachMut"
     case parallelScopedJoin = "__parallelScopedJoin"
     case parallelScopedRun = "__parallelScopedRun"
+    case parallelBatchSlice = "__parallelBatchSlice"
+    case parallelBatchMove = "__parallelBatchMove"
+    case parallelBatchShouldStop = "__parallelBatchShouldStop"
+    case parallelBatchMarkDecisive = "__parallelBatchMarkDecisive"
 }
 
 /// Pipe-family subset of `IRIntrinsic` used for exhaustive dispatch.

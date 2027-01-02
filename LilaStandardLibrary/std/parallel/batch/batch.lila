@@ -1,0 +1,1412 @@
+module std.parallel.batch
+
+open std.collections { Array, MoveSlice, takeMove, splitBalanced, arrayWithCapacity }
+
+// ============================================================================
+// Compile-Time Validation (mirrors std.parallel Layers 1-2)
+// ============================================================================
+
+fileprivate comptime fn arrayContainsString(items: Array<String>, target: String) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if items.get(i) == target {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+fileprivate comptime fn cloneAndAppend(items: Array<String>, extra: String) -> Array<String> {
+    var next := Array<String>()
+    var i := 0
+    while i < items.count() {
+        next.add(items.get(i))
+        i := i + 1
+    }
+    next.add(extra)
+    return next
+}
+
+fileprivate comptime fn hasAmbientEffect(effects: Array<ReflectSideEffect>) -> Bool {
+    var i := 0
+    while i < effects.count() {
+        let eff := effects.get(i)
+        if eff != ReflectSideEffect.Pure and eff != ReflectSideEffect.Contained {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+fileprivate comptime fn validateBatchType(
+    t: ReflectType,
+    allowBareIsolated: Bool,
+    sealedIsolated: Bool,
+    visited: Array<String>,
+    context: String
+) -> Void {
+    let tName := t.name()
+    if arrayContainsString(visited, tName) {
+        return
+    }
+    if reflect.isVoid(t) {
+        compileError("type 'Void' cannot be used in std.parallel.batch " ++ context)
+    }
+    if reflect.isPending(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": Pending handles cannot cross task boundaries")
+    }
+    if reflect.isInvocation(t) or reflect.isThreadHandle(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": invocation/thread handles cannot cross task boundaries")
+    }
+    if reflect.isLocal(t) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": local borrow cannot cross task boundaries")
+    }
+    if hasAmbientEffect(reflect.deinitSideEffects(t)) {
+        compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": 'deinit' with ambient side effects cannot run on worker pool")
+    }
+    if reflect.isPointer(t) {
+        let acc := reflect.pointerAccess(t)
+        let pointee := reflect.pointee(t)
+        if reflect.kind(pointee) == "erasedClosure" {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": erased closure type cannot cross task boundaries")
+        }
+        var nextAllowBareIso := allowBareIsolated
+        var nextSealedIso := sealedIsolated
+        match acc {
+            ReflectPointerAccess.Local => {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": local borrow cannot cross task boundaries")
+            }
+            ReflectPointerAccess.Multiple => {
+                if reflect.isPointerMutable(t) {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": mutable multiple ptr cannot cross task boundaries")
+                }
+                nextAllowBareIso := false
+                nextSealedIso := false
+            }
+            ReflectPointerAccess.Sync => {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": 'sync' pointers are not supported in std.parallel.batch")
+            }
+            ReflectPointerAccess.Isolated => {
+                if not sealedIsolated {
+                    compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": unsealed internal 'link' pointer cannot cross task boundaries")
+                }
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.Single => {
+                nextAllowBareIso := true
+                nextSealedIso := true
+            }
+            ReflectPointerAccess.NotAPointer => {}
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateBatchType(pointee, nextAllowBareIso, nextSealedIso, nextVisited, context)
+        return
+    }
+    if reflect.isFunction(t) {
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": function pointer permitting ambient effects cannot cross task boundaries")
+        }
+        return
+    }
+    if reflect.isUnboxedCallable(t) {
+        if hasAmbientEffect(reflect.sideEffects(t)) {
+            compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": callable permitting ambient effects cannot cross task boundaries")
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        let fields := reflect.fields(t)
+        var i := 0
+        while i < fields.count() {
+            validateBatchType(fields[i].type(), allowBareIsolated, sealedIsolated, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isMoveSlice(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateBatchType(reflect.elementType(t), true, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isTuple(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        var i := 0
+        let arity := reflect.tupleArity(t)
+        while i < arity {
+            validateBatchType(reflect.tupleElement(t, i), allowBareIsolated, sealedIsolated, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isArray(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateBatchType(reflect.elementType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isNewtype(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        validateBatchType(reflect.underlyingType(t), allowBareIsolated, sealedIsolated, nextVisited, context)
+        return
+    }
+    if reflect.isStruct(t) or reflect.isObject(t) {
+        var nextSealedIso := sealedIsolated
+        if reflect.isIsolated(t) {
+            if not allowBareIsolated {
+                compileError("type '" ++ tName ++ "' cannot be used in std.parallel.batch " ++ context ++ ": isolated object must be transferred via 'single (const | mut) ptr'")
+            }
+            nextSealedIso := true
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        let fields := reflect.fields(t)
+        var i := 0
+        while i < fields.count() {
+            validateBatchType(fields[i].type(), allowBareIsolated, nextSealedIso, nextVisited, context)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isUnion(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        let variants := reflect.variants(t)
+        var i := 0
+        while i < variants.count() {
+            let v := variants[i]
+            var j := 0
+            while j < v.fieldCount() {
+                validateBatchType(v.fieldTypeHandle(j), allowBareIsolated, sealedIsolated, nextVisited, context)
+                j := j + 1
+            }
+            i := i + 1
+        }
+        return
+    }
+}
+
+fileprivate comptime fn validateBatchValue(t: ReflectType, allowBareIsolated: Bool, context: String) -> Void {
+    validateBatchType(t, allowBareIsolated, false, Array<String>(), context)
+}
+
+// ============================================================================
+// Runtime Validation Helpers
+// ============================================================================
+
+@effects(Pure)
+fileprivate fn validatePartsValue(parts: Int) -> Void {
+    if parts < 0 {
+        __trap("parts must be >= 0")
+    }
+}
+
+@effects(Pure)
+fileprivate fn validateBatchSizeValue(batchSize: Int) -> Void {
+    if batchSize < 0 {
+        __trap("batchSize must be >= 0")
+    }
+}
+
+@effects(Pure)
+fileprivate fn validateFoldParts(parts: Int) -> Void {
+    if parts <= 0 {
+        __trap("parts must be >= 1")
+    }
+}
+
+@effects(Pure)
+fileprivate fn validateTakeCount(count: Int) -> Void {
+    if count < 0 {
+        __trap("takeN count must be >= 0")
+    }
+}
+
+@effects(Contained)
+fileprivate fn workerCountAtLeastOne() -> Int {
+    let n := __parallelWorkerCount()
+    if n < 1 {
+        return 1
+    }
+    return n
+}
+
+@effects(Pure)
+fileprivate fn defaultDrainMax<T>() -> Int {
+    comptime if reflect.isCopyable(T) and reflect.kind(T) == "primitive" and reflect.name(T) != "String" {
+        return 512
+    } else {
+        return 32
+    }
+}
+
+@effects(Pure)
+fileprivate fn autoDrainChunkCount<T>(n: Int, workers: Int) -> Int {
+    var w := workers
+    if w < 1 {
+        w := 1
+    }
+    let defaultMax := defaultDrainMax<T>()
+    var divisor := w * 2
+    if divisor < 1 {
+        divisor := 1
+    }
+    var effective := n div divisor
+    if effective < 1 {
+        effective := 1
+    }
+    if effective > defaultMax {
+        effective := defaultMax
+    }
+    var k := n div effective
+    if n mod effective != 0 {
+        k := k + 1
+    }
+    var cap := w * 2
+    if cap < 1 {
+        cap := 1
+    }
+    if k > cap {
+        k := cap
+    }
+    if k < 1 {
+        k := 1
+    }
+    return k
+}
+
+@effects(Pure)
+fileprivate fn explicitDrainChunkCount(n: Int, batchSize: Int) -> Int {
+    var k := n div batchSize
+    if n mod batchSize != 0 {
+        k := k + 1
+    }
+    if k < 1 {
+        k := 1
+    }
+    return k
+}
+
+// ============================================================================
+// Internal Sink / Step Contracts
+// ============================================================================
+
+public typespec Sink<In> = object {
+    @effects(Contained)
+    mutating fn accept(take item: In) -> Bool
+}
+
+public typespec Step<In, Out> = Frozen & object {
+    @effects(Contained)
+    fn driveSlice<local? Down: Sink<Out>>(data: local Slice<In>, take down: Down) -> Void
+
+    @effects(Contained)
+    fn driveMove<local? Down: Sink<Out>>(take items: MoveSlice<In>, take down: Down) -> Void
+}
+
+public typespec BatchSource<In> = object {
+    mutating fn execute<R, SliceCb: @effects(Contained) Callable(local Slice<In>) -> R & Frozen, MoveCb: @effects(Contained) Callable(take MoveSlice<In>) -> R & Frozen>(sliceCb: SliceCb, moveCb: MoveCb, partsOverride: Int) -> Array<R>
+
+    mutating fn discard()
+}
+
+@effects(Contained)
+fileprivate fn runBatchSlice<In, R,
+    SliceCb: @effects(Contained) Callable(local Slice<In>) -> R & Frozen>(
+    data: local Slice<In>,
+    sliceCb: SliceCb,
+    parts: Int
+) -> Array<R> {
+    return __parallelBatchSlice<In, R, SliceCb>(data, sliceCb, parts)
+}
+
+@effects(Contained)
+fileprivate fn runBatchMove<In, R,
+    MoveCb: @effects(Contained) Callable(take MoveSlice<In>) -> R & Frozen>(
+    chunks: mut Array<MoveSlice<In>>,
+    moveCb: MoveCb
+) -> Array<R> {
+    return __parallelBatchMove<In, R, MoveCb>(mut chunks, moveCb)
+}
+
+// ============================================================================
+// Source Objects
+// ============================================================================
+
+public local object SliceSource<T> implements BatchSource<T> {
+    isolated let data: local Slice<T>
+    isolated let parts: Int
+
+    @effects(Pure)
+    public fn init(data: local Slice<T>, parts: Int) {
+        self.data := data
+        self.parts := parts
+    }
+
+    @effects(Contained)
+    public mutating fn execute<R, SliceCb: @effects(Contained) Callable(local Slice<T>) -> R & Frozen, MoveCb: @effects(Contained) Callable(take MoveSlice<T>) -> R & Frozen>(sliceCb: SliceCb, moveCb: MoveCb, partsOverride: Int) -> Array<R> {
+        var effectiveParts := self.parts
+        if partsOverride > 0 {
+            effectiveParts := partsOverride
+        }
+        return runBatchSlice<T, R, SliceCb>(self.data, sliceCb, effectiveParts)
+    }
+
+    @effects(Contained)
+    public mutating fn discard() {}
+}
+
+public local object DrainSource<T> implements BatchSource<T> {
+    isolated let items: mut Array<T>
+    isolated let batchSize: Int
+
+    @effects(Contained)
+    public fn init(items: mut Array<T>, batchSize: Int) {
+        self.items := items
+        self.batchSize := batchSize
+    }
+
+    @effects(Pure)
+    private fn itemCount() -> Int {
+        return self.items.count()
+    }
+
+    @effects(Contained, Adapts)
+    private mutating fn detach() -> MoveSlice<T> {
+        return takeMove(mut self.items)
+    }
+
+    @effects(Contained, Adapts)
+    public mutating fn execute<R, SliceCb: @effects(Contained) Callable(local Slice<T>) -> R & Frozen, MoveCb: @effects(Contained) Callable(take MoveSlice<T>) -> R & Frozen>(sliceCb: SliceCb, moveCb: MoveCb, partsOverride: Int) -> Array<R> {
+        let n := self.itemCount()
+        let batchSize := self.batchSize
+        let ms := self.detach()
+        if n == 0 {
+            return Array<R>()
+        }
+        var k := 0
+        if partsOverride > 0 {
+            k := partsOverride
+            if k > n {
+                k := n
+            }
+        } else if batchSize > 0 {
+            k := explicitDrainChunkCount(n, batchSize)
+        } else {
+            k := autoDrainChunkCount<T>(n, workerCountAtLeastOne())
+        }
+        if k < 1 {
+            k := 1
+        }
+        var chunks := splitBalanced(take ms, k)
+        return runBatchMove<T, R, MoveCb>(mut chunks, moveCb)
+    }
+
+    @effects(Contained, Adapts)
+    public mutating fn discard() {
+        let _ms := self.detach()
+    }
+}
+
+// ============================================================================
+// BatchPlan (opaque tuple alias; destructured with whole-value take)
+// ============================================================================
+
+public struct BatchPlanTag<Src, Cur> {
+}
+
+public alias BatchPlan<local? Source, Src, Cur, S> = (Source, BatchPlanTag<Src, Cur>, S)
+
+// ============================================================================
+// Source Steps and View-Map Step
+// ============================================================================
+
+public object SliceIdentityStep<T: Copyable> implements Step<T, T> {
+    @effects(Pure)
+    public fn init() {}
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<T>>(data: local Slice<T>, take down: Down) -> Void {
+        var sink := take down
+        var i := 0
+        let n := data.count()
+        var stop := false
+        while i < n and not stop {
+            if __parallelBatchShouldStop() {
+                break
+            }
+            let item := data.get(i)
+            let cont := sink.accept(take item)
+            if not cont {
+                if not __parallelBatchShouldStop() {
+                    __parallelBatchMarkDecisive()
+                }
+                stop := true
+            }
+            i := i + 1
+        }
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<T>>(take items: MoveSlice<T>, take down: Down) -> Void {
+        var sink := take down
+        var ms := take items
+        var stop := false
+        while not ms.isEmpty() and not stop {
+            if __parallelBatchShouldStop() {
+                break
+            }
+            let opt := ms.next()
+            match take opt {
+                Some(var item) => {
+                    let cont := sink.accept(take item)
+                    if not cont {
+                        if not __parallelBatchShouldStop() {
+                            __parallelBatchMarkDecisive()
+                        }
+                        stop := true
+                    }
+                }
+                None => {
+                    stop := true
+                }
+            }
+        }
+    }
+}
+
+public object DrainIdentityStep<T> implements Step<T, T> {
+    @effects(Pure)
+    public fn init() {}
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<T>>(data: local Slice<T>, take down: Down) -> Void {
+        __trap("internal error: DrainIdentityStep.driveSlice called")
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<T>>(take items: MoveSlice<T>, take down: Down) -> Void {
+        var sink := take down
+        var ms := take items
+        var stop := false
+        while not ms.isEmpty() and not stop {
+            if __parallelBatchShouldStop() {
+                break
+            }
+            let opt := ms.next()
+            match take opt {
+                Some(var item) => {
+                    let cont := sink.accept(take item)
+                    if not cont {
+                        if not __parallelBatchShouldStop() {
+                            __parallelBatchMarkDecisive()
+                        }
+                        stop := true
+                    }
+                }
+                None => {
+                    stop := true
+                }
+            }
+        }
+    }
+}
+
+@effects(Contained)
+fileprivate fn viewMapSliceItem<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(
+    data: local Slice<In>,
+    index: Int,
+    f: F
+) -> Out {
+    comptime if reflect.isCopyable(In) {
+        let item := data.get(index)
+        return f(item)
+    } else {
+        return f(data.at(index))
+    }
+}
+
+public object ViewMapStep<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen> implements Step<In, Out> {
+    private let f: F
+
+    @effects(Contained)
+    public fn init(f: F) {
+        self.f := f
+    }
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<Out>>(data: local Slice<In>, take down: Down) -> Void {
+        var sink := take down
+        var i := 0
+        let n := data.count()
+        var stop := false
+        while i < n and not stop {
+            if __parallelBatchShouldStop() {
+                break
+            }
+            let out := viewMapSliceItem<In, Out, F>(data, i, self.f)
+            let cont := sink.accept(take out)
+            if not cont {
+                if not __parallelBatchShouldStop() {
+                    __parallelBatchMarkDecisive()
+                }
+                stop := true
+            }
+            i := i + 1
+        }
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<Out>>(take items: MoveSlice<In>, take down: Down) -> Void {
+        var sink := take down
+        var ms := take items
+        var stop := false
+        while not ms.isEmpty() and not stop {
+            if __parallelBatchShouldStop() {
+                break
+            }
+            let opt := ms.next()
+            match take opt {
+                Some(var item) => {
+                    let out := self.f(item)
+                    let cont := sink.accept(take out)
+                    if not cont {
+                        if not __parallelBatchShouldStop() {
+                            __parallelBatchMarkDecisive()
+                        }
+                        stop := true
+                    }
+                }
+                None => {
+                    stop := true
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Stage Sinks and Stage Objects
+// ============================================================================
+
+object MapSink<In, Out, F: @effects(Contained) Callable(take In) -> Out & Frozen, local? Down: Sink<Out>> implements Sink<In> {
+    private let f: F
+    private var down: Down
+
+    @effects(Contained)
+    public fn init(f: F, take down: Down) {
+        self.f := f
+        self.down := take down
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: In) -> Bool {
+        let out := self.f(take item)
+        return self.down.accept(take out)
+    }
+}
+
+object FilterMapSink<In, Out, F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen, local? Down: Sink<Out>> implements Sink<In> {
+    private let f: F
+    private var down: Down
+
+    @effects(Contained)
+    public fn init(f: F, take down: Down) {
+        self.f := f
+        self.down := take down
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: In) -> Bool {
+        let opt := self.f(take item)
+        match take opt {
+            Some(var out) => {
+                return self.down.accept(take out)
+            }
+            None => {
+                return true
+            }
+        }
+    }
+}
+
+object FlatMapSink<In, Out, F: @effects(Contained) Callable(take In) -> Array<Out> & Frozen, local? Down: Sink<Out>> implements Sink<In> {
+    private let f: F
+    private var down: Down
+
+    @effects(Contained)
+    public fn init(f: F, take down: Down) {
+        self.f := f
+        self.down := take down
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: In) -> Bool {
+        var produced := self.f(take item)
+        let ms := takeMove(mut produced)
+        var rest := take ms
+        while not rest.isEmpty() {
+            if __parallelBatchShouldStop() {
+                return false
+            }
+            let opt := rest.next()
+            match take opt {
+                Some(var out) => {
+                    let cont := self.down.accept(take out)
+                    if not cont {
+                        return false
+                    }
+                }
+                None => {
+                    break
+                }
+            }
+        }
+        return true
+    }
+}
+
+public object MapStep<S: Step<Src, In> & Frozen, Src, In, Out, F: @effects(Contained) Callable(take In) -> Out & Frozen> implements Step<Src, Out> {
+    private let inner: S
+    private let f: F
+
+    @effects(Contained)
+    public fn init(inner: S, f: F) {
+        self.inner := inner
+        self.f := f
+    }
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<Out>>(data: local Slice<Src>, take down: Down) -> Void {
+        let wrapped := MapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveSlice(data, take wrapped)
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<Out>>(take items: MoveSlice<Src>, take down: Down) -> Void {
+        let wrapped := MapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveMove(take items, take wrapped)
+    }
+}
+
+public object FilterMapStep<S: Step<Src, In> & Frozen, Src, In, Out, F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen> implements Step<Src, Out> {
+    private let inner: S
+    private let f: F
+
+    @effects(Contained)
+    public fn init(inner: S, f: F) {
+        self.inner := inner
+        self.f := f
+    }
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<Out>>(data: local Slice<Src>, take down: Down) -> Void {
+        let wrapped := FilterMapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveSlice(data, take wrapped)
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<Out>>(take items: MoveSlice<Src>, take down: Down) -> Void {
+        let wrapped := FilterMapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveMove(take items, take wrapped)
+    }
+}
+
+public object FlatMapStep<S: Step<Src, In> & Frozen, Src, In, Out, F: @effects(Contained) Callable(take In) -> Array<Out> & Frozen> implements Step<Src, Out> {
+    private let inner: S
+    private let f: F
+
+    @effects(Contained)
+    public fn init(inner: S, f: F) {
+        self.inner := inner
+        self.f := f
+    }
+
+    @effects(Contained)
+    public fn driveSlice<local? Down: Sink<Out>>(data: local Slice<Src>, take down: Down) -> Void {
+        let wrapped := FlatMapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveSlice(data, take wrapped)
+    }
+
+    @effects(Contained)
+    public fn driveMove<local? Down: Sink<Out>>(take items: MoveSlice<Src>, take down: Down) -> Void {
+        let wrapped := FlatMapSink<In, Out, F, Down>(f: self.f, down: take down)
+        self.inner.driveMove(take items, take wrapped)
+    }
+}
+
+// ============================================================================
+// Terminal Sinks (mutate terminal-local state through `mut` borrows)
+// ============================================================================
+
+local object CollectSink<Out> implements Sink<Out> {
+    isolated let items: mut Array<Out>
+
+    @effects(Contained)
+    public fn init(items: mut Array<Out>) {
+        self.items := items
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: Out) -> Bool {
+        self.items.add(take item)
+        return true
+    }
+}
+
+local object TakeNSink<Out> implements Sink<Out> {
+    private let limit: Int
+    isolated let items: mut Array<Out>
+
+    @effects(Contained)
+    public fn init(limit: Int, items: mut Array<Out>) {
+        self.limit := limit
+        self.items := items
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: Out) -> Bool {
+        self.items.add(take item)
+        return self.items.count() < self.limit
+    }
+}
+
+local object AnySink<Out, F: @effects(Contained) Callable(Out) -> Bool & Frozen> implements Sink<Out> {
+    private let pred: F
+    isolated let foundBox: mut Array<Bool>
+
+    @effects(Contained)
+    public fn init(pred: F, foundBox: mut Array<Bool>) {
+        self.pred := pred
+        self.foundBox := foundBox
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: Out) -> Bool {
+        if self.pred(item) {
+            self.foundBox.set(0, true)
+            return false
+        }
+        return true
+    }
+}
+
+local object AllSink<Out, F: @effects(Contained) Callable(Out) -> Bool & Frozen> implements Sink<Out> {
+    private let pred: F
+    isolated let okBox: mut Array<Bool>
+
+    @effects(Contained)
+    public fn init(pred: F, okBox: mut Array<Bool>) {
+        self.pred := pred
+        self.okBox := okBox
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: Out) -> Bool {
+        if not self.pred(item) {
+            self.okBox.set(0, false)
+            return false
+        }
+        return true
+    }
+}
+
+local object CountSink<Out> implements Sink<Out> {
+    isolated let totalBox: mut Array<Int>
+
+    @effects(Contained)
+    public fn init(totalBox: mut Array<Int>) {
+        self.totalBox := totalBox
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: Out) -> Bool {
+        let current := self.totalBox.get(0)
+        self.totalBox.set(0, current + 1)
+        return true
+    }
+}
+
+local object FoldSink<T, FStep: @effects(Contained) Callable(take T, take T) -> T & Frozen> implements Sink<T> {
+    private let stepFn: FStep
+    isolated let accBox: mut Array<T>
+
+    @effects(Contained)
+    public fn init(stepFn: FStep, accBox: mut Array<T>) {
+        self.stepFn := stepFn
+        self.accBox := accBox
+    }
+
+    @effects(Contained)
+    public mutating fn accept(take item: T) -> Bool {
+        if self.accBox.count() == 0 {
+            self.accBox.add(take item)
+        } else {
+            let oldOpt := self.accBox.pop()
+            match take oldOpt {
+                Some(var current) => {
+                    let next := self.stepFn(take current, take item)
+                    self.accBox.add(take next)
+                }
+                None => {
+                    self.accBox.add(take item)
+                }
+            }
+        }
+        return true
+    }
+}
+
+// ============================================================================
+// Public Sources
+// ============================================================================
+
+@lifetime(copy data)
+@effects(Contained)
+public fn fromSlice<T: Copyable>(
+    data: local Slice<T>,
+    parts: Int := 0
+) -> BatchPlan<local SliceSource<T>, T, T, SliceIdentityStep<T>> {
+    validatePartsValue(parts)
+    comptime {
+        validateBatchValue(reflect.typeOf(T), false, "fromSlice")
+    }
+    let source := SliceSource<T>(data: data, parts: parts)
+    let step := SliceIdentityStep<T>()
+    return (take source, BatchPlanTag<T, T>(), step)
+}
+
+@lifetime(copy data)
+@effects(Contained)
+public fn fromSliceMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(
+    data: local Slice<In>,
+    f: F,
+    parts: Int := 0
+) -> BatchPlan<local SliceSource<In>, In, Out, ViewMapStep<In, Out, F>> {
+    validatePartsValue(parts)
+    comptime {
+        validateBatchValue(reflect.typeOf(In), true, "fromSliceMap input")
+        validateBatchValue(reflect.typeOf(Out), false, "fromSliceMap output")
+        validateBatchValue(reflect.typeOf(F), false, "fromSliceMap callback")
+    }
+    let source := SliceSource<In>(data: data, parts: parts)
+    let step := ViewMapStep<In, Out, F>(f: f)
+    return (take source, BatchPlanTag<In, Out>(), step)
+}
+
+@lifetime(mut items)
+@effects(Contained)
+public fn fromDrain<T>(
+    items: mut Array<T>,
+    batchSize: Int := 0
+) -> BatchPlan<local DrainSource<T>, T, T, DrainIdentityStep<T>> {
+    validateBatchSizeValue(batchSize)
+    comptime {
+        validateBatchValue(reflect.typeOf(T), false, "fromDrain")
+    }
+    let source := DrainSource<T>(items: mut items, batchSize: batchSize)
+    let step := DrainIdentityStep<T>()
+    return (take source, BatchPlanTag<T, T>(), step)
+}
+
+@lifetime(mut items)
+@effects(Contained)
+public fn fromDrainMap<In, Out, F: @effects(Contained) Callable(view In) -> Out & Frozen>(
+    items: mut Array<In>,
+    f: F,
+    batchSize: Int := 0
+) -> BatchPlan<local DrainSource<In>, In, Out, ViewMapStep<In, Out, F>> {
+    validateBatchSizeValue(batchSize)
+    comptime {
+        validateBatchValue(reflect.typeOf(In), true, "fromDrainMap input")
+        validateBatchValue(reflect.typeOf(Out), false, "fromDrainMap output")
+        validateBatchValue(reflect.typeOf(F), false, "fromDrainMap callback")
+    }
+    let source := DrainSource<In>(items: mut items, batchSize: batchSize)
+    let step := ViewMapStep<In, Out, F>(f: f)
+    return (take source, BatchPlanTag<In, Out>(), step)
+}
+
+// ============================================================================
+// Intermediate Stages
+// ============================================================================
+
+@lifetime(copy plan)
+@effects(Contained)
+public fn map<local? Source, Src, In, Out,
+              S: Step<Src, In> & Frozen,
+              F: @effects(Contained) Callable(take In) -> Out & Frozen>(
+    take plan: BatchPlan<Source, Src, In, S>,
+    f: F
+) -> BatchPlan<Source, Src, Out, MapStep<S, Src, In, Out, F>> {
+    comptime {
+        validateBatchValue(reflect.typeOf(Out), false, "map output")
+        validateBatchValue(reflect.typeOf(F), false, "map callback")
+    }
+    match take plan {
+        (var source, _, stage) => {
+            let next := MapStep<S, Src, In, Out, F>(inner: stage, f: f)
+            return (take source, BatchPlanTag<Src, Out>(), next)
+        }
+    }
+}
+
+@lifetime(copy plan)
+@effects(Contained)
+public fn filterMap<local? Source, Src, In, Out,
+                    S: Step<Src, In> & Frozen,
+                    F: @effects(Contained) Callable(take In) -> Optional<Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, In, S>,
+    f: F
+) -> BatchPlan<Source, Src, Out, FilterMapStep<S, Src, In, Out, F>> {
+    comptime {
+        validateBatchValue(reflect.typeOf(Out), false, "filterMap output")
+        validateBatchValue(reflect.typeOf(F), false, "filterMap callback")
+    }
+    match take plan {
+        (var source, _, stage) => {
+            let next := FilterMapStep<S, Src, In, Out, F>(inner: stage, f: f)
+            return (take source, BatchPlanTag<Src, Out>(), next)
+        }
+    }
+}
+
+@lifetime(copy plan)
+@effects(Contained)
+public fn flatMap<local? Source, Src, In, Out,
+                  S: Step<Src, In> & Frozen,
+                  F: @effects(Contained) Callable(take In) -> Array<Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, In, S>,
+    f: F
+) -> BatchPlan<Source, Src, Out, FlatMapStep<S, Src, In, Out, F>> {
+    comptime {
+        validateBatchValue(reflect.typeOf(Out), false, "flatMap output")
+        validateBatchValue(reflect.typeOf(F), false, "flatMap callback")
+    }
+    match take plan {
+        (var source, _, stage) => {
+            let next := FlatMapStep<S, Src, In, Out, F>(inner: stage, f: f)
+            return (take source, BatchPlanTag<Src, Out>(), next)
+        }
+    }
+}
+
+// ============================================================================
+// ChunkedArray and Flattening Helpers
+// ============================================================================
+
+@effects(Contained)
+fileprivate fn flattenMoveChunks<Out>(take chunks: MoveSlice<Array<Out>>) -> Array<Out> {
+    var out := Array<Out>()
+    var work := take chunks
+    while not work.isEmpty() {
+        let opt := work.next()
+        match take opt {
+            Some(var chunk) => {
+                let itemMs := takeMove(mut chunk)
+                var rest := take itemMs
+                while not rest.isEmpty() {
+                    let itemOpt := rest.next()
+                    match take itemOpt {
+                        Some(var item) => {
+                            out.add(take item)
+                        }
+                        None => {
+                            break
+                        }
+                    }
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    return take out
+}
+
+@effects(Contained)
+fileprivate fn flattenChunks<Out>(take chunks: Array<Array<Out>>) -> Array<Out> {
+    var work := take chunks
+    let ms := takeMove(mut work)
+    return flattenMoveChunks<Out>(take ms)
+}
+
+@effects(Contained)
+fileprivate fn flattenChunksLimited<Out>(take chunks: Array<Array<Out>>, limit: Int) -> Array<Out> {
+    var out := Array<Out>()
+    var work := take chunks
+    let ms := takeMove(mut work)
+    var chunksIter := take ms
+    while not chunksIter.isEmpty() and out.count() < limit {
+        let opt := chunksIter.next()
+        match take opt {
+            Some(var chunk) => {
+                let itemMs := takeMove(mut chunk)
+                var rest := take itemMs
+                while not rest.isEmpty() and out.count() < limit {
+                    let itemOpt := rest.next()
+                    match take itemOpt {
+                        Some(var item) => {
+                            out.add(take item)
+                        }
+                        None => {
+                            break
+                        }
+                    }
+                }
+            }
+            None => {
+                break
+            }
+        }
+    }
+    return take out
+}
+
+public object ChunkedArray<T> {
+    private var chunks: Array<Array<T>>
+
+    @effects(Contained)
+    public fn init(take chunks: Array<Array<T>>) {
+        self.chunks := take chunks
+    }
+
+    @effects(Pure)
+    public fn count() -> Int {
+        var total := 0
+        var i := 0
+        while i < self.chunks.count() {
+            total := total + self.chunks.at(i).count()
+            i := i + 1
+        }
+        return total
+    }
+
+    @effects(Pure)
+    public fn isEmpty() -> Bool {
+        return self.count() == 0
+    }
+
+    @effects(Pure)
+    public fn chunkCount() -> Int {
+        return self.chunks.count()
+    }
+
+    @effects(Pure)
+    @lifetime(self)
+    public fn chunk(index: Int) -> local Slice<T> {
+        if index < 0 or index >= self.chunks.count() {
+            __trap("ChunkedArray chunk index out of bounds")
+        }
+        return self.chunks.at(index).asSlice()
+    }
+
+    @effects(Contained)
+    public take fn toArray() -> Array<T> {
+        let ms := takeMove(mut self.chunks)
+        return flattenMoveChunks<T>(take ms)
+    }
+}
+
+// ============================================================================
+// Terminals
+// ============================================================================
+
+@effects(Contained)
+public fn collect<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>
+) -> Array<Out> {
+        match take plan {
+            (var source, _, stage) => {
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "collect output")
+                    }
+                    let sliceCb := fn [stage] (chunk: local Slice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := CollectSink<Out>(items: mut items)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return take items
+                    }
+                    let moveCb := fn [stage] (take chunk: MoveSlice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := CollectSink<Out>(items: mut items)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return take items
+                    }
+                    var chunks := source.execute<Array<Out>>(sliceCb, moveCb, 0)
+                    return flattenChunks<Out>(take chunks)
+            }
+        }
+    }
+
+@effects(Contained)
+public fn collectChunks<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>
+) -> ChunkedArray<Out> {
+        match take plan {
+            (var source, _, stage) => {
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "collectChunks output")
+                    }
+                    let sliceCb := fn [stage] (chunk: local Slice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := CollectSink<Out>(items: mut items)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return take items
+                    }
+                    let moveCb := fn [stage] (take chunk: MoveSlice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := CollectSink<Out>(items: mut items)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return take items
+                    }
+                    var raw := source.execute<Array<Out>>(sliceCb, moveCb, 0)
+                    var kept := Array<Array<Out>>()
+                    let n := raw.count()
+                    var i := 0
+                    while i < n {
+                        var chunk := __parallelArrayTakeAt<Array<Out>>(mut raw, i)
+                        if chunk.count() > 0 {
+                            kept.add(take chunk)
+                        }
+                        i := i + 1
+                    }
+                    return ChunkedArray<Out>(chunks: take kept)
+            }
+        }
+    }
+
+@effects(Contained)
+public fn fold<local? Source: BatchSource<Src>, Src, T, S: Step<Src, T> & Frozen,
+               FStep: @effects(Contained) Callable(take T, take T) -> T & Frozen,
+               FCombine: @effects(Contained) Callable(take T, take T) -> T & Frozen>(
+    take plan: BatchPlan<Source, Src, T, S>,
+    take initial: T,
+    step: FStep,
+    combine: FCombine,
+    parts: Int
+) -> T {
+    validateFoldParts(parts)
+    comptime {
+        validateBatchValue(reflect.typeOf(T), false, "fold accumulator")
+        validateBatchValue(reflect.typeOf(FStep), false, "fold step callback")
+        validateBatchValue(reflect.typeOf(FCombine), false, "fold combine callback")
+    }
+    return executeFoldPlan<Source, Src, T, S, FStep, FCombine>(
+        take plan,
+        take initial,
+        stepCb: step,
+        combineCb: combine,
+        parts: parts
+    )
+}
+
+@effects(Contained)
+fileprivate fn executeFoldPlan<local? Source: BatchSource<Src>, Src, T,
+    S: Step<Src, T> & Frozen,
+    FStep: @effects(Contained) Callable(take T, take T) -> T & Frozen,
+    FCombine: @effects(Contained) Callable(take T, take T) -> T & Frozen>(
+    take plan: BatchPlan<Source, Src, T, S>,
+    take initial: T,
+    stepCb: FStep,
+    combineCb: FCombine,
+    parts: Int
+) -> T {
+    match take plan {
+        (var source, _, stage) => {
+            let sliceCb := fn [stage, stepCb] (chunk: local Slice<Src>) -> Optional<T> {
+                var accBox := Array<T>()
+                {
+                    let sink := FoldSink<T, FStep>(stepFn: stepCb, accBox: mut accBox)
+                    stage.driveSlice(chunk, take sink)
+                }
+                return accBox.pop()
+            }
+            let moveCb := fn [stage, stepCb] (take chunk: MoveSlice<Src>) -> Optional<T> {
+                var accBox := Array<T>()
+                {
+                    let sink := FoldSink<T, FStep>(stepFn: stepCb, accBox: mut accBox)
+                    stage.driveMove(take chunk, take sink)
+                }
+                return accBox.pop()
+            }
+            var chunkResults := source.execute<Optional<T>>(sliceCb, moveCb, parts)
+            var acc := take initial
+            var i := 0
+            let n := chunkResults.count()
+            while i < n {
+                let chunkOpt := __parallelArrayTakeAt<Optional<T>>(mut chunkResults, i)
+                match take chunkOpt {
+                    Some(var chunkAcc) => {
+                        acc := combineCb(take acc, take chunkAcc)
+                    }
+                    None => {}
+                }
+                i := i + 1
+            }
+            return take acc
+        }
+    }
+}
+
+@effects(Contained)
+public fn takeN<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>,
+    count: Int
+) -> Array<Out> {
+        match take plan {
+            (var source, _, stage) => {
+                    validateTakeCount(count)
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "takeN output")
+                    }
+                    if count == 0 {
+                        source.discard()
+                        return Array<Out>()
+                    }
+                    let sliceCb := fn [stage, count] (chunk: local Slice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := TakeNSink<Out>(limit: count, items: mut items)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return take items
+                    }
+                    let moveCb := fn [stage, count] (take chunk: MoveSlice<Src>) -> Array<Out> {
+                        var items := Array<Out>()
+                        {
+                            let sink := TakeNSink<Out>(limit: count, items: mut items)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return take items
+                    }
+                    var chunks := source.execute<Array<Out>>(sliceCb, moveCb, 0)
+                    return flattenChunksLimited<Out>(take chunks, limit: count)
+            }
+        }
+    }
+
+@effects(Contained)
+public fn any<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen,
+              F: @effects(Contained) Callable(Out) -> Bool & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>,
+    pred: F
+) -> Bool {
+        match take plan {
+            (var source, _, stage) => {
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "any output")
+                        validateBatchValue(reflect.typeOf(F), false, "any predicate")
+                    }
+                    let sliceCb := fn [stage, pred] (chunk: local Slice<Src>) -> Bool {
+                        var foundBox: Array<Bool> := [false]
+                        {
+                            let sink := AnySink<Out, F>(pred: pred, foundBox: mut foundBox)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return foundBox.get(0)
+                    }
+                    let moveCb := fn [stage, pred] (take chunk: MoveSlice<Src>) -> Bool {
+                        var foundBox: Array<Bool> := [false]
+                        {
+                            let sink := AnySink<Out, F>(pred: pred, foundBox: mut foundBox)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return foundBox.get(0)
+                    }
+                    var results := source.execute<Bool>(sliceCb, moveCb, 0)
+                    var i := 0
+                    while i < results.count() {
+                        if results.get(i) {
+                            return true
+                        }
+                        i := i + 1
+                    }
+                    return false
+            }
+        }
+    }
+
+@effects(Contained)
+public fn all<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen,
+              F: @effects(Contained) Callable(Out) -> Bool & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>,
+    pred: F
+) -> Bool {
+        match take plan {
+            (var source, _, stage) => {
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "all output")
+                        validateBatchValue(reflect.typeOf(F), false, "all predicate")
+                    }
+                    let sliceCb := fn [stage, pred] (chunk: local Slice<Src>) -> Bool {
+                        var okBox: Array<Bool> := [true]
+                        {
+                            let sink := AllSink<Out, F>(pred: pred, okBox: mut okBox)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return okBox.get(0)
+                    }
+                    let moveCb := fn [stage, pred] (take chunk: MoveSlice<Src>) -> Bool {
+                        var okBox: Array<Bool> := [true]
+                        {
+                            let sink := AllSink<Out, F>(pred: pred, okBox: mut okBox)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return okBox.get(0)
+                    }
+                    var results := source.execute<Bool>(sliceCb, moveCb, 0)
+                    var i := 0
+                    while i < results.count() {
+                        if not results.get(i) {
+                            return false
+                        }
+                        i := i + 1
+                    }
+                    return true
+            }
+        }
+    }
+
+@effects(Contained)
+public fn count<local? Source: BatchSource<Src>, Src, Out, S: Step<Src, Out> & Frozen>(
+    take plan: BatchPlan<Source, Src, Out, S>
+) -> Int {
+        match take plan {
+            (var source, _, stage) => {
+                    comptime {
+                        validateBatchValue(reflect.typeOf(Out), false, "count output")
+                    }
+                    let sliceCb := fn [stage] (chunk: local Slice<Src>) -> Int {
+                        var totalBox: Array<Int> := [0]
+                        {
+                            let sink := CountSink<Out>(totalBox: mut totalBox)
+                            stage.driveSlice(chunk, take sink)
+                        }
+                        return totalBox.get(0)
+                    }
+                    let moveCb := fn [stage] (take chunk: MoveSlice<Src>) -> Int {
+                        var totalBox: Array<Int> := [0]
+                        {
+                            let sink := CountSink<Out>(totalBox: mut totalBox)
+                            stage.driveMove(take chunk, take sink)
+                        }
+                        return totalBox.get(0)
+                    }
+                    var results := source.execute<Int>(sliceCb, moveCb, 0)
+                    var total := 0
+                    var i := 0
+                    while i < results.count() {
+                        total := total + results.get(i)
+                        i := i + 1
+                    }
+                    return total
+            }
+        }
+    }

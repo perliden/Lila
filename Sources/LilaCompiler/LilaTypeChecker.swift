@@ -185,7 +185,7 @@ public enum LilaTypeChecker {
         var genericMethodSemanticCache: [String: LilaObjectMethod] = [:]
         /// Lowered specialized instance methods grouped by the emitted owner type name
         /// (`object`/`union` declaration name) and specialized method name.
-        var genericMethodLoweredByOwner: [String: [String: LilaObjectMethod]] = [:]
+        var genericMethodLoweredByOwner = LilaJournaledDictionary<String, [String: LilaObjectMethod]>(.genericMethodLoweredByOwner)
         /// Per-compile memoized structural fingerprints for Tier 3 cache keys.
         var structuralFingerprintMemo: [String: String] = [:]
         /// Source/stdlib/config identity enabling comptime memo cache reuse.
@@ -206,6 +206,7 @@ public enum LilaTypeChecker {
             self.env = attached
             capabilitiesCache.coordinator = journalCoordinator
             emittedMonoDeclsByDepth.attachCoordinator(journalCoordinator)
+            genericMethodLoweredByOwner.attachCoordinator(journalCoordinator)
             loweredFuncDeclsByCanonical.attachCoordinator(journalCoordinator)
             loweredTypeDeclsByCanonical.attachCoordinator(journalCoordinator)
             topLevelLetComptimeInfo.attachCoordinator(journalCoordinator)
@@ -365,10 +366,13 @@ public enum LilaTypeChecker {
             definitelyEmptiedCollections.remove(key)
             // A moved binding can no longer be referenced, so its owned borrow
             // locks (e.g. invocation captures consumed by `execute`) end here.
+            // Moved `!Copyable` local composites keep their backing borrow locks
+            // until the enclosing block exits.
             activeBorrowLocks.removeAll {
                 $0.ownerScopeDepth == key.scopeDepth
                     && $0.ownerVarName == key.name
                     && $0.ownerPath == nil
+                    && !$0.keepOnMove
             }
         }
 
@@ -592,8 +596,7 @@ public enum LilaTypeChecker {
                 syntheticNameCounters: program.syntheticNameCounters,
                 capturedNestedFunctionCanonicals: program.capturedNestedFunctionCanonicals,
                 templateStrictnessOrder: program.templateStrictnessOrder,
-                genericMethodSemanticCache: program.genericMethodSemanticCache,
-                genericMethodLoweredByOwner: program.genericMethodLoweredByOwner
+                genericMethodSemanticCache: program.genericMethodSemanticCache
             )
         }
 
@@ -618,7 +621,6 @@ public enum LilaTypeChecker {
             program.capturedNestedFunctionCanonicals = snapshot.capturedNestedFunctionCanonicals
             program.templateStrictnessOrder = snapshot.templateStrictnessOrder
             program.genericMethodSemanticCache = snapshot.genericMethodSemanticCache
-            program.genericMethodLoweredByOwner = snapshot.genericMethodLoweredByOwner
             program.typeQueryGeneration &+= 1
             program.typeQueryMemo.clear()
         }
@@ -709,7 +711,6 @@ public enum LilaTypeChecker {
         let capturedNestedFunctionCanonicals: Set<String>
         let templateStrictnessOrder: [String]
         let genericMethodSemanticCache: [String: LilaObjectMethod]
-        let genericMethodLoweredByOwner: [String: [String: LilaObjectMethod]]
     }
 
     static func persistWhereScopeSymbols(

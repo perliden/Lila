@@ -48,6 +48,7 @@ enum LilaJournalField: String, CaseIterable, Sendable {
 
     // Program check state (`ProgramCheckState`)
     case emittedMonoDeclsByDepth
+    case genericMethodLoweredByOwner
     case loweredFuncDeclsByCanonical
     case loweredTypeDeclsByCanonical
     case topLevelLetComptimeInfo
@@ -390,6 +391,7 @@ final class LilaCheckStateJournal {
         restoreDictionary(.monomorphizedTypeSpans, &program.env.monomorphizedTypeSpans)
         restoreDictionary(.objectWhereScopes, &program.env.objectWhereScopes)
         restoreDictionary(.emittedMonoDeclsByDepth, &program.emittedMonoDeclsByDepth)
+        restoreDictionary(.genericMethodLoweredByOwner, &program.genericMethodLoweredByOwner)
         restoreDictionary(.loweredFuncDeclsByCanonical, &program.loweredFuncDeclsByCanonical)
         restoreDictionary(.loweredTypeDeclsByCanonical, &program.loweredTypeDeclsByCanonical)
         restoreDictionary(.topLevelLetComptimeInfo, &program.topLevelLetComptimeInfo)
@@ -474,6 +476,29 @@ final class LilaCheckStateJournal {
                 if oldValue != newValue {
                     changes[key] = newValue
                 }
+            }
+        }
+        return changes
+    }
+
+    private static func genericMethodChanges(
+        frame: LilaJournalFrame,
+        current: LilaJournaledDictionary<String, [String: LilaObjectMethod]>
+    ) -> [String: [String: LilaObjectMethod]]? {
+        guard let records = frame.records[.genericMethodLoweredByOwner] else { return [:] }
+        var changes: [String: [String: LilaObjectMethod]] = [:]
+        for (anyKey, old) in records {
+            guard let owner = anyKey.base as? String else { return nil }
+            let decoded = decodeOldValue([String: LilaObjectMethod].self, from: old)
+            guard decoded.valid else { return nil }
+            let oldMethods = decoded.value ?? [:]
+            guard let newMethods = current[owner] else { continue }
+            var added: [String: LilaObjectMethod] = [:]
+            for (name, method) in newMethods where oldMethods[name] != method {
+                added[name] = method
+            }
+            if !added.isEmpty {
+                changes[owner] = added
             }
         }
         return changes
@@ -639,7 +664,8 @@ final class LilaCheckStateJournal {
               let topLetChanges = dictionaryChanges(field: .topLevelLetComptimeInfo, frame: frame, current: program.topLevelLetComptimeInfo),
               let whereLetChanges = dictionaryChanges(field: .whereLetComptimeDecls, frame: frame, current: program.whereLetComptimeDecls),
               let templateChanges = templateStrictnessChanges(frame: frame, current: program.templateStrictnessAggregates),
-              let emittedChanges = emittedChanges(frame: frame, current: program.emittedMonoDeclsByDepth)
+              let emittedChanges = emittedChanges(frame: frame, current: program.emittedMonoDeclsByDepth),
+              let genericMethodLoweredChanges = genericMethodChanges(frame: frame, current: program.genericMethodLoweredByOwner)
         else {
             return nil
         }
@@ -697,6 +723,7 @@ final class LilaCheckStateJournal {
             templateStrictnessAggregatesChanges: templateChanges,
             templateStrictnessOrderAppended: templateOrderAppended,
             emittedMonoDeclsByDepthAppended: emittedChanges,
+            genericMethodLoweredByOwnerChanges: genericMethodLoweredChanges,
             warningsAppended: warningsAppended,
             errorsAppended: errorsAppended
         )

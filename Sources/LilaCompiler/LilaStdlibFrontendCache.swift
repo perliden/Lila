@@ -347,10 +347,12 @@ extension LilaTypeChecker {
                         }
                     }
                     for method in def.rawMethods {
-                        for param in method.params {
-                            try ensureTypeReady(param.type, ctx: &c)
+                        try withScopedTypeParams(method.typeParams, ctx: &c) { mc in
+                            for param in method.params {
+                                try ensureTypeReady(param.type, ctx: &mc)
+                            }
+                            try ensureTypeReady(method.returnType, ctx: &mc)
                         }
-                        try ensureTypeReady(method.returnType, ctx: &c)
                     }
                     for op in def.rawOperators {
                         for param in op.params {
@@ -375,10 +377,12 @@ extension LilaTypeChecker {
                         }
                     }
                     for method in def.rawMethods {
-                        for param in method.params {
-                            try ensureTypeReady(param.type, ctx: &c)
+                        try withScopedTypeParams(method.typeParams, ctx: &c) { mc in
+                            for param in method.params {
+                                try ensureTypeReady(param.type, ctx: &mc)
+                            }
+                            try ensureTypeReady(method.returnType, ctx: &mc)
                         }
-                        try ensureTypeReady(method.returnType, ctx: &c)
                     }
                     for op in def.rawOperators {
                         for param in op.params {

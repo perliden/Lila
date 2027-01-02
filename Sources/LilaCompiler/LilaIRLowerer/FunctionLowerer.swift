@@ -95,6 +95,7 @@ final class FunctionLowerer {
     private var stmtTempStack: [[TempRecord]] = []
     var activePartialTemps: [IRReg] = []
     var callArgTempCollector: [IRReg]? = nil
+    var callArgOwnedTempCollector: [IRReg]? = nil
     /// Set while lowering a callee-scoped default argument expression so caller
     /// local variables never shadow callee-scope globals or functions.
     var isLoweringDefaultArg: Bool = false
@@ -844,6 +845,12 @@ final class FunctionLowerer {
         guard needsDrop else { return }
         activePartialTemps.append(reg)
         emit(.pushDropGuard(reg: reg))
+    }
+
+    func pushOwnedTransferPartialTemp(_ reg: IRReg, needsDrop: Bool) {
+        guard needsDrop else { return }
+        pushPartialTemp(reg, needsDrop: true)
+        callArgOwnedTempCollector?.append(reg)
     }
 
     func popPartialTemps(downTo savedCount: Int) {

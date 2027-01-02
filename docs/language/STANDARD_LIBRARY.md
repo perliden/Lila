@@ -178,4 +178,6 @@ Swift-side `LilaFsErrorCode` uses those exact numeric tags and exposes the same 
 
 ### `std.parallel.pipe`
 - Vertical, channel-backed streaming parallel pipelines (`Pipe<T>`, `from`, `fromReceiver`, `stage`, `filterMap`, `flatMap`, `rebatch`, `stageIO`, `collect`, `takeN`, `forEach` with `<local? F>`, `toReceiver`; `stageWith` removed in favor of inline captures). `std.internal.transfer.lila` and `std.parallel` unconditionally reject erased function types (`reflect.isFunction`) and structurally validate unboxed callables (`reflect.isUnboxedCallable`). See [PARALLEL_PIPE.md](PARALLEL_PIPE.md).
-- Horizontal, non-ambient chained pipeline sibling (`std.parallel.batch`) is a planned future module.
+
+### `std.parallel.batch`
+- Horizontal, strictly non-ambient (`@effects(Contained)`) lazy batch pipelines over bounded in-memory data: sources `fromSlice`, `fromSliceMap`, `fromDrain`, `fromDrainMap`; lazy stages `map`, `filterMap`, `flatMap`; deterministic terminals `collect`, `collectChunks`, `fold`, `takeN`, `any`, `all`, `count`; and `ChunkedArray<T>` (`count`, `isEmpty`, `chunkCount`, `chunk`, consuming `toArray`). Callbacks are `@effects(Contained) ... & Frozen`; pipelines work in `@effects(Pure)` when valid, inside `synchronized object`, and in `comptime`, with VM/C/comptime parity for FIFO order, lowest-index traps, atomic short-circuiting, and exactly-once cleanup. See [PARALLEL.md](PARALLEL.md#7-layer-3-stdparallelbatch).

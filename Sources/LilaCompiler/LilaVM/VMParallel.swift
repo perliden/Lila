@@ -345,6 +345,80 @@ private final class VMScopedResultsBox: @unchecked Sendable {
     }
 }
 
+final class VMParallelBatchControl: @unchecked Sendable {
+    // Lock-protected: `minDecisive` is read and updated from worker tasks.
+    private let lock = NSLock()
+    private var minDecisive: Int
+
+    init(chunkCount: Int) {
+        self.minDecisive = chunkCount
+    }
+
+    func shouldStop(_ chunkIndex: Int) -> Bool {
+        lock.lock()
+        let result = chunkIndex > minDecisive
+        lock.unlock()
+        return result
+    }
+
+    func markDecisive(_ chunkIndex: Int) {
+        lock.lock()
+        if chunkIndex < minDecisive {
+            minDecisive = chunkIndex
+        }
+        lock.unlock()
+    }
+
+    func currentMinDecisive() -> Int {
+        lock.lock()
+        let result = minDecisive
+        lock.unlock()
+        return result
+    }
+}
+
+struct VMParallelBatchRequest: @unchecked Sendable {
+    enum Kind {
+        case slice(data: VMValue, parts: VMValue)
+        case move(chunks: [VMValue])
+    }
+
+    let inType: LilaType
+    let outType: LilaType
+    let callback: VMValue
+    let kind: Kind
+}
+
+private final class VMBatchResultsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [VMValue?]
+    private var errors: [Error?]
+
+    init(chunkCount: Int) {
+        self.values = Array(repeating: nil, count: chunkCount)
+        self.errors = Array(repeating: nil, count: chunkCount)
+    }
+
+    func setValue(_ value: VMValue, at index: Int) {
+        lock.lock()
+        values[index] = value
+        lock.unlock()
+    }
+
+    func setError(_ error: Error, at index: Int) {
+        lock.lock()
+        errors[index] = error
+        lock.unlock()
+    }
+
+    func snapshot() -> (values: [VMValue?], errors: [Error?]) {
+        lock.lock()
+        let snap = (values, errors)
+        lock.unlock()
+        return snap
+    }
+}
+
 struct VMParallelScopedRequest: @unchecked Sendable {
     enum Mode {
         case mapChunks
@@ -395,7 +469,9 @@ extension LilaVM {
         case .parallelOffload, .parallelRunInline, .parallelWait, .parallelHasTrap,
              .parallelRethrow, .parallelTakeResult, .parallelPendingDrop,
              .parallelWorkerCount, .parallelArrayTakeAt,
-             .parallelScopedJoin, .parallelScopedRun:
+             .parallelScopedJoin, .parallelScopedRun,
+             .parallelBatchSlice, .parallelBatchMove,
+             .parallelBatchShouldStop, .parallelBatchMarkDecisive:
             return nil
         }
     }
@@ -476,6 +552,54 @@ extension LilaVM {
                 return nil
             }
             return .parallelPendingDrop(task: task, dstReg: dstReg)
+
+        case .parallelBatchShouldStop:
+            guard let ctrl = self.currentBatchControl else {
+                throw LilaRuntimeError.invalidControlFlow("__parallelBatchShouldStop called outside a batch chunk")
+            }
+            frame.registers[dstReg] = .bool(ctrl.shouldStop(self.currentBatchChunkIndex))
+            return nil
+
+        case .parallelBatchMarkDecisive:
+            guard let ctrl = self.currentBatchControl else {
+                throw LilaRuntimeError.invalidControlFlow("__parallelBatchMarkDecisive called outside a batch chunk")
+            }
+            ctrl.markDecisive(self.currentBatchChunkIndex)
+            frame.registers[dstReg] = .void
+            return nil
+
+        case .parallelBatchSlice:
+            guard typeArgs.count >= 2 else {
+                throw LilaRuntimeError.invalidControlFlow("__parallelBatchSlice requires In and R type arguments")
+            }
+            let req = VMParallelBatchRequest(
+                inType: typeArgs[0],
+                outType: typeArgs[1],
+                callback: args[1],
+                kind: .slice(data: args[0], parts: args[2])
+            )
+            if mode.isComptime {
+                frame.registers[dstReg] = try executeParallelBatchComptime(request: req)
+                return nil
+            }
+            return .parallelBatch(request: req, dstReg: dstReg)
+
+        case .parallelBatchMove:
+            guard typeArgs.count >= 2 else {
+                throw LilaRuntimeError.invalidControlFlow("__parallelBatchMove requires In and R type arguments")
+            }
+            let chunks = try takeAllMoveSliceChunks(arrayArg: args[0])
+            let req = VMParallelBatchRequest(
+                inType: typeArgs[0],
+                outType: typeArgs[1],
+                callback: args[1],
+                kind: .move(chunks: chunks)
+            )
+            if mode.isComptime {
+                frame.registers[dstReg] = try executeParallelBatchComptime(request: req)
+                return nil
+            }
+            return .parallelBatch(request: req, dstReg: dstReg)
 
         case .parallelScopedMapChunks,
              .parallelScopedForEachChunkMut,
@@ -1485,4 +1609,278 @@ extension LilaVM {
         }
         return .void
     }
+
+    // MARK: - Batch Pipelines (`std.parallel.batch`)
+
+    private struct VMPreparedBatch {
+        let inType: LilaType
+        let outType: LilaType
+        let fnID: IRFuncID
+        let caps: [VMCaptureCell]
+        let selfArg: VMValue?
+        let chunks: [VMValue]
+
+        var chunkCount: Int { chunks.count }
+
+        func callArgs(for index: Int) -> [VMValue] {
+            let chunk = chunks[index]
+            if let selfArg {
+                return [selfArg, chunk]
+            }
+            return [chunk]
+        }
+    }
+
+    private func takeAllMoveSliceChunks(arrayArg: VMValue) throws -> [VMValue] {
+        let target = try extractMutableArrayTarget(arrayArg)
+        let objVal = try Self.readPointerTarget(target)
+        let (tid, fields, region, storageIdx, lenIdx, _) = try unpackArrayFields(objVal)
+        guard case .int64(let rawLen) = fields[lenIdx], rawLen >= 0 else {
+            throw LilaRuntimeError.invalidControlFlow("Array length field is invalid")
+        }
+        let len = Int(rawLen)
+        guard case .buffer(var elems, let cap, let identity) = fields[storageIdx] else {
+            throw LilaRuntimeError.invalidControlFlow("Array storage field is not a buffer")
+        }
+        if len > elems.count {
+            throw LilaRuntimeError.invalidControlFlow("Array length exceeds storage capacity")
+        }
+        var out: [VMValue] = []
+        out.reserveCapacity(len)
+        for i in 0..<len {
+            guard let value = elems[i] else {
+                throw LilaRuntimeError.invalidControlFlow("MoveSlice chunk array slot is uninitialized")
+            }
+            out.append(value)
+            elems[i] = nil
+        }
+        var updatedFields = fields
+        updatedFields[storageIdx] = .buffer(elements: elems, capacity: cap, identity: identity)
+        try Self.writePointerTarget(target, value: .objectVal(typeID: tid, fields: updatedFields, region: region))
+        return out
+    }
+
+    private func prepareParallelBatch(_ request: VMParallelBatchRequest) throws -> VMPreparedBatch {
+        let inType = request.inType
+        let outType = request.outType
+        let callback = try extractCallback(request.callback)
+        switch request.kind {
+        case .slice(let dataArg, let partsArg):
+            guard case .int64(let rawParts) = partsArg else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int", actual: partsArg.typeName(in: module))
+            }
+            guard rawParts >= 0 else {
+                throw trapOrComptime("parts must be >= 0")
+            }
+            let effectiveParts: Int
+            if rawParts == 0 {
+                effectiveParts = max(1, mode.isComptime ? 1 : VMParallelPool.shared.workerCount)
+            } else {
+                effectiveParts = Int(rawParts)
+            }
+            let slice = try unpackSlice(dataArg, mutable: false)
+            guard slice.len > 0 else {
+                return VMPreparedBatch(
+                    inType: inType, outType: outType,
+                    fnID: callback.funcID, caps: callback.captures, selfArg: callback.selfArg,
+                    chunks: []
+                )
+            }
+            let k = min(effectiveParts, slice.len)
+            let partitions = computeBalancedPartitions(totalCount: slice.len, effectiveParts: k)
+            let bufVal = try Self.readRefStatic(slice.bufferRef)
+            let roBufRef: VMRef = .heapBox(VMHeapBox(bufVal))
+            var chunks: [VMValue] = []
+            chunks.reserveCapacity(partitions.count)
+            for p in partitions {
+                let sub = try makeSliceObject(
+                    elementType: inType,
+                    bufferRef: roBufRef,
+                    offset: slice.offset + p.start,
+                    len: p.length,
+                    mutable: false
+                )
+                chunks.append(sub)
+            }
+            return VMPreparedBatch(
+                inType: inType, outType: outType,
+                fnID: callback.funcID, caps: callback.captures, selfArg: callback.selfArg,
+                chunks: chunks
+            )
+        case .move(let chunks):
+            return VMPreparedBatch(
+                inType: inType, outType: outType,
+                fnID: callback.funcID, caps: callback.captures, selfArg: callback.selfArg,
+                chunks: chunks
+            )
+        }
+    }
+
+    func executeParallelBatchSuspension(request: VMParallelBatchRequest) async throws -> VMValue {
+        let prepared = try prepareParallelBatch(request)
+        let k = prepared.chunkCount
+        if k == 0 {
+            return try makeOutputArrayObject(elementType: prepared.outType, elements: [])
+        }
+        let ctrl = VMParallelBatchControl(chunkCount: k)
+        let resultsBox = VMBatchResultsBox(chunkCount: k)
+        let sharedModule = module
+        let sharedGlobals = globals
+        let sharedRuntimeHost = runtimeHost
+        let sharedChannelDebug = channelDebugOwnerTracking
+        let sharedMode = mode
+        let fnID = prepared.fnID
+        let caps = prepared.caps
+        let selfArg = prepared.selfArg
+
+        var tasks: [VMParallelTaskBox] = []
+        tasks.reserveCapacity(k)
+        for i in 0..<k {
+            let callArgs = prepared.callArgs(for: i)
+            let work: VMParallelTaskBox.WorkClosure = {
+                let childVM = LilaVM(
+                    module: sharedModule,
+                    mode: sharedMode,
+                    globals: sharedGlobals,
+                    runtimeHost: sharedRuntimeHost,
+                    channelDebugOwnerTracking: sharedChannelDebug
+                )
+                childVM.currentBatchControl = ctrl
+                childVM.currentBatchChunkIndex = i
+                do {
+                    let value = try await childVM.runAsync(funcID: fnID, captures: caps, args: callArgs)
+                    resultsBox.setValue(value, at: i)
+                } catch {
+                    resultsBox.setError(error, at: i)
+                }
+                return .success(.void)
+            }
+            let task = VMParallelTaskBox(resultType: .void, work: work, unconsumedDrop: {})
+            tasks.append(task)
+            if i < k - 1 {
+                if !VMParallelPool.shared.tryEnqueue(task) {
+                    if let workFn = task.claimForExecution() {
+                        let outcome = await workFn()
+                        task.finish(with: outcome)
+                    }
+                }
+            }
+        }
+        let last = tasks[k - 1]
+        if let workFn = last.claimForExecution() {
+            let outcome = await workFn()
+            last.finish(with: outcome)
+        }
+        for task in tasks {
+            await task.waitUntilCompleted()
+        }
+
+        let minDec = ctrl.currentMinDecisive()
+        let effective = minDec < k ? minDec + 1 : k
+        let snap = resultsBox.snapshot()
+        let irOut = try? module.layouts.lowerType(prepared.outType)
+
+        if let firstErrIdx = (0..<effective).first(where: { snap.errors[$0] != nil }),
+           let err = snap.errors[firstErrIdx] {
+            var toDrop: [(VMValue, IRType?)] = []
+            for i in stride(from: k - 1, through: 0, by: -1) {
+                if let value = snap.values[i] {
+                    toDrop.append((value, irOut))
+                }
+            }
+            await dropValuesIsolatedAsync(toDrop)
+            throw err
+        }
+
+        if effective < k {
+            var toDrop: [(VMValue, IRType?)] = []
+            for i in stride(from: k - 1, through: effective, by: -1) {
+                if let value = snap.values[i] {
+                    toDrop.append((value, irOut))
+                }
+            }
+            await dropValuesIsolatedAsync(toDrop)
+        }
+
+        var kept: [VMValue] = []
+        kept.reserveCapacity(effective)
+        for i in 0..<effective {
+            guard let value = snap.values[i] else {
+                throw LilaRuntimeError.invalidControlFlow("parallel batch chunk produced no result")
+            }
+            kept.append(value)
+        }
+        return try makeOutputArrayObject(elementType: prepared.outType, elements: kept)
+    }
+
+    private func executeParallelBatchComptime(request: VMParallelBatchRequest) throws -> VMValue {
+        guard case .comptime(let host, _, _) = mode else {
+            throw LilaRuntimeError.invalidControlFlow("expected comptime mode")
+        }
+        let prepared = try prepareParallelBatch(request)
+        let k = prepared.chunkCount
+        if k == 0 {
+            return try makeOutputArrayObject(elementType: prepared.outType, elements: [])
+        }
+        let ctrl = VMParallelBatchControl(chunkCount: k)
+        var values: [VMValue?] = Array(repeating: nil, count: k)
+        var errors: [Error?] = Array(repeating: nil, count: k)
+        for i in 0..<k {
+            let childVM = LilaVM(
+                module: module,
+                mode: .comptime(host: host, maxSteps: remainingSteps, maxCallDepth: max(1, maxCallDepth - callStack.count)),
+                globals: globals,
+                runtimeHost: runtimeHost,
+                channelDebugOwnerTracking: channelDebugOwnerTracking
+            )
+            childVM.currentBatchControl = ctrl
+            childVM.currentBatchChunkIndex = i
+            let startSteps = childVM.remainingSteps
+            do {
+                values[i] = try childVM.runSync(
+                    funcID: prepared.fnID,
+                    captures: prepared.caps,
+                    args: prepared.callArgs(for: i)
+                )
+            } catch {
+                errors[i] = error
+            }
+            let consumed = max(0, startSteps - childVM.remainingSteps)
+            remainingSteps = max(0, remainingSteps - consumed)
+        }
+
+        let minDec = ctrl.currentMinDecisive()
+        let effective = minDec < k ? minDec + 1 : k
+        let irOut = try? module.layouts.lowerType(prepared.outType)
+        if let firstErrIdx = (0..<effective).first(where: { errors[$0] != nil }),
+           let err = errors[firstErrIdx] {
+            var toDrop: [(VMValue, IRType?)] = []
+            for i in stride(from: k - 1, through: 0, by: -1) {
+                if let value = values[i] {
+                    toDrop.append((value, irOut))
+                }
+            }
+            dropValuesIsolatedComptime(toDrop)
+            throw err
+        }
+        if effective < k {
+            var toDrop: [(VMValue, IRType?)] = []
+            for i in stride(from: k - 1, through: effective, by: -1) {
+                if let value = values[i] {
+                    toDrop.append((value, irOut))
+                }
+            }
+            dropValuesIsolatedComptime(toDrop)
+        }
+        var kept: [VMValue] = []
+        kept.reserveCapacity(effective)
+        for i in 0..<effective {
+            guard let value = values[i] else {
+                throw LilaRuntimeError.invalidControlFlow("parallel batch chunk produced no result")
+            }
+            kept.append(value)
+        }
+        return try makeOutputArrayObject(elementType: prepared.outType, elements: kept)
+    }
+
 }
